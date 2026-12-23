@@ -702,6 +702,8 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      planPick: (client: string, model: string) =>
+        `Клиента и модель выберет план: ${client}, ${model}.`,
       newByPlan: (account: string) =>
         `Начнётся на «${account}» по плану проекта`,
       newChosen: (account: string) =>

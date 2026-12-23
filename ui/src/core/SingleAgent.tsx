@@ -73,7 +73,14 @@ import {
   keptConsents,
   useControlActions,
 } from "./ApprovalRows";
-import { accountName, changedAccount } from "./launch-account";
+import {
+  accountName,
+  changedAccount,
+  planClient,
+  planItem,
+  planPick,
+  type LaunchPreview,
+} from "./launch-account";
 import { StartError } from "./StartError";
 import { createAction, ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -740,7 +747,15 @@ function windowName(window: Common_AccountLimitWindow): string {
   return window.name;
 }
 
-type StartSelection = { id?: string; reason?: string; managed?: true };
+type StartSelection = {
+  id?: string;
+  reason?: string;
+  managed?: true;
+  /** The plan's own answer: the account with the client and the model it starts. */
+  preview?: LaunchPreview;
+  /** Asks the core once more; this answer stands until then. */
+  again: () => void;
+};
 
 export function createSingleStartSelection(
   controls: ProjectTerminalActions,
@@ -748,6 +763,8 @@ export function createSingleStartSelection(
   open: () => boolean,
 ) {
   const [selection, setSelection] = createSignal<StartSelection>();
+  const [asked, setAsked] = createSignal(0);
+  const again = () => setAsked((times) => times + 1);
   const { accounts, projectId } = controls;
   let previousActions: AccountActions | null = null;
   let previousClient: Common_AccountClient | undefined;
@@ -757,6 +774,8 @@ export function createSingleStartSelection(
       client: startClient(),
       version: accounts()?.projectRevision(projectId()),
       accounts: accounts()?.list(),
+      refusal: controls.operationError(),
+      asked: asked(),
     }),
     ({ actions, client }) => {
       // Account and plan events refresh the selection without clearing the rings.
@@ -780,8 +799,10 @@ export function createSingleStartSelection(
               });
               if (active) {
                 setSelection({
+                  again,
                   managed: true,
                   id: preview.next?.account_id,
+                  preview,
                   reason: preview.reason
                     ? planReason(preview.reason)
                     : undefined,
@@ -791,12 +812,13 @@ export function createSingleStartSelection(
             }
           }
           const { account } = await actions.resolve({ project_id, client });
-          if (active) setSelection({ id: account.id });
+          if (active) setSelection({ again, id: account.id });
         } catch (error) {
           if (!active) return;
           if (error instanceof CoreError) {
             if (error.code === "no_account") {
               setSelection({
+                again,
                 reason: text.limitsNoAccount(strings.accounts.clients[client]),
               });
               return;
@@ -804,6 +826,7 @@ export function createSingleStartSelection(
             const { account_id, reason } = error.payload.details;
             if (typeof account_id === "string") {
               setSelection({
+                again,
                 id: account_id,
                 reason:
                   typeof reason === "string" ? planReason(reason) : undefined,
@@ -811,7 +834,7 @@ export function createSingleStartSelection(
               return;
             }
           }
-          setSelection({ reason: text.limitsUnavailable });
+          setSelection({ again, reason: text.limitsUnavailable });
         }
       }
       void select();
@@ -972,7 +995,7 @@ export function StartForm(props: {
   const mode = () => sandbox() ?? props.controls.savedSandbox("agent");
   const [language, setLanguage] = createSignal<RoleLanguage>();
   const [permission, setPermission] = createSignal<Common_RolePermission>();
-  const saved = () => props.controls.savedProfile("agent", client());
+  const saved = () => props.controls.savedProfile("agent", startClient());
   const linked = () => {
     const source = past.selected();
     const id = source ? source.worktree_id : folder();
@@ -986,6 +1009,7 @@ export function StartForm(props: {
     lead: createUniqueId(),
     client: createUniqueId(),
     account: createUniqueId(),
+    planPick: createUniqueId(),
     folder: createUniqueId(),
     warning: createUniqueId(),
     reason: createUniqueId(),
@@ -1002,9 +1026,11 @@ export function StartForm(props: {
     (props.controls.accounts()?.list() ?? []).filter(
       (account) => account.client === selected,
     );
+  const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
     actions: props.controls.accounts,
     projectId: props.controls.projectId,
+    asked,
   });
   /** The core has not named the account yet, so the form starts nothing. */
   const naming = () =>
@@ -1017,13 +1043,37 @@ export function StartForm(props: {
       : undefined;
   // The press sends the account the form showed; the core refuses a changed one.
   const shownPlanned = press.hold(plannedAccount);
+  /** The account picked by name, which the field's client keeps to itself. */
+  const [picked, setPicked] = createSignal<{
+    client: Common_AccountClient;
+    id: string;
+  }>();
+  const account = () => {
+    const choice = picked();
+    return choice?.client === client() ? choice.id : "";
+  };
+  /** On the plan's item the plan sets the client, the model and the effort. */
+  const byPlan = press.hold(
+    () => planMode() === "managed" && !past.selected() && !account(),
+  );
+  /** The client a press starts, which the rest of the form follows. */
+  const startClient = press.hold(
+    () =>
+      (byPlan() &&
+        planClient(
+          selection()?.preview?.next,
+          plannedAccount(),
+          props.controls.accounts()?.list(),
+        )) ||
+      client(),
+  );
   const launchOrder = () => {
     if (selection()?.managed) {
-      const words = strings.core.launchAccount;
+      const nameOf = (id: string) => accountName(props.controls.accounts(), id);
       const id = plannedAccount();
       return id
-        ? words.byPlan(accountName(props.controls.accounts(), id))
-        : words.byPlanNone;
+        ? strings.core.launchAccount.byPlan(nameOf(id))
+        : planItem(selection()?.preview, nameOf);
     }
     const start = resolved();
     return start?.kind === "account"
@@ -1078,8 +1128,14 @@ export function StartForm(props: {
           const model = String(values.get("model") ?? "").trim();
           const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
-          const selected = client();
-          const expected = shownPlanned() ?? plannedAccount();
+          const selected = startClient();
+          const expected = shownPlanned();
+          // The plan may give an account by now, with a client nobody saw: this press only asks.
+          if (!resume && !account && planMode() !== "none" && !expected) {
+            setAsked((times) => times + 1);
+            selection()?.again();
+            return;
+          }
           props.controls.mutateRole(
             "agent.start",
             {
@@ -1154,6 +1210,7 @@ export function StartForm(props: {
                 onChange={(selected) => {
                   if (!supported.includes(selected)) return;
                   setClient(selected);
+                  setPicked(undefined);
                   props.onClient?.(selected);
                 }}
               />
@@ -1161,24 +1218,39 @@ export function StartForm(props: {
           </div>
           <Show when={client()} keyed>
             {(selected) => {
-              const [account, setAccount] = createSignal("");
               const [model, setModel] = createSignal("");
               const [effort, setEffort] = createSignal("");
               const options = heldModelOptions(
                 createModelOptions(props.controls.accounts, () =>
                   props.open && !props.collapsed
                     ? {
-                        client: selected,
+                        ...(byPlan() && shownPlanned()
+                          ? {
+                              client: startClient(),
+                              account_id: shownPlanned(),
+                            }
+                          : {
+                              client: selected,
+                              account_id: past.selected()
+                                ? (past.destination() ??
+                                  past.selected()?.account_id ??
+                                  undefined)
+                                : account() || undefined,
+                            }),
                         project_id: props.controls.projectId(),
-                        account_id: past.selected()
-                          ? (past.destination() ??
-                            past.selected()?.account_id ??
-                            undefined)
-                          : account() || undefined,
                       }
                     : undefined,
                 ),
                 press.hold,
+              );
+              const planLine = press.hold(() =>
+                byPlan()
+                  ? planPick(
+                      selection()?.preview?.next,
+                      plannedAccount(),
+                      options.options()?.models,
+                    )
+                  : undefined,
               );
               return (
                 <>
@@ -1189,6 +1261,7 @@ export function StartForm(props: {
                         id={ids.account}
                         class="start-account"
                         label={text.account}
+                        describedBy={planLine() ? ids.planPick : undefined}
                         name="account"
                         value={account()}
                         disabled={busy()}
@@ -1199,8 +1272,15 @@ export function StartForm(props: {
                             label: entry.label,
                           })),
                         ]}
-                        onChange={setAccount}
+                        onChange={(id) => setPicked({ client: selected, id })}
                       />
+                      <Show when={planLine()}>
+                        {(line) => (
+                          <small id={ids.planPick} class="handover-why">
+                            {line()}
+                          </small>
+                        )}
+                      </Show>
                     </div>
                   </Show>
                   <ModelPicker
@@ -1215,6 +1295,7 @@ export function StartForm(props: {
                     modelName="model"
                     effortName="effort"
                     disabled={busy()}
+                    planned={byPlan()}
                   />
                   <HooksQuestion live={options} />
                 </>
@@ -1255,10 +1336,14 @@ export function StartForm(props: {
               </Loading>
             </Show>
             <RoleProfileFields
-              client={client()}
-              language={shownLanguage(client(), saved().language, language())}
+              client={startClient()}
+              language={shownLanguage(
+                startClient(),
+                saved().language,
+                language(),
+              )}
               permission={shownPermission(
-                client(),
+                startClient(),
                 saved().permission,
                 permission(),
               )}
@@ -1271,11 +1356,15 @@ export function StartForm(props: {
           </div>
           <PermissionWarning
             id={ids.warning}
-            client={client()}
-            value={shownPermission(client(), saved().permission, permission())}
+            client={startClient()}
+            value={shownPermission(
+              startClient(),
+              saved().permission,
+              permission(),
+            )}
             folderTrustOff={props.controls.folderTrustOff()}
           />
-          <Show when={writesInDialogue(client())}>
+          <Show when={writesInDialogue(startClient())}>
             <SettingsSwitch
               class="single-agent-managed"
               label={strings.terminal.dialogue.composer.enable}
@@ -1295,10 +1384,10 @@ export function StartForm(props: {
             aria-busy={past.loading() || naming() ? "true" : undefined}
             aria-describedby={blocked() ? ids.reason : undefined}
           >
-            <ClientMark client={client()} />
+            <ClientMark client={startClient()} />
             {past.selected()
               ? strings.terminal.past.submit
-              : client() === "codex"
+              : startClient() === "codex"
                 ? strings.shell.palette.actions.launchCodex
                 : text.start}
           </button>

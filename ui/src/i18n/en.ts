@@ -699,6 +699,8 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      planPick: (client: string, model: string) =>
+        `The plan picks the client and the model: ${client}, ${model}.`,
       newByPlan: (account: string) =>
         `Starts on “${account}” by the project plan`,
       newChosen: (account: string) =>

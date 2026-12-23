@@ -1533,3 +1533,316 @@ async function pressAsPaused(
   await button.click();
   await expect.poll(view.changed).toHaveLength(1);
 }
+
+// ADE-567: the plan sets the client and the model as well as the account, so the form names them,
+// locks its own model and effort, and its other fields follow the client that starts. An account
+// picked by name gives the form's own client back.
+const claude: Common_Account = {
+  ...account("Claude 1", 6),
+  client: "claude_code",
+};
+const claudeByPlan: Preview = {
+  ...preview(claude, "start"),
+  next: { ...preview(claude, "start").next!, model: "claude-opus-5-6" },
+};
+const planOp = "account.plan.preview";
+
+/** The model list of one account. */
+function modelsOf(
+  of: Common_Account,
+  ...ids: string[]
+): Result<"account.model_options"> {
+  const efforts = ["low", "high"];
+  return {
+    default_model: ids[0]!,
+    models: ids.map((id) => ({ id, output_micros_per_mtok: null, efforts })),
+    efforts,
+    catalog: {
+      account_id: of.id,
+      account_kind: "subscription",
+      source: "vendor_api",
+      fetched_at: new Date().toISOString(),
+      stale_at: null,
+      published_on: null,
+      refreshable: false,
+      status: "ready",
+      error: null,
+    },
+  };
+}
+const codexModels = modelsOf(planned, "gpt-5.6");
+const claudeModels = modelsOf(claude, "claude-sonnet-5-6", "claude-haiku-5-5");
+
+/** A form whose account list has the plan's item, opened on Claude Code. */
+async function openPlanForm(
+  page: Page,
+  kind: "new role" | "project agent",
+  language: Language,
+  scene: Pick<Setup, "previews" | "refusals" | "naming">,
+) {
+  const words = catalogs[language];
+  const single = kind === "project agent";
+  await addLateAnswers(page);
+  const view = await open(
+    page,
+    language,
+    390,
+    {
+      ...scene,
+      accounts: [own, planned, chosen, claude],
+      ...(single
+        ? {
+            project: { ...teamProject, agent_mode: "single" as const },
+            roles: [],
+            terminal: terminals[1]!,
+          }
+        : {}),
+    },
+    single ? "common list" : "agents",
+  );
+  const listModels = (models: Result<"account.model_options">) =>
+    answerWith(page, "account.model_options", models);
+  await listModels(codexModels);
+  let form = page.locator(".single-agent-start");
+  if (single)
+    await page
+      .getByRole("button", { name: words.projectRun.startAgent, exact: true })
+      .click();
+  else {
+    const { roleForm, roster } = words.team;
+    await page.getByRole("button", { name: roster.add, exact: true }).click();
+    form = page.getByRole("form", { name: roleForm.title });
+    await form
+      .getByRole("radio", { name: roleForm.areas.design, exact: true })
+      .check();
+  }
+  const list = (name: string) =>
+    form.getByRole("combobox", { name, exact: true });
+  async function pick(field: Locator, option: string) {
+    await field.click();
+    await page.getByRole("option", { name: option }).click();
+  }
+  const access = list(words.rolePermission.label);
+  return {
+    view,
+    listModels,
+    pick,
+    client: list(words.terminal.single.client),
+    account: list(words.terminal.single.account),
+    model: list(words.modelPicker.model),
+    effort: list(words.modelPicker.effort),
+    line: (client: string, model: string) =>
+      form.getByText(words.core.launchAccount.planPick(client, model), {
+        exact: true,
+      }),
+    lines: form.locator(".handover-why"),
+    warning: form.locator(".role-permission-warning"),
+    chooseFullAccess: () => pick(access, words.rolePermission.full),
+    dialogue: form.getByRole("switch", {
+      name: words.terminal.dialogue.composer.enable,
+    }),
+    start: single
+      ? form.locator('button[type="submit"]')
+      : form.getByRole("button", {
+          name: words.team.roster.live.startShort,
+          exact: true,
+        }),
+    /** What the starts sent so far asked for. */
+    asked: async () => (await view.changes()).map(({ args }) => args),
+  };
+}
+
+/** The first press is refused, so the form's next one can be read as well. */
+const refusedOnce: Refusal[] = [{ code: "conflict", details: {} }];
+const { fullNote, codexNote } = ru.rolePermission;
+
+for (const kind of ["new role", "project agent"] as const) {
+  const file = kind.replace(" ", "-");
+  for (const language of ["ru", "en"] as const)
+    test(`The plan's item names the client and the model that start and locks the form's own, ${kind} ${language}`, async ({
+      page,
+    }, info) => {
+      const form = await openPlanForm(page, kind, language, {
+        previews: byPlan,
+        refusals: refusedOnce,
+      });
+      const { view, account, model, effort } = form;
+      const byDefault = catalogs[language].modelPicker.default;
+      const line = form.line("Codex", "GPT-5.6");
+      await expect(form.client).toContainText("Claude Code");
+      await expect(account).toContainText(view.words.byPlan(planned.label));
+      await expect(line).toBeVisible();
+      await expect(model).toBeDisabled();
+      await expect(effort).toBeDisabled();
+      await expect(model).toHaveText(byDefault);
+      if (language === "ru") {
+        await line.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath(`ade-567-plan-pick-${file}-ru-390.png`),
+        });
+      }
+
+      await form.listModels(claudeModels);
+      await form.pick(account, claude.label);
+      await expect(form.lines).toHaveCount(0);
+      await expect(form.client).toContainText("Claude Code");
+      await expect(model).toBeEnabled();
+      await expect(effort).toBeEnabled();
+      await form.pick(model, "Claude Haiku 5.5");
+      await form.start.click();
+      await expect.poll(view.changed).toHaveLength(1);
+      expect((await form.asked())[0]).toMatchObject({
+        client: "claude_code",
+        account_id: claude.id,
+        model: "claude-haiku-5-5",
+      });
+
+      // Back on the plan's item the picked model is neither shown nor sent.
+      await form.listModels(codexModels);
+      await form.pick(account, view.words.byPlan(planned.label));
+      await expect(line).toBeVisible();
+      await expect(model).toBeDisabled();
+      await expect(model).toHaveText(byDefault);
+      await form.start.click();
+      await expect.poll(view.changed).toHaveLength(2);
+      const byItem = (await form.asked())[1];
+      expect(byItem).toMatchObject({
+        client: "codex",
+        expect_account_id: planned.id,
+      });
+      expect(byItem).not.toHaveProperty("account_id");
+      expect(byItem).not.toHaveProperty("model");
+      expect(byItem).not.toHaveProperty("effort");
+    });
+
+  test(`Full access and the dialogue follow the client the plan starts, ${kind}`, async ({
+    page,
+  }) => {
+    const form = await openPlanForm(page, kind, "ru", {
+      previews: byPlan,
+      refusals: refusedOnce,
+    });
+    await expect(form.line("Codex", "GPT-5.6")).toBeVisible();
+    await expect(form.dialogue).toHaveCount(0);
+    await form.chooseFullAccess();
+    await expect(form.warning).toContainText(fullNote);
+    await expect(form.warning).toContainText(codexNote);
+    await form.start.click();
+    await expect.poll(form.view.changed).toHaveLength(1);
+    const byItem = (await form.asked())[0];
+    expect(byItem).toMatchObject({
+      client: "codex",
+      expect_account_id: planned.id,
+      profile: { permission: "full" },
+    });
+    expect(byItem).not.toHaveProperty("managed");
+
+    // An account picked by name brings the field's client back.
+    await form.pick(form.account, claude.label);
+    await expect(form.warning).toContainText(fullNote);
+    await expect(form.warning).not.toContainText(codexNote);
+    await form.dialogue.click();
+    await expect(form.dialogue).toBeChecked();
+    await form.start.click();
+    await expect.poll(form.view.changed).toHaveLength(2);
+    expect((await form.asked())[1]).toMatchObject({
+      client: "claude_code",
+      account_id: claude.id,
+      profile: { permission: "full" },
+      managed: true,
+    });
+  });
+
+  test(`The dialogue is offered on Codex when the plan starts Claude Code, ${kind}`, async ({
+    page,
+  }) => {
+    const form = await openPlanForm(page, kind, "ru", {
+      previews: { ...byPlan, new: claudeByPlan },
+    });
+    await form.pick(form.client, "Codex");
+    await expect(form.line("Claude Code", "Claude Opus 5.6")).toBeVisible();
+    await form.dialogue.click();
+    await expect(form.dialogue).toBeChecked();
+    await form.start.click();
+    await expect.poll(form.view.changed).toHaveLength(1);
+    // The core weighs the dialogue against the client of the request.
+    expect((await form.asked())[0]).toMatchObject({
+      client: "claude_code",
+      expect_account_id: claude.id,
+      managed: true,
+    });
+  });
+
+  test(`Full access asks again when the plan changes the client under the press, ${kind}`, async ({
+    page,
+  }) => {
+    const form = await openPlanForm(page, kind, "ru", {
+      previews: byPlan,
+      refusals: [accountChanged(planned, claude)],
+    });
+    const { view, start, warning } = form;
+    const before = form.line("Codex", "GPT-5.6");
+    const after = form.line("Claude Code", "Claude Opus 5.6");
+    await expect(before).toBeVisible();
+    await form.chooseFullAccess();
+    await expect(warning).toContainText(codexNote);
+
+    await answerWith(page, planOp, claudeByPlan);
+    await holdAnswers(page, planOp);
+    await publishEvent(page, "account.updated", 2, { account: chosen });
+    await answerIsLate(page);
+    const moved = await pressThroughAnswer(page, start, async () => {
+      await expect(before).toBeVisible();
+      await expect(warning).toContainText(codexNote);
+    });
+    expect(moved).toBeLessThan(1);
+    // Refused for the account it showed; now the form shows the other client.
+    await expect(form.account).toContainText(view.words.byPlan(claude.label));
+    await expect(after).toBeVisible();
+    await expect(before).toHaveCount(0);
+    await expect(warning).toContainText(fullNote);
+    await expect(warning).not.toContainText(codexNote);
+
+    await start.click();
+    await expect.poll(view.changed).toHaveLength(2);
+    const profile = { permission: "full" };
+    expect(await form.asked()).toMatchObject([
+      { client: "codex", expect_account_id: planned.id, profile },
+      { client: "claude_code", expect_account_id: claude.id, profile },
+    ]);
+  });
+
+  for (const unseen of ["no room", "a failed answer"] as const)
+    test(`Full access starts nothing on an account nobody saw after ${unseen}, ${kind}`, async ({
+      page,
+    }) => {
+      const noRoom = unseen === "no room";
+      const form = await openPlanForm(page, kind, "ru", {
+        previews: noRoom ? { ...byPlan, new: preview(null, "start") } : byPlan,
+        naming: noRoom ? undefined : "refuse",
+      });
+      const { view, start } = form;
+      await form.chooseFullAccess();
+      await expect.soft(form.model).toBeDisabled();
+      await expect(form.lines).toHaveCount(0);
+      await expect(form.warning).not.toContainText(codexNote);
+      await expect(start).toBeEnabled();
+
+      // The plan can name an account by now, and nothing has told the form.
+      if (noRoom) await answerWith(page, planOp, byPlan.new);
+      else await view.nameAccounts();
+      await start.click();
+      expect(await view.changed()).toEqual([]);
+      await expect(form.line("Codex", "GPT-5.6")).toBeVisible();
+      await expect(form.warning).toContainText(codexNote);
+      expect(await view.changed()).toEqual([]);
+
+      await start.click();
+      await expect.poll(view.changed).toHaveLength(1);
+      expect((await form.asked())[0]).toMatchObject({
+        client: "codex",
+        expect_account_id: planned.id,
+        profile: { permission: "full" },
+      });
+    });
+}

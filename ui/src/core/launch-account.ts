@@ -1,9 +1,15 @@
 // The account a role starts on in a project with a plan (accounts.md 3.4): said before the press,
 // sent with it, and the words of a refusal about it.
 import { createEffect, createSignal } from "solid-js";
+import { modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
+import type {
+  Common_Account,
+  Common_AccountClient,
+  Common_AccountModelOption,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 
 const text = strings.core.launchAccount;
@@ -97,6 +103,35 @@ export function planItem(preview: LaunchPreview | undefined, name: Name) {
   const next = preview.next;
   if (next) return text.byPlan(name(next.account_id));
   return isPaused(preview) ? paused.planItem : text.byPlanNone;
+}
+
+/**
+ * What a new agent on the plan's item starts with, whatever client the form is on: the plan sets
+ * the client, the model and the effort. `named`: the account the item names, which the core's last
+ * refusal can change before the next preview is in.
+ */
+export function planPick(
+  next: LaunchPreview["next"] | undefined,
+  named: string | undefined,
+  /** The model list of that account, which names a model better than its id does. */
+  models: readonly Common_AccountModelOption[] | undefined,
+): string | undefined {
+  if (!next || next.account_id !== named) return undefined;
+  const { client, model } = next;
+  return text.planPick(
+    strings.accounts.clients[client],
+    models?.find(({ id }) => id === model)?.display_name ?? modelName(model),
+  );
+}
+
+/** The client of the account the plan's item names. */
+export function planClient(
+  next: LaunchPreview["next"] | undefined,
+  named: string | undefined,
+  listed: readonly Common_Account[] | undefined,
+): Common_AccountClient | undefined {
+  if (next && next.account_id === named) return next.client;
+  return listed?.find(({ id }) => id === named)?.client;
 }
 
 /** The project is on pause: only the person starts an agent there, and knows of it first. */
