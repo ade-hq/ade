@@ -1,0 +1,416 @@
+#requires -Version 7.4
+# A probe, never merged (ADE-472): the real installer page by page, then the installed ADE with
+# Claude Code and Codex from npm, as a standard account on a GitHub-hosted machine.
+#
+#   pwsh scripts/ci/windows/start-check.ps1 -Setup <exe> -Evidence <folder>
+#
+# The runner's own account orchestrates: it makes the standard account, presses the installer's
+# buttons, takes the frames from the desktop and presses the keys of the Windows keyboard.
+# start-drive.mjs presses ADE's own buttons through WebView2's debugging port. Nobody signs in.
+[CmdletBinding()]
+param(
+    [string] $Setup,
+    [string] $Evidence,
+    # Internal: a step as the standard account.
+    [string] $User,
+    # Internal: a request of start-drive.mjs.
+    [ValidateSet('', 'frame', 'click', 'down', 'tree')] [string] $Do = '',
+    [string] $Name,
+    [int] $X,
+    [int] $Y
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+
+$Account = 'adeuser'
+$Shared = "$env:PUBLIC\ade-start-check"
+$Port = 9333
+
+# ---- as the standard account ----
+
+function Invoke-Tool([string] $program, [string[]] $arguments) {
+    & $program @arguments 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -ne 0) { throw "$program ended with exit code $LASTEXITCODE" }
+}
+
+function Invoke-UserStep([string] $step) {
+    switch ($step) {
+        'prepare' {
+            $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $groups = @($me.Claims | ForEach-Object Value)
+            if ($groups -contains 'S-1-5-32-544') { throw 'the account is an administrator' }
+            "account $($me.Name), not in the administrators' group; Windows' language $((Get-UICulture).Name)"
+            # What the installer of Node.js sets up for a person; the hosted image points npm at a
+            # folder of its own instead.
+            $npm = "$env:APPDATA\npm"
+            $null = New-Item -ItemType Directory -Force $npm
+            $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+            [Environment]::SetEnvironmentVariable('Path', (@($path, $npm | Where-Object { $_ }) -join ';'), 'User')
+            [Environment]::SetEnvironmentVariable('npm_config_prefix', $npm, 'User')
+            [Environment]::SetEnvironmentVariable('npm_config_cache', "$env:LOCALAPPDATA\npm-cache", 'User')
+        }
+        'clients' {
+            Invoke-Tool 'npm.cmd' @('install', '--global', '--no-fund', '--no-audit',
+                '@anthropic-ai/claude-code', '@openai/codex')
+            Invoke-Tool 'npm.cmd' @('ls', '--global', '--depth=0')
+            "node $(& node.exe --version)"
+            Invoke-Tool 'where.exe' @('claude', 'codex')
+        }
+        'project' {
+            $folder = "$env:USERPROFILE\project\demo"
+            $null = New-Item -ItemType Directory -Force $folder
+            Set-Content "$folder\README.md" '# demo'
+            Invoke-Tool 'git.exe' @('-C', $folder, 'init', '--quiet', '--initial-branch=main')
+            Invoke-Tool 'git.exe' @('-C', $folder, 'add', 'README.md')
+            Invoke-Tool 'git.exe' @('-C', $folder, '-c', 'user.name=demo', '-c', 'user.email=demo@example.com',
+                'commit', '--quiet', '-m', 'demo')
+            "a repository in $folder"
+        }
+        'install' {
+            $process = Start-Process "$Shared\ade-setup.exe" -PassThru
+            $null = $process.Handle
+            $process.WaitForExit()
+            "the installer ended with exit code $($process.ExitCode)"
+            if ($process.ExitCode -ne 0) { throw 'the installer failed' }
+        }
+        'start' {
+            $installed = "$env:LOCALAPPDATA\adehq\ade-desktop.exe"
+            $links = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'adehq.lnk')
+            if ($links.Count -ne 1) { throw "the Start menu holds $($links.Count) entries of adehq" }
+            $target = (New-Object -ComObject WScript.Shell).CreateShortcut($links[0].FullName).TargetPath
+            if ($target -ne $installed) { throw "the Start menu entry leads to $target" }
+            "the Start menu entry leads to $target"
+            # The only thing here a person does not have: a port through which the driver presses
+            # ADE's buttons. WebView2 reads it from the environment.
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+            Start-Process $links[0].FullName
+            $deadline = [DateTime]::UtcNow.AddSeconds(60)
+            while (-not ($window = Get-Process ade-desktop -ErrorAction Ignore | Select-Object -First 1)) {
+                if ([DateTime]::UtcNow -gt $deadline) { throw 'ade-desktop.exe did not start' }
+                Start-Sleep -Milliseconds 250
+            }
+            "ade-desktop.exe runs from $($window.Path)"
+            # The account's profile stays loaded while this process lives.
+            $window.WaitForExit()
+            'the window ended'
+        }
+        default { throw "no step $step" }
+    }
+}
+
+if ($User) {
+    try { Invoke-UserStep $User; exit 0 }
+    catch { "at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"; exit 1 }
+}
+
+# ---- as the runner's account ----
+
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'This check makes an account and installs ADE; it runs on GitHub-hosted machines only'
+}
+if ($Evidence) { $env:ADE_EVIDENCE = [IO.Path]::GetFullPath($Evidence, $PWD.Path) }
+
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+public static class AdeDesk {
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    public struct Point { public int X, Y; }
+    public class Item { public IntPtr Handle; public int Id; public string Class, Text; public bool Visible, Enabled; }
+    delegate bool Each(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Each each, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr first, StringBuilder second, uint how, uint wait, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr GetProcessWindowStation();
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr GetThreadDesktop(uint thread);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool GetUserObjectSecurity(IntPtr handle, ref uint what, byte[] descriptor, uint size, out uint needed);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool SetUserObjectSecurity(IntPtr handle, ref uint what, byte[] descriptor);
+
+    static Item Read(IntPtr window) {
+        var name = new StringBuilder(256);
+        GetClassNameW(window, name, name.Capacity);
+        var text = new StringBuilder(4096);
+        IntPtr ignored;
+        SendMessageTimeoutW(window, 0x000D, (IntPtr)text.Capacity, text, 2, 1000, out ignored); // WM_GETTEXT
+        return new Item { Handle = window, Id = GetDlgCtrlID(window), Class = name.ToString(), Text = text.ToString(),
+            Visible = IsWindowVisible(window), Enabled = IsWindowEnabled(window) };
+    }
+    // The visible windows of a process, the topmost first.
+    public static List<Item> Windows(int process) {
+        var found = new List<IntPtr>();
+        EnumWindows((window, _) => {
+            uint owner; GetWindowThreadProcessId(window, out owner);
+            if (owner == process && IsWindowVisible(window)) found.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        return found.ConvertAll(Read);
+    }
+    public static List<Item> Children(IntPtr parent) {
+        var found = new List<IntPtr>();
+        EnumChildWindows(parent, (window, _) => { found.Add(window); return true; }, IntPtr.Zero);
+        return found.ConvertAll(Read);
+    }
+    // What a dialog gets from its own button.
+    public static void Press(IntPtr dialog, Item button) { PostMessageW(dialog, 0x0111, (IntPtr)button.Id, button.Handle); }
+    public static void Untick(Item box) { PostMessageW(box.Handle, 0x00F1, IntPtr.Zero, IntPtr.Zero); }
+    public static Rect Place(IntPtr window) { Rect rect; GetWindowRect(window, out rect); return rect; }
+    public static void Raise(IntPtr window) { SetWindowPos(window, (IntPtr)(-1), 0, 0, 0, 0, 0x0013); }
+    public static void MoveTo(IntPtr window, int x, int y) { SetWindowPos(window, (IntPtr)(-1), x, y, 0, 0, 0x0011); }
+    // A press of the mouse inside the window's content.
+    public static void Click(IntPtr window, int x, int y) {
+        var at = new Point { X = x, Y = y };
+        ClientToScreen(window, ref at);
+        SetCursorPos(at.X, at.Y);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
+    // The Down arrow of the keyboard, for whichever window is in front; its process is the answer.
+    public static int Down() {
+        uint owner; GetWindowThreadProcessId(GetForegroundWindow(), out owner);
+        keybd_event(0x28, 0x50, 1, UIntPtr.Zero); System.Threading.Thread.Sleep(60); keybd_event(0x28, 0x50, 3, UIntPtr.Zero);
+        return (int)owner;
+    }
+
+    // As in installer-check.ps1: the window station and the desktop this process is on.
+    public static void AllowDesktop(SecurityIdentifier account) {
+        Allow(GetProcessWindowStation(), 0xF037F, account);
+        Allow(GetThreadDesktop(GetCurrentThreadId()), 0xF01FF, account);
+    }
+    static void Allow(IntPtr handle, int rights, SecurityIdentifier account) {
+        uint dacl = 4, size;
+        GetUserObjectSecurity(handle, ref dacl, null, 0, out size);
+        var bytes = new byte[size];
+        if (size == 0 || !GetUserObjectSecurity(handle, ref dacl, bytes, size, out size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var descriptor = new RawSecurityDescriptor(bytes, 0);
+        var list = descriptor.DiscretionaryAcl;
+        if (list == null) return;
+        list.InsertAce(list.Count, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, rights, account, false, null));
+        bytes = new byte[descriptor.BinaryLength];
+        descriptor.GetBinaryForm(bytes, 0);
+        if (!SetUserObjectSecurity(handle, ref dacl, bytes)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+}
+'@
+
+# One window as the desktop shows it, cut to the screen.
+function Save-Frame([string] $name, [IntPtr] $window) {
+    [AdeDesk]::Raise($window)
+    Start-Sleep -Milliseconds 400
+    $place = [AdeDesk]::Place($window)
+    $left = [Math]::Max(0, $place.Left)
+    $top = [Math]::Max(0, $place.Top)
+    $bitmap = [Drawing.Bitmap]::new([Math]::Max(1, $place.Right - $left), [Math]::Max(1, $place.Bottom - $top))
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen($left, $top, 0, 0, $bitmap.Size)
+        $bitmap.Save("$env:ADE_EVIDENCE\$name.png", [Drawing.Imaging.ImageFormat]::Png)
+    }
+    finally { $graphics.Dispose(); $bitmap.Dispose() }
+}
+
+function Get-AdeWindow {
+    $process = Get-Process ade-desktop -ErrorAction Ignore | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($process) { $process }
+}
+
+# Every process of the standard account, whoever its parent is.
+function Get-AccountProcesses {
+    $owner = "$env:COMPUTERNAME\$Account"
+    $ids = @(Get-Process -IncludeUserName | Where-Object { $_.UserName -eq $owner } | ForEach-Object Id)
+    Get-CimInstance Win32_Process | Where-Object { $ids -contains [int]$_.ProcessId } | Sort-Object CreationDate | ForEach-Object {
+        [pscustomobject]@{
+            id = [int]$_.ProcessId; parent = [int]$_.ParentProcessId; name = $_.Name
+            created = $_.CreationDate.ToUniversalTime().ToString('HH:mm:ss.ffffff')
+        }
+    }
+}
+
+if ($Do) {
+    if ($Do -eq 'tree') { ConvertTo-Json @(Get-AccountProcesses) -Compress; exit 0 }
+    $ade = Get-AdeWindow
+    if (-not $ade) { throw 'ADE has no window' }
+    if ($Do -eq 'frame') { Save-Frame $Name $ade.MainWindowHandle }
+    elseif ($Do -eq 'click') {
+        [AdeDesk]::Raise($ade.MainWindowHandle)
+        [AdeDesk]::Click($ade.MainWindowHandle, $X, $Y)
+    }
+    else { "Down pressed, the window in front belongs to $((Get-Process -Id ([AdeDesk]::Down())).ProcessName)" }
+    exit 0
+}
+
+$null = New-Item -ItemType Directory -Force $env:ADE_EVIDENCE
+$RunLog = "$env:ADE_EVIDENCE\run.log"
+
+function Say([string] $line) {
+    $line = '{0:HH:mm:ss} {1}' -f [DateTime]::UtcNow, $line
+    Write-Host $line
+    Add-Content -LiteralPath $RunLog -Value $line -Encoding utf8
+}
+
+function Wait-For([string] $what, [int] $seconds, [scriptblock] $probe) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
+    while ($true) {
+        $answer = & $probe
+        if ($answer) { return $answer }
+        if ([DateTime]::UtcNow -ge $deadline) { throw "$what within $seconds s" }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Start-AsUser([string] $step) {
+    Set-Content "$Shared\$step.in.txt" '' -NoNewline
+    $shell = Start-Process (Get-Process -Id $PID).Path -Credential $Credential -LoadUserProfile -PassThru `
+        -UseNewEnvironment -RedirectStandardInput "$Shared\$step.in.txt" `
+        -RedirectStandardOutput "$Shared\$step.out.txt" -RedirectStandardError "$Shared\$step.err.txt" `
+        -WorkingDirectory $Shared -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', "$Shared\check.ps1", '-User', $step
+    $null = $shell.Handle
+    $shell
+}
+
+function Show-User([string] $step) {
+    foreach ($kind in 'out', 'err') {
+        foreach ($line in @(Get-Content "$Shared\$step.$kind.txt" -Encoding utf8 -ErrorAction Ignore)) {
+            if ($line) { Say "  [$step] $line" }
+        }
+    }
+}
+
+function Invoke-AsUser([string] $step, [int] $seconds) { Wait-User $step (Start-AsUser $step) $seconds }
+
+function Wait-User([string] $step, [Diagnostics.Process] $shell, [int] $seconds) {
+    $ended = $shell.WaitForExit($seconds * 1000)
+    if (-not $ended) { $shell.Kill($true); $null = $shell.WaitForExit(10000) }
+    Show-User $step
+    if (-not $ended) { throw "$step did not end within $seconds s" }
+    if ($shell.ExitCode -ne 0) { throw "$step ended with exit code $($shell.ExitCode)" }
+}
+
+# Goes through the installer as a person who changes nothing, but starts ADE from the Start menu
+# and not from the last page. A frame of every page.
+function Invoke-InstallerPages([Diagnostics.Process] $shell) {
+    $seen = [Collections.Generic.HashSet[string]]::new()
+    $page = 0
+    $deadline = [DateTime]::UtcNow.AddSeconds(300)
+    while (-not $shell.HasExited) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'the installer did not end within 300 s' }
+        Start-Sleep -Milliseconds 300
+        $setup = Get-Process ade-setup -ErrorAction Ignore | Select-Object -First 1
+        if (-not $setup) { continue }
+        $window = [AdeDesk]::Windows($setup.Id) | Where-Object { $_.Class -eq '#32770' } | Select-Object -First 1
+        if (-not $window) { continue }
+        $items = @([AdeDesk]::Children($window.Handle) | Where-Object Visible)
+        $button = $items | Where-Object { $_.Class -eq 'Button' -and $_.Id -eq 1 } | Select-Object -First 1
+        $ready = [bool]($button -and $button.Enabled)
+        # The line of the installer's progress changes many times on one page.
+        $texts = @($items | Where-Object Text | ForEach-Object { $_.Text -replace '\s+', ' ' })
+        $still = @($items | Where-Object { $_.Text -and $_.Id -ne 1006 } | ForEach-Object Text)
+        $key = "$($window.Handle)|$ready|$($still -join '|')"
+        if (-not $seen.Add($key)) { continue }
+        # A page draws its parts one after another.
+        Start-Sleep -Milliseconds 700
+        $page++
+        if ($page -le 9) { Save-Frame "01-installer-$page" $window.Handle }
+        Say "  page $page '$($window.Text)', ready: ${ready}: $($texts -join ' | ')"
+        if (-not $ready) { continue }
+        $run = $items | Where-Object { $_.Class -eq 'Button' -and $_.Text -match '^&?(Run|Запустить) ' } | Select-Object -First 1
+        if ($run) { Say "  '$($run.Text)' is unticked"; [AdeDesk]::Untick($run); Start-Sleep -Milliseconds 300 }
+        $now = @([AdeDesk]::Children($window.Handle) | Where-Object { $_.Visible -and $_.Id -eq 1 -and $_.Class -eq 'Button' })
+        if ($now) { [AdeDesk]::Press($window.Handle, $now[0]) }
+    }
+    $page
+}
+
+$script:App = $null
+$failed = $false
+try {
+    Say "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption), build $([Environment]::OSVersion.Version)"
+    Say "the installer's SHA-256: $((Get-FileHash $Setup).Hash.ToLowerInvariant())"
+    & powershell.exe -NoProfile -Command 'Set-DisplayResolution -Width 1920 -Height 1080 -Force' 2>&1 | Out-Null
+    & powershell.exe -NoProfile -Command 'Add-Type -AssemblyName System.Windows.Forms; "screen: " + [Windows.Forms.Screen]::PrimaryScreen.Bounds' |
+        ForEach-Object { Say $_ }
+
+    $password = 'Aa1!' + [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(5))
+    $null = & "$env:SystemRoot\System32\net.exe" user $Account $password /add
+    if ($LASTEXITCODE -ne 0) { throw "net user ended with exit code $LASTEXITCODE" }
+    $null = New-Item -ItemType Directory -Force $Shared
+    Copy-Item $Setup "$Shared\ade-setup.exe"
+    Copy-Item $PSCommandPath "$Shared\check.ps1"
+    $null = & "$env:SystemRoot\System32\icacls.exe" $Shared /grant "${Account}:(OI)(CI)M"
+    if ($LASTEXITCODE -ne 0) { throw "icacls ended with exit code $LASTEXITCODE" }
+    $Credential = [pscredential]::new($Account, (ConvertTo-SecureString $password -AsPlainText -Force))
+    [AdeDesk]::AllowDesktop(([Security.Principal.NTAccount]"$env:COMPUTERNAME\$Account").Translate([Security.Principal.SecurityIdentifier]))
+
+    Invoke-AsUser 'prepare' 120
+    # Beside the installer, to save the time.
+    $clients = Start-AsUser 'clients'
+    Invoke-AsUser 'project' 60
+
+    Say 'the installer'
+    $shell = Start-AsUser 'install'
+    try { $pages = Invoke-InstallerPages $shell }
+    catch {
+        if (-not $shell.HasExited) { $shell.Kill($true) }
+        throw
+    }
+    finally { $null = $shell.WaitForExit(10000); Show-User 'install' }
+    if ($shell.ExitCode -ne 0) { throw "POINT 1 failed: the installer's exit code is above" }
+    Say "POINT 1 proven: the installer went through $pages pages as a standard account"
+
+    Wait-User 'clients' $clients 600
+    $script:App = Start-AsUser 'start'
+    $ade = Wait-For 'POINT 2 failed: ADE showed no window' 90 {
+        if ($script:App.HasExited) { throw 'POINT 2 failed: ADE ended' }
+        Get-AdeWindow
+    }
+    [AdeDesk]::MoveTo($ade.MainWindowHandle, 0, 0)
+    Start-Sleep -Seconds 10
+    Save-Frame '02-first-screen' $ade.MainWindowHandle
+    Show-User 'start'
+
+    $env:ADE_START_CHECK = $PSCommandPath
+    $env:ADE_DEBUG_PORT = "$Port"
+    & node "$PSScriptRoot\start-drive.mjs" 2>&1 | ForEach-Object { Say "$_" }
+    if ($LASTEXITCODE -ne 0) { $failed = $true }
+}
+catch {
+    $failed = $true
+    Say "at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+}
+finally {
+    if ($failed) {
+        if ($script:App) { Show-User 'start' }
+        $ade = Get-AdeWindow
+        if ($ade) { try { Save-Frame '99-failure' $ade.MainWindowHandle } catch { Say "no frame: $($_.Exception.Message)" } }
+        foreach ($log in @(Get-ChildItem "$env:SystemDrive\Users\$Account\AppData\Local\ADE" -Recurse -Filter 'core.log' -ErrorAction Ignore)) {
+            foreach ($line in @(Get-Content $log.FullName -Tail 60 -Encoding utf8)) { Say "  [core.log] $line" }
+        }
+    }
+    if ($script:App -and -not $script:App.HasExited) { $script:App.Kill($true) }
+}
+if ($failed) { Say 'the start check failed'; exit 1 }
+Say 'the start check passed'
