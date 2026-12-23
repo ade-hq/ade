@@ -99,7 +99,7 @@ const words = {
       "old-form: {time}, 12,3 МБ, lead",
       "big-build: {time}, размер неизвестен, из командной строки",
       "half-gone: {time}, с телефона. Папка удалена не полностью, остаток: /projects/.worktrees/payments/half-gone",
-      "locked-one: {time}, автоматически. Удалить не получилось: Git вернул ошибку",
+      "locked-one: {time}, автоматически. Удалить не получилось: Git завершился с ошибкой",
     ],
   },
   en: {
