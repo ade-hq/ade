@@ -4,6 +4,7 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { fixtureWelcome } from "../src/ipc/fake/core";
 import type { ClientFrame } from "../src/ipc/wire";
 import type { Wire } from "../src/ipc/wire.generated";
+import { teamProject } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type Failure = { code: string; detail: string; cause: string };
@@ -16,7 +17,7 @@ declare global {
       failure: Failure;
       /** Ends the held try with the mode set by then. */
       release(): void;
-      /** Ends the open connection of a browser. */
+      /** Ends the open connection. */
       drop(): void;
       /** How many times the page asked for the core's status. */
       asked: number;
@@ -46,6 +47,8 @@ function fakeStart(
     failure: Failure;
     lang: "en" | "ru";
     browser: boolean;
+    /** The projects of every snapshot. */
+    projects: (typeof teamProject)[];
     welcome: Wire["welcome"];
   },
 ) {
@@ -104,7 +107,7 @@ function fakeStart(
           cursor: { epoch: welcome.core.instance_id, ev: 1 },
           snapshot: {
             core: status,
-            projects: [],
+            projects: options.projects,
             worktrees: [],
             terminals: [],
             operations: [],
@@ -166,9 +169,10 @@ function fakeStart(
   let ids = 0;
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
-  const send = (frame: object) => {
+  const send = (frame: object, type = 0) => {
     const payload = new TextEncoder().encode(JSON.stringify(frame));
     const message = new Uint8Array(payload.length + 1);
+    message[0] = type;
     message.set(payload, 1);
     channel?.({ message, index: index++ });
   };
@@ -196,6 +200,7 @@ function fakeStart(
           const { channel: opened } = args as { channel: { id: number } };
           channel = callbacks.get(opened.id);
           index = 0;
+          drop = () => send({ reason: "core_stopped" }, 0xff);
           return { conn: 1 };
         }
         if (command === "core_send")
@@ -229,6 +234,7 @@ async function open(
     failure: noAnswer,
     lang: "en",
     browser: false,
+    projects: [],
     welcome: fixtureWelcome,
     ...options,
   });
@@ -236,6 +242,32 @@ async function open(
 }
 
 const banner = '[data-core="failed"]';
+
+/** What an empty list offers: its words, the setup checks and the add button. */
+const emptyParts = [".empty-list", ".setup-checks", "[data-new-project]"];
+
+async function expectEmptyList(page: Page, shown: boolean) {
+  for (const part of emptyParts)
+    await expect(page.locator(part)).toHaveCount(shown ? 1 : 0);
+}
+
+/** Ends the connection; every try after it fails until the mode changes. */
+async function disconnect(page: Page) {
+  await page.evaluate(() => {
+    window.ADE_TEST_START.mode = "refuse";
+    window.ADE_TEST_START.drop();
+  });
+  await expect(page.locator(banner)).toBeVisible();
+}
+
+/** One step, so no try of the page's own takes the button away before it. */
+async function reconnect(page: Page) {
+  await page.evaluate((selector) => {
+    window.ADE_TEST_START.mode = "ok";
+    document.querySelector<HTMLButtonElement>(`${selector} button`)?.click();
+  }, banner);
+  await expect(page.locator("[data-core]")).toHaveCount(0);
+}
 
 const words = {
   en: {
@@ -292,6 +324,12 @@ for (const language of ["ru", "en"] as const) {
         // The pause grows to its longest, which leaves time for the frame.
         for (let tries = 0; tries < 5; tries += 1) await retry.click();
         await expect(line).toHaveText(text.nextTry);
+        // The header's first row stays whole above the reason.
+        const icons = await page.locator(".topbar-actions").boundingBox();
+        const reasonBox = await failed.boundingBox();
+        expect((icons?.y ?? 0) + (icons?.height ?? 0)).toBeLessThanOrEqual(
+          reasonBox?.y ?? 0,
+        );
         await frame(page, info, "reason", language, width);
 
         // The same element stays: nothing is read out or loses the focus.
@@ -337,22 +375,52 @@ for (const language of ["ru", "en"] as const) {
     await open(page, { lang: language, mode: "ok", browser: true });
     await expect(page.locator("[data-ui-ready]")).toBeVisible();
     await expect(page.locator("[data-core]")).toHaveCount(0);
-    await page.evaluate(() => {
-      window.ADE_TEST_START.mode = "refuse";
-      window.ADE_TEST_START.drop();
-    });
+    await expectEmptyList(page, true);
+    await disconnect(page);
     const failed = page.locator(banner);
     await expect(failed).toContainText(text.noConnection);
     // The person has no core to start here, and has not heard of one.
     await expect(failed.locator(".core-problem")).not.toContainText(
       /\bcore\b|ядр/i,
     );
+    // The projects were not read, so the page does not say there are none.
+    await expectEmptyList(page, false);
     await frame(page, info, "browser", language, 390);
-    await page.evaluate(() => (window.ADE_TEST_START.mode = "ok"));
-    await failed.getByRole("button", { name: text.retry }).click();
-    await expect(page.locator("[data-core]")).toHaveCount(0);
+    await reconnect(page);
+    await expectEmptyList(page, true);
   });
 }
+
+test("the window without a core does not say there are no projects", async ({
+  page,
+}) => {
+  await open(page, {});
+  await expect(page.locator(banner)).toBeVisible();
+  await expectEmptyList(page, false);
+  await reconnect(page);
+  await expectEmptyList(page, true);
+  await disconnect(page);
+  await expectEmptyList(page, false);
+  await reconnect(page);
+  await expectEmptyList(page, true);
+});
+
+for (const browser of [true, false])
+  test(`a list read before stays without a connection, ${browser ? "browser" : "window"}`, async ({
+    page,
+  }) => {
+    await open(page, { mode: "ok", browser, projects: [teamProject] });
+    const project = page
+      .locator("#projects")
+      .getByRole("link", { name: teamProject.name });
+    await expect(project).toBeVisible();
+    await disconnect(page);
+    await expect(project).toBeVisible();
+    await expect(page.locator("[data-new-project]")).toBeVisible();
+    await expect(page.locator(".empty-list")).toHaveCount(0);
+    await reconnect(page);
+    await expect(project).toBeVisible();
+  });
 
 test("a newer reason replaces the last one, and a core takes it away", async ({
   page,

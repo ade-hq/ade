@@ -317,6 +317,12 @@ export function ProjectsRail(props: {
   // Creations not done (projects.md 2.6), until the owner dismisses them.
   const creations = () =>
     (core?.creation()?.list() ?? []).filter((item) => item.state !== "done");
+  // Without a connection an empty list says nothing: the projects were not
+  // read. The top bar tells why; a list read before stays as it was.
+  const unread = () =>
+    core !== undefined &&
+    core.connection().state !== "live" &&
+    props.projects.length === 0;
   const [filter, setFilter] = createSignal<ProjectFilter>("all");
   const counts = createMemo((): Record<ProjectFilter, number> => ({
     all: props.projects.length,
@@ -344,22 +350,25 @@ export function ProjectsRail(props: {
         </h2>
         {/* The real source adds a project by path; the demo opens the wizard. */}
         <NewProjectButton
+          hidden={unread()}
           fallback={
-            <button
-              type="button"
-              class="primary"
-              data-new-project=""
-              disabled={!props.onNewProject}
-              onClick={() => props.onNewProject?.()}
-            >
-              <PlusIcon />
-              {text.newProject}
-            </button>
+            <Show when={!unread()}>
+              <button
+                type="button"
+                class="primary"
+                data-new-project=""
+                disabled={!props.onNewProject}
+                onClick={() => props.onNewProject?.()}
+              >
+                <PlusIcon />
+                {text.newProject}
+              </button>
+            </Show>
           }
         />
       </div>
       {props.sandboxAction}
-      <FirstRun projects={props.projects} />
+      <FirstRun projects={props.projects} unread={unread()} />
       <Show when={creations().length > 0}>
         <section class="creation-rows" aria-labelledby={creationsId}>
           <h3 id={creationsId} class="creation-rows-title">
@@ -407,10 +416,12 @@ export function ProjectsRail(props: {
       <Show
         when={props.projects.length > 0}
         fallback={
-          <section class="empty-list" aria-label={text.listLabel}>
-            <h3>{text.emptyTitle}</h3>
-            <p>{text.emptyText}</p>
-          </section>
+          <Show when={!unread()}>
+            <section class="empty-list" aria-label={text.listLabel}>
+              <h3>{text.emptyTitle}</h3>
+              <p>{text.emptyText}</p>
+            </section>
+          </Show>
         }
       >
         <div class="filter-tabs" role="group" aria-label={filterText.label}>
