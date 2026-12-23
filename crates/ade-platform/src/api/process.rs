@@ -24,7 +24,8 @@ pub const WINDOWS_HANGUP_GRACE: Duration = Duration::from_secs(3);
 pub trait ProcessTree: Send + Sync {
     fn identity(&self) -> &ProcessIdentity;
     fn containment(&self) -> &Containment;
-    /// Membership in this cgroup. An unavailable observation returns `None`.
+    /// Membership in this unit: the cgroup on Linux, the session and its descendants on macOS
+    /// (control 3.3). An unavailable observation returns `None`.
     fn contains(&self, _pid: u32) -> Option<bool> {
         None
     }

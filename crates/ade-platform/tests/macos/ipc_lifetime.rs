@@ -7,14 +7,112 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
 use std::time::Duration;
 
-use ade_platform::{Autostart, IfCoreRunning, PlatformError, Started, Stopped, Supervisor};
-use suite::harness::{CoreStart, bounded, native, native_own_paths, runtime};
+use ade_platform::{
+    Autostart, EndpointAddress, IfCoreRunning, PlatformError, Started, Stopped, Supervisor,
+};
+use suite::harness::{
+    CoreStart, WAIT, bounded, marker_pid, native, native_own_paths, runtime, wait_marker,
+};
 
 #[path = "../contract/mod.rs"]
 mod suite;
 
 crate::ipc_tests!(crate::suite::harness::native);
 crate::lifetime_tests!(crate::suite::harness::native);
+
+/// Control 3.3: a process whose parent runs in the role tab is inside even after it leaves the
+/// tab's session, and the test process outside the tab is not.
+#[test]
+fn a_role_tab_contains_a_child_that_left_its_session() {
+    bounded("a_role_tab_contains_a_child_that_left_its_session", || {
+        let env = native("a_role_tab_contains_a_child_that_left_its_session");
+        assert!(
+            env.platform.pty.has_cgroup_containment(),
+            "the start-up test of the audit token passes"
+        );
+        let marker = env.marker("left");
+        let (child, _) = env.spawn_pty(&[
+            "--grandchild",
+            "--setsid",
+            "--marker",
+            marker.to_str().unwrap(),
+        ]);
+        let left = marker_pid(
+            &wait_marker(&marker, WAIT, |line| line.starts_with("grandchild "))
+                .expect("grandchild"),
+        );
+        let root = child.tree.identity().pid;
+        assert_eq!(child.tree.contains(root), Some(true));
+        assert_eq!(child.tree.contains(left), Some(true));
+        assert_eq!(child.tree.contains(std::process::id()), Some(false));
+    });
+}
+
+/// Control 3.3: once the process that opened a connection has exited, its pid no longer names
+/// it, while the connection stays open in the core.
+#[test]
+fn a_connection_from_an_exited_process_is_not_the_same_process() {
+    bounded(
+        "a_connection_from_an_exited_process_is_not_the_same_process",
+        || {
+            let env = native("a_connection_from_an_exited_process_is_not_the_same_process");
+            let guard = env.platform.lifetime.acquire_instance().expect("lock");
+            let mut listener = env.platform.ipc.bind(&guard).expect("bind");
+            let EndpointAddress::UnixSocket(path) = env.platform.ipc.address().expect("address")
+            else {
+                panic!("macOS listens on a Unix socket");
+            };
+            // SAFETY: zero initialization provides the terminator of the path.
+            let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+            address.sun_len = size_of::<libc::sockaddr_un>() as u8;
+            address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            let bytes = path.as_os_str().as_encoded_bytes();
+            assert!(bytes.len() < address.sun_path.len(), "a short socket path");
+            for (slot, byte) in address.sun_path.iter_mut().zip(bytes) {
+                *slot = *byte as libc::c_char;
+            }
+            let mut release = [0; 2];
+            // SAFETY: release has room for the two descriptors.
+            assert_eq!(unsafe { libc::pipe(release.as_mut_ptr()) }, 0);
+            // SAFETY: the child calls only socket, connect, read and _exit, which are
+            // async-signal-safe, so forking a threaded test process is sound.
+            let peer = unsafe { libc::fork() };
+            if peer == 0 {
+                // SAFETY: as above; address and byte outlive the calls.
+                unsafe {
+                    let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+                    libc::connect(
+                        socket,
+                        (&raw const address).cast(),
+                        size_of::<libc::sockaddr_un>() as libc::socklen_t,
+                    );
+                    let mut byte = 0u8;
+                    libc::read(release[0], (&raw mut byte).cast(), 1);
+                    libc::_exit(0);
+                }
+            }
+            assert!(peer > 0, "fork");
+            let accepted = runtime().block_on(listener.accept()).expect("accept");
+            assert_eq!(accepted.peer.pid, Some(peer as u32));
+            assert!(env.platform.ipc.same_peer_process(peer as u32));
+
+            let byte = 1u8;
+            // SAFETY: release[1] is the open write end and byte is one readable byte.
+            assert_eq!(
+                unsafe { libc::write(release[1], (&raw const byte).cast(), 1) },
+                1
+            );
+            let mut status = 0;
+            // SAFETY: peer is this process's child and status is writable.
+            assert_eq!(unsafe { libc::waitpid(peer, &mut status, 0) }, peer);
+            assert!(
+                !env.platform.ipc.same_peer_process(peer as u32),
+                "the connection is still open, and its process is gone"
+            );
+            drop(accepted);
+        },
+    );
+}
 
 #[test]
 fn lifetime_unsigned_detached_status() {

@@ -238,6 +238,35 @@ impl Tree {
         (members, finished && stats.finished)
     }
 
+    /// Blocking, bounded by 1 s. Control 3.3: `pid` is inside when it, or one of its parents, is
+    /// the root or a process of the root's session, and every process on that line started no
+    /// earlier than the root. `None`: `pid` is gone or a zombie, a parent was reused during the
+    /// walk, or the walk passed its bound.
+    fn contains(&self, pid: u32) -> Option<bool> {
+        let root = self.identity.pid;
+        let deadline = Instant::now() + MEMBERS_BOUND;
+        let mut current = ProcInfo::read(pid).ok().filter(|info| info.alive)?;
+        loop {
+            if current.started < self.started {
+                return Some(false);
+            }
+            if (current.pid == root && current.started == self.started) || current.in_session(root)
+            {
+                return Some(true);
+            }
+            if current.parent <= 1 || Instant::now() >= deadline {
+                return (current.parent <= 1).then_some(false);
+            }
+            let parent = ProcInfo::read(current.parent).ok()?;
+            // A parent younger than its child holds a pid that its real parent gave up
+            // during the walk.
+            if parent.started > current.started {
+                return None;
+            }
+            current = parent;
+        }
+    }
+
     fn unit_from(&self, members: Vec<ProcInfo>, finished: bool) -> UnitState {
         if !members.is_empty() {
             UnitState::Found {
@@ -521,6 +550,10 @@ impl ProcessTree for ProcessHandle {
 
     fn containment(&self) -> &Containment {
         &self.tree.containment
+    }
+
+    fn contains(&self, pid: u32) -> Option<bool> {
+        self.tree.contains(pid)
     }
 
     fn members(&self) -> Result<Members, PlatformError> {

@@ -28,6 +28,12 @@ pub(crate) fn pty_system(ctx: &Arc<NativeContext>) -> Result<Arc<dyn PtySystem>,
 struct MacPty(Host);
 
 impl PtySystem for MacPty {
+    fn has_cgroup_containment(&self) -> bool {
+        // Control 3.3: every PTY is its own session, and the start-up test of the audit token
+        // decides whether peers can be named.
+        super::ipc::audit_token_works()
+    }
+
     fn spawn(
         &self,
         spec: &LaunchSpec,
