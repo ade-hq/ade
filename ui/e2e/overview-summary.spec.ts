@@ -156,7 +156,7 @@ type Window = Extract<
   { windows: unknown }
 >["windows"][number];
 
-const window = (
+const limitWindow = (
   kind: "five_hour" | "week",
   used: number | null,
   fields: Partial<Window> = {},
@@ -219,7 +219,7 @@ const mainAccount = account(
   "Claude main",
   "claude_code",
   ["payments"],
-  [window("five_hour", 72), window("week", 41)],
+  [limitWindow("five_hour", 72), limitWindow("week", 41)],
 );
 const spareAccounts = [
   account(
@@ -227,9 +227,15 @@ const spareAccounts = [
     "Claude night",
     "claude_code",
     ["payments", "docs"],
-    [window("five_hour", 10)],
+    [limitWindow("five_hour", 10)],
   ),
-  account(3, "Codex work", "codex", ["payments", "bot"], [window("week", 19)]),
+  account(
+    3,
+    "Codex work",
+    "codex",
+    ["payments", "bot"],
+    [limitWindow("week", 19)],
+  ),
 ];
 
 const tabs = {
@@ -274,7 +280,8 @@ const setupOf = (
     permissions: {},
     failing: [],
   },
-  usageLimits: limitsOf(accounts),
+  // Copies: a case that changes its accounts leaves those of the others alone.
+  usageLimits: limitsOf(structuredClone(accounts)),
 });
 
 const paymentsTask = task(
@@ -301,20 +308,23 @@ const nine = (): Setup =>
     [
       mainAccount,
       ...spareAccounts,
-      account(4, "Codex personal", "codex", ["landing"], null),
+      account(4, "Claude personal", "claude_code", ["landing"], null),
       account(
         5,
         "Claude of the analytics team",
         "claude_code",
         ["analytics"],
-        [window("five_hour", 100, { reached: true }), window("week", 60)],
+        [
+          limitWindow("five_hour", 100, { reached: true }),
+          limitWindow("week", 60),
+        ],
       ),
       account(
         6,
         "Claude shop",
         "claude_code",
         ["shop"],
-        [window("five_hour", 36)],
+        [limitWindow("five_hour", 36)],
       ),
       // Of a project without agents, and of none: their limits are not read.
       account(7, "Codex archive", "codex", ["archive"], null),
@@ -329,6 +339,12 @@ function calm(): Setup {
     delete terminal.waits;
     if (terminal.agent?.state === "at_limit") terminal.agent.state = "running";
   }
+  // Nor is any account at its limit.
+  for (const { reading } of (setup.usageLimits as Limits).accounts)
+    if ("windows" in reading)
+      for (const each of reading.windows)
+        if (each.reached)
+          Object.assign(each, { reached: false, used_percent: 55 });
   return setup;
 }
 
@@ -358,6 +374,7 @@ const labels = {
     resets: /^5 ч, сброс /,
     bot: "Codex: работает",
     idle: "3 свободны",
+    docsLeft: /^осталось 90\s%$/,
     unknown: "лимит неизвестен",
     noAccounts: "нет аккаунтов",
     without: "Без агентов: 3 проекта",
@@ -388,6 +405,7 @@ const labels = {
     resets: /^5h, resets /,
     bot: "Codex: working",
     idle: "3 idle",
+    docsLeft: /^90% left$/,
     unknown: "limit unknown",
     noAccounts: "no accounts",
     without: "No agents: 3 projects",
@@ -549,7 +567,11 @@ const damaged = (page: Page) =>
 
 /** The page as the PM reads it, after the checks every state shares. */
 async function frame(page: Page, info: TestInfo, name: string, width: number) {
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.evaluate(() => {
+    // A press may have scrolled the page, and its bar would cross the frame.
+    window.scrollTo(0, 0);
+    return document.fonts.ready.then(() => undefined);
+  });
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(width);
@@ -602,6 +624,7 @@ for (const width of widths)
       await expect(line(page, "docs", "rests")).toHaveText(text.idle);
       await expect(left(page, "landing")).toHaveText(text.unknown);
       await expect(left(page, "analytics")).toHaveText(text.reached);
+      await expect(left(page, "docs")).toHaveText(text.docsLeft);
 
       const wide = width !== 390;
       const counts = row(page, "payments").locator(".project-now-counts");
@@ -610,7 +633,7 @@ for (const width of widths)
         await expect(counts).toHaveText(text.counts);
         await expect(inLine).toBeHidden();
         await expect(basis(page, "payments")).toHaveText(text.payments.basis);
-        await expect(basis(page, "landing")).toHaveText(["Codex personal"]);
+        await expect(basis(page, "landing")).toHaveText(["Claude personal"]);
         await expect(basis(page, "analytics")).toHaveText([
           text.resets,
           "Claude of the analytics team",
@@ -718,7 +741,7 @@ for (const width of widths)
             "Claude of the whole shop team",
             "claude_code",
             ["shop"],
-            [window("five_hour", 64)],
+            [limitWindow("five_hour", 64)],
             "stale",
           ),
         ],
@@ -764,7 +787,7 @@ for (const width of [390, 1440] as const)
       const address = () => {
         const { searchParams } = new URL(page.url());
         return Object.fromEntries(
-          ["section", "project", "tab", "task"].flatMap((name) => {
+          ["section", "project", "tab"].flatMap((name) => {
             const value = searchParams.get(name);
             return value === null ? [] : [[name, value]];
           }),
@@ -792,11 +815,17 @@ for (const width of [390, 1440] as const)
       await back();
       await expect(line(page, "payments", "stands")).toBeFocused();
 
+      // The address names the tab only; the task stands open in it.
       await line(page, "payments", "works").click();
-      await expect
-        .poll(address)
-        .toMatchObject({ project: idOf("payments"), task: "PAY-12" });
+      await expect(
+        page.getByRole("heading", { name: paymentsTask.title, exact: true }),
+      ).toBeFocused();
+      expect(address()).toMatchObject({
+        project: idOf("payments"),
+        tab: "tasks",
+      });
       await back();
+      await expect(line(page, "payments", "works")).toBeFocused();
 
       // A role that stands at its limit opens its own tab.
       await line(page, "analytics", "stands").click();

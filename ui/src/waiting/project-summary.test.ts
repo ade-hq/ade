@@ -238,7 +238,11 @@ describe("what a project's lines say", () => {
     expect(said(now([...free, tab("c", "running")]))?.rests).toBeNull();
     expect(
       said(now([...free, tab("c", "running", waits("question"))])),
-    ).toMatchObject({ stands: [1, "c", "question"], rests: [2, "a"] });
+    ).toEqual({
+      stands: [1, "c", "question"],
+      works: null,
+      rests: [2, "a", "waiting_input"],
+    });
     expect(said(now([tab("x", "unknown"), ...free]))?.rests?.[1]).toBe("a");
   });
 
