@@ -10,7 +10,8 @@ import type { Common_account_model_options_result } from "../ipc/wire.generated"
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { modelName } from "./model-name";
-import { createModelOptions } from "./model-options";
+import type { Hold } from "../shell/press";
+import { createModelOptions, heldModelOptions } from "./model-options";
 import "./model-picker.css";
 
 const text = strings.modelPicker;
@@ -24,7 +25,7 @@ export function effortLabel(value: string) {
     : value;
 }
 
-export { createModelOptions };
+export { createModelOptions, heldModelOptions };
 
 function catalogTime(value: string) {
   const date = new Date(value);
@@ -68,7 +69,7 @@ export function ModelPicker(props: {
   modelName?: string;
   effortName?: string;
   describedBy?: string;
-  live?: ReturnType<typeof createModelOptions>;
+  live?: ReturnType<typeof createModelOptions> & { hold?: Hold };
   anchored?: boolean;
   onCustom?: (custom: boolean) => void;
 }) {
@@ -78,6 +79,10 @@ export function ModelPicker(props: {
   const [editing, setEditing] = createSignal(false);
   const [effortFocused, setEffortFocused] = createSignal(false);
   const [refreshFocused, setRefreshFocused] = createSignal(false);
+  // A press elsewhere takes the focus: what stands for it goes after the press.
+  const hold: Hold = props.live?.hold ?? ((read) => read);
+  const effortKept = hold(effortFocused);
+  const refreshKept = hold(refreshFocused);
   let input: HTMLInputElement | undefined;
   const options = () => (props.live ? props.live.options() : props.options);
   const catalog = () => options()?.catalog;
@@ -116,7 +121,7 @@ export function ModelPicker(props: {
           <span>{catalogLabel()}</span>
           <Show when={!source() && catalogLabel()}>{`. ${text.fallback}`}</Show>
         </span>
-        <Show when={canRefresh() || refreshFocused()}>
+        <Show when={canRefresh() || refreshKept()}>
           <span aria-hidden="true">·</span>
           <button
             type="button"
@@ -231,7 +236,7 @@ export function ModelPicker(props: {
           onClose={() => props.live?.setOpen("model", false)}
           footer={
             props.live
-              ? () => (catalogLabel() || refreshFocused()) && footer()
+              ? () => (catalogLabel() || refreshKept()) && footer()
               : undefined
           }
           anchored={props.anchored}
@@ -290,7 +295,7 @@ export function ModelPicker(props: {
       <Show
         when={
           props.onEffort &&
-          (efforts().length > 0 || savedEffort() || effortFocused())
+          (efforts().length > 0 || savedEffort() || effortKept())
         }
       >
         <div

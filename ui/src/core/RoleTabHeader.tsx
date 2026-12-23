@@ -42,6 +42,7 @@ import {
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
+import { createPress } from "../shell/press";
 import {
   LaunchNotice,
   RoleCompactionForm,
@@ -449,6 +450,12 @@ export function RoleTabHeader(props: {
       })
       .catch(() => null);
   });
+  // The move form's notices, over its button.
+  const press = createPress();
+  const losesLine = press.hold(() => props.terminal.unsent_line);
+  const billingUnverified = press.hold(
+    () => movePreview()?.billing_route_verified !== true,
+  );
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
     props.controls
@@ -2153,6 +2160,7 @@ export function RoleTabHeader(props: {
                 class="core-form role-tab-settings"
                 aria-label={text.moveAction}
                 ref={(element) => (optionsForm = element)}
+                onPointerDown={press.begin}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape" || event.defaultPrevented) return;
                   event.preventDefault();
@@ -2218,12 +2226,12 @@ export function RoleTabHeader(props: {
                     />
                   </div>
                 </div>
-                <Show when={props.terminal.unsent_line}>
+                <Show when={losesLine()}>
                   <p class="role-tab-notice" role="status">
                     {text.moveUnsentLoss}
                   </p>
                 </Show>
-                <Show when={movePreview()?.billing_route_verified !== true}>
+                <Show when={billingUnverified()}>
                   <p class="role-tab-notice" role="status">
                     {text.moveBillingWarning}
                   </p>

@@ -29,7 +29,11 @@ import { moveBlockedText } from "./moves";
 import { PastSessions, createPastSessions } from "./PastSessions";
 import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
-import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
+import {
+  ModelPicker,
+  createModelOptions,
+  heldModelOptions,
+} from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import type {
@@ -48,6 +52,7 @@ import { planReason, usePlanMode } from "../accounts/AccountPlanStatus";
 import { CoreError, type CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
+import { createPress } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import {
@@ -479,12 +484,16 @@ function HandAgent(props: {
   const live = strings.team.roster.live;
   const client = () => props.terminal.hand_session!.client!;
   const [pending, setPending] = createSignal<RoleLaunchDefaults>();
-  const options = createModelOptions(props.controls.accounts, () => {
-    const defaults = pending();
-    return defaults?.resume && defaults.account_id
-      ? { client: defaults.client, account_id: defaults.account_id }
-      : undefined;
-  });
+  const press = createPress();
+  const options = heldModelOptions(
+    createModelOptions(props.controls.accounts, () => {
+      const defaults = pending();
+      return defaults?.resume && defaults.account_id
+        ? { client: defaults.client, account_id: defaults.account_id }
+        : undefined;
+    }),
+    press.hold,
+  );
   let confirmStop: HTMLInputElement | undefined;
   let adoptButton: HTMLButtonElement | undefined;
   const adoption = props.adoption.forTerminal(
@@ -565,6 +574,7 @@ function HandAgent(props: {
             {(resume) => (
               <form
                 class="core-form"
+                onPointerDown={press.begin}
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (!new FormData(event.currentTarget).has("confirm_stop"))
@@ -940,8 +950,11 @@ export function StartForm(props: {
     props.initialClient ?? "claude_code",
   );
   const client = () => props.selectedClient ?? ownClient();
-  const past = createPastSessions(props.controls, () =>
-    props.open && !props.collapsed ? client() : undefined,
+  const press = createPress();
+  const past = createPastSessions(
+    props.controls,
+    () => (props.open && !props.collapsed ? client() : undefined),
+    press.hold,
   );
   /** Read here where the page around the form does not show the selection itself. */
   const ownSelection =
@@ -1044,6 +1057,7 @@ export function StartForm(props: {
         hidden={props.collapsed}
         aria-labelledby={ids.title}
         aria-describedby={ids.lead}
+        onPointerDown={press.begin}
         onSubmit={(event) => {
           event.preventDefault();
           if (
@@ -1147,18 +1161,21 @@ export function StartForm(props: {
               const [account, setAccount] = createSignal("");
               const [model, setModel] = createSignal("");
               const [effort, setEffort] = createSignal("");
-              const options = createModelOptions(props.controls.accounts, () =>
-                props.open && !props.collapsed
-                  ? {
-                      client: selected,
-                      project_id: props.controls.projectId(),
-                      account_id: past.selected()
-                        ? (past.destination() ??
-                          past.selected()?.account_id ??
-                          undefined)
-                        : account() || undefined,
-                    }
-                  : undefined,
+              const options = heldModelOptions(
+                createModelOptions(props.controls.accounts, () =>
+                  props.open && !props.collapsed
+                    ? {
+                        client: selected,
+                        project_id: props.controls.projectId(),
+                        account_id: past.selected()
+                          ? (past.destination() ??
+                            past.selected()?.account_id ??
+                            undefined)
+                          : account() || undefined,
+                      }
+                    : undefined,
+                ),
+                press.hold,
               );
               return (
                 <>

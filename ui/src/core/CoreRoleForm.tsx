@@ -5,7 +5,11 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
-import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
+import {
+  createModelOptions,
+  heldModelOptions,
+  ModelPicker,
+} from "../clients/ModelPicker";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { CoreError, newOpId } from "../ipc/client";
@@ -16,6 +20,7 @@ import type {
 } from "../ipc/wire.generated";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
+import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
@@ -182,17 +187,21 @@ export function CoreRoleForm(props: {
     const shown = planned() && (changed() ?? shownAccount(launch.preview()));
     return shown ? { expect_account_id: shown } : {};
   };
+  const press = createPress();
   // A session taken over keeps its account; its models are not chosen here.
-  const options = createModelOptions(props.controls.accounts, () =>
-    resume()
-      ? props.defaults?.account_id
-        ? { client: client(), account_id: props.defaults.account_id }
-        : undefined
-      : {
-          client: client(),
-          project_id: props.controls.projectId(),
-          account_id: selectedAccount() || undefined,
-        },
+  const options = heldModelOptions(
+    createModelOptions(props.controls.accounts, () =>
+      resume()
+        ? props.defaults?.account_id
+          ? { client: client(), account_id: props.defaults.account_id }
+          : undefined
+        : {
+            client: client(),
+            project_id: props.controls.projectId(),
+            account_id: selectedAccount() || undefined,
+          },
+    ),
+    press.hold,
   );
   const accountLabel = () =>
     accounts().find((entry) => entry.id === props.defaults?.account_id)?.label;
@@ -215,7 +224,7 @@ export function CoreRoleForm(props: {
   );
 
   return (
-    <div class="core-role-form">
+    <div class="core-role-form" onPointerDown={press.begin}>
       <h4 id={title} tabindex="-1" ref={(element) => (heading = element)}>
         {props.single
           ? strings.team.global.makeAgent
