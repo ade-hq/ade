@@ -967,8 +967,13 @@
           "then": {
             "properties": {
               "details": {
+                "allOf": [{ "$ref": "worktrees.schema.json#/$defs/FolderDetails" }],
                 "required": ["reason"],
-                "properties": { "reason": { "enum": ["pinned"] } }
+                "properties": {
+                  "reason": {
+                    "oneOf": [{ "$ref": "worktrees.schema.json#/$defs/FolderReason" }, { "const": "changed_since_plan" }]
+                  }
+                }
               }
             }
           }
@@ -1137,6 +1142,7 @@
                   "phase": { "type": "string", "maxLength": 64 },
                   "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
                   "leftover_path": { "type": "string", "maxLength": 32767 },
+                  "path": { "description": "The link that stopped a removal on Windows.", "type": "string", "maxLength": 32767 },
                   "found": {
                     "enum": ["foreign", "gone"]
                   },

@@ -35,7 +35,8 @@ pub(crate) use dispatch::module_error;
 pub(crate) use local::Local;
 pub use receipts::Receipt;
 pub(crate) use receipts::{
-    WORKTREE_UNLOCK_OP, authorize as authorize_receipt, operation as operation_view,
+    WORKTREE_MEND_OP, WORKTREE_UNLOCK_OP, authorize as authorize_receipt, is_internal,
+    operation as operation_view,
 };
 
 pub(crate) const HELLO_BYTES: u64 = 65_536;
@@ -321,6 +322,7 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "worktree.remove",
     "worktree.pin",
     "worktree.cleanup.plan",
+    "worktree.cleanup.log",
     "terminal.list",
     "terminal.create",
     "terminal.attach",

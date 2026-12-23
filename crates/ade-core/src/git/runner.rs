@@ -213,7 +213,7 @@ impl GitRunner {
             });
 
         let possible = match &result {
-            Ok(output) if output.exit_code() == Some(0) => false,
+            Ok(output) if says_it_ended(args, output.exit_code()) => false,
             Ok(_) => !child.tree.unit().is_ok_and(|state| state.proves_empty()),
             Err(_) => !child
                 .tree
@@ -375,6 +375,24 @@ impl GitRunner {
                 _ => git_failure("Git could not be started"),
             })
     }
+}
+
+/// Whether Git's exit alone says that nothing it started still runs, whatever the system can prove
+/// (§4.4.8). Each named exit comes from a `return` that Git reaches only when its work is over; the
+/// lines are those of Git 2.56.1. Any other says nothing: `die` can leave a child running.
+///
+/// - `worktree repair`, 1 (builtin/worktree.c:1487, 1509): a link that one step could not repair,
+///   also when a later step did. It starts no program.
+/// - `worktree remove`, 255 (builtin/worktree.c:1419, 1473, 1477): something could not be deleted.
+///   Its only child, `git status`, was waited for before (1405).
+fn says_it_ended(args: &[OsString], code: Option<i64>) -> bool {
+    let word = |at: usize| args.get(at).and_then(|word| word.to_str());
+    matches!(
+        (word(0), word(1), code),
+        (_, _, Some(0))
+            | (Some("worktree"), Some("repair"), Some(1))
+            | (Some("worktree"), Some("remove"), Some(255))
+    )
 }
 
 /// A completed Git read (§4.4.3). Callers interpret command-specific exit codes.

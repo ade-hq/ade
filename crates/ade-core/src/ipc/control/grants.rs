@@ -49,6 +49,7 @@ const TABLE: &[Row] = &[
             "terminal.list",
             "worktree.list",
             "worktree.cleanup.plan",
+            "worktree.cleanup.log",
             "usage.limits",
             "usage.spend",
             "usage.models",
@@ -857,6 +858,7 @@ pub(in crate::ipc) fn scope(
         | Request::TerminalList(_)
         | Request::WorktreeList(_)
         | Request::WorktreeCleanupPlan(_)
+        | Request::WorktreeCleanupLog(_)
         | Request::WorktreeCreate(_)
         | Request::UsageLimits(_)
         | Request::TaskList(_)
@@ -1235,6 +1237,7 @@ pub(in crate::ipc) fn context(
                     | "terminal.wait"
                     | "worktree.list"
                     | "worktree.cleanup.plan"
+                    | "worktree.cleanup.log"
                     | "usage.limits"
                     | "usage.spend"
                     | "usage.models"

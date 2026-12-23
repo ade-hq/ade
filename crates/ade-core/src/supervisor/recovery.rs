@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{Service, now, views};
 use crate::{
-    ipc::{WORKTREE_UNLOCK_OP, operation_view},
+    ipc::{WORKTREE_MEND_OP, WORKTREE_UNLOCK_OP, operation_view},
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
         OperationRecord, Store, StoreError, UnitKind,
@@ -302,6 +302,7 @@ fn is_git(operation: &OperationRecord) -> bool {
         "worktree.create"
             | "worktree.remove"
             | WORKTREE_UNLOCK_OP
+            | WORKTREE_MEND_OP
             | crate::git::CREATE_PROJECT_OPERATION
     )
 }
@@ -376,7 +377,7 @@ fn settle_remaining_operation(
     let id = operation.request.op_id;
     let mut progress = operation.progress;
     match operation.request.op.as_str() {
-        "worktree.create" | "worktree.remove" | WORKTREE_UNLOCK_OP => {
+        "worktree.create" | "worktree.remove" | WORKTREE_UNLOCK_OP | WORKTREE_MEND_OP => {
             // These receipts need the Git list and its settlement table.
             Ok(())
         }

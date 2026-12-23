@@ -344,6 +344,18 @@ export type Wire = {
       };
       idempotent: false;
     };
+    "worktree.cleanup.log": {
+      args: {
+        project_id: Common_Uuid7;
+        before?: Common_Uuid7;
+        limit?: number;
+      };
+      result: {
+        entries: Worktrees_CleanupLogEntry[];
+        next: Common_Uuid7 | null;
+      };
+      idempotent: false;
+    };
     "terminal.list": {
       args: {
         project_id?: Common_Uuid7;
@@ -1935,12 +1947,16 @@ export type Worktrees_remove_args = {
   delete_branch?: boolean;
   confirm_external?: boolean;
   ignored_digest?: string;
+  cleanup?: {
+    branch: Common_BranchName | null;
+    head: Common_CommitId | null;
+  };
 };
 
 export type Common_DisplayPath = string;
 
 export type Worktrees_Evidence = {
-  kind: "merged" | "pushed" | "unborn";
+  kind: "merged" | "pushed" | "unborn" | "squashed";
   ref: string | null;
   commit: Common_CommitId | null;
 } & unknown &
@@ -1988,6 +2004,20 @@ export type Worktrees_CleanupPass = {
   removable: number;
   kept: Record<string, number>;
 };
+
+export type Worktrees_CleanupLogEntry = {
+  op_id: Common_Uuid7;
+  at: Common_Timestamp;
+  path: Common_DisplayPath;
+  branch: Common_BranchName | null;
+  task_ids: Common_Uuid7[];
+  by: Worktrees_RemovedBy;
+  outcome: "removed" | "leftover" | "failed";
+  leftover_path?: Common_DisplayPath;
+  code?: string;
+  freed_bytes: number | null;
+} & unknown &
+  unknown;
 
 export type Common_AccountClient =
   "claude_code" | "codex" | "qwen_code" | "antigravity" | "open_code2";
@@ -4344,6 +4374,19 @@ export type Worktrees_FolderDetails = {
   until?: Common_Timestamp;
   what?: Worktrees_FolderReason;
 };
+
+export type Worktrees_RemovedBy =
+  | {
+      kind: "automatic" | "owner" | "phone";
+    }
+  | {
+      kind: "role";
+      key: string | null;
+    }
+  | {
+      kind: "cli";
+      session: string | null;
+    };
 
 export type Common_PastSessionRef = {
   client: Common_AccountClient;
