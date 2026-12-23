@@ -300,8 +300,9 @@ impl Bench {
             "providers": {"standin": {
                 "name": "Stand-in",
                 "package": "@opencode/ai/providers/openai-compatible",
-                // `false`: no key at all, not an empty one.
-                "settings": {"baseURL": format!("{}/v1", self.provider_url), "apiKey": false},
+                // No `apiKey`: OpenCode sends a configured provider without one no key at all. `false`
+                // passes its settings schema and then stops the client from listing any model.
+                "settings": {"baseURL": format!("{}/v1", self.provider_url)},
                 "models": {"preset": model.clone(), "chosen": model},
             }},
         });
