@@ -35,7 +35,9 @@ pub(super) mod route;
 mod successor;
 
 use history::{Asked, Made};
-pub(super) use successor::{failback, start_fresh_on, successor};
+pub(super) use successor::{
+    failback, failback_waits, running_overloaded, start_fresh_on, successor,
+};
 
 /// The evaluator's reason for an account a choice leaves out.
 const EXCLUDED: &str = "source_account";
@@ -806,6 +808,13 @@ fn ended_overloads(service: &Service, store: &Store) -> Result<Vec<TerminalRecor
         }
     }
     Ok(ended)
+}
+
+/// When the provider of this pair's model may have capacity again, while it is blocked.
+pub(super) fn overloaded_until(store: &Store, pair: &pick::Tuple) -> Result<Option<i64>> {
+    let at = now();
+    let blocks = CapacityBlock::in_force(store, at).map_err(store_failure)?;
+    Ok(CapacityBlock::end(&blocks, pair, pair.effective(), at))
 }
 
 /// Keep the standing blocks true to the holds in force: a skipped account keeps the end of its

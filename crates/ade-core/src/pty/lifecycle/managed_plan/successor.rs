@@ -175,6 +175,35 @@ pub(in crate::pty::lifecycle) fn failback(
     Ok(Some((request, excluded)))
 }
 
+/// Whether the model a failback would return to is overloaded. The return is worth no failed turn,
+/// so it keeps its one chance until the block ends.
+pub(in crate::pty::lifecycle) fn failback_waits(
+    store: &Store,
+    plan: &EffectiveAccountPlan,
+    role: &AdapterRole,
+    account_id: &str,
+    left: (&str, u64),
+) -> Result<bool> {
+    let back = failback(store, plan, role, kind(role), account_id, left)?;
+    let pair = (back.as_ref()).and_then(|(request, _)| request.pairs().first());
+    Ok(match pair {
+        Some(pair) => overloaded_until(store, pair)?.is_some(),
+        None => false,
+    })
+}
+
+/// When the model of the role's session may have capacity again, while it is blocked. Without a
+/// saved model nobody knows which one its client runs.
+pub(in crate::pty::lifecycle) fn running_overloaded(
+    store: &Store,
+    role: &AdapterRole,
+) -> Result<Option<i64>> {
+    match Pairs::of(store, role)? {
+        Some(pairs) => overloaded_until(store, &pairs.running),
+        None => Ok(None),
+    }
+}
+
 /// This account cannot take the session over, so the work would start a new one there, and what
 /// keeps new sessions out counts. `false` when the choice already said so.
 pub(in crate::pty::lifecycle) fn start_fresh_on(request: &mut Request, chosen: &Pick) -> bool {
