@@ -231,6 +231,8 @@ function bridge(setup: Setup) {
   let sub = 0;
   let down = false;
   const reads: string[] = [];
+  let hold = false;
+  let late: (() => void) | undefined;
   const { limits } = setup.welcome;
   const core = { ...setup.welcome.core, boot: "fixture", build: setup.build };
   const status = {
@@ -320,7 +322,12 @@ function bridge(setup: Setup) {
         const answers = setup.looks[worktree_id] ?? [];
         const next = answers.length > 1 ? answers.shift() : answers[0];
         if (!next) return refuse("not_found");
-        return "code" in next ? refuse(next.code, next.details) : reply(next);
+        const send = () =>
+          "code" in next ? refuse(next.code, next.details) : reply(next);
+        if (!hold) return send();
+        hold = false;
+        late = send;
+        return;
       }
       default:
         return refuse("unsupported");
@@ -330,6 +337,11 @@ function bridge(setup: Setup) {
   Object.assign(window, {
     isTauri: true,
     ADE_READS: reads,
+    /** The next folder is read slowly: its answer waits for ADE_LATE. */
+    ADE_HOLD: () => {
+      hold = true;
+    },
+    ADE_LATE: () => late?.(),
     /** The connection ends, and the core stays out of reach. */
     ADE_DROP: () => {
       down = true;
@@ -426,7 +438,12 @@ async function open(
 }
 
 const picker = (page: Page) =>
-  page.locator(".project-panel-code .tab-actions").getByRole("combobox");
+  page
+    .locator(".project-panel-code .tab-actions")
+    .getByRole("combobox", { name: /^(Folder|Папка)$/ });
+
+const openTab = (page: Page, name: string) =>
+  page.locator(".project-tabs").getByRole("tab", { name, exact: true }).click();
 
 const reads = (page: Page) =>
   page.evaluate(() => Reflect.get(window, "ADE_READS") as string[]);
@@ -629,6 +646,7 @@ for (const width of [390, 1024, 1200, 1440]) {
         await picker(page).click();
         await page.getByRole("option", { name: longFolder }).click();
         await expect(paragraph(say.note(longFolder))).toBeVisible();
+        await expect(row("src/a.ts")).toBeVisible();
         await expectNarrow(page, width);
         await capture("long-name");
 
@@ -733,13 +751,12 @@ test.describe("the folder", () => {
     await page.getByRole("option", { name: "a-receipts" }).click();
     await expect(group).toContainText("in-receipts.txt");
 
-    const tabs = page.locator(".project-tabs");
     const visit = async (terminalId: string) => {
-      await tabs.getByRole("tab", { name: "Terminals", exact: true }).click();
+      await openTab(page, "Terminals");
       const tab = page.locator(`[role="tab"][data-terminal="${terminalId}"]`);
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
-      await tabs.getByRole("tab", { name: "Code", exact: true }).click();
+      await openTab(page, "Code");
     };
     await visit(shellTab);
     await expect(picker(page)).toContainText("a-receipts");
@@ -750,6 +767,59 @@ test.describe("the folder", () => {
     await expect(group).toContainText("in-cart.txt");
     await expect(picker(page)).toContainText("cart-fix");
   });
+});
+
+test("a late answer about the folder before leaves the chosen one as it is", async ({
+  page,
+}) => {
+  const group = await open(page, "en", {
+    [main]: [
+      look(main, "main", one("in-main.txt")),
+      look(main, "main", one("late.txt")),
+    ],
+    [cart]: [look(cart, "cart-fix", one("in-cart.txt"))],
+  });
+  await expect(group).toContainText("in-main.txt");
+  await page.evaluate(() => (Reflect.get(window, "ADE_HOLD") as () => void)());
+  await group.getByRole("button", { name: "Refresh" }).click();
+  await expect(group).toHaveAttribute("aria-busy", "true");
+  await expect(group).toContainText("in-main.txt");
+
+  await picker(page).click();
+  await page.getByRole("option", { name: "cart-fix" }).click();
+  await expect(group.locator(".tc-file h5")).toHaveText("Added · in-cart.txt");
+  await expect(group.getByRole("heading", { level: 4 })).toHaveText(
+    "Not saved in Git · cart-fix",
+  );
+  await expect(group.locator(".tc-facts")).toContainText("Branch cart-fix");
+  await expect(group).not.toHaveAttribute("aria-busy", "true");
+  const before = await group.innerText();
+  // Two frames later the page has drawn whatever the answer changed.
+  await page.evaluate(async () => {
+    (Reflect.get(window, "ADE_LATE") as () => void)();
+    for (let frame = 0; frame < 2; frame++)
+      await new Promise((drawn) => requestAnimationFrame(drawn));
+  });
+  expect(await group.innerText()).toBe(before);
+  expect(await reads(page)).toEqual([main, main, cart]);
+});
+
+test("the same folder is read again on the way back to Code", async ({
+  page,
+}) => {
+  const group = await open(page, "en", {
+    [main]: [
+      look(main, "main", one("before.txt")),
+      look(main, "main", one("after.txt")),
+    ],
+  });
+  await expect(group).toContainText("before.txt");
+  await openTab(page, "Terminals");
+  await expect(group).toBeHidden();
+  await openTab(page, "Code");
+  await expect(group).toContainText("after.txt");
+  await expect(group).not.toContainText("before.txt");
+  expect(await reads(page)).toEqual([main, main]);
 });
 
 test("a commit during the read is met with one more read, not two", async ({
