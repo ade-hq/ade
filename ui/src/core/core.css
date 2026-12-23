@@ -65,6 +65,21 @@
   margin: 0;
 }
 
+.launch-refusal {
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.launch-refusal .muted {
+  color: var(--text-muted);
+}
+
+.launch-refusal button {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .core-error-detail {
   color: var(--text-muted);
   font-family: var(--font-terminal);
@@ -209,7 +224,8 @@
   font-weight: 600;
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea) {
+.core-form :is(input:not([role="switch"]), .core-textarea),
+.account-plan-value input {
   min-block-size: var(--touch-target);
   min-inline-size: 0;
   padding: var(--space-2) var(--space-3);
@@ -220,7 +236,8 @@
   font-family: var(--font-terminal);
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea):focus-visible {
+.core-form :is(input:not([role="switch"]), .core-textarea):focus-visible,
+.account-plan-value input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -650,6 +667,11 @@
     display: flex;
     flex: 1 0 auto;
     flex-direction: column;
+  }
+
+  /* In this column the error's basis is a height: it keeps to its own lines. */
+  .project-terminals > .core-error {
+    flex: none;
   }
 
   /* Neither the screen's lines nor the dialogue's messages size the row: it
@@ -1226,6 +1248,11 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2) var(--space-3);
+}
+
+/* On the strip's own colour the common border does not show (ADE-529). */
+.role-tab-limit > .role-tab-action > button {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
 }
 
 .role-tab-limit > p {

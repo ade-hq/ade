@@ -25,6 +25,7 @@ import type {
   Common_role_recovery_set_args,
   Common_control_role_set_control_args,
   Common_ControlUnavailableCause,
+  Common_RolePermission,
   Common_ProjectCreation,
   Common_ProjectCreationRef,
   Common_TaskMail,
@@ -392,6 +393,14 @@ export interface CoreActions {
   dismissRestoreSummary(): Promise<void>;
   skipFolderTrust(): boolean | undefined;
   setFolderTrust(skip: boolean): Promise<void>;
+  /** The app-wide permission of new roles (control.md 4.1); undefined on an older core. */
+  newRolesPermission(): Common_RolePermission | undefined;
+  setNewRolesPermission(permission: Common_RolePermission): Promise<void>;
+  /** How many roles of all projects `applyNewRolesPermission` would change. */
+  rolesToChange(permission: Common_RolePermission): Promise<number>;
+  applyNewRolesPermission(
+    permission: Common_RolePermission,
+  ): Promise<Result<"role.apply_permission_default">>;
   /**
    * ADE-10r: the live core is from another build than this window, and what
    * the window can do about it; null when they match or the window has no

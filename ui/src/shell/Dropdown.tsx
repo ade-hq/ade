@@ -76,6 +76,7 @@ export function Dropdown<T extends string>(props: {
   const [open, setOpen] = createSignal(false);
   const [activeValue, setActiveValue] = createSignal<T>();
   const [place, setPlace] = createSignal<JSX.CSSProperties>({});
+  const [closedHeight, setClosedHeight] = createSignal(0);
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
   let popup: HTMLDivElement | undefined;
@@ -167,6 +168,7 @@ export function Dropdown<T extends string>(props: {
   const show = (at = selectedIndex()) => {
     if (props.disabled || props.busy || open()) return;
     setActive(usable(at) ? at : first());
+    if (root) setClosedHeight(root.getBoundingClientRect().height);
     setOpen(true);
     props.onOpen?.();
   };
@@ -356,6 +358,13 @@ export function Dropdown<T extends string>(props: {
       ref={(element) => (root = element)}
       data-open={open() ? "" : undefined}
       data-has-footer={props.footer ? "" : undefined}
+      // The footer stands under the closed field and leaves it for the open
+      // list. A press elsewhere closes the list at its pointer-down, and what
+      // it presses must not move before its pointer-up.
+      style={{
+        "min-block-size":
+          open() && props.footer ? `${String(closedHeight())}px` : undefined,
+      }}
       onKeyDown={(event) => {
         if (!props.footer || !open() || event.key !== "Escape") return;
         event.preventDefault();

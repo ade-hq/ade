@@ -51,8 +51,11 @@ import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
-import type { RoleProfileValues } from "./role-permission";
-import { ErrorMessage, Progress, createAction } from "./parts";
+import {
+  newRoleProfile as newRoleValues,
+  type RoleProfileValues,
+} from "./role-permission";
+import { Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
 import {
@@ -62,7 +65,10 @@ import {
   TerminalDialogueButton,
   UnreadMail,
   accountLimitLabel,
+  roleStateLabel,
 } from "./RoleTabHeader";
+import type { AttemptedLaunch } from "./launch-account";
+import { StartError } from "./StartError";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
@@ -144,6 +150,13 @@ type ManagedLaunch =
       onSuccess?: (result: Result<"agent.start">) => void;
     }
   | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
+
+/** A replacement or its answer on its way to the core, or the last refusal. */
+type HandoverWork = {
+  running: boolean;
+  error?: unknown;
+  attempted?: Extract<AttemptedLaunch, { op: "agent.relaunch" }>;
+};
 
 type ManagedRefusal = {
   reason: "client_version" | "package_unavailable";
@@ -232,6 +245,15 @@ export function createProjectTerminals(
   >("creating");
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
+  // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
+  // the plan, and the role whose person then asked for another account.
+  const [attemptedLaunch, setAttemptedLaunch] = createSignal<AttemptedLaunch>();
+  const [accountAsked, setAccountAsked] = createSignal<string>();
+  // ADE-529: the refusal of a restart after a limit, shown where it was pressed.
+  const [goOnRefused, setGoOnRefused] = createSignal<{
+    roleId: string;
+    error: unknown;
+  }>();
   // ADE-506: only the starts a person makes here set it. Recovery, a move, a
   // handover, another agent and another window start agents without it.
   const [startedAgent, setStartedAgent] = createSignal<StartedAgent>();
@@ -409,7 +431,17 @@ export function createProjectTerminals(
   }
 
   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
-  const operationError = () => (managedRefusal() ? null : action.error());
+  /** The same error object: any later operation's end takes its place. */
+  const goOnRefusal = (roleId?: string) => {
+    const refused = goOnRefused();
+    return refused &&
+      action.error() === refused.error &&
+      (roleId === undefined || refused.roleId === roleId)
+      ? refused.error
+      : undefined;
+  };
+  const operationError = () =>
+    managedRefusal() || goOnRefusal() ? null : action.error();
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
@@ -423,6 +455,11 @@ export function createProjectTerminals(
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
+    if (op === "agent.start" && "role" in args)
+      setAttemptedLaunch({ op, args, onSuccess });
+    else if (op === "agent.relaunch" && "session" in args)
+      setAttemptedLaunch({ op, args });
+    else setAttemptedLaunch(undefined);
     if (op === "agent.start" && "role" in args && args.managed) {
       setManagedLaunch({ op, args, onSuccess });
     } else if (
@@ -443,7 +480,13 @@ export function createProjectTerminals(
       .run(async (track) => {
         const operation = prepareOperation(op, args);
         track(operation.opId);
-        const result = await operation.attempt(connected);
+        const result = await operation
+          .attempt(connected)
+          .catch((error: unknown) => {
+            if ("go_on" in args && args.go_on && "role_id" in args)
+              setGoOnRefused({ roleId: args.role_id, error });
+            throw error;
+          });
         if ("terminal" in result) {
           const { id, generation } = result.terminal;
           if (op === "agent.start" || op === "agent.relaunch")
@@ -509,6 +552,8 @@ export function createProjectTerminals(
       heldHandovers().get(roleId),
       liveRoles()?.find((role) => role.id === roleId)?.handover,
     );
+  const newRoleProfile = (client: Common_AccountClient) =>
+    newRoleValues(client, core.newRolesPermission());
   // Without the roles topic, `role.list` is read when a role tab changes and
   // each second while a handover is unfinished.
   const [handoverTick, setHandoverTick] = createSignal(0);
@@ -549,12 +594,9 @@ export function createProjectTerminals(
   // agent's pause or its note takes minutes, and «Остановить» stays available
   // meanwhile (handover.md 3.1).
   const [handoverWork, setHandoverWork] = createSignal<
-    ReadonlyMap<string, { running: boolean; error?: unknown }>
+    ReadonlyMap<string, HandoverWork>
   >(new Map());
-  const setWork = (
-    roleId: string,
-    work: { running: boolean; error?: unknown } | undefined,
-  ) =>
+  const setWork = (roleId: string, work: HandoverWork | undefined) =>
     setHandoverWork((held) => {
       const next = new Map(held);
       if (work) next.set(roleId, work);
@@ -601,7 +643,15 @@ export function createProjectTerminals(
       (error: unknown) => {
         setWork(
           roleId,
-          handlers.onFailure ? undefined : { running: false, error },
+          handlers.onFailure
+            ? undefined
+            : {
+                running: false,
+                error,
+                ...(op === "agent.relaunch" && "session" in args
+                  ? { attempted: { op, args } }
+                  : {}),
+              },
         );
         setHandoverTick((count) => count + 1);
         handlers.onFailure?.(error);
@@ -669,8 +719,36 @@ export function createProjectTerminals(
     accounts,
     action,
     operationError,
+    /** Why the role's restart after its limit was refused: its header says so. */
+    goOnRefusal: (roleId: string) => goOnRefusal(roleId),
     activity,
     attemptedAgent,
+    attemptedLaunch,
+    /** Shows a refusal the page already knows of, without asking the core. */
+    refuseLaunch(
+      roleId: string,
+      attempted: Extract<AttemptedLaunch, { op: "agent.relaunch" }>,
+      error: unknown,
+    ) {
+      if (busy()) return;
+      if (attempted.args.handover) {
+        setWork(roleId, { running: false, error, attempted });
+        return;
+      }
+      setAttemptedAgent(undefined);
+      setManagedLaunch(undefined);
+      setAttemptedLaunch(attempted);
+      void action.run(() => Promise.reject(error));
+    },
+    /** The role whose account its person wants to choose; its header opens the list. */
+    accountAsked,
+    askAccount(roleId: string | undefined) {
+      if (roleId) {
+        action.clear();
+        setWork(roleId, undefined);
+      }
+      setAccountAsked(roleId);
+    },
     busy,
     client,
     terminal,
@@ -691,6 +769,8 @@ export function createProjectTerminals(
       Boolean(handoverWork().get(roleId)?.running),
     /** The last handover operation of the role that the core refused. */
     handoverError: (roleId: string) => handoverWork().get(roleId)?.error,
+    /** The replacement that error refused. */
+    handoverAttempt: (roleId: string) => handoverWork().get(roleId)?.attempted,
     clearHandoverError: (roleId: string) => setWork(roleId, undefined),
     restoredRoles: core.restoredRoles,
     worktreeSandbox: () => core.worktreeSandbox?.(),
@@ -707,14 +787,24 @@ export function createProjectTerminals(
     },
     /** The owner turned off that adehq answers the clients' trust questions. */
     folderTrustOff: () => core.skipFolderTrust() === false,
-    /** Both saved values of the role, as a form that starts it opens. */
-    savedProfile(key: string): RoleProfileValues {
-      const profile = (liveRoles() ?? listedRoles()).find(
+    /** The app-wide permission of new roles; undefined on an older core. */
+    newRolesPermission: () => core.newRolesPermission(),
+    newRoleProfile,
+    /**
+     * Both saved values of the role, as a form that starts it opens. A start on
+     * `client` that creates the role opens on what the core will give it.
+     */
+    savedProfile(
+      key: string,
+      client?: Common_AccountClient,
+    ): RoleProfileValues {
+      const role = (liveRoles() ?? listedRoles()).find(
         (role) => role.key === key || role.id === key,
-      )?.profile;
+      );
+      if (!role && client) return newRoleProfile(client);
       return {
-        language: profile?.answer_language ?? null,
-        permission: profile?.permission ?? "default",
+        language: role?.profile?.answer_language ?? null,
+        permission: role?.profile?.permission ?? "default",
       };
     },
     setProfile(roleId: string, patch: Common_RoleProfileInput) {
@@ -850,7 +940,13 @@ export function ProjectTerminals(props: {
       {(error) => (
         <Show
           when={launchError()}
-          fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
+          fallback={
+            <StartError
+              controls={props.controls}
+              error={error()}
+              texts={moveErrorText}
+            />
+          }
         >
           {(message) => (
             <div class="core-error" role="alert">
@@ -1531,10 +1627,7 @@ export function ProjectTerminals(props: {
                 aria-pressed={item.id === terminal()?.id ? "true" : "false"}
                 onClick={() => props.controls.setChosen(item.id)}
               >
-                {item.title} ·{" "}
-                {item.state === "lost"
-                  ? text.role.lost
-                  : text.role.state[item.agent?.state ?? "unknown"]}
+                {item.title} · {roleStateLabel(item)}
               </button>
             )}
           </For>

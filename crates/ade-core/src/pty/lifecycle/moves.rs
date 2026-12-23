@@ -6,7 +6,7 @@
 //! A step never calls `terminal.close`.
 
 mod relaunch;
-pub(super) use relaunch::RelaunchSource;
+pub(super) use relaunch::{RelaunchSource, RelaunchTarget};
 
 use std::{
     collections::BTreeSet,
@@ -144,6 +144,10 @@ pub(super) fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Op
         codex_binding::limit_prompt_at(adapter, input, at).ok()?
     } else {
         idle_at_limit(adapter, true, input, at).ok()?;
+        // Nobody asked for this end, so it leaves an unsent line alone (control.md 7.1).
+        if adapter.binding.client == AccountClient::ClaudeCode && process.writer.line_stands() {
+            return None;
+        }
         parse_limit_timestamp(&adapter.binding.state_since)?
     };
     Some(PromptKey {
@@ -472,6 +476,8 @@ impl Manager {
         }
         excluded.extend(managed_plan::needing_person(service, store, &plan)?);
         let (kind, review) = managed_plan::active_route(store, &role)?;
+        let asked =
+            managed_plan::history::Asked::core(&store.lock().expect("store poisoned"), &role)?;
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -480,7 +486,7 @@ impl Manager {
                 managed_plan::successor(&role, kind, &source.account_id, at_limit),
                 review.clone(),
                 row.cwd_canonical.as_path(),
-                excluded.clone(),
+                (excluded.clone(), Some(asked.clone())),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => return Ok(false),
@@ -646,8 +652,10 @@ impl Manager {
                 updated_at: at,
                 finished_at: None,
             };
-            db.apply(&[Change::PutMove(&record)])
-                .map_err(store_failure)?;
+            let decision = pick.admitted(Some(&record.move_id), generation + 1);
+            let mut changes = vec![Change::PutMove(&record)];
+            changes.extend(managed_plan::history::changes(decision.as_ref()));
+            db.apply(&changes).map_err(store_failure)?;
             publish_move(service, &record, &row.project_id);
             session.begin_move(&record.move_id);
             let run = Run {
@@ -998,6 +1006,10 @@ impl Manager {
                     }
                 }
                 let (kind, review) = managed_plan::active_route(store, &role)?;
+                let asked = managed_plan::history::Asked::core(
+                    &store.lock().expect("store poisoned"),
+                    &role,
+                )?;
                 loop {
                     let pick = match managed_plan::choose(
                         service,
@@ -1006,7 +1018,7 @@ impl Manager {
                         managed_plan::successor(&role, kind, &source.account_id, true),
                         review.clone(),
                         row.cwd_canonical.as_path(),
-                        excluded.clone(),
+                        (excluded.clone(), Some(asked.clone())),
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
@@ -1363,9 +1375,11 @@ impl Manager {
                 )?;
                 publish_receipt(service, &store, &receipt)?;
             } else {
-                store
-                    .apply(&[Change::PutMove(&record)])
-                    .map_err(store_failure)?;
+                let decision = (plan_pick.as_ref())
+                    .and_then(|pick| pick.admitted(Some(&record.move_id), generation + 1));
+                let mut changes = vec![Change::PutMove(&record)];
+                changes.extend(managed_plan::history::changes(decision.as_ref()));
+                store.apply(&changes).map_err(store_failure)?;
             }
             publish_move(service, &record, &row.project_id);
             record
@@ -1526,6 +1540,11 @@ enum Verify {
 impl Run {
     fn manager(&self) -> &Manager {
         &self.service.pty
+    }
+
+    fn losses(&self) -> Vec<MoveLoss> {
+        let launch = self.relaunch.as_ref();
+        launch.map_or_else(|| self.record.lost.clone(), |launch| launch.lost.clone())
     }
 
     fn drive(self) {
@@ -1738,6 +1757,11 @@ impl Run {
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
                     && process.writer.check_handover_idle(last_write, true)
                 {
+                    // The person asked for this move, so it names the line that goes with it.
+                    // Codex reports no prompt that would tell a sent line from this one.
+                    if self.record.client != AccountClient::Codex && process.writer.line_stands() {
+                        self.record.lost = vec![MoveLoss::PromptInput];
+                    }
                     return Ok(relaunch::InputHold::new(process));
                 }
                 if self.automatic.is_some() {
@@ -1986,7 +2010,7 @@ impl Run {
                     .filter(|_| !rollback)
                     .and_then(|launch| launch.prompt.as_deref()),
                 resume: Some(&binding),
-                gated: !rollback || self.plan_pick.is_some(),
+                gated: !rollback || self.unattended_pick(),
             },
         )
         .map_err(Exit::Failed)?;
@@ -2031,6 +2055,12 @@ impl Run {
             .map_err(Exit::Failed)?;
         self.spawned = Some(generation);
         Ok(generation)
+    }
+
+    /// The plan moves the session with nobody there. A person's relaunch by the plan goes back to
+    /// the source when it fails, as any relaunch on another account does.
+    fn unattended_pick(&self) -> bool {
+        self.plan_pick.is_some() && self.relaunch.is_none()
     }
 
     fn codex_target_uses_openai(&self) -> bool {
@@ -2263,7 +2293,10 @@ impl Run {
             let at = now();
             self.record.state = MoveState::Done;
             self.record.outcome = Some(MoveOutcome::Moved);
-            self.record.lost = Vec::new();
+            self.record.lost = self.losses();
+            self.record
+                .lost
+                .retain(|loss| *loss == MoveLoss::PromptInput);
             self.record.updated_at = at;
             self.record.finished_at = Some(at);
             if let Some(relaunch) = &self.relaunch {
@@ -2281,13 +2314,19 @@ impl Run {
                 Change::SetTerminalAccounts(&row.id, &bindings),
                 Change::PutMove(&self.record),
             ];
-            if self.plan_pick.is_some() {
+            if let Some(relaunch) = &self.relaunch {
+                let (choice, saves) = relaunch.saved;
+                changes.extend(choice.change(&role.id, Some(&binding), saves));
+            } else if self.plan_pick.is_some() {
                 changes.push(Change::PutRole(&role, at));
             } else {
-                changes.push(Change::PutRoleAccount {
-                    role: &role.id,
-                    binding: &binding,
-                });
+                // `account.move` is the person's own; an automatic move chooses for nobody.
+                let choice = if self.record.trigger == MoveTrigger::Manual {
+                    managed_plan::route::Choice::Person
+                } else {
+                    managed_plan::route::Choice::Keep
+                };
+                changes.extend(choice.change(&role.id, Some(&binding), true));
             }
             changes.extend(departure.map(Change::PutDeparture));
             if let Some(relaunch) = &self.relaunch {
@@ -2398,10 +2437,7 @@ impl Run {
         } else {
             MoveOutcome::OldLost
         });
-        self.record.lost = self
-            .relaunch
-            .as_ref()
-            .map_or_else(Vec::new, |launch| launch.lost.clone());
+        self.record.lost = self.losses();
         self.record.updated_at = at;
         self.record.finished_at = Some(at);
         self.save(&[])?;
@@ -2428,7 +2464,7 @@ impl Run {
             self.ended(generation, started).map_err(Exit::Failed)?;
         }
         self.begin_step()?;
-        if self.plan_pick.is_some() {
+        if self.unattended_pick() {
             // The verified limit stopped this managed source. Let R6 use the
             // settled generation and current gates before any further launch.
             return Err(Exit::Failed(unsupported("managed_source_stopped")));
@@ -2566,7 +2602,7 @@ pub(super) fn prepare_recovery_resume(
     }
 }
 
-fn check_resume_history(
+pub(super) fn check_resume_history(
     service: &Service,
     adapter: &Generation,
     target: &crate::store::AccountRecord,

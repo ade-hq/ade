@@ -578,7 +578,7 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
 #[test]
 fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     const PREVIOUS: u32 = 13;
-    const CURRENT: u32 = 32;
+    const CURRENT: u32 = 34;
     let root = tempfile::tempdir().unwrap();
     let (platform, _) =
         ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
@@ -1088,6 +1088,42 @@ fn a_new_project_is_created_in_a_missing_root_with_one_commit_and_one_launch() {
     assert_eq!(core.terminals(project_id).len(), 1);
     // The same request again returns the stored answer and starts nothing.
     assert!(core.creations().is_empty(), "a done creation is not listed");
+}
+
+/// The first start and the waiting roles take the owner's setting for new roles; one on OpenCode
+/// takes the default.
+#[test]
+fn a_created_project_gives_its_roles_the_permission_of_the_setting() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let full = json!({"id": "new_roles_permission", "value": "full"});
+    assert_eq!(core.call("settings.set", full)["ok"], true);
+    let mut args = team("first", Some(&account));
+    let mut open = role("open", "later", None);
+    open["client"] = json!("open_code2");
+    args["roles"].as_array_mut().unwrap().push(open);
+    let response = core.create(&args);
+    assert_eq!(response["ok"], true, "{response}");
+    let project = response["result"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let roles = core.roles(&project);
+    let permission = |key: &str| {
+        let role = roles.iter().find(|role| role["key"] == key).unwrap();
+        role["profile"]["permission"].clone()
+    };
+    assert_eq!(permission("pm"), "full", "{roles:?}");
+    assert_eq!(permission("lead"), "full", "{roles:?}");
+    assert_eq!(permission("open"), Value::Null, "{roles:?}");
+    until_launches(&mut core, 1);
+    let arguments = fs::read_to_string(core.base.join("claude-state/arguments")).unwrap();
+    assert!(
+        arguments.contains("--permission-mode\nbypassPermissions\n"),
+        "{arguments}"
+    );
 }
 
 fn until_launches(core: &mut Core, wanted: usize) {

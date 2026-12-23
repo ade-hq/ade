@@ -99,6 +99,15 @@ fn clear_live_candidates(view: &mut ImportPreview) {
     }
 }
 
+// A new role takes the setting at the commit (import.md). The preview showed the value it read.
+fn take_setting(shown: &mut ImportPreview, now: &ImportPreview) {
+    for (shown, now) in shown.roles.iter_mut().zip(&now.roles) {
+        if shown.disposition == "new" && now.disposition == "new" {
+            shown.permission = now.permission;
+        }
+    }
+}
+
 const LIFETIME: Duration = Duration::from_secs(15 * 60);
 const MAX_PREVIEWS: usize = 8;
 
@@ -196,6 +205,7 @@ impl Service {
             }
             let mut plan = plan::build(self, &store, &inputs, &preview.ids, &preview.args.choices)?;
             clear_live_candidates(&mut plan.view);
+            take_setting(&mut preview.view, &plan.view);
             if plan.view != preview.view || plan.paths != preview.paths {
                 return Err(ImportError::Decision("destination_changed"));
             }

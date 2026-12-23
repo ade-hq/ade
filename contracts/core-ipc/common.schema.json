@@ -77,7 +77,7 @@
         "path_outside_root", "path_unsupported", "path_too_long", "not_a_repository",
         "not_main_worktree", "project_key_taken", "project_has_live_terminals", "repository_identity_mismatch",
         "worktree_identity_mismatch", "base_not_found", "base_moved", "branch_exists", "branch_not_found", "branch_checked_out",
-        "invalid_branch_name", "worktree_path_taken", "worktree_is_main", "worktree_locked", "worktree_dirty", "worktree_has_ignored",
+        "invalid_branch_name", "worktree_path_taken", "worktree_is_main", "worktree_locked", "worktree_kept", "worktree_dirty", "worktree_has_ignored",
         "worktree_has_holders", "worktree_has_survivors", "branch_not_merged_or_pushed", "branch_not_merged", "external_needs_confirm",
         "git_failed", "terminal_not_running", "terminal_running", "generation_mismatch", "stream_not_found", "stream_view_only",
         "cwd_invalid", "shell_not_found", "spawn_failed", "input_busy", "pty_io", "pairing_code_invalid", "invalid_pick_policy", "hold_last_room"
@@ -956,6 +956,19 @@
                     "maxLength": 1000
                   }
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "worktree_kept" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": { "reason": { "enum": ["pinned"] } }
               }
             }
           }
@@ -2046,6 +2059,10 @@
         "failure": { "$ref": "#/$defs/Error" },
         "holders": { "type": "array", "items": { "$ref": "#/$defs/Holder" } },
         "status": { "$ref": "#/$defs/WorktreeStatus" },
+        "pinned_at": {
+          "description": "When the person pinned the folder, or null. Only with feature worktree_cleanup (section 4.4.9).",
+          "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }]
+        },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "updated_at": { "$ref": "#/$defs/Timestamp" }
       },
@@ -2107,6 +2124,10 @@
         "position": { "type": "integer", "minimum": 0 },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "return_stop_pending": { "type": "boolean" },
+        "unsent_line": {
+          "description": "true while an unsent line may stand in the input of a running Claude Code generation (control.md 7.1). Omitted otherwise and from a core older than the field. The core does not see text deleted by hand.",
+          "type": "boolean"
+        },
         "unread_mail": { "type": "boolean" },
         "unread_mail_count": {
           "description": "How many messages unread_mail stands for. Absent without unread mail and from a core older than the field.",
@@ -2272,6 +2293,23 @@
         "permission": { "$ref": "#/$defs/RolePermission" }
       },
       "additionalProperties": false
+    },
+    "role_apply_permission_default_args": {
+      "description": "The setting new_roles_permission as the person saw it. Another current value is a conflict.",
+      "type": "object",
+      "required": ["permission"],
+      "properties": { "permission": { "$ref": "#/$defs/RolePermission" } },
+      "additionalProperties": false
+    },
+    "role_apply_permission_default_result": {
+      "description": "Counts of live roles. A role on OpenCode is unsupported and keeps what it has.",
+      "type": "object",
+      "required": ["changed", "unchanged", "unsupported"],
+      "properties": {
+        "changed": { "type": "integer", "minimum": 0 },
+        "unchanged": { "type": "integer", "minimum": 0 },
+        "unsupported": { "type": "integer", "minimum": 0 }
+      }
     },
     "SandboxAuthority": {
       "oneOf": [
@@ -3036,6 +3074,8 @@
           "additionalProperties": false
         },
         "account_id": { "$ref": "#/$defs/Uuid7" },
+        "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
+        "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
         "model": { "$ref": "#/$defs/AdapterModel" },
         "effort": { "$ref": "#/$defs/AdapterEffort" },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -3062,6 +3102,8 @@
         "session": { "$ref": "#/$defs/AdapterSessionMode" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "account_id": { "$ref": "#/$defs/Uuid7" },
+        "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
+        "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
         "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -3548,7 +3590,8 @@
         "verdict": { "enum": ["room", "full", "unknown"] },
         "windows": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/AccountLimitWindow" } },
         "codex_credits": { "$ref": "#/$defs/CodexCredits" },
-        "codex_reset_grants": { "$ref": "#/$defs/CodexResetGrants" }
+        "codex_reset_grants": { "$ref": "#/$defs/CodexResetGrants" },
+        "incomplete": { "description": "true when the source reported a window that is not in windows or could not be read whole; absent otherwise. The verdict does not show it when another window is already full.", "type": "boolean" }
       }
     },
     "CodexCredits": {
@@ -3856,8 +3899,37 @@
           },
           "required": ["project_id", "target"],
           "additionalProperties": false
+        },
+        {
+          "description": "The account the next press on this role starts on: the person's choice, and next without it (accounts.md 3.4). It asks no vendor.",
+          "type": "object",
+          "properties": {
+            "project_id": {"$ref": "#/$defs/Uuid7"},
+            "role_id": {"$ref": "#/$defs/Uuid7"},
+            "session": {"$ref": "#/$defs/AdapterSessionMode"},
+            "client": {"$ref": "#/$defs/AccountClient"},
+            "model": {"$ref": "#/$defs/AdapterModel"},
+            "effort": {"$ref": "#/$defs/AdapterEffort"},
+            "plan": false,
+            "target": false
+          },
+          "required": ["project_id", "role_id", "session"],
+          "additionalProperties": false
         }
       ]
+    },
+    "AccountPlanRoleChoice": {
+      "description": "The account the person chose for the role. applies is false when this press cannot use it: the request names another client, or the session cannot be carried there. reason says why it cannot start now.",
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"$ref": "#/$defs/AccountClient"},
+        "applies": {"type": "boolean"},
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]}
+      },
+      "required": ["account_id", "client", "applies", "reason", "retry_at"],
+      "additionalProperties": false
     },
     "account_plan_result": {
       "type": "object",
@@ -3895,7 +3967,8 @@
         "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]},
         "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
         "auto_move": {"type": "boolean"},
-        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}}
+        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}},
+        "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]}
       },
       "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],
       "additionalProperties": false
@@ -3922,7 +3995,7 @@
       }
     },
     "AccountMoveLosses": {
-      "description": "What a failed move could not bring back (5.4): pending_continuation (a continuation the client had scheduled), prompt_input (text typed but not sent). Empty for moved.",
+      "description": "What a move could not bring along or back (5.4): pending_continuation (a continuation the client had scheduled; never for moved), prompt_input (text typed but not sent).",
       "type": "array",
       "maxItems": 2,
       "uniqueItems": true,
@@ -3962,8 +4035,8 @@
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "unavailable"] },
-        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out.", "$ref": "#/$defs/Timestamp" }
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "unavailable"] },
+        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again (accounts.md 5.3). Absent when no reset is known.", "$ref": "#/$defs/Timestamp" }
       }
     },
     "Waits": {

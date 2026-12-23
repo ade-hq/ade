@@ -6,6 +6,7 @@ import type {
   Common_Terminal,
   Projects_run_binding,
 } from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type Snapshot = Result<"project.run.show">;
@@ -354,20 +355,9 @@ function bridge(setup: Setup) {
   });
 }
 
-async function openDesktopRails(page: Page, width: number) {
+async function expectWindow(page: Page, width: number) {
   if (width === 390) return;
-  if (width === 1024) {
-    // Keep the desktop rail open against the 1024px content width.
-    await page.addStyleTag({
-      content: `
-      .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-      .sections { grid-row: 2; grid-column: 1; display: flex; }
-      .shell { grid-row: 2; grid-column: 2; }
-      .topbar-menu { display: none; }
-    `,
-    });
-  }
-  await expect(page.locator(".sections")).toBeVisible();
+  await expectColumns(page);
   await expect(page.locator(".rail .project-list")).toBeVisible();
 }
 
@@ -454,7 +444,7 @@ for (const locale of ["ru", "en"] as const) {
       });
       await page.clock.install();
       await page.goto(`/?project=${projectId}`);
-      await openDesktopRails(page, width);
+      await expectWindow(page, width);
       const control = page.locator(".run-control");
       const status = page.locator(".run-summary");
       const tooltip = page.locator(".project-head-main .run-tooltip");
@@ -490,10 +480,12 @@ for (const locale of ["ru", "en"] as const) {
         expect(dimensions.rows).toBe(1);
       }
 
-      const capture = (state: string) =>
-        shot(page, {
+      const capture = async (state: string) => {
+        await expectColumns(page);
+        await shot(page, {
           path: info.outputPath(`run-${state}-${locale}-${width}.png`),
         });
+      };
       await expect(tooltip.getByRole("button", { name: ask })).toBeVisible();
       await expect.poll(() => splitWords(page)).toEqual([]);
       await capture("unbound");
@@ -785,7 +777,7 @@ for (const locale of ["ru", "en"] as const) {
           terminalIds,
         });
         await page.goto(`/?project=${projectId}`);
-        await openDesktopRails(page, width);
+        await expectWindow(page, width);
         const unbound = page
           .locator(".run-control")
           .getByRole("button", { name: run });
@@ -799,6 +791,7 @@ for (const locale of ["ru", "en"] as const) {
         ).toBeVisible();
         await expect(hint.getByRole("button")).toHaveCount(0);
         await expect.poll(() => splitWords(page)).toEqual([]);
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(`run-unbound-single-${locale}-${width}.png`),
         });

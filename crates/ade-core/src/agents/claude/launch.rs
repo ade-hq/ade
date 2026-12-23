@@ -537,6 +537,7 @@ impl LaunchPlan {
                 last_stop: None,
                 before_notice: None,
                 notice_limit: None,
+                turn: Default::default(),
                 last_status: None,
                 quota_reset: None,
                 limit_input: None,

@@ -23,6 +23,13 @@ use super::{
     now, store_failure,
 };
 
+pub(super) mod history;
+pub(super) mod route;
+
+use history::{Asked, Made};
+
+/// The evaluator's reason for an account a choice leaves out.
+const EXCLUDED: &str = "source_account";
 /// The evaluator's reason for an account on hold.
 const HELD: &str = "account_held";
 
@@ -33,6 +40,16 @@ fn held_until(blockers: &[pick::Blocker]) -> Option<String> {
         }
         _ => None,
     })
+}
+
+/// When an account that only slows down can take the work again.
+fn slowed_end(blockers: &[pick::Blocker]) -> Option<String> {
+    let ends = blockers.iter().map(|blocker| match blocker.lifts {
+        pick::Lifts::At(until) if pick::SlowReason::blocks(blocker.reason) => Some(until),
+        _ => None,
+    });
+    let ends = ends.collect::<Option<Vec<_>>>()?;
+    ends.into_iter().max().map(crate::supervisor::timestamp)
 }
 
 pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
@@ -129,13 +146,14 @@ pub(super) struct Pick {
     pub(super) selected: Selection,
     criteria: Criteria,
     policy: pick::Revision,
+    made: Made,
 }
 
 impl Criteria {
     fn account_blocker(&self, candidate: &Candidate) -> Option<&'static str> {
         let id = candidate.account_id.as_deref()?;
         if self.excluded.contains(id) {
-            return Some("source_account");
+            return Some(EXCLUDED);
         }
         let account = self.models.iter().find(|account| account.id == id)?;
         let Some(model) = account
@@ -206,6 +224,13 @@ impl Pick {
         excluded
     }
 
+    /// Keep to this account at every later check: a form showed it, so another one that gets
+    /// room meanwhile does not replace it.
+    fn only(mut self) -> Self {
+        self.criteria.excluded = others(&self.criteria.plan, &self.selected.account_id);
+        self
+    }
+
     pub(super) fn apply(&self, role: &mut AdapterRole) {
         role.client = self.selected.tuple.client;
         role.model = Some(self.selected.tuple.model.clone());
@@ -243,7 +268,7 @@ impl Pick {
                 .map_err(store_failure)?
                 .ok_or_else(changed),
             pick::Outcome::Selected(_) => Err(changed()),
-            pick::Outcome::Refused { .. } => Err(no_room(&decision)),
+            pick::Outcome::Refused { .. } => Err(no_room(&decision, None)),
         }
     }
 
@@ -288,6 +313,15 @@ impl Pick {
     }
 }
 
+/// The plan's accounts without this one.
+fn others(plan: &EffectiveAccountPlan, account: &str) -> BTreeSet<String> {
+    crate::accounts::gate::managed::entries(&plan.plan)
+        .map(|(id, _)| id)
+        .filter(|id| *id != account)
+        .map(str::to_owned)
+        .collect()
+}
+
 pub(super) fn new_start(project_id: &str, kind: Kind, unbound: bool) -> pick::Request {
     pick::Request {
         project_id: project_id.into(),
@@ -298,10 +332,12 @@ pub(super) fn new_start(project_id: &str, kind: Kind, unbound: bool) -> pick::Re
         intent: pick::Intent::New {
             unbound_worker: unbound && kind != Kind::Standing,
         },
+        purpose: pick::Purpose::Start,
         limit_stops: Vec::new(),
     }
 }
 
+/// Another account for a role's work: a move, a failback or a recovery.
 pub(super) fn successor(
     role: &AdapterRole,
     kind: Kind,
@@ -344,6 +380,7 @@ pub(super) fn successor(
         needs,
         image_attachments: false,
         intent,
+        purpose: pick::Purpose::Move,
         limit_stops: Vec::new(),
     }
 }
@@ -465,6 +502,14 @@ pub(super) fn move_skips(
             });
             continue;
         }
+        if let Some(until) = slowed_until(items, id) {
+            skipped.push(AccountMoveSkip {
+                account_id: id.into(),
+                reason: MoveSkipReason::Slowed,
+                until,
+            });
+            continue;
+        }
         let first = item["reasons"]
             .as_array()
             .and_then(|reasons| reasons.iter().find(|reason| *reason != HELD))
@@ -494,6 +539,27 @@ pub(super) fn move_skips(
             until: None,
         });
     }
+}
+
+/// Whether some model has only the account's slowdown in its way (accounts.md 5.3), and the first
+/// time it lifts, absent while one of them has no known time.
+fn slowed_until(items: &[serde_json::Value], account: &str) -> Option<Option<String>> {
+    let slowed = |item: &&serde_json::Value| {
+        item["account_id"] == account
+            && item["reasons"].as_array().is_some_and(|reasons| {
+                !reasons.is_empty()
+                    && (reasons.iter())
+                        .all(|reason| reason.as_str().is_some_and(pick::SlowReason::blocks))
+            })
+    };
+    let ends: Vec<_> = items
+        .iter()
+        .filter(slowed)
+        .map(|item| item["until"].as_str())
+        .collect();
+    let ends = (!ends.is_empty()).then_some(ends)?;
+    let known = ends.into_iter().collect::<Option<Vec<_>>>();
+    Some(known.and_then(|known| known.into_iter().min().map(str::to_owned)))
 }
 
 /// The skip of an account that is itself on hold now.
@@ -621,43 +687,86 @@ pub(super) fn choose(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    excluded: BTreeSet<String>,
+    (excluded, asked): (BTreeSet<String>, Option<Asked>),
 ) -> Result<Pick> {
-    let (policy, criteria) = prepare(
-        service,
-        db,
-        plan,
-        request,
-        review,
-        cwd,
-        Scan {
-            excluded,
-            refresh: true,
-        },
-    )?;
-    let store = db.lock().expect("store poisoned");
+    let scan = Scan {
+        excluded,
+        refresh: true,
+        own: None,
+    };
+    choose_with(service, db, plan, request, review, cwd, (scan, asked))
+}
+
+fn choose_with(
+    service: &Service,
+    db: &SharedStore,
+    plan: EffectiveAccountPlan,
+    request: pick::Request,
+    review: Option<pick::ReviewInput>,
+    cwd: &Path,
+    (mut scan, asked): (Scan, Option<Asked>),
+) -> Result<Pick> {
+    let own = scan.own.take();
+    let (policy, criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
+    let mut store = db.lock().expect("store poisoned");
     if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
         return Err(changed());
     }
     let decision = criteria.evaluate(&store, &policy, None, None)?;
-    drop(store);
-    match decision.outcome {
+    let made = Made::now(&store, &criteria, decision, asked)?;
+    let decision = &made.decision;
+    match &decision.outcome {
         pick::Outcome::Selected(selected) => {
+            drop(store);
             #[cfg(test)]
             pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
             Ok(Pick {
-                selected,
+                selected: selected.clone(),
+                policy: decision.policy.clone(),
                 criteria,
-                policy: decision.policy,
+                made,
             })
         }
-        pick::Outcome::Refused { .. } => Err(no_room(&decision)),
+        pick::Outcome::Refused { .. } => {
+            history::refused(service, &mut store, &criteria, &made);
+            Err(no_room(decision, own.as_ref()))
+        }
     }
 }
 
 struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
+    own: Option<OwnAccount>,
+}
+
+/// The session's own account, which has no room. The choice of another one leaves it out, so a
+/// refusal takes its reason and its time from here.
+#[derive(Clone)]
+struct OwnAccount {
+    id: String,
+    reason: String,
+    until: Option<i64>,
+    /// Another account was turned down after it was chosen, and nobody knows until when.
+    other_unknown: bool,
+}
+
+impl OwnAccount {
+    /// The first time the session could go on: here, or on an account of the refused choice. An
+    /// account that could be free at an unknown time could come sooner, so then there is none.
+    /// One that never can take the session does not count.
+    fn first(&self, candidates: &[Candidate], retry_at: Option<i64>) -> Option<i64> {
+        let unknown = |item: &Candidate| {
+            let mut lifts = item.blockers.iter().map(|blocker| blocker.lifts);
+            !lifts.clone().any(|lifts| lifts == pick::Lifts::Never)
+                && lifts.any(|lifts| lifts == pick::Lifts::Unknown)
+        };
+        if self.other_unknown || candidates.iter().any(unknown) {
+            return None;
+        }
+        self.until
+            .map(|own| retry_at.map_or(own, |other| other.min(own)))
+    }
 }
 
 fn model_support(
@@ -786,7 +895,10 @@ fn prepare(
                 billing_verified.insert(row.account.id.clone());
                 if scan.refresh
                     && client.definition().capabilities.limit_probe.is_some()
-                    && service.recovery_verdict(&row) == LimitVerdict::Unknown
+                    && match request.purpose {
+                        pick::Purpose::Start => service.start_verdict(&row),
+                        pick::Purpose::Move => service.recovery_verdict(&row),
+                    } == LimitVerdict::Unknown
                     && std::time::Instant::now() < refresh_until
                 {
                     let _ = service.read_account_limits(&row.account.id);
@@ -875,10 +987,11 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
         && cause.details.contains_key("until")
 }
 
-fn no_room(decision: &Decision) -> super::Failure {
+fn no_room(decision: &Decision, own: Option<&OwnAccount>) -> super::Failure {
     let pick::Outcome::Refused { code, retry_at } = decision.outcome else {
         return changed();
     };
+    let retry_at = own.map_or(retry_at, |own| own.first(&decision.candidates, retry_at));
     let reasons: Vec<_> = decision
         .candidates
         .iter()
@@ -890,14 +1003,18 @@ fn no_room(decision: &Decision) -> super::Failure {
                 "effort": item.effort,
                 "reasons": item.blockers.iter().map(|blocker| blocker.reason).collect::<Vec<_>>(),
             });
-            if let Some(until) = held_until(&item.blockers) {
+            if let Some(until) = held_until(&item.blockers).or_else(|| slowed_end(&item.blockers)) {
                 row["until"] = json!(until);
+            }
+            if let Some(own) = own.filter(|own| item.account_id.as_ref() == Some(&own.id)) {
+                row["reasons"] = json!([own.reason]);
+                row["until"] = json!(own.until.map(crate::supervisor::timestamp));
             }
             row
         })
         .collect();
     let held = reasons.iter().any(|row| row["reasons"] == json!([HELD]));
-    error(
+    let mut failure = error(
         ErrorCode::NoAccount,
         if held {
             "The project account plan has no eligible launch while an account is on hold"
@@ -906,7 +1023,18 @@ fn no_room(decision: &Decision) -> super::Failure {
         },
         true,
         json!({"reason": code, "retry_at": retry_at.map(crate::supervisor::timestamp), "candidates": reasons}),
-    )
+    );
+    if let Some(slowed) = &decision.slowed_from {
+        let slowed = json!({
+            "account_id": slowed.account_id,
+            "reason": slowed.reason,
+            "window": slowed.window,
+            "used_percent": slowed.used_percent,
+            "until": slowed.until.map(crate::supervisor::timestamp),
+        });
+        failure.details.insert("slowed_from".into(), slowed);
+    }
+    failure
 }
 
 /// Read-only routing for a saved plan or an editor draft. No vendor probes or
@@ -921,6 +1049,7 @@ pub(crate) fn preview(
     };
 
     let (project_id, role_id, draft) = match args {
+        AccountPlanPreviewArgs::Launch(args) => return route::preview_launch(service, db, args),
         AccountPlanPreviewArgs::Role {
             project_id,
             role_id,
@@ -982,16 +1111,19 @@ pub(crate) fn preview(
     let active_id = active.as_ref().map(|row| row.account_id.as_str());
     let (request, review) = if let Some(role) = &role {
         let (kind, review) = active_route(db, role)?;
-        (
-            successor(role, kind, active_id.unwrap_or_default(), active.is_some()),
-            review,
-        )
+        let mut request = successor(role, kind, active_id.unwrap_or_default(), active.is_some());
+        if active.is_none() {
+            // Nothing runs, so this is what the next start would take.
+            request.purpose = pick::Purpose::Start;
+        }
+        (request, review)
     } else {
         (new_start(project_id, Kind::Implementation, true), None)
     };
     let scan = Scan {
         excluded: active_id.into_iter().map(str::to_owned).collect(),
         refresh: false,
+        own: None,
     };
     let (policy, criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
     let store = db.lock().expect("store poisoned");
@@ -1207,6 +1339,7 @@ pub(super) fn start_hint(
             unbound_worker: role.as_ref().is_none_or(|r| r.session.is_none())
                 && kind != Kind::Standing,
         },
+        purpose: pick::Purpose::Start,
         limit_stops: Vec::new(),
     };
     let (policy, criteria) = prepare(
@@ -1219,6 +1352,7 @@ pub(super) fn start_hint(
         Scan {
             excluded: BTreeSet::new(),
             refresh: false,
+            own: None,
         },
     )?;
     let store = db.lock().expect("store poisoned");

@@ -466,7 +466,39 @@
             },
             {"type":"null"}
           ]
+        },
+        "week_spare": {
+          "type": "object",
+          "required": ["used_percent","other_account_id","other_used_percent"],
+          "properties": {
+            "used_percent": {"type":"number"},
+            "other_account_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+            "other_used_percent": {"type":"number"}
+          },
+          "additionalProperties": false
         }
+      },
+      "additionalProperties": false
+    },
+    "slowed_from": {
+      "type": "object",
+      "required": ["account_id","reason","window","used_percent","until"],
+      "properties": {
+        "account_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
+        "reason": {
+          "enum": [
+            "no_room",
+            "reserve_reached",
+            "new_worker_room",
+            "high_risk_margin",
+            "claude_week_spare",
+            "weekly_pace",
+            "claude_reserve"
+          ]
+        },
+        "window": {"type":"string"},
+        "used_percent": {"anyOf":[{"type":"number"},{"type":"null"}]},
+        "until": {"anyOf":[{"type":"integer"},{"type":"null"}]}
       },
       "additionalProperties": false
     },
@@ -517,6 +549,7 @@
         "excluded_makers"
       ],
       "properties": {
+        "slowed_from": {"$ref":"#/$defs/slowed_from"},
         "decision_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
         "at": {"type":"string","format":"date-time"},
         "op_id": {"$ref":"common.schema.json#/$defs/Uuid7"},

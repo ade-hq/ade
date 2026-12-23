@@ -4,6 +4,7 @@ pub mod carry;
 mod launch;
 pub(crate) mod managed_package;
 mod status_line;
+mod turn;
 pub use status_line::status_line_programs;
 mod usage;
 
@@ -28,7 +29,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::managed::Permission;
+use super::{
+    managed::Permission,
+    turn_end::{Named, Turn, TurnOutcome},
+};
 use crate::{
     supervisor::timestamp,
     wire::agents::{
@@ -274,6 +278,9 @@ pub struct Generation {
     /// the id of its wait (waiting.md 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notice_limit: Option<(String, Option<String>)>,
+    /// What the client said at the end of the last turn (tasks.md 2.4).
+    #[serde(default, skip_serializing_if = "Turn::is_empty")]
+    pub(crate) turn: Turn,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
@@ -350,6 +357,7 @@ impl Generation {
             last_stop: None,
             before_notice: None,
             notice_limit: None,
+            turn: Default::default(),
             last_status: None,
             quota_reset: None,
             limit_input: None,
@@ -399,8 +407,7 @@ impl Generation {
             .unwrap_or((self.last_prompt_submit, self.last_stop))
     }
 
-    /// The point a possible draft is compared with (control.md 7.1): a turn that the client began
-    /// itself took no line from the tab, so neither its prompt nor its end counts.
+    /// The later of the prompt and the `Stop` of `own_turn`.
     pub(crate) fn last_own_turn(&self) -> Option<i64> {
         let (prompt, stop) = self.own_turn();
         prompt.max(stop)
@@ -484,6 +491,12 @@ impl Generation {
         // a `Stop` down to its name, and the turn is over all the same.
         if hook && event == Some("Stop") {
             self.last_stop = Some(at);
+            if report.truncated
+                && self.binding.session.verification == AdapterVerification::Verified
+            {
+                self.turn
+                    .ended(at, TurnOutcome::Done, None, Named::default());
+            }
         }
         if self.binding.client == AccountClient::Antigravity {
             return self.antigravity_report(report, at);
@@ -552,6 +565,7 @@ impl Generation {
                             self.last_status = None;
                             self.binding.limit = None;
                             self.binding.last_error = None;
+                            self.turn.began();
                             self.state(AdapterState::WaitingInput, at);
                             return true;
                         }
@@ -595,6 +609,7 @@ impl Generation {
 
     fn hook(&mut self, event: Option<&str>, kind: Option<&str>, report: &ReportArgs, at: i64) {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
+        self.claude_turn(event, &report.payload, at);
         let state = match event {
             Some("UserPromptSubmit") => {
                 let notice = super::client_began(report);
@@ -615,6 +630,8 @@ impl Generation {
                     .get_or_insert(self.last_prompt_submit.unwrap_or(at));
                 if !joins {
                     self.last_prompt_submit = Some(at);
+                    // The error belongs to the turn before, and only a turn without one is told.
+                    self.binding.last_error = None;
                 }
                 Running
             }
@@ -799,6 +816,7 @@ impl Generation {
         self.binding.session.resumable = false;
         self.binding.idle_confirmed_at = None;
         self.binding.limit = None;
+        self.turn = Turn::default();
         self.binding.notes.retain(|note| {
             !matches!(
                 note,
@@ -823,6 +841,9 @@ impl Generation {
     }
 
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {
+        if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
+            self.turn.began();
+        }
         if self.binding.state != state {
             self.binding.state = state;
             self.binding.state_since = timestamp(at);

@@ -20,7 +20,11 @@ import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
-import { RoleProfileFields, WorktreeSandboxField } from "./RoleControl";
+import {
+  PermissionWarning,
+  RoleProfileFields,
+  WorktreeSandboxField,
+} from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import {
   profilePatch,
@@ -28,7 +32,16 @@ import {
   type RoleProfileValues,
 } from "./role-permission";
 import { ManagedLaunchNotice } from "./RoleTabHeader";
-import { ErrorMessage, Progress } from "./parts";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
+import {
+  accountName,
+  changedAccount,
+  createLaunchPreview,
+  planItem,
+  shownAccount,
+} from "./launch-account";
+import { StartError } from "./StartError";
+import { Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 // Match the clients the core can launch as managed roles.
@@ -86,6 +99,7 @@ export function CoreRoleForm(props: {
   const clientId = createUniqueId();
   const accountId = createUniqueId();
   const confirmStopHintId = createUniqueId();
+  const warningId = createUniqueId();
   const [client, setClient] = createSignal<Common_AccountClient>(
     props.defaults?.client ?? "claude_code",
   );
@@ -97,8 +111,8 @@ export function CoreRoleForm(props: {
   const [permission, setPermission] = createSignal<Common_RolePermission>();
   const saved = (): RoleProfileValues =>
     props.single
-      ? props.controls.savedProfile("agent")
-      : { language: null, permission: "default" };
+      ? props.controls.savedProfile("agent", client())
+      : props.controls.newRoleProfile(client());
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const folderId = createUniqueId();
@@ -132,6 +146,42 @@ export function CoreRoleForm(props: {
   const selectedAccount = () =>
     accounts().find((entry) => entry.id === account())?.id ?? "";
   const busy = () => props.controls.busy();
+  // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
+  const planMode = usePlanMode({
+    actions: props.controls.accounts,
+    projectId: props.controls.projectId,
+  });
+  const planned = () => planMode() === "managed";
+  const launch = createLaunchPreview({
+    actions: props.controls.accounts,
+    args: () =>
+      planned() && !resume()
+        ? { project_id: props.controls.projectId(), target: "new_agent" }
+        : undefined,
+    version: () => [
+      props.controls.accounts()?.list(),
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+    ],
+  });
+  /** The first item has no account yet, so the form starts nothing on it. */
+  const naming = () =>
+    !resume() &&
+    !selectedAccount() &&
+    (planMode() === "loading" || launch.loading());
+  /** The core's own answer to the last press is newer than the list's. */
+  const changed = () => changedAccount(props.controls.operationError());
+  const nameOf = (id: string) => accountName(props.controls.accounts(), id);
+  const firstAccount = () => {
+    if (!planned()) return text.launchOrder;
+    const now = changed();
+    return now
+      ? strings.core.launchAccount.byPlan(nameOf(now))
+      : planItem(launch.preview(), nameOf);
+  };
+  const expected = () => {
+    const shown = planned() && (changed() ?? shownAccount(launch.preview()));
+    return shown ? { expect_account_id: shown } : {};
+  };
   // A session taken over keeps its account; its models are not chosen here.
   const options = createModelOptions(props.controls.accounts, () =>
     resume()
@@ -180,7 +230,7 @@ export function CoreRoleForm(props: {
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
-        submitDisabled={sandboxBlocked()}
+        submitDisabled={sandboxBlocked() || naming()}
         onCancel={props.onClose}
         onSubmit={({ area, name }) => {
           key ??= `role-${area}-${newOpId()}`;
@@ -207,7 +257,7 @@ export function CoreRoleForm(props: {
                     cwd: folder()
                       ? { kind: "worktree", worktree_id: folder() }
                       : { kind: "project" },
-                    ...(id ? { account_id: id } : {}),
+                    ...(id ? { account_id: id } : expected()),
                     ...(chosenModel ? { model: chosenModel } : {}),
                     ...(chosenEffort ? { effort: chosenEffort } : {}),
                     ...(managed() && writesInDialogue(client())
@@ -285,7 +335,7 @@ export function CoreRoleForm(props: {
                 value={selectedAccount()}
                 disabled={busy()}
                 options={[
-                  { value: "", label: text.launchOrder },
+                  { value: "", label: firstAccount() },
                   ...accounts().map((entry) => ({
                     value: entry.id,
                     label: entry.label,
@@ -350,10 +400,17 @@ export function CoreRoleForm(props: {
               )}
               busy={busy()}
               folderTrustOff={props.controls.folderTrustOff()}
+              warningId={warningId}
               changeLanguage={setLanguage}
               changePermission={setPermission}
             />
           </div>
+          <PermissionWarning
+            id={warningId}
+            client={client()}
+            value={shownPermission(client(), saved().permission, permission())}
+            folderTrustOff={props.controls.folderTrustOff()}
+          />
           <Show when={!resume() && writesInDialogue(client())}>
             <SettingsSwitch
               class="single-agent-managed"
@@ -387,7 +444,9 @@ export function CoreRoleForm(props: {
             >
               <Show
                 when={resume() && adoptionReason(error())}
-                fallback={<ErrorMessage error={error()} />}
+                fallback={
+                  <StartError controls={props.controls} error={error()} />
+                }
               >
                 {(message) => (
                   <p class="core-error" role="alert">

@@ -383,6 +383,7 @@ pub(super) fn apply_changes(
             Change::PutGeneration(record) => {
                 super::tasks::end_generation(connection, record)?;
                 put_generation(connection, record)?;
+                super::pick::follow_generation(connection, record)?;
             }
             Change::PutRole(role, at) => {
                 let control = role
@@ -409,9 +410,31 @@ pub(super) fn apply_changes(
             Change::PutRoleAccount { role, binding } => {
                 connection.execute(
                     "INSERT INTO role_accounts (role_id, client, account_id) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id",
+                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id,
+                       chosen_by = CASE WHEN role_accounts.account_id = excluded.account_id
+                         THEN role_accounts.chosen_by END
+                     WHERE role_accounts.chosen_by IS NULL OR NOT EXISTS (
+                       SELECT 1 FROM roles r JOIN project_account_settings s
+                         ON s.project_id = r.project_id
+                       WHERE r.id = ?1 AND s.plan_mode = 'managed')",
                     params![role, enum_text(binding.client)?, binding.account_id],
                 )?;
+            }
+            Change::ChooseRoleAccount { role, binding } => {
+                connection.execute(
+                    "UPDATE role_accounts SET chosen_by = NULL WHERE role_id = ?1",
+                    [role],
+                )?;
+                connection.execute(
+                    "INSERT INTO role_accounts (role_id, client, account_id, chosen_by)
+                     VALUES (?1, ?2, ?3, 'person')
+                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id,
+                       chosen_by = excluded.chosen_by",
+                    params![role, enum_text(binding.client)?, binding.account_id],
+                )?;
+            }
+            Change::ClearRoleAccounts(role) => {
+                connection.execute("DELETE FROM role_accounts WHERE role_id = ?1", [role])?;
             }
             Change::RemoveRole { role, by, at } => {
                 super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
@@ -451,6 +474,10 @@ pub(super) fn apply_changes(
                     params![project, lines],
                 )?;
             }
+            Change::SetWorktreePin {
+                worktree,
+                pinned_at,
+            } => super::cleanup::set_pin(connection, worktree, *pinned_at)?,
             Change::SetRoleSandbox(id, sandbox, at) => {
                 connection.execute(
                     "UPDATE roles SET sandbox = ?2, sandbox_by = ?3, updated_at = ?4 WHERE id = ?1",
@@ -470,8 +497,14 @@ pub(super) fn apply_changes(
                 )?;
             }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
-            Change::PutHandover(record) => super::handovers::put_handover(connection, record)?,
-            Change::PutMove(record) => super::moves::put_move(connection, record)?,
+            Change::PutHandover(record) => {
+                super::handovers::put_handover(connection, record)?;
+                super::pick::follow_handover(connection, record)?;
+            }
+            Change::PutMove(record) => {
+                super::moves::put_move(connection, record)?;
+                super::pick::follow_move(connection, record)?;
+            }
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
             Change::PutRecovery(write) => super::recovery::put(connection, write)?,
             Change::RecoveryLimit {

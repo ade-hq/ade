@@ -426,6 +426,10 @@ impl Agent {
         }
     }
 
+    pub(crate) fn client(&self) -> AccountClient {
+        self.client
+    }
+
     pub(crate) fn installed_client(&self) -> Option<AccountClient> {
         self.hook.as_ref().map(|_| self.client)
     }

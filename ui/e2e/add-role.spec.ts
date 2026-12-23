@@ -12,6 +12,7 @@ import type {
   Common_Worktree,
   Session_SandboxAvailability,
 } from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
@@ -797,28 +798,16 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
+  await expectColumns(page);
   await shot(page, {
     path: info.outputPath(`${name}.png`),
     animations: "disabled",
   });
 }
 
-async function showDesktopRails(page: Page, width: number) {
-  if (width === 1024) {
-    // Keep the same two desktop rails at the layout breakpoint.
-    await page.addStyleTag({
-      content: `
-        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-        .sections { grid-row: 2; grid-column: 1; display: flex; }
-        .shell { grid-row: 2; grid-column: 2; }
-        .topbar-menu { display: none; }
-      `,
-    });
-  }
-  if (width > 390) {
-    await expect(page.locator(".workspace > .sections")).toBeVisible();
-    await expect(page.locator(".shell > .rail")).toBeVisible();
-  }
+async function expectWindow(page: Page, width: number) {
+  await expectColumns(page);
+  if (width > 390) await expect(page.locator(".shell > .rail")).toBeVisible();
 }
 
 async function openAgentsAt(
@@ -829,7 +818,7 @@ async function openAgentsAt(
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
   await openProject(page, language, { adoption });
-  await showDesktopRails(page, width);
+  await expectWindow(page, width);
   return page.getByRole("tabpanel", {
     name: language === "ru" ? "Агенты" : "Agents",
   });
@@ -1019,7 +1008,7 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
         singleOverview: "default",
       });
       await page.getByRole("tab", { name: term, exact: true }).click();
-      await showDesktopRails(page, width);
+      await expectWindow(page, width);
       const panel = page.getByRole("tabpanel", { name: term });
       const start = panel.getByRole("button", {
         name: ru ? "Запустить агента" : "Start the agent",
@@ -1041,7 +1030,7 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
       const ru = language === "ru";
       await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
       await openProject(page, language, { standaloneOnly: true });
-      await showDesktopRails(page, width);
+      await expectWindow(page, width);
       const cardAgent = page.locator(".project-item .project-item-state");
       const agentLabel = ru
         ? "Claude Code вне роли"
@@ -1290,7 +1279,7 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
           singleOverview: scenario,
           adoption: scenario === "hand" ? "resume" : undefined,
         });
-        await showDesktopRails(page, width);
+        await expectWindow(page, width);
         const overview = page.getByRole("tabpanel", {
           name: ru ? "Обзор" : "Overview",
         });
@@ -1478,7 +1467,7 @@ for (const mode of ["single", "team"] as const) {
           language,
           mode === "single" ? { single: true, singleOverview: "hand" } : {},
         );
-        await showDesktopRails(page, width);
+        await expectWindow(page, width);
         const agent = page.locator(
           mode === "single" ? ".single-agent-card" : ".roster-standalone",
         );
@@ -1608,7 +1597,7 @@ for (const language of ["ru", "en"] as const) {
     await team.click();
     for (const width of [390, 1200, 1440, 1024]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
-      await showDesktopRails(page, width);
+      await expectWindow(page, width);
       await capture(page, info, `ade-315-owner-team-${width}-${language}`);
       if (width === 390) {
         await shot(limitBlock, {
@@ -1668,7 +1657,7 @@ for (const width of [390, 1024, 1200, 1440]) {
         singleOverview: "default",
       });
       await page.getByRole("tab", { name: term, exact: true }).click();
-      await showDesktopRails(page, width);
+      await expectWindow(page, width);
 
       const panel = page.getByRole("tabpanel", { name: term });
       const start = panel.getByRole("button", {

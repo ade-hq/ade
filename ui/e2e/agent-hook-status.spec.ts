@@ -3,6 +3,7 @@
 // the bridge of `control-core.ts`: no real core, client or account.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
@@ -111,20 +112,6 @@ async function open(
   });
 }
 
-async function show(page: Page, url: string) {
-  await page.goto(url);
-  if (page.viewportSize()?.width === 1024)
-    // The owner's layout: both rails in view at the narrower width too.
-    await page.addStyleTag({
-      content: `
-        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-        .sections { grid-row: 2; grid-column: 1; display: flex; }
-        .shell { grid-row: 2; grid-column: 2; }
-        .topbar-menu { display: none; }
-      `,
-    });
-}
-
 const rosterUrl = `/?project=${teamId}&tab=agents`;
 const globalUrl = "/?section=agents";
 const tabUrl = (item: Common_Terminal) =>
@@ -143,6 +130,7 @@ async function frame(page: Page, info: TestInfo, name: string) {
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(page.viewportSize()!.width);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await expectColumns(page);
   await shot(page, {
     path: info.outputPath(`ade-413-${name}.png`),
     animations: "disabled",
@@ -252,7 +240,7 @@ for (const language of languages) {
       const tabs = problemTabs();
       await open(page, tabs, { width, language });
       for (const [index, problem] of problems.entries()) {
-        await show(page, tabUrl(tabs[index]!));
+        await page.goto(tabUrl(tabs[index]!));
         const line = lineOf(page);
         await expect(line).toHaveCount(1);
         await expect(line).toHaveAttribute("data-hook-status", problem.kind);
@@ -290,7 +278,7 @@ for (const language of languages) {
         ["roster", rosterUrl, rosterRow],
         ["global", globalUrl, globalRow],
       ] as const) {
-        await show(page, url);
+        await page.goto(url);
         for (const [index, problem] of problems.entries()) {
           const chip = row(page, tabs[index]!).locator("[data-hook-status]");
           await expect(chip).toHaveText(work[language]);
@@ -323,7 +311,7 @@ for (const language of languages) {
         ["roster", rosterUrl, rosterRow],
         ["global", globalUrl, globalRow],
       ] as const) {
-        await show(page, url);
+        await page.goto(url);
         const chip = row(page, item).locator("[data-hook-status]");
         await expect(chip).toBeVisible();
         // Whole pixels: the chip is neither cut off nor outside its row.
@@ -340,7 +328,7 @@ for (const language of languages) {
         ).toBe(true);
         await frame(page, info, `${place}-long-${language}-${width}`);
       }
-      await show(page, tabUrl(item));
+      await page.goto(tabUrl(item));
       await expect(lineOf(page)).toBeVisible();
       await frame(page, info, `header-long-${language}-${width}`);
     });
@@ -362,7 +350,7 @@ for (const language of languages) {
         language,
         limits: { [mainAccount]: reading({ used_percent: 62 }) },
       });
-      await show(page, tabUrl(item));
+      await page.goto(tabUrl(item));
       const header = headerOf(page);
       const row = header.locator(".role-tab-limit-unknown");
       await expect(row.locator("dt")).toHaveText(
@@ -434,7 +422,7 @@ for (const [name, notes, window, shown] of [
       session: { ...terminals[0]!.agent!.session, verification: "verified" },
     });
     await open(page, [item], { limits: { [mainAccount]: reading(window) } });
-    await show(page, tabUrl(item));
+    await page.goto(tabUrl(item));
     const header = headerOf(page);
     await expect(header.locator(".role-tab-facts")).toContainText(shown);
     await expect(header.locator('[data-limit="unknown"]')).toHaveCount(
@@ -469,7 +457,7 @@ test("a confirmed session stands only in the tooltip of the state", async ({
     [rosterUrl, rosterRow],
     [globalUrl, globalRow],
   ] as const) {
-    await show(page, url);
+    await page.goto(url);
     for (const item of quiet) {
       await expect(row(page, item)).toBeVisible();
       await expect(row(page, item).locator("[data-hook-status]")).toHaveCount(
@@ -478,7 +466,7 @@ test("a confirmed session stands only in the tooltip of the state", async ({
     }
   }
   for (const [index, item] of quiet.entries()) {
-    await show(page, tabUrl(item));
+    await page.goto(tabUrl(item));
     const state = headerOf(page).locator(".role-tab-state");
     await expect(state).toBeVisible();
     await expect(lineOf(page)).toHaveCount(0);
@@ -504,7 +492,7 @@ for (const [place, url] of [
     await page.clock.install({ time: now - 60_000 });
     const item = tab(0, { state_since: iso(now) });
     await open(page, [item]);
-    await show(page, url ?? tabUrl(item));
+    await page.goto(url ?? tabUrl(item));
     const row = url === globalUrl ? globalRow : rosterRow;
     await expect(url ? row(page, item) : headerOf(page)).toBeVisible();
     // The project page's other view stays mounted, hidden, with its own mark.
@@ -545,7 +533,7 @@ for (const width of [390, 1440])
     ];
     await open(page, tabs, { width, launch: unverified });
 
-    await show(page, rosterUrl);
+    await page.goto(rosterUrl);
     for (const [index, item] of tabs.entries()) {
       const entry = page
         .locator(".roster-item")
@@ -561,13 +549,13 @@ for (const width of [390, 1440])
     await frame(page, info, `roster-notice-ru-${width}`);
 
     // The roster of all projects has no such notice, so its chip says it.
-    await show(page, globalUrl);
+    await page.goto(globalUrl);
     await expect(
       globalRow(page, tabs[0]!).locator("[data-hook-status]"),
     ).toHaveText("Работа не видна");
 
     for (const [index, item] of tabs.entries()) {
-      await show(page, tabUrl(item));
+      await page.goto(tabUrl(item));
       const notice = headerOf(page).locator('[data-launch="unverified"]');
       // Whichever is expected first: its counterpart must then be absent.
       await expect(index === 0 ? notice : lineOf(page)).toBeVisible();
@@ -602,7 +590,7 @@ test("the Dialogue's own Codex notice is not said twice in one view", async ({
     },
   });
   // Wide: the Dialogue stands beside the terminal with its notice.
-  await show(page, tabUrl(item));
+  await page.goto(tabUrl(item));
   const notice = page.locator(".dialogue-notice");
   await expect(notice).toBeVisible();
   await expect(lineOf(page)).toHaveCount(0);

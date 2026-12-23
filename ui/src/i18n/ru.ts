@@ -170,7 +170,8 @@ export const ru: typeof en = {
     saveFailed: "Не удалось сохранить выбор.",
     stopping: (count: number) =>
       `Останавливаем ${numbers.format(count)} ${count % 10 === 1 && count % 100 !== 11 ? "агента" : "агентов"}…`,
-    couldNotStop: "Эти агенты не остановились вовремя.",
+    couldNotStop: "Эти агенты не остановлены.",
+    unsentText: "Возможно, неотправленный текст в терминале",
     interruptSent: "Отправлена команда прервать работу",
     stopFailed: "Не удалось остановить ядро.",
     restoring: "Восстанавливаем остановленных агентов…",
@@ -263,6 +264,20 @@ export const ru: typeof en = {
     launcher:
       "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у клиента».",
     willBe: (permission: string) => `Права: ${permission}`,
+    chipAsClient: "Права как у клиента",
+    newRoles: {
+      apply: "Применить к существующим ролям",
+      count: (roles: number, permission: string) =>
+        `Права изменятся на «${permission}» у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      nextStart: "Вступит в силу при следующем запуске каждой роли.",
+      confirm: "Применить",
+      notNow: "Не сейчас",
+      changed: (roles: number) =>
+        `Права изменены у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      none: "Ролей, которым нужно изменить права, нет.",
+      skipped: (roles: number) =>
+        `Роли на OpenCode остались как были: ${numbers.format(roles)}.`,
+    },
   },
   worktreeSandbox: {
     label: "Песочница рабочей копии",
@@ -683,6 +698,49 @@ export const ru: typeof en = {
       vendor_limit_unknown: "Текущий лимит подписки неизвестен.",
       account_held: "Аккаунт на паузе",
     } as Partial<Record<string, string>>,
+    /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
+    launchAccount: {
+      byPlan: (account: string) => `По плану проекта: «${account}»`,
+      byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      newByPlan: (account: string) =>
+        `Начнётся на «${account}» по плану проекта`,
+      newChosen: (account: string) =>
+        `Начнётся на «${account}», этот аккаунт выбрали вы`,
+      chosenBlocked: (account: string, reason: string) =>
+        `Вы выбрали «${account}», но ${reason}. Нажмите, чтобы начать по плану или сменить аккаунт.`,
+      same: (account: string) => `Продолжится на «${account}»`,
+      sameMoved: (account: string) =>
+        `Продолжится на «${account}»: на прежнем аккаунте нет места`,
+      sameChosen: (account: string) =>
+        `Продолжится на «${account}», этот аккаунт выбрали вы`,
+      sameNotCarried: (account: string, chosen: string) =>
+        `Продолжится на «${account}»: этот разговор нельзя перенести на «${chosen}». Ваш выбор подействует в новой сессии.`,
+      refused: (account: string, reason: string) =>
+        `Агент не запущен. Вы выбрали для него «${account}», но ${reason}.`,
+      refusedRunning: (account: string, reason: string) =>
+        `Агент не перезапущен и работает как раньше. Вы выбрали для него «${account}», но ${reason}.`,
+      reasons: {
+        limitUntil: (until: string) =>
+          `лимит подписки исчерпан до ${moment(until)}`,
+        limit: "лимит подписки исчерпан",
+        ceiling: "он дошёл до потолка, заданного для подписки",
+        share: "проект израсходовал свою долю этой подписки",
+        reserve: "он дошёл до порога для резервного списка",
+        unread: "не удалось узнать, сколько лимита на нём осталось",
+        held: (until: string) => `он на паузе до ${moment(until)}`,
+        signedOut: "в нём не выполнен вход",
+        unavailable: "сейчас он недоступен",
+      },
+      startByPlan: (account: string) => `Начать по плану: «${account}»`,
+      startByPlanNote:
+        "Ваш выбор аккаунта снимется, дальше агент пойдёт по плану проекта.",
+      planNoRoom: "По плану сейчас тоже нет аккаунта с запасом.",
+      chooseAnother: "Выбрать другой аккаунт",
+      changed: (from: string, to: string) =>
+        `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
+      changedRunning: (from: string, to: string) =>
+        `Агент не перезапущен и работает как раньше: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
+    },
     /** ADE-489: a start that an account's hold refused. */
     held: {
       account: (until: string) =>
@@ -692,6 +750,8 @@ export const ru: typeof en = {
       noneFree: (until: string) =>
         `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
     },
+    /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+    waitOver: "Агент уже не ждёт, перезапуск не нужен.",
     unusableFix: {
       install: "Как установить клиент",
       missing: (path: string) => `Папки нет по пути ${path}`,
@@ -1253,13 +1313,17 @@ export const ru: typeof en = {
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
       limitLine: (account: string | null, reset: string | null) =>
-        `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+      /** The role's state while its limit has reset and it stands (ADE-529). */
+      limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
-        `Лимит аккаунта${account ? ` ${account}` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
       goOn: "Перезапустить и продолжить",
       goOnWarning:
         "Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.",
+      unsentHoldsMove:
+        "Возможно, в терминале неотправленный текст. Аккаунт сменится сам, когда вы его отправите.",
       limitStartRefused:
         "Запустить на этом аккаунте сейчас не получится: смените аккаунт.",
       closeOptions: "Закрыть параметры",
@@ -1340,6 +1404,8 @@ export const ru: typeof en = {
       moveHoldEnded: (role: string) =>
         `${role}: пауза аккаунта закончилась, запустите агента снова`,
       moveTo: "Аккаунт",
+      moveUnsentLoss:
+        "Если в терминале остался неотправленный текст, он пропадёт.",
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
       moveApply: "Перенести",
       moveClient: "Antigravity поддерживает один аккаунт.",
@@ -1373,10 +1439,13 @@ export const ru: typeof en = {
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
         codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
         account_held: "Этот аккаунт на паузе.",
+        slowed: "Лимит этого аккаунта на исходе, остаток сохранён.",
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `Этот аккаунт на паузе до ${moment(until)}.`,
+      moveSkippedSlowed: (until: string) =>
+        `Лимит этого аккаунта на исходе, остаток сохранён до ${moment(until)}.`,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
       moveStep: {
         waiting_turn_end: "Перенос: ждём конец хода",

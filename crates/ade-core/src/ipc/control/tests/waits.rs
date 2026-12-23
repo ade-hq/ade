@@ -298,6 +298,43 @@ async fn a_notice_during_the_persons_turn_leaves_it_theirs_and_after_a_cut_one_d
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_after_a_failed_one_is_told_and_the_error_stays_until_it_begins() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+    let error = || {
+        let shared = core.service().store_handle().unwrap();
+        let adapter = shared.lock().unwrap().claude_generation(&pm.terminal, 1);
+        adapter.unwrap().unwrap().binding.last_error
+    };
+    let failed = Some("server_error".to_owned());
+
+    pm.types(&core, "Fix the build");
+    pm.report(
+        &core,
+        "UserPromptSubmit",
+        json!({"prompt": "Fix the build"}),
+    );
+    pm.report(&core, "StopFailure", json!({"error": "server_error"}));
+    assert_eq!(error(), failed);
+    // A subagent still asks, and a notice that joins its request begins no turn.
+    let request = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+    pm.report(&core, "PermissionRequest", request);
+    pm.report(&core, "UserPromptSubmit", json!({"prompt": NOTICE}));
+    assert_eq!(error(), failed);
+    pm.report(&core, "Stop", json!({}));
+    assert_eq!((error(), told(&core, TURN_ENDED)), (failed, 0));
+
+    pm.types(&core, "Go on");
+    pm.report(&core, "UserPromptSubmit", json!({"prompt": "Go on"}));
+    assert_eq!(error(), None);
+    pm.report(&core, "Stop", json!({}));
+    assert_eq!(told(&core, TURN_ENDED), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_is_told_once_when_a_turn_the_client_began_fails_at_it_again() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;
@@ -403,4 +440,141 @@ async fn a_draft_outlives_a_turn_that_the_client_began() {
     let idle = json!({"notification_type": "idle_prompt"});
     worker.report(&core, "Notification", idle);
     assert_eq!(kept(&core, &mut owner, &project, &worker).await, None);
+}
+
+/// Restarts the agent's role with the wait, `None` once it has begun anew, else why not.
+async fn restart_refused(
+    core: &Core,
+    owner: &mut Client,
+    agent: &Agent,
+    wait_ms: u32,
+) -> Option<Value> {
+    let role = {
+        let shared = core.service().store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let adapter = store.claude_generation(&agent.terminal, 1).unwrap();
+        adapter.unwrap().binding.role_id
+    };
+    let args = json!({
+        "role_id": role, "expect_generation": 1, "session": "new", "wait_ms": wait_ms,
+    });
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    if response["ok"] == true {
+        assert_eq!(response["result"]["terminal"]["generation"], 2);
+        return None;
+    }
+    assert_eq!(response["error"]["code"], "not_idle", "{response}");
+    Some(response["error"]["details"].clone())
+}
+
+/// A minute of silence: Claude's idle report counts five seconds after the last input.
+async fn falls_silent(core: &Core, agent: &Agent) {
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+    let idle = json!({"notification_type": "idle_prompt"});
+    agent.report(core, "Notification", idle);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waited_restart_leaves_a_begun_line_and_goes_on_once_it_is_sent() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let worker = Agent::start(&core, &mut owner, &project, &account, "worker").await;
+
+    typed_into(&core, &worker, "Fix the build\r").await;
+    worker.turn(&core, "Fix the build");
+    let working = Some(json!({}));
+    assert_eq!(
+        restart_refused(&core, &mut owner, &worker, 100).await,
+        working
+    );
+
+    typed_into(&core, &worker, "And the ").await;
+    worker.turn(&core, NOTICE);
+    falls_silent(&core, &worker).await;
+    let draft = Some(json!({"reason": "draft_possible"}));
+    assert_eq!(
+        restart_refused(&core, &mut owner, &worker, 100).await,
+        draft
+    );
+
+    typed_into(&core, &worker, "tests\r").await;
+    worker.turn(&core, "And the tests");
+    falls_silent(&core, &worker).await;
+    assert_eq!(
+        restart_refused(&core, &mut owner, &worker, 2_000).await,
+        None
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_begun_during_the_persons_turn_is_a_draft_and_the_answer_to_a_request_is_not() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let worker = Agent::start(&core, &mut owner, &project, &account, "worker").await;
+    let begins = async |line: &str| {
+        typed_into(&core, &worker, &format!("{line}\r")).await;
+        worker.report(&core, "UserPromptSubmit", json!({"prompt": line}));
+    };
+    let request = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+
+    begins("Fix the build").await;
+    worker.report(&core, "PermissionRequest", request.clone());
+    typed_into(&core, &worker, "1").await;
+    // The mouse on its way over the tab.
+    typed_into(&core, &worker, "\x1b[<35;20;10M").await;
+    worker.report(&core, "Stop", json!({}));
+    falls_silent(&core, &worker).await;
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, None);
+
+    begins("Now the tests").await;
+    typed_into(&core, &worker, "And ").await;
+    worker.report(&core, "PermissionRequest", request);
+    typed_into(&core, &worker, "1").await;
+    worker.report(&core, "Stop", json!({}));
+    falls_silent(&core, &worker).await;
+    let draft = Some(json!("draft_possible"));
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, draft);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_question_of_two_parts_leaves_no_draft_and_the_next_key_begins_one() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let worker = Agent::start(&core, &mut owner, &project, &account, "worker").await;
+    let question = json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": []}});
+
+    typed_into(&core, &worker, "Fix the build\r").await;
+    worker.report(
+        &core,
+        "UserPromptSubmit",
+        json!({"prompt": "Fix the build"}),
+    );
+    worker.report(&core, "PermissionRequest", question.clone());
+    typed_into(&core, &worker, "1").await;
+    typed_into(&core, &worker, "2").await;
+    worker.report(&core, "PostToolUse", question.clone());
+    worker.report(&core, "Stop", json!({}));
+    falls_silent(&core, &worker).await;
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, None);
+
+    typed_into(&core, &worker, "Now the tests\r").await;
+    worker.report(
+        &core,
+        "UserPromptSubmit",
+        json!({"prompt": "Now the tests"}),
+    );
+    worker.report(&core, "PermissionRequest", question.clone());
+    typed_into(&core, &worker, "1").await;
+    worker.report(&core, "PostToolUse", question);
+    typed_into(&core, &worker, "And ").await;
+    worker.report(&core, "Stop", json!({}));
+    falls_silent(&core, &worker).await;
+    let draft = Some(json!("draft_possible"));
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, draft);
 }

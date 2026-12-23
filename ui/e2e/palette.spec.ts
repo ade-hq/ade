@@ -20,6 +20,7 @@ import {
   shot,
   type FixtureBuild,
 } from "./support/core-build";
+import { expectColumns } from "./support/columns";
 import {
   addControlCore,
   controlPaletteSearch,
@@ -489,6 +490,7 @@ for (const language of ["ru", "en"] as const) {
           await page.evaluate(() => document.fonts.ready);
           await noSideScroll(page, width);
           await wholeWords(page);
+          await expectColumns(page);
           await shot(page, {
             path: info.outputPath(`palette-${state}-${language}-${width}.png`),
             animations: "disabled",
@@ -1166,19 +1168,9 @@ function runBridge(setup: RunSetup) {
   if (!setup.phone) Object.assign(window, desktop);
 }
 
-/** The desktop rails open, as the owner runs adehq (shots rule). */
-async function openRails(page: Page, width: number) {
+async function expectWindow(page: Page, width: number) {
   if (width === 390) return;
-  if (width === 1024)
-    await page.addStyleTag({
-      content: `
-      .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-      .sections { grid-row: 2; grid-column: 1; display: flex; }
-      .shell { grid-row: 2; grid-column: 2; }
-      .topbar-menu { display: none; }
-    `,
-    });
-  await expect(page.locator(".sections")).toBeVisible();
+  await expectColumns(page);
   await expect(page.locator(".rail .project-list")).toBeVisible();
 }
 
@@ -1286,7 +1278,7 @@ for (const language of ["ru", "en"] as const) {
           bindings: { [reverie.id]: runBinding(reverie, run.label, at, false) },
         });
         await page.goto(`/?project=${reverie.id}`);
-        await openRails(page, width);
+        await expectWindow(page, width);
         // The header's own button, which the palette presses.
         await expect(
           page.locator(".run-control").getByRole("button", { name: run.label }),
@@ -3198,7 +3190,7 @@ test("wizard to an explicit tab keeps the Projects rail scrolled (B39)", async (
   });
   for (const width of [1440, 1200, 1024]) {
     await page.setViewportSize({ width, height: 700 });
-    await openRails(page, width);
+    await expectWindow(page, width);
     await shot(page, { path: info.outputPath(`wizard-to-code-${width}.png`) });
   }
 });
@@ -4129,7 +4121,7 @@ for (const language of ["ru", "en"] as const) {
           paletteSearchTexts: [model],
         });
         await ready(page, `/?project=${teamId}`);
-        await openRails(page, width);
+        await expectWindow(page, width);
         const palette = page.getByRole("dialog", {
           name: words[language].palette,
         });
@@ -4139,6 +4131,7 @@ for (const language of ["ru", "en"] as const) {
         const capture = async (state: string) => {
           await noSideScroll(page, width);
           await wholeWords(page);
+          await expectColumns(page);
           await shot(page, {
             path: info.outputPath(`ade-399-${language}-${width}-${state}.png`),
             animations: "disabled",

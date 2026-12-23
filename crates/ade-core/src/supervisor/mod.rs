@@ -6,7 +6,7 @@ pub(crate) mod dispatch_tests;
 pub(crate) mod duty;
 mod machine;
 mod recovery;
-mod settings;
+pub(crate) mod settings;
 mod views;
 mod window_close;
 
@@ -38,6 +38,7 @@ use crate::{
     pty::Manager,
     store::{Store, StoreError, UnitKind, daily},
     wire::{
+        agents::RolePermission,
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
         events::{CoreData, SubscriptionData},
         session::Limits,
@@ -265,6 +266,7 @@ impl Service {
             },
             projects_root: Some(projects_root),
             skip_folder_trust: Some(true),
+            new_roles_permission: Some(RolePermission::Default),
         };
         let decoder = Decoder::new().map_err(|_| StartError::internal())?;
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
@@ -382,6 +384,11 @@ impl Service {
 
     pub(crate) fn skip_folder_trust(&self) -> bool {
         self.with_core_state(|state| state.skip_folder_trust == Some(true))
+    }
+
+    /// The app-wide setting for new roles. It is read once, where a role is created.
+    pub(crate) fn new_roles_permission(&self) -> RolePermission {
+        self.with_core_state(|state| state.new_roles_permission.unwrap_or_default())
     }
 
     pub(crate) fn with_core_state<T>(&self, read: impl FnOnce(&CoreData) -> T) -> T {
@@ -585,7 +592,7 @@ struct Config {
     skip_folder_trust: bool,
     stop_grace: Duration,
     vendor_timeout: Duration,
-    limit_room_percent: u8,
+    limit_room_percent: crate::pick::Room,
     limit_fresh_ms: i64,
     reading_min_interval_ms: i64,
     usage_event_ms: i64,
@@ -754,7 +761,13 @@ impl Config {
                 1,
                 15_000,
             )? as u64),
-            limit_room_percent: number("limit_room_percent", 90, 0, 100)? as u8,
+            // An absent key stays absent: only then the two bounds of room differ (pick.md).
+            limit_room_percent: crate::pick::Room(
+                file.contains_key("limit_room_percent")
+                    .then(|| number("limit_room_percent", 0, 0, 100))
+                    .transpose()?
+                    .map(|percent| percent as u8),
+            ),
             limit_fresh_ms: number("limit_fresh_ms", 300_000, 1, i64::MAX)?,
             reading_min_interval_ms: number("reading_min_interval_ms", 60_000, 1, i64::MAX)?,
             usage_event_ms: number("usage_event_ms", 10_000, 1, i64::MAX)?,
@@ -967,6 +980,7 @@ pub(crate) fn run_service(
         .get_mut()
         .expect("core state poisoned")
         .skip_folder_trust = Some(config.skip_folder_trust);
+    service.load_new_roles_permission();
     if crate::cli::install(&service.platform.paths.dirs().data).is_err() {
         service.trace("cli.install_failed");
     }

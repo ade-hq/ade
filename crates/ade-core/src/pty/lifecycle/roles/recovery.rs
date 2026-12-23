@@ -8,7 +8,7 @@ use crate::{
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
     ipc::receipts::Receipt,
-    pick::Hold,
+    pick::{Hold, Purpose},
     store::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
         account_plan::EffectiveAccountPlan,
@@ -16,7 +16,7 @@ use crate::{
     supervisor::duty::MAX_ATTEMPTS,
     wire::{
         JsonObject,
-        accounts::{LimitVerdict, SignInState, parse_limit_timestamp},
+        accounts::{LimitVerdict, SignInState},
         agents::{
             AdapterState, RecoveryAuthority, RecoveryHistoryKind, RecoverySetArgs, RecoverySource,
         },
@@ -59,6 +59,8 @@ pub(in crate::pty::lifecycle) struct Admission {
     episode: Episode,
     op_id: String,
     account_id: String,
+    /// The session's own account, or another one for it: which bound of room applies.
+    purpose: Purpose,
     plan: Option<EffectiveAccountPlan>,
     /// The assigned duty role that asked, or `None` for ADE's own writer.
     duty: Option<String>,
@@ -170,7 +172,11 @@ impl Admission {
         if route_key(&account) != self.route {
             return Err(refused("account"));
         }
-        if service.recovery_verdict(&account) != LimitVerdict::Room {
+        let verdict = match self.purpose {
+            Purpose::Start => service.start_verdict(&account),
+            Purpose::Move => service.recovery_verdict(&account),
+        };
+        if verdict != LimitVerdict::Room {
             return Err(refused("reading"));
         }
         Ok(account)
@@ -303,7 +309,6 @@ impl Admission {
     }
 }
 
-/// The latest reset among the reached windows, when every one has a known end.
 /// Whether ADE's adapter finds the session's transcript now where the resume
 /// would look: the account's launch home and, for Qwen Code, the runtime
 /// folder a launch on the account gets (accounts.md 3.2). The cached flag only
@@ -367,16 +372,6 @@ fn transcript_visible(
         return Ok(false);
     }
     Ok(check_transcript(&home, binding).is_ok())
-}
-
-fn reading_reset(account: &crate::store::AccountRecord) -> Option<i64> {
-    let reading = account.account.limits.as_ref()?;
-    let mut latest = None;
-    for window in reading.windows.iter().filter(|window| window.reached) {
-        let reset = parse_limit_timestamp(window.resets_at.as_deref()?)?;
-        latest = Some(latest.map_or(reset, |known: i64| known.max(reset)));
-    }
-    latest
 }
 
 impl Manager {
@@ -553,7 +548,7 @@ impl Manager {
             })
             .map_err(store_failure)
         };
-        if service.recovery_verdict(&account) == LimitVerdict::Unknown || unknown_gate(&account)? {
+        if service.start_verdict(&account) == LimitVerdict::Unknown || unknown_gate(&account)? {
             let _ = service.read_account_limits(&account.account.id);
             if let Some(fresh) = store
                 .lock()
@@ -574,16 +569,18 @@ impl Manager {
             .map_err(store_failure)?
             .resets_at
             .filter(|reset| *reset > now());
-        let verdict = service.recovery_verdict(&account);
+        let verdict = service.start_verdict(&account);
         if verdict == LimitVerdict::Unknown {
             return replace(wait("reading", recorded_reset, recorded_reset.is_some()));
         }
-        // Every blocker counts: the latest known reset among the reached
+        // Every blocker counts: the latest known reset among the full
         // windows and the gates schedules the wake when all of them have one
         // (recovery.md, account eligibility).
         let mut blockers: Vec<(&'static str, Option<i64>)> = Vec::new();
         if verdict == LimitVerdict::Full {
-            blockers.push(("limit", reading_reset(&account).or(recorded_reset)));
+            let reading = account.account.limits.as_ref();
+            let reset = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+            blockers.push(("limit", reset.or(recorded_reset)));
         }
         blockers.extend(
             gate::start_blockers(
@@ -689,6 +686,7 @@ impl Manager {
             episode: episode.clone(),
             op_id: op_id.into(),
             account_id: account.account.id.clone(),
+            purpose: Purpose::Start,
             plan: plan.clone(),
             duty: duty.map(|(role, _)| role.to_owned()),
             route,
@@ -774,6 +772,12 @@ impl Manager {
         let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
         excluded.extend(managed_plan::needing_person(service, store, plan)?);
         let (kind, review) = managed_plan::active_route(store, &exact.role)?;
+        let asked = managed_plan::history::Asked::recovery(
+            &store.lock().expect("store poisoned"),
+            duty.map(|(_, receipt)| &receipt.request.principal),
+            op_id,
+            &exact.role,
+        )?;
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -782,7 +786,7 @@ impl Manager {
                 managed_plan::successor(&exact.role, kind, &exact.source, true),
                 review.clone(),
                 exact.location.cwd.as_path(),
-                excluded.clone(),
+                (excluded.clone(), Some(asked.clone())),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
@@ -802,6 +806,7 @@ impl Manager {
                 episode: episode.clone(),
                 op_id: op_id.into(),
                 account_id: account.account.id.clone(),
+                purpose: Purpose::Move,
                 plan: exact.plan.clone(),
                 duty: duty.map(|(role, _)| role.to_owned()),
                 route: route_key(&account),
@@ -837,6 +842,7 @@ impl Manager {
                                 episode: episode.clone(),
                                 op_id: op_id.into(),
                                 account_id: account.account.id.clone(),
+                                purpose: Purpose::Move,
                                 plan: exact.plan.clone(),
                                 duty: duty.map(|(role, _)| role.to_owned()),
                                 route: route_key(&account),
