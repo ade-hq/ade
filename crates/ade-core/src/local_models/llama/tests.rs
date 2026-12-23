@@ -721,7 +721,7 @@ const DOWNLOAD_BOUND: Duration = Duration::from_secs(10 * 60);
 // workflow step runs it on Linux, macOS and Windows; the unit tests never do.
 #[tokio::test]
 #[ignore = "downloads the pinned llama.cpp archive and a small GGUF model"]
-async fn a_small_pinned_gguf_streams_an_answer_on_the_cpu() {
+async fn real_small_pinned_gguf_streams_an_answer_on_the_cpu() {
     let root = tempfile::tempdir().unwrap();
     let platform = platform(root.path());
     let mut llama = Llama::new(&platform).expect("a reviewed llama.cpp archive for this host");
