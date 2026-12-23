@@ -15,6 +15,7 @@
 
 Var AdePreviousDir
 Var AdeBuild
+Var AdeCoreWorks
 Var AdeResult
 Var AdeText
 Var AdeFile
@@ -174,19 +175,39 @@ Var AdeTries
   ${EndIf}
 !macroend
 
+; Without a core that runs, nothing here can remove what it registered or wrote: an antivirus took
+; the unsigned program away, or the person deleted it.
+!macro AdeLeftBehind
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} ${FileExists} "$LOCALAPPDATA\ADE\*.*"
+    !insertmacro AdeText \
+      "${PRODUCTNAME} is being removed, but ade-core.exe is missing or damaged, so two things stay: the task in Task Scheduler, in the folder ADE (or ADE Core among the startup apps), and your data in $LOCALAPPDATA\ADE. To clear both, install ${PRODUCTNAME} again, then remove it and choose to delete the data." \
+      "${PRODUCTNAME} удаляется, но файла ade-core.exe нет или он повреждён, поэтому остаются задание в Планировщике заданий, в папке ADE (или ADE Core в автозагрузке), и ваши данные в $LOCALAPPDATA\ADE. Чтобы убрать и то и другое, установите ${PRODUCTNAME} снова, затем удалите и отметьте удаление данных."
+  ${Else}
+    !insertmacro AdeText \
+      "${PRODUCTNAME} is being removed, but ade-core.exe is missing or damaged, so its task stays in Task Scheduler, in the folder ADE (or ADE Core among the startup apps). To clear it, install ${PRODUCTNAME} again and then remove it." \
+      "${PRODUCTNAME} удаляется, но файла ade-core.exe нет или он повреждён, поэтому остаётся задание в Планировщике заданий, в папке ADE (или ADE Core в автозагрузке). Чтобы убрать его, установите ${PRODUCTNAME} снова и затем удалите."
+  ${EndIf}
+  !insertmacro AdeShow MB_ICONEXCLAMATION
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
+  StrCpy $AdeCoreWorks 0
   ${If} ${FileExists} "$INSTDIR\ade-core.exe"
     !insertmacro AdeStopCore "$INSTDIR\ade-core.exe"
     ; "error": the program is damaged and cannot run. That must not keep it installed for ever.
-    ${If} $AdeResult != "0"
-    ${AndIf} $AdeResult != "error"
+    ${If} $AdeResult == "0"
+      StrCpy $AdeCoreWorks 1
+    ${ElseIf} $AdeResult != "error"
       !insertmacro AdeCoreStillRuns
     ${EndIf}
     !insertmacro AdeNeedFile "$INSTDIR\ade-core.exe"
+  ${EndIf}
 
-    ${If} $UpdateMode <> 1
+  ${If} $UpdateMode <> 1
+    ${If} $AdeCoreWorks = 1
       ; The installer runs the uninstaller in its own folder, a person runs a copy of it.
       ${If} $EXEDIR == $INSTDIR
         !insertmacro AdeCore "$INSTDIR\ade-core.exe" starts-at-login
@@ -215,6 +236,10 @@ Var AdeTries
           !insertmacro AdeShow MB_ICONEXCLAMATION
         ${EndIf}
       ${EndIf}
+    ; Not when the installer runs the uninstaller: it registers the task anew a moment later.
+    ${ElseIf} $EXEDIR != $INSTDIR
+    ${OrIf} $DeleteAppDataCheckboxState = 1
+      !insertmacro AdeLeftBehind
     ${EndIf}
   ${EndIf}
 !macroend

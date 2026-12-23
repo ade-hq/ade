@@ -1,8 +1,8 @@
 #requires -Version 7.4
 # Builds the Windows installer and takes it through its life on a GitHub-hosted machine
 # (platform.md 9.4): install, start, an update over the running core, a core that does not stop, a
-# program in use during the copy, a move to another folder, removal. Every step has a time limit and
-# prints one line, `ok` or `FAIL`.
+# program in use during the copy, a move to another folder, removal, also without a core that runs.
+# Every step has a time limit and prints one line, `ok` or `FAIL`.
 #
 #   pwsh scripts/ci/windows/installer-check.ps1                 builds first (needs what
 #                                                               scripts/bundle-windows.ps1 needs)
@@ -267,8 +267,14 @@ function Test-Installer([bool] $window) {
 
     Step 'nothing of ADE is here yet' 30 {
         Assert (-not (Test-Path $first) -and -not (Test-Path $data) -and -not (Get-Uninstall)) 'ADE is already installed'
-        $admin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        $before = Get-Registration
+        Assert (-not $before.Task -and -not $before.Entry) 'a core of ADE is already registered'
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $admin = [Security.Principal.WindowsPrincipal]::new($me).IsInRole(
             [Security.Principal.WindowsBuiltInRole]::Administrator)
+        # The claims also hold a group that Windows has only switched off for this process.
+        $groups = @($me.Claims | ForEach-Object Value)
+        Assert (-not $Log -or $groups -notcontains 'S-1-5-32-544') 'the standard account is an administrator'
         "profile folder $(Split-Path ([Environment]::GetFolderPath('UserProfile')) -Leaf)", "administrator: $admin"
     }
     Step 'silent install' 180 {
@@ -276,6 +282,8 @@ function Test-Installer([bool] $window) {
         Assert ($code -eq 0) "exit code $code"
         Assert-Programs $first
         Assert ([bool](Get-Uninstall)) 'no entry in the list of installed apps'
+        # Before anything here registers a core, so this task is the installer's own work.
+        Assert (Get-Registration).Task 'the installer did not register the task'
         Assert-Registration $first $false
     }
     Step 'the core starts and answers status' 90 {
@@ -361,6 +369,44 @@ function Test-Installer([bool] $window) {
         Assert ((Get-Content "$own\file.txt") -eq 'mine') 'the folder behind a link was emptied'
         Remove-Item $own -Recurse -Force
     }
+    Step 'remove with the data when the core is missing: the uninstaller says what stays' 180 {
+        Test-RemovalWithoutCore $first $data $true { Remove-Item -LiteralPath "$first\ade-core.exe" -Force }
+    }
+    Step 'remove when the core is damaged: the uninstaller says what stays' 180 {
+        Test-RemovalWithoutCore $first $data $false { [IO.File]::WriteAllText("$first\ade-core.exe", 'damaged') }
+    }
+}
+
+# Installs, takes the core away, removes ADE and compares what the uninstaller says with what is
+# there. Then does what it advises, which leaves the machine as it was before.
+function Test-RemovalWithoutCore([string] $folder, [string] $data, [bool] $withData, [scriptblock] $spoil) {
+    $code = Install $folder
+    Assert ($code -eq 0) "exit code $code"
+    $null = New-Item -ItemType Directory -Force "$data\state"
+    Set-Content "$data\state\installer-check.txt" 'kept'
+    # Windows lets go of a program a moment after its end.
+    $null = Wait-For 'the core could not be spoiled' { $null = & $spoil; $true }
+
+    # An uninstaller goes on in a copy of itself, whose caller has ended and with it the console for
+    # its text. Started as such a copy, with `_?=`, it can be waited for and read.
+    $copy = "$env:TEMP\ade-check-uninstall.exe"
+    Copy-Item -LiteralPath "$folder\uninstall.exe" $copy -Force
+    $told = Invoke-Bounded $copy "$($withData ? '/S /DELETEAPPDATA' : '/S') _?=$folder" -Capture
+    $null = Wait-For 'the copy of the uninstaller could not be deleted' { Remove-Item -LiteralPath $copy; $true }
+    Assert ($told.Code -eq 0) "the uninstaller ended with exit code $($told.Code): $($told.Text)"
+    Assert (-not (Test-Path -LiteralPath $folder)) "programs are left in $folder"
+    Assert (-not (Get-Uninstall)) 'the entry in the list of installed apps is left'
+
+    Assert (Get-Registration).Task 'the task is gone, so this step proves nothing'
+    Assert ((Get-Content "$data\state\installer-check.txt") -eq 'kept') 'a file in the data folder is gone'
+    Assert $told.Text.Contains('Task Scheduler') "the uninstaller does not name the task: '$($told.Text)'"
+    $named = $told.Text.Contains('AppData\Local\ADE')
+    Assert ($named -eq $withData) "asked to delete the data: $withData, the text names it: ${named}: '$($told.Text)'"
+
+    $code = Install $folder
+    Assert ($code -eq 0) "the install after it: exit code $code"
+    Remove-Ade $folder '/S /DELETEAPPDATA'
+    Assert (-not (Test-Path $data)) 'the data is left after the second removal'
 }
 
 # Why the other account's run ended, in every case: a child that dies before its first line leaves
