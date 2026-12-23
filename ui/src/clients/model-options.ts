@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
+import type { Hold } from "../shell/press";
 
 type Scope = Args<"account.model_options">;
 type Options = Result<"account.model_options">;
@@ -417,5 +418,18 @@ export function createModelOptions(
       else picker?.close();
     },
     refresh: () => picker?.refresh(),
+  };
+}
+
+/** The options as a form draws them: an answer waits for the end of a press. */
+export function heldModelOptions(
+  live: ReturnType<typeof createModelOptions>,
+  hold: Hold,
+) {
+  return {
+    ...live,
+    options: hold(live.options),
+    unavailable: hold(live.unavailable),
+    hold,
   };
 }

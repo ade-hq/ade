@@ -2310,12 +2310,19 @@ connections cannot invoke them. The desktop Settings dialog uses the native file
   same files, provide the earlier `previous_preview_id`. The call returns an opaque
   `preview_id`, readiness, account, pin and role rows, live projects and account selections.
   Role account selections use a live account UUID or `source:<zero-based account row>`.
-  The selected account determines the role client. A role key of `pm` or `lead` confirms the
+  The selected account determines the role client. `by_plan` takes the place of the account in a
+  project with a plan. `take_model` answers whether the role gets the file's model and effort
+  ([import](import.md), Model and effort). `rules` takes the router's selection rules into the
+  pick policy, by the `id` of each row in the preview's `rules`; a rule without an answer stays as
+  it is ([import](import.md#selection-rules)). `standing`, `reread` and the project answers in
+  `rereads` decide whether a role stands and which files come back to it after a compaction
+  ([import](import.md), Standing record and Rereading). A role key of `pm` or `lead` confirms the
   corresponding control set. A reduced pin requires both `apply` and `reduced`.
 - `account.import.confirm` takes only the `preview_id` of a ready preview. It re-reads the files,
   checks their byte digests and revalidates the destination under the immediate store transaction.
-  Its receipt counts changed accounts, project settings and roles. Retrying a committed token
-  returns that receipt. An identical repeat in a new preview produces zero changes and no
+  Its receipt counts changed accounts, project settings and roles. The rules taken are written to
+  the pick policy file after the commit, and `rules` in the receipt says whether they were. Retrying
+  a committed token returns that receipt, and first writes the rules it says are not saved. An identical repeat in a new preview produces zero changes and no
   additional persisted receipt.
 - `account.import.cancel` discards a pending `preview_id` and returns an empty result.
   Preview and cancellation perform no persistent writes. The core keeps up to eight previews
@@ -2327,7 +2334,8 @@ names and row indexes, and a stable reason such as `required_field`, `unsupporte
 `choices_required`, `source_changed`, or `destination_changed` as its reason. The core
 keeps pending session IDs, selected clients and accounts, languages, and ordered read paths
 in its private store. The local owner preview displays the pending session ID. Native role
-and event frames have no pending session or role read paths. The receipt contains counts only.
+and event frames have no pending session and no read list. The two files the owner takes for a
+role are its settings from then on, and the frames carry them as after `role.set_control`. The receipt contains counts only.
 
 ## 23. Project owner pages (ADE-309)
 

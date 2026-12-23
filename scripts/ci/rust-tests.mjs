@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Runs `test:rust` and `test:rust:loopback` in two parts each, so that CI can run them side by
-// side: the unit tests of the ade-core library, and everything else.
-//   node scripts/ci/rust-tests.mjs library|rest|loopback-library|loopback-rest
+// Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
+// unit tests of the ade-core library, and everything else. With the loopback, the library's own
+// tests are two parts.
+//   node scripts/ci/rust-tests.mjs library|rest|loopback-library|loopback-tasks|loopback-rest
 // The targets come from Cargo's metadata, so a new test file or crate needs no entry here.
 import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -9,6 +10,9 @@ import { pathToFileURL } from "node:url";
 const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
 const otherKinds = new Set(["bin", "test", "example", "bench", "custom-build"]);
+// Every test whose path contains this is in loopback-tasks and every other one in loopback-library,
+// so a new test needs no entry. `tasks` takes about half of the library's test time.
+const tasksModule = "tasks::";
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");
@@ -51,12 +55,65 @@ export function rustTestCommands({ packages }) {
       // `--workspace --lib` would run the ade-core library here too.
       [...select(libraries), "--lib"],
     ],
-    "loopback-library": [[...loopback, "--lib"]],
+    "loopback-library": [[...loopback, "--lib", "--", "--skip", tasksModule]],
+    "loopback-tasks": [[...loopback, "--lib", "--", tasksModule]],
     "loopback-rest": [
       [...loopback, ...named(core.targets)],
       [...loopback, "--doc"],
     ],
   };
+}
+
+// Refuses parts that do not run each test of the whole list once, and a part that runs none: a
+// filter that no longer matches would leave all the time to the other part. `parts` gives the
+// tests of each part by the part's name.
+export function requireEachTestOnce(whole, parts) {
+  const runs = new Map(whole.map((name) => [name, 0]));
+  for (const name of Object.values(parts).flat())
+    runs.set(name, (runs.get(name) ?? 0) + 1);
+  const problems = Object.entries({ "the whole list": whole, ...parts })
+    .filter(([, tests]) => !tests.length)
+    .map(([list]) => `no test in ${list}`);
+  for (const [name, count] of runs) {
+    if (count === 0) problems.push(`in neither part: ${name}`);
+    if (count > 1) problems.push(`in both parts: ${name}`);
+  }
+  if (problems.length) throw new Error(problems.join("\n"));
+}
+
+// The names a test binary lists for these arguments, without running a test.
+function listed(args) {
+  const list = args.includes("--") ? args : [...args, "--"];
+  return execFileSync(
+    "cargo",
+    ["test", "--locked", ...list, "--list", "--format", "terse"],
+    {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  )
+    .split("\n")
+    .filter((line) => line.endsWith(": test"))
+    .map((line) => line.slice(0, -": test".length));
+}
+
+// Both parts of the loopback library against the list without a filter, from the binary that is
+// about to run.
+function requireWholeLoopbackLibrary(commands) {
+  const parts = Object.fromEntries(
+    ["loopback-library", "loopback-tasks"].map((part) => [
+      part,
+      listed(commands[part][0]),
+    ]),
+  );
+  const [library] = commands["loopback-library"];
+  const whole = listed(library.slice(0, library.indexOf("--")));
+  const counts = Object.entries(parts).map(
+    ([part, tests]) => `${tests.length} in ${part}`,
+  );
+  console.log(`${whole.length} tests: ${counts.join(", ")}`);
+  requireEachTestOnce(whole, parts);
 }
 
 if (
@@ -74,6 +131,8 @@ if (
     console.error(`usage: rust-tests.mjs ${Object.keys(parts).join("|")}`);
     process.exit(64);
   }
+  if (part === "loopback-library" || part === "loopback-tasks")
+    requireWholeLoopbackLibrary(parts);
   for (const args of parts[part]) {
     console.log(`cargo test --locked ${args.join(" ")}`);
     const { status } = spawnSync("cargo", ["test", "--locked", ...args], {

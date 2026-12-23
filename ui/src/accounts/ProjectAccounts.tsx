@@ -8,6 +8,7 @@ import {
 import { ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
+import { createPress } from "../shell/press";
 import { ErrorMessage, createAction } from "../core/parts";
 import { createKept } from "../data/kept";
 import type { AccountActions, CoreActions } from "../data/projects-source";
@@ -147,6 +148,10 @@ export function ProjectAccounts(props: {
     const base = draft()?.base;
     return base && JSON.stringify(base) !== JSON.stringify(saved());
   };
+  // What the core says over the form's buttons.
+  const press = createPress();
+  const shownStale = press.hold(stale);
+  const shownError = press.hold(action.error);
   const available = () =>
     props.actions
       .list()
@@ -475,7 +480,11 @@ export function ProjectAccounts(props: {
         <p role="status">{text.loading}</p>
       </Show>
       <Show when={draft()}>
-        <form class="core-form" onSubmit={(event) => void save(event)}>
+        <form
+          class="core-form"
+          onPointerDown={press.begin}
+          onSubmit={(event) => void save(event)}
+        >
           <fieldset disabled={action.running()} class="project-account-fields">
             <label>
               {text.sharePercent}
@@ -667,10 +676,10 @@ export function ProjectAccounts(props: {
               </div>
             </Show>
             <p class="muted">{text.capNote}</p>
-            <Show when={stale()}>
+            <Show when={shownStale()}>
               <p role="status">{text.changed}</p>
             </Show>
-            <Show when={action.error()}>
+            <Show when={shownError()}>
               {(error) => (
                 <ErrorMessage error={error()} texts={accountErrorText} />
               )}

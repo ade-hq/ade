@@ -13,15 +13,8 @@ import type { TeamTarget } from "./TeamWork";
 
 const roleParam = "role";
 
-/**
- * The project's «Агенты» on `roleId`; a single-agent project's link opens
- * «Обзор», where its one agent is.
- */
-export function rosterTargetHref(
-  projectId: string,
-  roleId: string,
-  single: boolean,
-): string {
+/** The project's «Обзор», from whatever section the window shows. */
+function projectUrl(projectId: string): URL {
   const url = withoutWizard(new URL(location.href));
   for (const name of [
     "section",
@@ -34,11 +27,29 @@ export function rosterTargetHref(
     url.searchParams.delete(name);
   dropUsageParams(url);
   url.searchParams.set("project", projectId);
+  url.hash = "";
+  return url;
+}
+
+export function projectHref(projectId: string): string {
+  const url = projectUrl(projectId);
+  return url.pathname + url.search;
+}
+
+/**
+ * The project's «Агенты» on `roleId`; a single-agent project's link opens
+ * «Обзор», where its one agent is.
+ */
+export function rosterTargetHref(
+  projectId: string,
+  roleId: string,
+  single: boolean,
+): string {
+  const url = projectUrl(projectId);
   if (!single) {
     url.searchParams.set("tab", "agents");
     url.searchParams.set(roleParam, roleId);
   }
-  url.hash = "";
   return url.pathname + url.search;
 }
 

@@ -167,7 +167,9 @@ wire_enum!(StandingReason {
     Channel,
     Schedule,
     Queue,
-    Approval
+    Approval,
+    // The router kept the role as standing and gave no reason (import.md). No creation asks for it.
+    Router
 });
 wire_enum!(PlanFound {
     None,
