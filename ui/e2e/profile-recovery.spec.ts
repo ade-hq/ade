@@ -1006,21 +1006,10 @@ async function expectClearOfFooter(target: Locator) {
     });
 }
 
-async function anchorSide(sheet: Locator, more: Locator) {
-  const [panel, anchor] = await Promise.all([
-    sheet.boundingBox(),
-    more.boundingBox(),
-  ]);
-  if (!panel || !anchor) return null;
-  if (panel.y + panel.height <= anchor.y) return "above";
-  if (panel.y >= anchor.y + anchor.height) return "below";
-  return null;
-}
-
 for (const language of ["en", "ru"] as const) {
   const text = labels[language];
 
-  test(`${language} phone replacement restores its anchor after a short viewport`, async ({
+  test(`${language} phone replacement keeps its sheet and draft across a short viewport`, async ({
     page,
   }) => {
     const backend = await fixture(page);
@@ -1033,13 +1022,23 @@ for (const language of ["en", "ru"] as const) {
     await freshSession.check();
     const noteField = form.getByRole("textbox", { name: text.note });
     await noteField.fill(note);
-    const originalSide = await anchorSide(sheet, more);
-    expect(originalSide).not.toBeNull();
+    // ADE-478: the sheet stands on the window's bottom edge, wherever its
+    // button is, and its fields scroll only when it takes the whole height.
+    const takesWindow = () =>
+      sheet.evaluate((element) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        const fields = element.querySelector(".handover-columns");
+        if (!fields) return false;
+        const whole = fields.scrollHeight <= fields.clientHeight;
+        return (top < 9 || whole) && Math.abs(window.innerHeight - bottom) < 1;
+      });
+    await expect.poll(takesWindow).toBe(true);
 
     for (const height of [360, 844]) {
       await page.setViewportSize({ width, height });
       if (height === 360) await noteField.scrollIntoViewIfNeeded();
       await expect(sheet).toBeInViewport({ ratio: 1 });
+      await expect.poll(takesWindow).toBe(true);
       await expectClearOfFooter(noteField);
       await expect(
         actions.getByRole("button", { name: text.replace, exact: true }),
@@ -1049,27 +1048,17 @@ for (const language of ["en", "ru"] as const) {
       ).toBeInViewport({ ratio: 1 });
     }
 
-    await expect.poll(() => anchorSide(sheet, more)).toBe(originalSide);
-    await more.click({ trial: true });
     const scrollBefore = await page.evaluate(() => window.scrollY);
     await page.evaluate(() => window.scrollBy(0, 128));
     await expect
       .poll(() => page.evaluate(() => window.scrollY))
       .toBeGreaterThan(scrollBefore);
-    await expect
-      .poll(async () => {
-        const side = await anchorSide(sheet, more);
-        const anchor = await more.boundingBox();
-        if (!anchor) return false;
-        const height = page.viewportSize()?.height ?? 844;
-        const largerSide =
-          anchor.y < height - anchor.y - anchor.height ? "below" : "above";
-        return side === largerSide;
-      })
-      .toBe(true);
+    await expect.poll(takesWindow).toBe(true);
     await expect(sheet).toBeInViewport({ ratio: 1 });
     await expect(noteField).toHaveValue(note);
-    await more.click();
+    await actions
+      .getByRole("button", { name: text.cancelReplace, exact: true })
+      .click();
     await expect(form).toHaveCount(0);
     await expect(more).toBeFocused();
     expect(backend.writes()).toEqual([]);
@@ -1131,6 +1120,40 @@ for (const language of ["en", "ru"] as const) {
     await expect(noteField).toHaveValue(note);
     expect(backend.writes()).toEqual([]);
   });
+
+  for (const width of [390, 1440]) {
+    test(`${language} replacement with a refused account keeps its actions in view at ${width}px`, async ({
+      page,
+    }, info) => {
+      const backend = await fixture(page);
+      const { form } = await open(page, language, width);
+      await form.getByRole("radio", { name: text.fresh }).check();
+      await backend.replaceProfile();
+      const fault = form.getByRole("region", { name: text.changed });
+      await expect(fault).toBeVisible();
+      for (const height of width === 390 ? [844] : [900, 700]) {
+        await page.setViewportSize({ width, height });
+        for (const target of [
+          fault.getByRole("button", { name: text.review }),
+          form.getByRole("textbox", { name: text.note }),
+        ]) {
+          await target.scrollIntoViewIfNeeded();
+          await expectClearOfFooter(target);
+          for (const name of [text.replace, text.cancelReplace])
+            await expect(
+              form.getByRole("button", { name, exact: true }),
+            ).toBeInViewport({ ratio: 1 });
+        }
+        await fault.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath(
+            `ade-478-panel-refused-${language}-${width}x${height}.png`,
+          ),
+          animations: "disabled",
+        });
+      }
+    });
+  }
 
   for (const width of [390, 1024, 1200, 1440]) {
     test(`${language} profile review preserves the open draft at ${width}px`, async ({
@@ -1391,12 +1414,13 @@ test("an implicit default change discards a late review for the previous account
   await expect(modelButton).toContainText(originalModel);
   await modelButton.click();
   const menu = form.getByRole("listbox", { name: labels.en.model });
+  // The other account's list lacks it, and the option says so (ADE-478).
   const savedModel = menu.getByRole("option", {
-    name: originalModel,
-    exact: true,
+    name: new RegExp(`^${originalModel}`),
   });
   await expect(savedModel).toHaveAttribute("aria-selected", "true");
   await expect(savedModel).toHaveAttribute("aria-disabled", "true");
+  await expect(savedModel).toHaveAccessibleName(/not in this account's list$/);
   await expect(
     menu.getByRole("option", {
       name: `Default · ${alternateModel}`,

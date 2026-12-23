@@ -85,7 +85,7 @@ const texts = {
     bubblewrap_missing:
       "Для запуска в песочнице нужен Bubblewrap (bwrap). Установите Bubblewrap или выключите песочницу.",
     sandbox_setup_failed:
-      "Bubblewrap не смог запустить песочницу на этом компьютере. Проверьте, разрешены ли пользовательские пространства имён, или выключите песочницу.",
+      "Этот компьютер не даёт программам создать защищённое место, в котором работает песочница. Обычно это настройка системы: найдите в её справке, как разрешить «user namespaces» для bwrap, или попросите администратора. Либо выключите песочницу.",
     signed_out: "В аккаунте не выполнен вход",
   },
   en: {
@@ -98,7 +98,7 @@ const texts = {
     bubblewrap_missing:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
     sandbox_setup_failed:
-      "Bubblewrap could not start the sandbox on this computer. Check that user namespaces are allowed, or choose Off.",
+      "This computer does not let programs create the protected place the sandbox runs in. Usually this is a system setting: look in your system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. Or choose Off.",
     signed_out: "The account is signed out",
   },
 };

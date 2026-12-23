@@ -242,7 +242,7 @@ export const en = {
     bubblewrap:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
     setupFailed:
-      "Bubblewrap could not start the sandbox on this computer. Check that user namespaces are allowed, or choose Off.",
+      "This computer does not let programs create the protected place the sandbox runs in. Usually this is a system setting: look in your system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. Or choose Off.",
   },
   core: {
     connecting: "Connecting to the adehq core…",
@@ -772,9 +772,9 @@ export const en = {
       client_mismatch: "This account belongs to another client.",
       same_account: "This is the same account.",
       plain_home:
-        "This account keeps its sessions in its own folder: the session cannot move.",
+        "The current or the chosen account keeps its sessions in its own folder: the session cannot move.",
       client_not_yet:
-        "Moving a Codex session to another account is not available yet.",
+        "The session can continue on another account only from the agent's tab, once the limit is reached.",
       move_in_progress: "This session is already moving.",
       history_conflict:
         "The chosen account already has a session with the same id.",
@@ -1059,6 +1059,7 @@ export const en = {
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
     other: "Other model…",
+    notListed: "not in this account's list",
     custom: "Model ID",
     samePrice: "Same price",
     free: "Free",
