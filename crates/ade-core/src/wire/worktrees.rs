@@ -291,6 +291,8 @@ wire_enum!(FolderReason {
     NotByAde,
     NoClosedTask,
     PushedOnly,
+    RemovalFailed,
+    Waiting,
     NotChecked
 });
 

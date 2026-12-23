@@ -67,7 +67,8 @@ fn entries(dir: &Path, found: &mut Vec<(PathBuf, std::time::SystemTime, Vec<u8>)
         let path = entry.unwrap().path();
         let kind = fs::symlink_metadata(&path).unwrap();
         let content = if kind.is_file() {
-            fs::read(&path).unwrap()
+            // One case makes a file that nobody can read.
+            fs::read(&path).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -767,6 +768,68 @@ fn a_role_of_the_folder_keeps_it_by_its_task_and_by_the_restore_list() {
     }
 }
 
+/// Between the stop of the old agent and the start of the new one no terminal runs, and neither a
+/// recovery nor the restore list names the role.
+#[test]
+fn a_move_or_a_handover_under_way_keeps_the_folder() {
+    let Some(case) = Case::new() else {
+        return;
+    };
+    let folder = case.done("changing-hands");
+    let role = case.role(&folder);
+    let tab = case.tab(&folder, false);
+    case.sql("UPDATE generations SET survivors = 'none'", []);
+    case.free(&folder);
+
+    let accounts = [id(), id()];
+    for account in &accounts {
+        case.sql(
+            "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical,
+                 home_file_id, home_location, home_origin, projection, sign_in, created_at,
+                 updated_at)
+             VALUES (?1, 'claude_code', ?1, 'subscription', ?1, ?1, ?1, 'ade', 'created', 'ade',
+                 'unknown', 1, 1)",
+            [account],
+        );
+    }
+    case.sql(
+        "INSERT INTO account_moves (move_id, terminal_id, role_key, generation, client,
+             from_account_id, to_account_id, trigger, vendor_session_id, state, created_at,
+             updated_at)
+         VALUES (?1, ?2, ?3, 1, 'claude_code', ?4, ?5, 'manual', ?1, 'stopping', 1, 1)",
+        params![id(), tab, role, accounts[0], accounts[1]],
+    );
+    case.keeps_all(&folder, FolderReason::WillResume, json!({}));
+    case.sql("UPDATE account_moves SET finished_at = 2", []);
+    case.free(&folder);
+
+    let side = |client: &str| {
+        json!({
+            "client": client, "model": null, "effort": null, "account_id": null,
+            "session_id": null,
+        })
+    };
+    let request = json!({
+        "from": side("claude_code"), "to": side("codex"), "note": "request",
+        "note_timeout_ms": 300_000, "confirm": true, "owner_note_set": false,
+    });
+    case.sql(
+        "INSERT INTO role_handovers (id, role_id, terminal_id, op_id, kind, from_generation, phase,
+             phase_started_at, request, note, pack_dir, created_at)
+         VALUES (?1, ?2, ?3, ?1, 'other_client', 1, 'confirming', 1, ?4,
+             '{\"state\":\"received\",\"reason\":null,\"bytes\":9}', '/pack', 1)",
+        params![id(), role, tab, request.to_string()],
+    );
+    // The holders of the folder name its tab, although it has ended.
+    case.keeps_all(&folder, FolderReason::InUse, json!({"terminal_ids": [tab]}));
+    // The tab was opened elsewhere: the role is still the folder's.
+    let elsewhere = case.f.repo.to_str().unwrap();
+    case.sql("UPDATE terminals SET cwd_canonical = ?1", [elsewhere]);
+    case.keeps_all(&folder, FolderReason::WillResume, json!({}));
+    case.sql("UPDATE role_handovers SET phase = 'done', ended_at = 2", []);
+    case.free(&folder);
+}
+
 #[test]
 fn a_fact_that_cannot_be_read_keeps_the_folder_and_names_its_row() {
     let Some(case) = Case::new() else {
@@ -785,6 +848,13 @@ fn a_fact_that_cannot_be_read_keeps_the_folder_and_names_its_row() {
     case.f
         .git(&folder.path, &["commit", "--allow-empty", "-m", "unseen"]);
     case.keeps_all(&folder, FolderReason::NotChecked, json!({"what": "locked"}));
+    // No listing renews the branch and commit of a failed row, so Git's own are judged.
+    case.state(&folder, "failed");
+    case.keeps_all(
+        &folder,
+        FolderReason::NotInMain,
+        json!({"merge_recorded": false}),
+    );
 
     let folder = case.done("no-default-branch");
     case.sql("UPDATE projects SET default_branch = NULL", []);
@@ -1017,7 +1087,7 @@ fn a_removal_that_was_cut_off_can_be_ended_unless_something_new_is_there() {
     let Some(case) = Case::with_files(&[
         ("tracked.txt", "one\n"),
         ("other.txt", "two\n"),
-        (".gitignore", "target/\n*.local\n"),
+        (".gitignore", "target/\ndist/\n*.local\n"),
     ]) else {
         return;
     };
@@ -1086,6 +1156,23 @@ fn a_removal_that_was_cut_off_can_be_ended_unless_something_new_is_there() {
         &folder,
         FolderReason::IgnoredFiles,
         json!({"groups": [{"path": "target", "files": 1}], "count": 1}),
+    );
+
+    // No project file is beside it, so the record alone lets it go, and not a key put there since.
+    let folder = case.folder("key-after");
+    write(&folder.path.join("dist/index.js"), "made\n");
+    case.keeps_all(
+        &folder,
+        FolderReason::IgnoredFiles,
+        json!({"groups": [{"path": "dist", "files": 1}], "count": 1}),
+    );
+    case.cut_off(&folder, &["dist/"]);
+    partly(&folder);
+    write(&folder.path.join("dist/.env"), "KEY=mine\n");
+    case.keeps_all(
+        &folder,
+        FolderReason::IgnoredFiles,
+        json!({"groups": [{"path": "dist", "files": 1}], "count": 1}),
     );
 }
 
@@ -1195,6 +1282,95 @@ fn a_name_alone_or_a_mark_alone_does_not_make_a_build_folder() {
     kept("app/dist/config/.env", "app", 1);
     write(&folder.path.join("app/node_modules/tool/.env"), "sample\n");
     case.free(&folder);
+}
+
+/// Git ignores the person's log in `build`, but not `build`.
+#[test]
+fn an_ignored_file_does_not_make_its_folder_an_ignored_one() {
+    let Some(case) = Case::with_files(&[(".gitignore", "*.log\n"), ("app/package.json", "{}\n")])
+    else {
+        return;
+    };
+    let folder = case.done("logs");
+    write(&folder.path.join("app/build/notes.log"), "mine\n");
+    case.keeps_all(
+        &folder,
+        FolderReason::IgnoredFiles,
+        json!({"groups": [{"path": "app", "files": 1}], "count": 1}),
+    );
+    // By name anywhere, and by its path.
+    for pattern in ["build/\n", "app/build\n"] {
+        write(&case.f.repo.join(".git/info/exclude"), pattern);
+        case.free(&folder);
+    }
+}
+
+#[test]
+fn a_folder_that_ignores_all_of_itself_counts_and_one_that_hides_some_files_does_not() {
+    let Some(case) = Case::with_files(&[("app/package.json", "{}\n")]) else {
+        return;
+    };
+    let folder = case.done("own-ignore");
+    let app = folder.path.join("app");
+    // As `python -m venv` makes it, in a project whose own `.gitignore` does not name it.
+    write(
+        &app.join(".venv/.gitignore"),
+        "# Created by venv; see https://docs.python.org/3/library/venv.html\n*\n",
+    );
+    write(&app.join(".venv/pyvenv.cfg"), "home = /usr/bin\n");
+    write(&app.join(".venv/bin/activate"), "made\n");
+    case.free(&folder);
+
+    write(&app.join("build/.gitignore"), ".gitignore\n*.log\n");
+    write(&app.join("build/notes.log"), "mine\n");
+    case.keeps_all(
+        &folder,
+        FolderReason::IgnoredFiles,
+        json!({"groups": [{"path": "app", "files": 2}], "count": 2}),
+    );
+}
+
+/// Somebody works on a package in the place where it is used.
+#[test]
+fn a_repository_of_its_own_in_a_build_folder_keeps_the_task_folder() {
+    let Some(case) = ignored_case() else {
+        return;
+    };
+    let folder = case.done("own-repository");
+    let packages = folder.path.join("app/node_modules");
+    write(&packages.join("other/index.js"), "made\n");
+    case.free(&folder);
+    let tool = packages.join("tool");
+    write(&tool.join("index.js"), "mine\n");
+    case.f.git(&tool, &["init"]);
+    case.f.git(&tool, &["config", "user.name", "ADE Git tests"]);
+    case.f
+        .git(&tool, &["config", "user.email", "ade-test@example.invalid"]);
+    case.f.git(&tool, &["add", "--all"]);
+    case.f.git(&tool, &["commit", "-m", "mine"]);
+    case.keeps_all(
+        &folder,
+        FolderReason::IgnoredFiles,
+        json!({"groups": [{"path": "app", "files": 1}], "count": 1}),
+    );
+}
+
+#[test]
+fn a_mark_that_cannot_be_read_is_no_mark() {
+    let Some(case) = ignored_case() else {
+        return;
+    };
+    let folder = case.done("unreadable");
+    let mark = folder.path.join("app/.venv/pyvenv.cfg");
+    write(&mark, "home = /usr/bin\n");
+    case.free(&folder);
+    case.f
+        .utility("chmod", &[OsStr::new("000"), mark.as_os_str()]);
+    case.keeps_all(
+        &folder,
+        FolderReason::IgnoredFiles,
+        json!({"groups": [{"path": "app", "files": 1}], "count": 1}),
+    );
 }
 
 #[test]

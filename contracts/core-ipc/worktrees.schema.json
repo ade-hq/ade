@@ -205,7 +205,7 @@
       "enum": [
         "main_folder", "pinned", "external", "busy", "missing", "in_use", "may_be_in_use", "outside_program", "will_resume", "task_open",
         "run_folder", "locked", "submodules", "uncommitted", "changed_since_close", "not_in_main", "ignored_files", "not_by_ade",
-        "no_closed_task", "pushed_only", "not_checked"
+        "no_closed_task", "pushed_only", "removal_failed", "waiting", "not_checked"
       ]
     },
     "FolderDetails": {
@@ -242,6 +242,8 @@
           }
         },
         "count": { "type": "integer", "minimum": 1 },
+        "code": { "description": "The error code of the last removal.", "type": "string" },
+        "until": { "$ref": "common.schema.json#/$defs/Timestamp" },
         "what": { "$ref": "#/$defs/FolderReason" }
       }
     },
@@ -283,6 +285,14 @@
         {
           "if": { "properties": { "reason": { "const": "ignored_files" } } },
           "then": { "properties": { "details": { "required": ["groups", "count"] } } }
+        },
+        {
+          "if": { "properties": { "reason": { "const": "removal_failed" } } },
+          "then": { "properties": { "details": { "required": ["code"] } } }
+        },
+        {
+          "if": { "properties": { "reason": { "const": "waiting" } } },
+          "then": { "properties": { "details": { "required": ["until"] } } }
         }
       ]
     },
