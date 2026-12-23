@@ -2114,7 +2114,7 @@ test.describe("actions that wait", () => {
         // spare over the window's margin, less than the line needs.
         const top = Math.ceil(height) + 24;
         await page.addStyleTag({
-          content: `.role-tab-more { position: fixed; inset-block-start: ${top}px; }`,
+          content: `.role-tab-more { position: fixed; z-index: 34; inset-block-start: ${top}px; }`,
         });
         await page.setViewportSize({ width, height: top + 80 });
         await toggle.click();
@@ -2131,10 +2131,9 @@ test.describe("actions that wait", () => {
             before.panel.y - 8,
           );
           expect(busy.panel.y).toBeGreaterThanOrEqual(8);
-          expect(busy.panel.y + busy.panel.height).toBeCloseTo(
-            before.panel.y + before.panel.height,
-            1,
-          );
+          expect
+            .soft(busy.panel.y + busy.panel.height)
+            .toBeCloseTo(before.panel.y + before.panel.height, 1);
           await update(page, running);
           await expect(line).toHaveCount(0);
           expect(await actionMenuLayout(menu)).toEqual(before);
@@ -2206,7 +2205,7 @@ test.describe("actions that wait", () => {
         await expect(menu).toBeHidden();
         const top = Math.ceil(height) + 24;
         await page.addStyleTag({
-          content: `.role-tab-more { position: fixed; inset-block-start: ${top}px; }`,
+          content: `.role-tab-more { position: fixed; z-index: 34; inset-block-start: ${top}px; }`,
         });
         seen.push(await under("styled"));
         await page.setViewportSize({ width, height: top + 80 });
@@ -2222,6 +2221,55 @@ test.describe("actions that wait", () => {
           failure = String(error);
         });
         seen.push(await under("clicked"));
+        const measure = (step: string) =>
+          menu.evaluate((element, step) => {
+            const panel = element as HTMLElement;
+            const rect = (element: Element) => {
+              const { top, height, bottom } = element.getBoundingClientRect();
+              return { top, height, bottom };
+            };
+            const css = getComputedStyle(panel);
+            const read = () => ({
+              panel: rect(panel),
+              offset: panel.offsetHeight,
+              client: panel.clientHeight,
+              scroll: panel.scrollHeight,
+              at: panel.scrollTop,
+              style: [panel.style.top, panel.style.maxBlockSize],
+              tracks: css.gridTemplateRows,
+              box: [css.height, css.rowGap, css.paddingTop, css.paddingBottom],
+              children: Array.from(panel.children, (child) => ({
+                name: `${child.tagName}.${String(child.getAttribute("class"))}`,
+                ...rect(child),
+              })),
+            });
+            const shown = read();
+            // The panel's natural height, as growAbove reads it; the copy
+            // leaves the live panel and its scroll alone.
+            const copy = panel.cloneNode(true) as HTMLElement;
+            copy.style.maxBlockSize = "none";
+            copy.style.visibility = "hidden";
+            panel.parentElement!.append(copy);
+            const natural = {
+              panel: rect(copy),
+              children: Array.from(copy.children, rect),
+            };
+            copy.remove();
+            return { step, ratio: devicePixelRatio, shown, natural };
+          }, step);
+        const line = menu.locator(".role-menu-line");
+        if (failure === "") {
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          seen.push(await measure("free"));
+          for (let round = 0; round < 2; round++) {
+            await update(page, { ...running, state: "starting" });
+            await expect(line).toBeVisible();
+            seen.push(await measure(`line ${round}`));
+            await update(page, running);
+            await expect(line).toHaveCount(0);
+            seen.push(await measure(`free again ${round}`));
+          }
+        }
         const log = await page.evaluate(
           () => Reflect.get(window, "PROBE_LOG") as string[],
         );
