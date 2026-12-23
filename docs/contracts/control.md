@@ -330,7 +330,7 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `settings.set`, `settings.reset` (except **agent_mode** and other **owner_only** settings) | all | all | all | all | all | all | no |
 | `control.approval.wait`, `operation.get` | own | own | own | own | own | own | own |
 | `project.list` | no | no | no | no | no | no | all |
-| `project.ci`, `role.list`, `terminal.list`, `worktree.list`, `worktree.cleanup.plan` | P | P | P | P | P | P | all |
+| `project.ci`, `role.list`, `terminal.list`, `worktree.list`, `worktree.cleanup.plan`, `worktree.cleanup.log` | P | P | P | P | P | P | all |
 | `usage.limits`, `usage.spend`, `usage.models` | P | P | P | P | P | P | all |
 | `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
 | `pick.history` | P | P | P | P | P | P | no |

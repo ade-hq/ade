@@ -189,6 +189,7 @@ impl Call {
                 | Request::WorktreeRemove(_)
                 | Request::WorktreePin(_)
                 | Request::WorktreeCleanupPlan(_)
+                | Request::WorktreeCleanupLog(_)
                 | Request::EventWait(_)
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
@@ -719,6 +720,16 @@ impl Service {
                 "Negotiate accounts before passing terminal bindings",
                 false,
                 json!({"pointer": "/args/accounts"}),
+            ));
+        }
+        if !call.features.worktree_cleanup
+            && matches!(request, Request::WorktreeRemove(call) if call.args.cleanup.is_some())
+        {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "Negotiate worktree_cleanup before removing by the list",
+                false,
+                json!({"pointer": "/args/cleanup"}),
             ));
         }
         let agents = call.agents;
@@ -1871,6 +1882,9 @@ fn dispatch_module(
         }),
         Request::WorktreeCleanupPlan(call) => service.with_git_context(store, |context| {
             git_response(git::cleanup_plan(context, &call.args))
+        }),
+        Request::WorktreeCleanupLog(call) => service.with_git_context(store, |context| {
+            git_response(git::cleanup_log(context, &call.args))
         }),
         Request::WorktreeCreate(call) => {
             let request = &receipt.ok_or_else(internal)?.request;

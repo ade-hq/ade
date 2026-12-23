@@ -476,7 +476,7 @@ impl Hub {
     pub(crate) fn publish(&self, data: SubscriptionData, project: Option<String>) {
         use SubscriptionData::*;
         let (topic, project) = match &data {
-            OperationUpdated { operation } if operation.op == crate::ipc::WORKTREE_UNLOCK_OP => {
+            OperationUpdated { operation } if crate::ipc::is_internal(&operation.op) => {
                 return;
             }
             CoreUpdated(_) => (Topic::Core, None),

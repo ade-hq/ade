@@ -29,7 +29,7 @@ use crate::wire::common::{Error, Timestamp};
 use crate::wire::events::SubscriptionData;
 use crate::wire::worktrees::Lock;
 
-pub use cleanup::{cleanup_plan, pin_worktree};
+pub use cleanup::{cleanup_log, cleanup_plan, pin_worktree};
 pub use create::create_worktree;
 pub(crate) use create::create_worktree_with_approval;
 pub use holders::project_holders;
@@ -185,5 +185,5 @@ pub(crate) fn task_worktree_status(runner: &GitRunner, path: &Path) -> Result<(u
         path,
         &["--untracked-files=all", "--", ".", ":(top,exclude).adehq"],
     )?;
-    Ok((status.modified, status.untracked))
+    Ok((status.modified, status.untracked.len() as u64))
 }
