@@ -15,6 +15,11 @@ export const tests = [
     name: "local_models::managed::tests::real_pinned_install_and_serve",
     systems: ["linux"],
   },
+  {
+    engine: "Ollama",
+    name: "local_models::managed::tests::real_pinned_install_and_serve_on_macos_and_windows",
+    systems: ["macos", "windows"],
+  },
 ];
 export const systems = { linux: "Linux", macos: "macOS", windows: "Windows" };
 
