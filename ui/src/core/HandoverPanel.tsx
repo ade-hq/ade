@@ -135,7 +135,6 @@ function createPress() {
   return {
     begin: () => {
       clearTimeout(timer);
-      setPressed(true);
     },
     /** `read`, with its value held while a press lasts. */
     hold: <T,>(read: () => T): (() => T) => {
