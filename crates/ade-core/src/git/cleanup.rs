@@ -358,31 +358,34 @@ pub(super) fn mend(
         return Ok(());
     };
     let path = path.as_path();
-    let run = |cwd: &Path, args: &[OsString]| -> Result<(), Error> {
-        let tag = format!("git:mend:{}", row.id);
-        let CommandResult { result, possible } = context.runner.mutate(cwd, args, tag, |_| Ok(()));
-        // The exit code is no answer: Git reports a link that it mended and a file that it left
-        // alone as failures. Git's list and the checks that follow judge the folder.
+    let tag = format!("git:mend:{}", row.id);
+    let run = |cwd: &Path, args: &[OsString]| -> Result<bool, Error> {
+        let CommandResult { result, possible } =
+            context.runner.mutate(cwd, args, tag.clone(), |_| Ok(()));
         result?;
-        if possible {
-            return Err(git_failure("Git may still be putting files back"));
-        }
-        Ok(())
+        Ok(possible)
     };
     if git_file_is_gone(path) {
+        // It exits 1 also when it mended the link, and that alone leaves some systems without a
+        // proof that nothing of it still runs. It starts no program that could outlive it.
         run(
             project.canonical_path.as_path(),
             &["worktree".into(), "repair".into(), "--".into(), path.into()],
         )?;
+        context.runner.release_tree(&tag)?;
     }
     // Without its link the folder is no checkout, and Git would find another repository above it.
     if git_file_is_gone(path) {
         return Ok(());
     }
-    run(
+    // A filter of the project can outlive this one. What it left out shows in the checks.
+    if run(
         path,
         &["checkout-index".into(), "--quiet".into(), "--all".into()],
-    )
+    )? {
+        return Err(git_failure("Git may still be putting files back"));
+    }
+    Ok(())
 }
 
 struct Judged {

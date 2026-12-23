@@ -76,20 +76,35 @@ impl Case {
         self.store.lock().unwrap().worktree(&folder.id).unwrap()
     }
 
-    /// Git runs these commands in the folder when it is told to remove it. Without an `exit` it
-    /// then removes the folder as always.
-    fn git_first(&self, commands: &str) {
+    /// Told to remove a folder, Git runs these commands in it instead and exits with this code.
+    fn git_does(&self, commands: &str, exit: u8) {
         let wrapper = self.f.root.path().join("git-wrapper");
         let script = format!(
-            "#!/bin/sh\ncase \" $* \" in\n*' worktree remove '*)\n  for folder; do :; done\n  \
-             touch '{started}'\n  (cd \"$folder\" && {commands}) || exit 1;;\nesac\n\
-             exec '{git}' \"$@\"\n",
+            "#!/bin/sh\ncase \" $* \" in\n*' worktree remove '*)\n  set -e\n  \
+             touch '{started}'\n  for folder; do :; done\n  cd \"$folder\"\n  {commands}\n  \
+             exit {exit};;\nesac\nexec '{git}' \"$@\"\n",
             started = self.started().display(),
             git = self.f.git.display(),
         );
         ade_platform::fixture_fs::write_script(&wrapper, &script, 0o700).unwrap();
         self.f.make_executable(&wrapper);
         self.f.use_git(wrapper);
+    }
+
+    /// The core starts again, after a restart of the computer or without one.
+    fn core_starts(&self, computer_too: bool) {
+        if computer_too {
+            self.sql(
+                "UPDATE operations SET plan = json_set(plan, '$.launch.boot', ?1)
+                 WHERE survivors = 'possible'",
+                [Uuid::now_v7().to_string()],
+            );
+        }
+        recover_worktrees_at_startup(&GitContext {
+            core_instance: "restart",
+            ..self.context()
+        })
+        .unwrap();
     }
 
     fn git_as_always(&self) {
@@ -233,7 +248,7 @@ fn what_changes_after_the_list_was_shown_keeps_the_folder_at_each_step() {
         }),
     ];
     // Git would leave a mark if it were started.
-    case.git_first("true");
+    case.git_does("true", 0);
     for (name, reason, details, change) in &changes {
         for admitted in [false, true] {
             let folder = case.done(&format!("{name}-{admitted}"));
@@ -290,8 +305,18 @@ fn a_link_goes_and_what_it_leads_to_stays() {
     }
 }
 
-/// Git began to delete and did not end, in each way that it can stop. The core either saw it fail,
-/// or ended itself and settles the removal at its next start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    /// Git ended, and the core saw what it left.
+    Git,
+    /// The core ended before it could settle the removal, and does it at its next start.
+    Core,
+    /// Git failed. Where the system cannot prove that nothing of it still runs, a restart of the
+    /// computer does.
+    Computer,
+}
+
+/// Git began to delete and did not end, in each way that it can stop.
 #[test]
 fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
     let cuts = [
@@ -302,15 +327,15 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
         ("ignore-and-git", "rm .gitignore target/CACHEDIR.TAG .git"),
     ];
     for (name, cut) in cuts {
-        for core_ended in [false, true] {
+        for end in [End::Git, End::Core, End::Computer] {
             let Some(case) = case() else {
                 return;
             };
             let folder = case.done("cut-off");
             builds(&folder);
             let shown = case.shown(&folder);
-            case.git_first(&format!("{cut} && exit 1"));
-            if core_ended {
+            case.git_does(cut, u8::from(end == End::Computer));
+            if end == End::Core {
                 let started = case.started();
                 let publish =
                     |_: SubscriptionData| assert!(!started.exists(), "the core ends here");
@@ -322,20 +347,21 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
                 let row = case.row(&folder).unwrap();
                 assert_eq!(row.state, State::Removing, "{name}");
                 case.git_as_always();
-                recover_worktrees_at_startup(&GitContext {
-                    core_instance: "restart",
-                    ..case.context()
-                })
-                .unwrap();
+                case.core_starts(false);
             } else {
                 let failure = case
                     .remove_shown(&case.context(), &folder, shown.clone())
                     .unwrap_err();
                 assert_eq!(failure.code, "git_failed", "{name}: {failure:?}");
                 assert!(failure.admitted);
-                assert_eq!(failure.details["finding"], "partly_removed", "{name}");
                 case.git_as_always();
+                if end == End::Computer {
+                    case.core_starts(true);
+                } else {
+                    assert_eq!(failure.details["finding"], "partly_removed", "{name}");
+                }
             }
+            let name = format!("{name}, {end:?}");
 
             let row = case.row(&folder).unwrap();
             assert_eq!(row.state, State::Failed, "{name}");
@@ -393,7 +419,7 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
                 .into_iter()
                 .map(|entry| (entry.outcome, entry.code))
                 .collect();
-            let code = if core_ended {
+            let code = if end == End::Core {
                 "interrupted"
             } else {
                 "git_failed"
@@ -417,7 +443,7 @@ fn a_removal_from_the_row_finishes_a_cut_off_one_too() {
         return;
     };
     let folder = case.done("from-the-row");
-    case.git_first("rm package.json .git && exit 1");
+    case.git_does("rm package.json .git", 0);
     let failure = remove_worktree(
         &case.context(),
         &request("worktree.remove"),
@@ -453,7 +479,7 @@ fn a_removal_that_git_refused_whole_leaves_the_folder_as_it_was() {
     };
     let folder = case.done("refused");
     builds(&folder);
-    case.git_first("exit 1");
+    case.git_does("true", 0);
     let failure = case.remove_by_list(&folder).unwrap_err();
     assert_eq!(failure.code, "git_failed");
     assert_eq!(failure.details.get("finding"), None);
@@ -522,11 +548,14 @@ fn the_history_names_who_removed_what_and_how_it_ended() {
     .3
     .unwrap();
     // Somebody writes into the folder while Git deletes it.
-    case.git_first(&format!(
-        "cd / && '{}' -C '{}' worktree remove \"$folder\" && mkdir \"$folder\" && exit 1",
-        case.f.git.display(),
-        case.f.repo.display(),
-    ));
+    case.git_does(
+        &format!(
+            "cd /\n  '{}' -C '{}' worktree remove \"$folder\"\n  mkdir \"$folder\"",
+            case.f.git.display(),
+            case.f.repo.display(),
+        ),
+        0,
+    );
     let (_, left, _, removed) = remove("left-over", |_, _| ());
     let left = left.path.to_str().unwrap().to_owned();
     assert_eq!(removed.unwrap_err().details["leftover_path"], left);
