@@ -209,7 +209,8 @@
   font-weight: 600;
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea) {
+.core-form :is(input:not([role="switch"]), .core-textarea),
+.account-plan-value input {
   min-block-size: var(--touch-target);
   min-inline-size: 0;
   padding: var(--space-2) var(--space-3);
@@ -220,7 +221,8 @@
   font-family: var(--font-terminal);
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea):focus-visible {
+.core-form :is(input:not([role="switch"]), .core-textarea):focus-visible,
+.account-plan-value input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

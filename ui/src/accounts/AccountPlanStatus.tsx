@@ -226,9 +226,7 @@ export function AccountPlanStatus(props: {
                           {" · "}
                           {(reason() === "account_held"
                             ? strings.core.pickPolicy.expires
-                            : text.reset)(
-                            new Date(at()).toLocaleString(strings.locale),
-                          )}
+                            : text.reset)(strings.usage.moment(at()))}
                         </>
                       )}
                     </Show>
@@ -306,11 +304,7 @@ export function PlanGate(props: { value: Gate }) {
         </span>
       </Show>
       <Show when={gate().resets_at}>
-        {(at) => (
-          <span>
-            {text.reset(new Date(at()).toLocaleString(strings.locale))}
-          </span>
-        )}
+        {(at) => <span>{text.reset(strings.usage.moment(at()))}</span>}
       </Show>
     </div>
   );
