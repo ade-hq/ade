@@ -481,8 +481,9 @@ impl Manager {
             let from = source.account_id.as_str();
             let request = match &boundary {
                 ManagedBoundary::Gate { .. } => managed_plan::successor(&db, &role, kind, from)?,
-                ManagedBoundary::Failback { account, .. } => {
-                    let back = managed_plan::failback(&db, &plan, &role, kind, (from, account))?;
+                ManagedBoundary::Failback { account, left, .. } => {
+                    let to = (account.as_str(), *left);
+                    let back = managed_plan::failback(&db, &plan, &role, kind, from, to)?;
                     let Some((request, others)) = back else {
                         return Ok(false);
                     };
@@ -1448,6 +1449,8 @@ pub(super) enum ManagedBoundary {
     },
     Failback {
         account: String,
+        /// The generation that left the account.
+        left: u64,
         input: Option<i64>,
         revision: crate::store::account_plan::AccountPlanRevision,
     },
