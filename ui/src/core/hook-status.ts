@@ -23,8 +23,8 @@ export type HookStatusKind =
   | "none"
   /**
    * The session is confirmed (`session.verification` is `verified`). For
-   * Codex the binding can be verified from the rollout file, so this does not
-   * show that a hook report arrived.
+   * Codex only its `SessionStart` hook report does that, and Codex approves
+   * each hook separately, so this says nothing of ADE's other hooks.
    */
   | "reported"
   /** A report arrived but not for this launch's session (`session_unverified`). */
@@ -111,8 +111,8 @@ export function hookStatus(input: HookStatusInput): HookStatus {
 
   const has = (note: Common_AdapterNote) => agent.notes.includes(note);
   // The notes come before the binding: a launch that was given none of the
-  // settings cannot have reported, and for Codex a verified session can come
-  // from its rollout file while its hooks are still untrusted.
+  // settings cannot have reported. Codex's report takes `hooks_pending` off as
+  // it verifies the session, so while that note stands there was no report.
   if (has("unsupported_version")) return status("too_old");
   if (has("hooks_disabled")) return status("off");
   if (agent.client === "codex") {

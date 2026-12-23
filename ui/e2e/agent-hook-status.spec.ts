@@ -150,15 +150,13 @@ async function frame(page: Page, info: TestInfo, name: string) {
 }
 
 const work = { ru: "Работа не видна", en: "Work not visible" };
-const requests = { ru: "Запросы не видны", en: "Requests not visible" };
 
-/** Each problem: its binding, the whole text and the roster's chip. */
+/** Each problem: its binding and the whole text. */
 const problems: {
   name: string;
   kind: string;
   agent: Partial<Agent>;
   text: Record<Language, string>;
-  chip: Record<Language, string>;
 }[] = [
   {
     name: "off",
@@ -168,7 +166,6 @@ const problems: {
       ru: "adehq не видит, чем занят агент: в настройках Claude Code выключены хуки. Включите их и перезапустите агента.",
       en: "adehq cannot see what the agent is doing: hooks are off in Claude Code's settings. Turn them on and restart the agent.",
     },
-    chip: work,
   },
   {
     // The same note, but Qwen Code's settings may not be the cause.
@@ -179,7 +176,6 @@ const problems: {
       ru: "adehq не видит, чем занят агент: Qwen Code работает без хуков adehq. Проверьте настройки Qwen Code и перезапустите агента.",
       en: "adehq cannot see what the agent is doing: Qwen Code runs without the adehq hooks. Check the Qwen Code settings and restart the agent.",
     },
-    chip: work,
   },
   {
     name: "too_old",
@@ -189,7 +185,6 @@ const problems: {
       ru: "adehq не видит, чем занят агент: версия Claude Code слишком старая или не определена. Обновите Claude Code и перезапустите агента.",
       en: "adehq cannot see what the agent is doing: the Claude Code version is too old or unknown. Update Claude Code and restart the agent.",
     },
-    chip: work,
   },
   {
     name: "not_approved",
@@ -200,10 +195,9 @@ const problems: {
       notes: ["session_pending", "hooks_pending"],
     },
     text: {
-      ru: "adehq не видит, когда агент ждёт вашего ответа: Codex пока не сообщает об этом. Следите за вкладкой агента.",
-      en: "adehq cannot see when the agent waits for your answer: Codex does not report it yet. Keep an eye on the agent's tab.",
+      ru: "adehq не видит, чем занят агент: Codex не подтвердил хуки adehq в этом аккаунте. Следите за агентом в его вкладке.",
+      en: "adehq cannot see what the agent is doing: Codex has not approved adehq's hooks in this account. Follow the agent in its tab.",
     },
-    chip: requests,
   },
   {
     name: "not_recognised",
@@ -217,7 +211,6 @@ const problems: {
       ru: "adehq не видит, чем занят агент: не удалось узнать, какой Codex запущен. Установите Codex с официального сайта или через npm и перезапустите агента.",
       en: "adehq cannot see what the agent is doing: it could not tell which Codex is running. Install Codex from the official site or through npm and restart the agent.",
     },
-    chip: work,
   },
   {
     name: "reported_unmatched",
@@ -234,7 +227,6 @@ const problems: {
       ru: "adehq не видит, чем занят агент: тот сообщает о другой сессии, а не о запущенной из adehq. Перезапустите агента с новой сессией.",
       en: "adehq cannot see what the agent is doing: the agent reports another session, not the one adehq started. Restart it with a new session.",
     },
-    chip: work,
   },
   {
     name: "silent",
@@ -244,7 +236,6 @@ const problems: {
       ru: "adehq не видит, чем занят агент: сообщений от него пока нет. Проверьте его вкладку.",
       en: "adehq cannot see what the agent is doing: it has not reported yet. Check its tab.",
     },
-    chip: work,
   },
 ];
 
@@ -269,11 +260,7 @@ for (const language of languages) {
           problem.text[language],
         );
         await expect(line).not.toContainText("/hooks");
-        if (problem.kind === "not_approved")
-          await expect(line.getByRole("link")).toHaveAttribute(
-            "href",
-            new RegExp(`settings=accounts#account-${keyAccount}$`),
-          );
+        await expect(line.getByRole("link")).toHaveCount(0);
         await frame(page, info, `header-${problem.name}-${language}-${width}`);
         if (problem.kind !== "silent") continue;
         // The line names no cause; the possible ones wait behind a press.
@@ -303,7 +290,7 @@ for (const language of languages) {
         await show(page, url);
         for (const [index, problem] of problems.entries()) {
           const chip = row(page, tabs[index]!).locator("[data-hook-status]");
-          await expect(chip).toHaveText(problem.chip[language]);
+          await expect(chip).toHaveText(work[language]);
           await expect(chip).toHaveAttribute("data-hook-status", problem.kind);
           await expect(chip).toHaveAttribute("title", problem.text[language]);
         }

@@ -9,12 +9,10 @@ import {
   createSignal,
   createUniqueId,
 } from "solid-js";
-import { accountSettingsId } from "../accounts/AccountPlanStatus";
 import type {
   Common_AccountClient,
   Common_Terminal,
 } from "../ipc/wire.generated";
-import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
 import {
@@ -71,27 +69,12 @@ export function explainsLaunch(terminal: Common_Terminal): boolean {
 export function HookStatusLine(props: {
   kind: HookStatusKind;
   client: Common_AccountClient;
-  accountId?: string;
 }) {
   const causesId = createUniqueId();
   const [open, setOpen] = createSignal(false);
-  const accountHref = () => {
-    const href = settingsHref("accounts");
-    return props.accountId
-      ? `${href}#${accountSettingsId(props.accountId)}`
-      : href;
-  };
   return (
     <div class="role-tab-limit hook-status" data-hook-status={props.kind}>
       <p role="status">{problemText(props.kind, props.client)}</p>
-      <Show when={props.kind === "not_approved"}>
-        <a
-          href={accountHref()}
-          onClick={(event) => followInApp(event, accountHref())}
-        >
-          {text.openAccount}
-        </a>
-      </Show>
       <Show when={props.kind === "silent"}>
         <button
           type="button"
@@ -150,7 +133,7 @@ export function HookStatusChip(props: {
           problemText(status().kind, props.terminal.agent.client)
         }
       >
-        {status().kind === "not_approved" ? text.chipRequests : text.chipWork}
+        {text.chip}
       </span>
     </Show>
   );

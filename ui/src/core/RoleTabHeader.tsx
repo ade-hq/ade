@@ -1065,13 +1065,7 @@ export function RoleTabHeader(props: {
         )}
       </Show>
       <Show when={hookProblem()}>
-        {(kind) => (
-          <HookStatusLine
-            kind={kind()}
-            client={agent().client}
-            accountId={currentAccount()}
-          />
-        )}
+        {(kind) => <HookStatusLine kind={kind()} client={agent().client} />}
       </Show>
       <Show when={limitUnknown()}>
         <p class="role-tab-notice" data-limit="unknown">

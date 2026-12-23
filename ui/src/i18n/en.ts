@@ -1147,8 +1147,7 @@ export const en = {
       firstMessage: "Waiting for the first message",
       /** ADE-413: the consequence first, then the cause, then what to do. */
       hookStatus: {
-        chipWork: "Work not visible",
-        chipRequests: "Requests not visible",
+        chip: "Work not visible",
         reported: (time: string | null) =>
           time ? `Session confirmed ${at(time)}` : "Session confirmed",
         offInSettings: `${appName} cannot see what the agent is doing: hooks are off in Claude Code's settings. Turn them on and restart the agent.`,
@@ -1156,8 +1155,7 @@ export const en = {
           `${appName} cannot see what the agent is doing: ${client} runs without the ${appName} hooks. Check the ${client} settings and restart the agent.`,
         tooOld: (client: string) =>
           `${appName} cannot see what the agent is doing: the ${client} version is too old or unknown. Update ${client} and restart the agent.`,
-        notApproved: `${appName} cannot see when the agent waits for your answer: Codex does not report it yet. Keep an eye on the agent's tab.`,
-        openAccount: "Open the account",
+        notApproved: `${appName} cannot see what the agent is doing: Codex has not approved ${appName}'s hooks in this account. Follow the agent in its tab.`,
         notRecognised: `${appName} cannot see what the agent is doing: it could not tell which Codex is running. Install Codex from the official site or through npm and restart the agent.`,
         unmatched: `${appName} cannot see what the agent is doing: the agent reports another session, not the one ${appName} started. Restart it with a new session.`,
         silent: `${appName} cannot see what the agent is doing: it has not reported yet. Check its tab.`,
