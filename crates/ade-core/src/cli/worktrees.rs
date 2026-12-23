@@ -820,16 +820,26 @@ fn remover(by: &Value) -> &str {
     }
 }
 
+/// Decimal units and one digit after the point, as the screen writes a size.
 fn size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
+    let (unit, name) = match bytes {
+        0..1_000 => (1.0, "B"),
+        1_000..1_000_000 => (1e3, "KB"),
+        1_000_000..1_000_000_000 => (1e6, "MB"),
+        _ => (1e9, "GB"),
+    };
+    let value = (bytes as f64 / unit * 10.0).round() / 10.0;
+    format!("{value} {name}")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_size_reads_as_on_the_screen() {
+        let sizes = [0, 999, 1_000, 12_345_678, 100_000_000, 1_460_000_000];
+        assert_eq!(
+            sizes.map(super::size),
+            ["0 B", "999 B", "1 KB", "12.3 MB", "100 MB", "1.5 GB"]
+        );
     }
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
 }
