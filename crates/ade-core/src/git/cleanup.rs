@@ -376,8 +376,12 @@ pub(super) fn mend(
     row: &WorktreeRecord,
     by_list: bool,
 ) -> Result<(), Error> {
-    let Some(path) = row.canonical_path.as_ref().filter(|_| {
-        cut_off(row).is_some() && is_left(context, row) && kept_record(project, row).is_some()
+    // While the removal itself may still run, a folder without its `.git` file has no record of a
+    // cut-off yet. The identity check could only say that somebody replaced it.
+    let Some(path) = row.canonical_path.as_ref().filter(|path| {
+        (cut_off(row).is_some() || git_file_is_gone(path.as_path()))
+            && is_left(context, row)
+            && kept_record(project, row).is_some()
     }) else {
         // The identity check that follows says what is wrong with it.
         return Ok(());
@@ -393,6 +397,11 @@ pub(super) fn mend(
         } else {
             failure
         });
+    }
+    // Clearing a flag can have settled the removal.
+    let row = &worktree(context, &row.id)?;
+    if cut_off(row).is_none() {
+        return Ok(());
     }
     let checkout = CheckoutRead {
         runner: context.runner,

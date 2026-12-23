@@ -468,15 +468,10 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
                         assert_eq!(failure.details["survivors"], "possible", "{name}");
                         assert_eq!(failure.details.get("finding"), None, "{name}");
                         let [by_list, from_row] = case.waits(&folder, shown.clone());
-                        if taken.contains(&".git") {
-                            // Without its link it is not the recorded checkout.
-                            assert_eq!(by_list.code, "worktree_mismatch", "{name}");
-                            assert_eq!(from_row.code, "worktree_mismatch", "{name}");
-                        } else {
-                            assert_eq!(by_list.code, "worktree_kept", "{name}");
-                            assert_eq!(by_list.details["reason"], "may_be_in_use", "{name}");
-                            assert_eq!(from_row.code, "worktree_has_survivors", "{name}");
-                        }
+                        // Also without its `.git` file nobody replaced the folder.
+                        assert_eq!(by_list.code, "worktree_kept", "{name}");
+                        assert_eq!(by_list.details["reason"], "may_be_in_use", "{name}");
+                        assert_eq!(from_row.code, "worktree_has_survivors", "{name}");
                     }
                     case.core_starts(true);
                 } else {
@@ -559,6 +554,35 @@ fn a_removal_that_git_did_not_end_is_recorded_kept_and_finished() {
                 "{name}"
             );
         }
+    }
+}
+
+/// Git took the `.git` file and may still run. The folder is told by its file id from another one
+/// that somebody put in its place.
+#[test]
+fn a_folder_that_git_left_without_its_link_is_told_from_a_replaced_one() {
+    let Some(case) = case() else {
+        return;
+    };
+    let folder = case.done("linkless");
+    builds(&folder);
+    let shown = case.shown(&folder);
+    case.git_does("rm tracked.txt .git", 1);
+    let failure = case.remove_by_list(&folder).unwrap_err();
+    assert_eq!(failure.code, "git_failed");
+    case.git_as_always();
+    if !case.end_stays_open() {
+        return;
+    }
+    let [by_list, from_row] = case.waits(&folder, shown.clone());
+    assert_eq!(by_list.code, "worktree_kept");
+    assert_eq!(by_list.details["reason"], "may_be_in_use");
+    assert_eq!(from_row.code, "worktree_has_survivors");
+
+    fs::rename(&folder.path, case.f.projects.as_path().join("aside")).unwrap();
+    write(&folder.path.join("notes.txt"), "somebody's\n");
+    for failure in case.waits(&folder, shown) {
+        assert_eq!(failure.code, "worktree_identity_mismatch");
     }
 }
 
@@ -1135,7 +1159,10 @@ fn a_junction_goes_before_git_and_what_it_leads_to_stays() {
         fs::create_dir_all(links[at].parent().unwrap()).unwrap();
         let made = Command::new("cmd.exe")
             .args(["/d", "/c", "mklink", "/J"])
-            .args([&links[at], &target])
+            .args([&links[at], &target].map(|path| {
+                // It reads a forward slash as the start of an option.
+                path.to_str().unwrap().replace('/', "\\")
+            }))
             .status()
             .unwrap();
         assert!(made.success(), "mklink /J {}", links[at].display());
