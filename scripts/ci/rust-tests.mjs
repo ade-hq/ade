@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Runs `test:rust` and `test:rust:loopback` in two parts each, so that CI can run them side by
-// side: the unit tests of the ade-core library, and everything else.
-//   node scripts/ci/rust-tests.mjs library|rest|loopback-library|loopback-rest
+// Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
+// unit tests of the ade-core library, and everything else. With the loopback, the library's own
+// tests are two parts.
+//   node scripts/ci/rust-tests.mjs library|rest|loopback-library|loopback-tasks|loopback-rest
 // The targets come from Cargo's metadata, so a new test file or crate needs no entry here.
 import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -9,6 +10,9 @@ import { pathToFileURL } from "node:url";
 const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
 const otherKinds = new Set(["bin", "test", "example", "bench", "custom-build"]);
+// Every test whose path contains this is in loopback-tasks and every other one in loopback-library,
+// so a new test needs no entry. `tasks` takes about half of the library's test time.
+const tasksModule = "tasks::";
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");
@@ -51,12 +55,59 @@ export function rustTestCommands({ packages }) {
       // `--workspace --lib` would run the ade-core library here too.
       [...select(libraries), "--lib"],
     ],
-    "loopback-library": [[...loopback, "--lib"]],
+    "loopback-library": [[...loopback, "--lib", "--", "--skip", tasksModule]],
+    "loopback-tasks": [[...loopback, "--lib", "--", tasksModule]],
     "loopback-rest": [
       [...loopback, ...named(core.targets)],
       [...loopback, "--doc"],
     ],
   };
+}
+
+// The tests that none of the parts runs, and those that more than one runs.
+export function compareParts(whole, parts) {
+  if (!whole.length) throw new Error("the list of tests is empty");
+  const runs = new Map(whole.map((name) => [name, 0]));
+  for (const name of parts.flat()) runs.set(name, (runs.get(name) ?? 0) + 1);
+  const names = (chosen) =>
+    [...runs].filter(([, count]) => chosen(count)).map(([name]) => name);
+  return {
+    lost: names((count) => count === 0),
+    doubled: names((count) => count > 1),
+  };
+}
+
+// The names a test binary lists for these arguments, without running a test.
+function listed(args) {
+  const list = args.includes("--") ? args : [...args, "--"];
+  return execFileSync(
+    "cargo",
+    ["test", "--locked", ...list, "--list", "--format", "terse"],
+    {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  )
+    .split("\n")
+    .filter((line) => line.endsWith(": test"))
+    .map((line) => line.slice(0, -": test".length));
+}
+
+// Both parts of the loopback library against the list without a filter, from the binary that is
+// about to run.
+function requireWholeLoopbackLibrary(parts) {
+  const split = [parts["loopback-library"][0], parts["loopback-tasks"][0]];
+  const whole = split[0].slice(0, split[0].indexOf("--"));
+  const lists = split.map(listed);
+  const all = listed(whole);
+  const { lost, doubled } = compareParts(all, lists);
+  console.log(
+    `${all.length} tests: ${lists[0].length} in loopback-library, ${lists[1].length} in loopback-tasks`,
+  );
+  for (const name of lost) console.error(`in neither part: ${name}`);
+  for (const name of doubled) console.error(`in both parts: ${name}`);
+  if (lost.length || doubled.length) process.exit(1);
 }
 
 if (
@@ -74,6 +125,8 @@ if (
     console.error(`usage: rust-tests.mjs ${Object.keys(parts).join("|")}`);
     process.exit(64);
   }
+  if (part === "loopback-library" || part === "loopback-tasks")
+    requireWholeLoopbackLibrary(parts);
   for (const args of parts[part]) {
     console.log(`cargo test --locked ${args.join(" ")}`);
     const { status } = spawnSync("cargo", ["test", "--locked", ...args], {
