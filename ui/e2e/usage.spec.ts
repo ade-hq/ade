@@ -3181,6 +3181,15 @@ for (const viewport of forecastSizes) {
           // The chip leaves the bar of its row in line with the others.
           const bar = (id: string) => left(row(id).locator(".ov-bar"));
           expect(await bar(paceKept)).toBe(await bar(paceFree));
+          // And it shares the line of the reset.
+          const [text, chip] = await Promise.all(
+            [".usage-limit-text", "[data-slowed]"].map((part) =>
+              row(paceKept).locator(part).boundingBox(),
+            ),
+          );
+          const middle = chip!.y + chip!.height / 2;
+          expect(text!.y).toBeLessThan(middle);
+          expect(text!.y + text!.height).toBeGreaterThan(middle);
         } else
           expect(await left(row(paceKept).locator("[data-slowed]"))).toBe(
             await left(row(paceKept).locator(".usage-name")),
