@@ -1183,6 +1183,7 @@ async function start(
     excerptOnly?: boolean;
     refusal?: Refusal;
     worktreeSandbox?: WorktreeSandbox;
+    accounts?: Common_Account[];
     liveCatalog?: boolean;
     passiveCodexCatalog?: boolean;
     legacyClaudeCatalog?: boolean;
@@ -1193,7 +1194,7 @@ async function start(
   await addCoreBridge(page, handoverBridge, {
     projects: [project, sandbox],
     terminals: options.terminals ?? [working, sandboxTerminal],
-    accounts,
+    accounts: options.accounts ?? accounts,
     epoch,
     at,
     parts,
@@ -2132,8 +2133,8 @@ const refusals = {
     reason: "sandbox_setup_failed",
     message:
       "Bubblewrap could not open a PTY in a private namespace. Check user namespaces and mount permissions",
-    ru: "Bubblewrap не смог запустить песочницу на этом компьютере. Проверьте, разрешены ли пользовательские пространства имён, или выключите песочницу.",
-    en: "Bubblewrap could not start the sandbox on this computer. Check that user namespaces are allowed, or choose Off.",
+    ru: "Песочница не запустилась: обычно её не разрешает система этого компьютера. Найдите в справке системы, как разрешить «user namespaces» для bwrap, или попросите администратора. Песочницу можно и выключить.",
+    en: "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
   },
   "no-own-text": {
     reason: "not_found",
@@ -2598,11 +2599,13 @@ for (const language of ["ru", "en"] as const) {
   test(`the replacement's bar ends the form on a desktop in ${language}`, async ({
     page,
   }, info) => {
-    const { form, panel } = await longest(page, 1440);
-    await panel.evaluate((element) => {
+    const { form } = await longest(page, 1440);
+    await form.locator(".handover-columns").evaluate((element) => {
       element.scrollTop = element.scrollHeight;
     });
-    await expect(form.locator(".handover-actions")).toBeInViewport();
+    await expect(form.locator(".handover-actions")).toBeInViewport({
+      ratio: 1,
+    });
     await shot(page, {
       path: info.outputPath(`ade-453-1-end-${language}-1440.png`),
       animations: "disabled",
@@ -2645,6 +2648,126 @@ for (const language of ["ru", "en"] as const) {
   }
 }
 
+// ADE-478: the title and the actions stay in view and the fields scroll between
+// them, at every height and with the longest names.
+const longNames = accounts.map((each, index) => ({
+  ...each,
+  label: `${each.label} для длинных ночных прогонов и проверок ${String(index + 1)}`,
+}));
+const notListed = {
+  ru: "нет в списке этого аккаунта",
+  en: "not in this account's list",
+};
+const cancelName = { ru: "Отмена", en: "Cancel" };
+
+for (const language of ["ru", "en"] as const) {
+  const words = refusalWords[language];
+  for (const content of ["short", "longest"] as const)
+    for (const [width, height] of [
+      [390, 844],
+      [1440, 900],
+      [1440, 700],
+    ] as const) {
+      test(`the ${content} replacement keeps its actions in view in ${language} at ${width}x${height}`, async ({
+        page,
+      }, info) => {
+        await start(page, width, {
+          terminals: [idle, sandboxTerminal],
+          worktreeSandbox:
+            content === "short"
+              ? { available: true }
+              : { available: false, reason: "sandbox_setup_failed" },
+          accounts: content === "short" ? accounts : longNames,
+        });
+        await page.setViewportSize({ width, height });
+        const header = await roleHeader(page, language);
+        const form = await openReplace(header, language);
+        if (content === "longest")
+          await form.getByRole("radio", { name: words.fresh }).check();
+        await expect(form.locator(".model-catalog-footer")).toContainText(
+          listLine[language],
+        );
+        const panel = header.locator(".role-options-popover");
+        const fields = form.locator(".handover-columns");
+        const inView = async () => {
+          for (const target of [
+            form.getByRole("heading", { name: words.title }),
+            form.getByRole("button", { name: words.submit, exact: true }),
+            form.getByRole("button", {
+              name: cancelName[language],
+              exact: true,
+            }),
+          ])
+            await expect(target).toBeInViewport({ ratio: 1 });
+        };
+        await inView();
+        if (content === "longest" && height !== 900)
+          expect(
+            await fields.evaluate(
+              (element) => element.scrollHeight - element.clientHeight,
+            ),
+          ).toBeGreaterThan(0);
+        if (width === 390) {
+          const sheet = await panel.boundingBox();
+          if (!sheet) throw new Error("No replacement panel");
+          expect(Math.abs(sheet.y + sheet.height - height)).toBeLessThan(1);
+          // The longest form takes the window but for the strip above it.
+          if (content === "longest") expect(sheet.y).toBeLessThan(9);
+        }
+        await fitsWidth(page, width);
+        const frame = (at: string) =>
+          shot(page, {
+            path: info.outputPath(
+              `ade-478-panel-${content}-${at}-${language}-${width}x${height}.png`,
+            ),
+            animations: "disabled",
+          });
+        await frame("start");
+        await fields.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        await inView();
+        await frame("end");
+      });
+    }
+
+  for (const width of [390, 1440]) {
+    test(`a model missing from the account's list says so in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      await start(page, width, {
+        terminals: [
+          { ...idle, agent: { ...idle.agent!, model: "claude-opus-4-8" } },
+          sandboxTerminal,
+        ],
+      });
+      const header = await roleHeader(page, language);
+      const form = await openReplace(header, language);
+      const name = fieldNames[language][2];
+      const model = form.getByRole("combobox", { name });
+      await expect(form.locator(".model-catalog-footer")).toContainText(
+        listLine[language],
+      );
+      await model.click();
+      const list = form.getByRole("listbox", { name });
+      const present = list.getByRole("option", { name: /^Claude Opus 4\.8/ });
+      await expect(present).toHaveAttribute("aria-selected", "true");
+      await expect(present).toHaveAttribute("aria-disabled", "true");
+      const line = list.getByText(notListed[language], { exact: true });
+      await expect(line).toHaveCount(1);
+      await expect(line).toBeInViewport();
+      await expect(present).toHaveAccessibleName(
+        new RegExp(`${notListed[language]}$`),
+      );
+      await fitsWidth(page, width);
+      await shot(page, {
+        path: info.outputPath(`ade-478-model-${language}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+}
+
 for (const width of [390, 1024, 1200, 1440]) {
   test(`an open picker follows the implicit account and keeps the draft at ${width}px`, async ({
     page,
@@ -2670,8 +2793,9 @@ for (const width of [390, 1024, 1200, 1440]) {
     const namedDefault = menu.getByRole("option", {
       name: /По умолчанию · Claude Opus/,
     });
-    const savedModel = menu.getByRole("option", {
-      name: "Claude Opus 5.5",
+    // Its second line says when the account's list lacks it (ADE-478).
+    const savedModel = menu.getByRole("option", { name: /^Claude Opus 5\.5/ });
+    const absent = savedModel.getByText("нет в списке этого аккаунта", {
       exact: true,
     });
     await expect(namedDefault).toBeVisible();
@@ -2683,6 +2807,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(namedDefault).toHaveCount(0);
     await expect(savedModel).toHaveAttribute("aria-disabled", "true");
     await expect(form.getByText("Список моделей недоступен")).toBeVisible();
+    await expect(absent).toHaveCount(0);
     await expect(model).toHaveAttribute("aria-expanded", "true");
 
     await page.evaluate(() => {
@@ -2693,6 +2818,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     ).toBeVisible();
     await expect(model).toHaveAttribute("aria-expanded", "true");
     await expect(savedModel).toHaveAttribute("aria-disabled", "true");
+    await expect(absent).toBeVisible();
     await expect(note).toHaveValue("Keep the draft");
     await expect
       .poll(async () => {
@@ -2868,10 +2994,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     const model = form.getByRole("combobox", { name: "Модель" });
     await model.click();
     const menu = form.getByRole("listbox", { name: "Модель" });
-    const saved = menu.getByRole("option", {
-      name: "GPT-5.5-Codex",
-      exact: true,
-    });
+    const saved = menu.getByRole("option", { name: /^GPT-5\.5-Codex/ });
     await expect(saved).toHaveAttribute("aria-selected", "true");
     await expect(saved).not.toHaveAttribute("aria-disabled", "true");
     await page.evaluate(() => {
@@ -2891,6 +3014,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(added).toBeVisible();
     await expect(model).toHaveAttribute("aria-expanded", "true");
     await expect(saved).toHaveAttribute("aria-disabled", "true");
+    await expect(saved).toHaveAccessibleName(/нет в списке этого аккаунта$/);
     await expect(note).toHaveValue("Keep the Codex draft");
     await fitsWidth(page, width);
     await shot(page, {
@@ -2980,10 +3104,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     const model = form.getByRole("combobox", { name: "Model", exact: true });
     await model.click();
     const menu = form.getByRole("listbox", { name: "Model", exact: true });
-    const saved = menu.getByRole("option", {
-      name: "GPT-5.5-Codex",
-      exact: true,
-    });
+    const saved = menu.getByRole("option", { name: /^GPT-5\.5-Codex/ });
     await expect(saved).toHaveAttribute("aria-selected", "true");
     await expect(saved).not.toHaveAttribute("aria-disabled", "true");
     await page.evaluate(() => {
@@ -3005,6 +3126,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(saved).toHaveAttribute("title", "gpt-5.5-codex");
     await expect(saved).toHaveAttribute("aria-selected", "true");
     await expect(saved).toHaveAttribute("aria-disabled", "true");
+    await expect(saved).toHaveAccessibleName(/not in this account's list$/);
     await expect(note).toHaveValue("Keep the Codex draft");
     await fitsWidth(page, width);
     await expect(menu).toBeInViewport();

@@ -35,10 +35,8 @@ export function placeUnder(
         // Its whole height, read without lifting the cap: lifting it would
         // reset the panel's own scroll (review 2, N1).
         const width = box.offsetWidth;
-        const inner = window.matchMedia("(max-width: 43.99rem)").matches
-          ? box.querySelector<HTMLElement>("[data-place-scroll]")
-          : null;
-        // A phone panel can keep its scrollable fields below a fixed header.
+        // A panel can scroll its fields between a fixed title and actions.
+        const inner = box.querySelector<HTMLElement>("[data-place-scroll]");
         const innerOverflow = inner
           ? inner.scrollHeight - inner.clientHeight
           : 0;

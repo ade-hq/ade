@@ -242,7 +242,7 @@ export const en = {
     bubblewrap:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
     setupFailed:
-      "Bubblewrap could not start the sandbox on this computer. Check that user namespaces are allowed, or choose Off.",
+      "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
   },
   core: {
     connecting: "Connecting to the adehq core…",
@@ -772,9 +772,9 @@ export const en = {
       client_mismatch: "This account belongs to another client.",
       same_account: "This is the same account.",
       plain_home:
-        "This account keeps its sessions in its own folder: the session cannot move.",
+        "The current or the chosen account keeps its sessions in its own folder: the session cannot move.",
       client_not_yet:
-        "Moving a Codex session to another account is not available yet.",
+        "The session can continue on another account only from the agent's tab, once the limit is reached.",
       move_in_progress: "This session is already moving.",
       history_conflict:
         "The chosen account already has a session with the same id.",
@@ -1059,6 +1059,7 @@ export const en = {
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
     other: "Other model…",
+    notListed: "not in this account's list",
     custom: "Model ID",
     samePrice: "Same price",
     free: "Free",
@@ -1180,13 +1181,12 @@ export const en = {
       moveFallback: (reason: string) =>
         `${reason} The account changes by replacing the agent with a handover.`,
       /** What “Change account…” does, under it in the menu. */
-      accountNote: {
-        move: "Moves the session to another account",
-        replace: "Opens the agent handover",
-      },
+      accountNote: "Moves the session to another account",
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
+      moveSignedOut:
+        "No other account can take this session yet: sign in to one of those without extra charges first.",
       /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
       moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
       moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,

@@ -35,6 +35,7 @@ import {
   PlayIcon,
   StopIcon,
 } from "../shell/icons";
+import { aboveKeyboard } from "../shell/keyboard";
 import { placeUnder } from "../shell/MoreMenu";
 import {
   LaunchNotice,
@@ -62,6 +63,7 @@ import {
   moveTargets as targetsOf,
   originBars,
   plainHome,
+  signInBars,
 } from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
 import { WorktreeSandboxField } from "./RoleControl";
@@ -635,6 +637,7 @@ export function RoleTabHeader(props: {
   };
   const noTargetReason = () => {
     if (moveTargets().length) return undefined;
+    if (signInBars(accounts(), currentAccount())) return text.moveSignedOut;
     return originBars(accounts(), currentAccount())
       ? text.moveOnlyCreated
       : text.moveNoTarget;
@@ -749,11 +752,9 @@ export function RoleTabHeader(props: {
   const replaceAccountId = createUniqueId();
   /**
    * Why «Сменить аккаунт…» replaces the agent instead of moving the session
-   * (review B14): the row's live description, so it is current whenever
-   * the row can run.
+   * (review B14), current whenever the row can run.
    */
   const accountHint = () => {
-    if (busyReason()) return undefined;
     const why = moveBlock();
     return why ? text.moveFallback(why) : undefined;
   };
@@ -910,6 +911,25 @@ export function RoleTabHeader(props: {
     optionsOpen,
     () => optionsAnchor,
     () => optionsPanel,
+  );
+  // The keyboard shortens the replacement's fields: the one being typed in
+  // comes back into view.
+  createEffect(replacing, (open) =>
+    open
+      ? aboveKeyboard(
+          () => optionsPanel,
+          () => {
+            const field = document.activeElement;
+            if (
+              optionsPanel?.contains(field) &&
+              field?.matches(
+                'textarea, input:not([type="radio"], [type="checkbox"])',
+              )
+            )
+              field.scrollIntoView({ block: "nearest" });
+          },
+        )
+      : undefined,
   );
 
   createEffect(optionsOpen, (open) => {
@@ -1492,17 +1512,14 @@ export function RoleTabHeader(props: {
                     any time: the session moves where the client allows,
                     else the handover form opens at its account. While the
                     role is busy it stays in view, disabled, and says why
-                    in words touch can read (review B14), on a line the row
-                    keeps at all times, so nothing below it moves (B9);
-                    while idle the line says what the click does. */}
+                    (review B14); while idle the same line says what the
+                    click does and why (ADE-482). */}
                 <Show when={menu()?.account}>
                   <RoleAction
                     label={strings.actions.labels.roleAccount}
                     icon={<SwapIcon />}
                     reason={busyReason()}
-                    showReason
-                    note={text.accountNote[accountPanel()]}
-                    hint={accountHint()}
+                    hint={accountHint() ?? text.accountNote}
                     run={closeThen(() => {
                       const kind = accountPanel();
                       toggleOptions(
@@ -1901,34 +1918,26 @@ export function RoleAction(props: {
   icon?: JSX.Element;
   /** An element on the page that also describes the action. */
   describedBy?: string;
-  /** What running it will do, as its tooltip and description. */
+  /** What running it will do, said under the label while no reason is. */
   hint?: string;
-  /**
-   * The reason is drawn under the label as well, where touch reads it, on
-   * a line kept while there is none, so the rows below stay put.
-   */
+  /** Draws a compact action's reason under it, not in its tooltip. */
   showReason?: boolean;
-  /**
-   * What running it does, said on that line while there is no reason; it
-   * describes the action unless the hint does.
-   */
-  note?: string;
 }) {
   const reason = createUniqueId();
-  const hint = createUniqueId();
-  const hinted = () => !props.reason && Boolean(props.hint);
-  const line = () =>
-    props.reason ?? (props.showReason ? props.note : undefined);
-  const lineDescribes = () =>
-    Boolean(props.reason) || (!hinted() && Boolean(line()));
+  const line = () => props.reason ?? props.hint;
+  const drawn = () => !props.compact || props.showReason;
+  // The longest line of this opening keeps its room, so the rows below stay
+  // put while a reason comes and goes (ADE-281 B9).
+  const kept = createMemo((last: string = "") =>
+    [props.reason ?? "", props.hint ?? ""].reduce(
+      (longest, each) => (each.length > longest.length ? each : longest),
+      last,
+    ),
+  );
   const accessibleLabel = () =>
     props.shortLabel || (props.compact && props.icon) ? props.label : undefined;
   const description = () =>
-    [
-      lineDescribes() ? reason : undefined,
-      hinted() ? hint : undefined,
-      props.describedBy,
-    ]
+    [line() ? reason : undefined, props.describedBy]
       .filter(Boolean)
       .join(" ") || undefined;
   return (
@@ -1940,13 +1949,7 @@ export function RoleAction(props: {
         type="button"
         ref={(element) => props.buttonRef?.(element)}
         class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
-        title={
-          props.compact
-            ? (props.reason ?? accessibleLabel())
-            : hinted()
-              ? props.hint
-              : undefined
-        }
+        title={(drawn() ? undefined : props.reason) ?? accessibleLabel()}
         aria-label={accessibleLabel()}
         disabled={Boolean(props.reason) || props.unavailable}
         aria-describedby={description()}
@@ -1962,19 +1965,13 @@ export function RoleAction(props: {
         {props.icon}
         <span class="role-action-label">{props.shortLabel ?? props.label}</span>
       </button>
-      <Show when={props.reason || props.showReason}>
+      <Show when={line()}>
         <small
           id={reason}
-          class={props.showReason ? "role-action-reason" : "visually-hidden"}
-          title={props.showReason ? line() : undefined}
-          aria-hidden={line() && !lineDescribes() ? "true" : undefined}
+          class={drawn() ? "role-action-reason" : "visually-hidden"}
+          data-kept={kept()}
         >
-          {line()}
-        </small>
-      </Show>
-      <Show when={hinted()}>
-        <small id={hint} class="visually-hidden">
-          {props.hint}
+          <span>{line()}</span>
         </small>
       </Show>
     </div>
