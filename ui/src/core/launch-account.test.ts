@@ -113,6 +113,14 @@ test("a refusal names the person's account and its reason", () => {
   expect(
     launchErrorText(refusal({ ...chosen, reason: "share_reached" }), name),
   ).toBe(text.refused("MINE", text.reasons.share));
+  // The earlier agent works on.
+  expect(
+    launchErrorText(
+      refusal({ ...chosen, reason: "share_reached" }),
+      name,
+      true,
+    ),
+  ).toBe(text.refusedRunning("MINE", text.reasons.share));
   // The account of a request that the person did not choose keeps its own words.
   expect(
     launchErrorText(
@@ -130,6 +138,9 @@ test("an account that changed names both", () => {
     account_id: "b",
   });
   expect(launchErrorText(changed, name)).toBe(text.changed("A", "B"));
+  expect(launchErrorText(changed, name, true)).toBe(
+    text.changedRunning("A", "B"),
+  );
   expect(changedAccount(changed)).toBe("b");
   expect(changedAccount(refusal({ account_id: "b" }))).toBeUndefined();
 });

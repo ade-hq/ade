@@ -702,6 +702,8 @@ export const ru: typeof en = {
         `Продолжится на «${account}»: этот разговор нельзя перенести на «${chosen}». Ваш выбор подействует в новой сессии.`,
       refused: (account: string, reason: string) =>
         `Агент не запущен. Вы выбрали для него «${account}», но ${reason}.`,
+      refusedRunning: (account: string, reason: string) =>
+        `Агент не перезапущен и работает как раньше. Вы выбрали для него «${account}», но ${reason}.`,
       reasons: {
         limitUntil: (until: string) =>
           `лимит подписки исчерпан до ${moment(until)}`,
@@ -721,6 +723,8 @@ export const ru: typeof en = {
       chooseAnother: "Выбрать другой аккаунт",
       changed: (from: string, to: string) =>
         `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
+      changedRunning: (from: string, to: string) =>
+        `Агент не перезапущен и работает как раньше: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
     },
     /** ADE-489: a start that an account's hold refused. */
     held: {
