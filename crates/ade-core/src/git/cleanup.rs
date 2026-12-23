@@ -283,10 +283,19 @@ impl<'a> Walk<'a> {
         let mut tracked: Vec<_> = index.iter().map(|(_, path)| path.as_slice()).collect();
         tracked.sort_unstable();
         let ignored: Vec<_> = foreign_ignored(&status).collect();
+        // The same entries again, with a folder in place of its files where a pattern names it.
+        let whole = if ignored.is_empty() {
+            Vec::new()
+        } else {
+            read.status(&["--untracked-files=all", "--ignored=matching"])
+                .map_err(|_| unread(FolderReason::IgnoredFiles))?
+                .ignored
+        };
         let asked = Ignored {
             root: checkout.path.as_path(),
             tracked: &tracked,
             ignored: &ignored,
+            whole: &whole,
             build_folders: self.cut_off.map(|cut_off| &cut_off.build_folders),
         }
         .that_keep();
@@ -651,6 +660,8 @@ struct Ignored<'a> {
     /// Sorted.
     tracked: &'a [&'a [u8]],
     ignored: &'a [&'a [u8]],
+    /// With a slash at the end: the folders that Git ignores themselves, not only files in them.
+    whole: &'a [Vec<u8>],
     /// What the last check of a cut-off removal let go: Git may have deleted the mark first.
     build_folders: Option<&'a BTreeSet<Vec<u8>>>,
 }
@@ -693,9 +704,9 @@ impl<'a> Ignored<'a> {
     fn goes(&self, dir: &[u8]) -> Option<&'static Build> {
         let (parent, name) = split(dir);
         let build = build(name)?;
-        // Nothing untracked is left at this point, so a folder without a tracked file is one that
-        // Git ignores as a whole.
-        if self.tracked_below(dir).next().is_some() {
+        if self.tracked_below(dir).next().is_some()
+            || !(self.is_ignored(dir) || self.ignores_itself(dir))
+        {
             return None;
         }
         let marked = self
@@ -710,7 +721,7 @@ impl<'a> Ignored<'a> {
                             .is_ok()
                     })
             }
-            Mark::Inside(file) => marked || self.is_file(dir, file),
+            Mark::Inside(file) => marked || self.file_in(dir, file).is_some(),
             Mark::CacheTag => marked || self.has_cache_tag(dir),
             Mark::Bytecode => {
                 self.ignored
@@ -724,6 +735,24 @@ impl<'a> Ignored<'a> {
             }
         };
         goes.then_some(build)
+    }
+
+    /// A `*.log` pattern ignores the files in `build`, and not `build`.
+    fn is_ignored(&self, dir: &[u8]) -> bool {
+        self.whole.iter().any(|folder| {
+            folder
+                .strip_suffix(b"/")
+                .is_some_and(|name| name == dir || dir.starts_with(folder))
+        })
+    }
+
+    /// `python -m venv` writes such a file into the folder it makes. A `.gitignore` that lists only
+    /// itself and `*.log` hides a person's log, and Git's output looks the same.
+    fn ignores_itself(&self, dir: &[u8]) -> bool {
+        let mut text = String::new();
+        self.file_in(dir, ".gitignore")
+            .is_some_and(|mut file| file.read_to_string(&mut text).is_ok())
+            && text.lines().any(|line| line == "*")
     }
 
     fn tracked_below(&self, dir: &[u8]) -> impl Iterator<Item = &'a [u8]> {
@@ -753,20 +782,18 @@ impl<'a> Ignored<'a> {
                 .is_some_and(|found| found.is_symlink())
     }
 
-    fn is_file(&self, dir: &[u8], name: &str) -> bool {
-        self.on_disk(dir)
-            .and_then(|dir| std::fs::symlink_metadata(dir.join(name)).ok())
-            .is_some_and(|found| found.is_file())
+    /// A file inside a folder, opened: one that cannot be read is no mark.
+    fn file_in(&self, dir: &[u8], name: &str) -> Option<std::fs::File> {
+        let path = self.on_disk(dir)?.join(name);
+        std::fs::symlink_metadata(&path)
+            .is_ok_and(|found| found.is_file())
+            .then(|| std::fs::File::open(path).ok())
+            .flatten()
     }
 
     fn has_cache_tag(&self, dir: &[u8]) -> bool {
-        const NAME: &str = "CACHEDIR.TAG";
-        if !self.is_file(dir, NAME) {
-            return false;
-        }
         let mut signature = [0; CACHE_TAG.len()];
-        self.on_disk(dir)
-            .and_then(|dir| std::fs::File::open(dir.join(NAME)).ok())
+        self.file_in(dir, "CACHEDIR.TAG")
             .is_some_and(|mut file| file.read_exact(&mut signature).is_ok())
             && signature == *CACHE_TAG
     }
