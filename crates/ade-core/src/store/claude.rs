@@ -1536,7 +1536,7 @@ mod tests {
             .store
             .connection
             .execute(
-                "UPDATE generations SET state = 'lost', ended_at = 3000,
+                "UPDATE generations SET state = 'ended', ended_at = 3000, end_reason = 'core_crash',
                    launch = json_object('client', 'codex', 'adapter', json(?1))",
                 [serde_json::to_string(&state).unwrap()],
             )

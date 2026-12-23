@@ -80,8 +80,7 @@ impl Agent {
                 "agent.start",
                 json!({
                     "project_id": project, "role": {"key": "worker", "title": "worker"},
-                    "client": "claude_code", "account_id": account, "cwd": {"kind": "project"},
-                    "control": {"set": "worker"}
+                    "client": "claude_code", "account_id": account, "cwd": {"kind": "project"}
                 }),
                 Uuid::now_v7(),
             )
@@ -209,6 +208,8 @@ async fn a_refusal_and_named_work_are_still_there_after_a_restart() {
     worker.report(&core, "UserPromptSubmit", json!({"prompt": "Test it"}));
     worker.report(&core, "Stop", stop);
     core.restart();
+    // The core answers before its store is open; `owner` waits until it is ready.
+    core.owner().await;
     let (state, turn) = worker.turn(&core);
     assert_eq!(state, AdapterState::Ended);
     assert_eq!(turn.end.as_ref().unwrap().outcome, TurnOutcome::Done);
@@ -225,6 +226,7 @@ async fn a_refusal_and_named_work_are_still_there_after_a_restart() {
     fs::write(record, format!("{refused}\n")).unwrap();
     reviewer.report(&core, "StopFailure", json!({"error": "invalid_request"}));
     core.restart();
+    core.owner().await;
     let (state, turn) = reviewer.turn(&core);
     assert_eq!(state, AdapterState::Ended);
     let end = turn.end.unwrap();
