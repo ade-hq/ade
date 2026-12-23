@@ -324,6 +324,7 @@ export function failureLines(handover: Common_AdapterHandover): string[] {
   const lines = [text.result.failed(text.phases[failure.phase], reason)];
   const why = reasonText(failure.code, {
     platform_code: failure.reason,
+    what: failure.reason,
     reason: failure.reason,
   });
   if (why) lines.push(why);

@@ -2755,6 +2755,7 @@ mod tests {
 
         let ru = RoleProfile {
             answer_language: Some(AnswerLanguage::Ru),
+            ..RoleProfile::default()
         };
         let row = |language: Value, permission: &str| {
             vec![vec![
@@ -2774,12 +2775,16 @@ mod tests {
         assert!(rows(&store).is_empty());
 
         // A language that is cleared leaves the other value of the row alone.
+        let full = RoleProfile {
+            answer_language: None,
+            permission: crate::wire::agents::RolePermission::Full,
+        };
         store
             .connection
             .execute("INSERT INTO role_profiles VALUES ('r', 'ru', 'full')", [])
             .unwrap();
         store
-            .apply(&[Change::SetRoleProfile("r", RoleProfile::default(), 600)])
+            .apply(&[Change::SetRoleProfile("r", full, 600)])
             .unwrap();
         assert_eq!(rows(&store), row(Value::Null, "full"));
 

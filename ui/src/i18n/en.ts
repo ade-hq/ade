@@ -237,6 +237,27 @@ export const en = {
       "This launch did not set the answer language. The agent answers as its client is set up.",
     willBe: (language: string) => `Answer language: ${language}`,
   },
+  rolePermission: {
+    label: "Permissions",
+    asClient: "As the client",
+    full: "Full access",
+    nextStart: "Applies on next start",
+    unavailable: "Not available for OpenCode yet",
+    fullNote:
+      "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
+    codexNote:
+      "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
+    qwenTrust: "Qwen Code will ask for permission until it trusts this folder.",
+    openCode:
+      "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
+    openCodeBoth:
+      "Answer language and full access are not applied in OpenCode yet. OpenCode runs with its own settings.",
+    blocked:
+      "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
+    launcher:
+      "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
+    willBe: (permission: string) => `Permissions: ${permission}`,
+  },
   worktreeSandbox: {
     label: "Worktree sandbox",
     off: "Off",
@@ -5110,6 +5131,10 @@ export const en = {
         clientUnavailable:
           "Answer language: not available for this client yet. The import does not save it.",
         saved: "Answer language saved for these roles:",
+      },
+      permission: {
+        row: (permission: string) => `Permissions: ${permission}`,
+        saved: "Permissions of these roles:",
       },
       receipt: (accounts: number, pins: number, roles: number) =>
         `Saved ${accounts} accounts, ${pins} project settings and ${roles} roles.`,

@@ -426,6 +426,30 @@ async fn the_same_session_goes_on_by_the_plan_when_its_account_has_no_room() {
     assert_eq!(person_choice(&core, &role.started), None);
 }
 
+/// Event: the first account is used up, and the settings of the only other one forbid the full
+/// access that the same press asks for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_that_forbid_full_access_are_the_reason_and_not_a_lack_of_room() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    let forbid = r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#;
+    fs::write(pair.second.home.join("settings.json"), forbid).unwrap();
+
+    let press = json!({"session":"resume", "profile":{"permission":"full"}});
+    let refused = role.relaunch(&mut owner, 1, press).await;
+    assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["what"], "permission_profile_blocked",
+        "{refused}"
+    );
+    role.assert_untouched(&core, 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_session_after_a_finished_move_goes_by_the_plan() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

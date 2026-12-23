@@ -517,6 +517,7 @@ impl Manager {
                         project: Some(&role.project_id),
                         confirm_spend: false,
                         billing: None,
+                        permission: role.permission(),
                     })
                     .is_ok_and(|target| {
                         check_resume_history(service, &adapter, &target, id).is_ok()
@@ -929,6 +930,7 @@ impl Manager {
                 project: Some(&role.project_id),
                 confirm_spend,
                 billing,
+                permission: role.permission(),
             };
             if managed_transition {
                 service.admit_managed_move_target(&request)
@@ -2076,13 +2078,18 @@ impl Run {
     /// account may have changed since admission.
     fn recheck_target(&self) -> Step<crate::store::AccountRecord> {
         self.check_automatic_setting()?;
-        let row = self
-            .store
-            .lock()
-            .expect("store poisoned")
-            .terminal(&self.record.terminal_id)
-            .map_err(|_| Exit::Failed(internal()))?
-            .ok_or(Exit::Failed(internal()))?;
+        let (row, permission) = {
+            let store = self.store.lock().expect("store poisoned");
+            let row = store
+                .terminal(&self.record.terminal_id)
+                .map_err(|_| Exit::Failed(internal()))?
+                .ok_or(Exit::Failed(internal()))?;
+            let mut role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
+            if let Some(relaunch) = &self.relaunch {
+                relaunch.preferences(&mut role, false);
+            }
+            (row, role.permission())
+        };
         let env = if self.automatic.is_some() || self.plan_pick.is_some() {
             Some(billing_environment(&self.service, self.record.client).map_err(Exit::Failed)?)
         } else {
@@ -2101,6 +2108,7 @@ impl Run {
             project: Some(&self.project),
             confirm_spend: false,
             billing,
+            permission,
         };
         if self.plan_pick.is_some() {
             self.service.admit_managed_move_target(&request)

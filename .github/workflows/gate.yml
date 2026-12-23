@@ -209,7 +209,8 @@ jobs:
       needs.plan.outputs.lane == 'shots-webkit' ||
       needs.plan.outputs.job == 'browser-webkit')
     runs-on: ubuntu-24.04
-    timeout-minutes: 21
+    # 21 again when WebKit runs in four shards, see the step limit below.
+    timeout-minutes: 25
     strategy: &browser-strategy
       fail-fast: false
       matrix:
@@ -241,7 +242,9 @@ jobs:
 
       # One Playwright worker per CPU of the runner.
       - name: Run browser e2e
-        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'webkit' && 15 || 9 }}
+        # WebKit: 19 while it runs in three shards, since a slow runner needs more than 15 for one.
+        # Back to 15 with four shards.
+        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'webkit' && 19 || 9 }}
         shell: bash
         env:
           LANE: ${{ needs.plan.outputs.lane }}

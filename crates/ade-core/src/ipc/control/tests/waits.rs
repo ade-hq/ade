@@ -13,6 +13,8 @@ const PERMISSION: &str = "notifications.owner_permission";
 const QUESTION: &str = "notifications.owner_question";
 const LIMIT: &str = "notifications.owner_limit";
 const TURN_ENDED: &str = "notifications.turn_ended";
+/// What Claude Code begins a turn with when a background command of the agent has ended.
+const NOTICE: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
 
 struct Agent {
     terminal: String,
@@ -45,6 +47,24 @@ impl Agent {
             generation: 1,
             source: AdapterReportSource::ClaudeHook,
             event: Some(event.into()),
+            payload_bytes: payload.to_string().len() as u64,
+            payload: object(payload),
+            truncated: false,
+            host: None,
+        };
+        service.pty.adapter_report(&service, &report, None);
+    }
+
+    /// The status line with a used-up window that resets at `reset`, in seconds.
+    fn status_line(&self, core: &Core, reset: i64) {
+        let window = json!({"used_percentage": 100, "resets_at": reset});
+        let payload = json!({"session_id": self.session, "rate_limits": {"five_hour": window}});
+        let service = core.service();
+        let report = ReportArgs {
+            terminal_id: self.terminal.clone(),
+            generation: 1,
+            source: AdapterReportSource::ClaudeStatusline,
+            event: None,
             payload_bytes: payload.to_string().len() as u64,
             payload: object(payload),
             truncated: false,
@@ -216,4 +236,171 @@ async fn an_interrupted_request_waits_no_longer_and_an_interrupted_answer_is_not
     assert_eq!(pm.state(&core), (AdapterState::WaitingInput, None));
     assert_eq!(told(&core, TURN_ENDED), 0);
     assert_eq!((told(&core, QUESTION), told(&core, PERMISSION)), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_the_client_began_right_after_enter_is_not_the_persons() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+
+    pm.types(&core, "How is it going?");
+    pm.turn(&core, NOTICE);
+    assert_eq!(told(&core, TURN_ENDED), 0);
+    pm.turn(&core, "How is it going?");
+    assert_eq!(told(&core, TURN_ENDED), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_with_the_persons_words_after_a_notice_is_theirs() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+
+    pm.types(&core, "And the tests?");
+    pm.turn(&core, &format!("{NOTICE}\n{NOTICE}\n"));
+    assert_eq!(told(&core, TURN_ENDED), 0);
+    pm.turn(&core, &format!("{NOTICE}\nAnd the tests?"));
+    assert_eq!(told(&core, TURN_ENDED), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_during_the_persons_turn_leaves_it_theirs_and_after_a_cut_one_does_not() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+    let begins = |line: &str| {
+        pm.types(&core, line);
+        pm.report(&core, "UserPromptSubmit", json!({"prompt": line}));
+    };
+
+    begins("How is it going?");
+    pm.turn(&core, NOTICE);
+    assert_eq!(told(&core, TURN_ENDED), 1);
+    // Escape ends the person's turn without a `Stop`, so the next one is the client's.
+    begins("And the tests?");
+    pm.interrupted(&core, "stop");
+    pm.turn(&core, NOTICE);
+    assert_eq!(told(&core, TURN_ENDED), 1);
+    // So does an error. No turn is told after one, so the adapter has to say it.
+    begins("And the build?");
+    pm.report(&core, "StopFailure", json!({"error": "server_error"}));
+    pm.report(&core, "UserPromptSubmit", json!({"prompt": NOTICE}));
+    let shared = core.service().store_handle().unwrap();
+    let adapter = shared.lock().unwrap().claude_generation(&pm.terminal, 1);
+    assert!(adapter.unwrap().unwrap().client_turn());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_is_told_once_when_a_turn_the_client_began_fails_at_it_again() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("solo");
+    core.service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .apply(&[Change::SetAgentMode {
+            project: &project,
+            mode: AdapterAgentMode::Single,
+        }])
+        .unwrap();
+    let account = core.account(&mut owner).await;
+    let agent = Agent::start(&core, &mut owner, &project, &account, "agent").await;
+    let hours = |hours: i64| Some(crate::supervisor::now() / 1000 + hours * 3600);
+    let (first, second) = (hours(1), hours(2));
+
+    // The prompt, the reset that the status line shows, and how often the limit is told by then.
+    for (prompt, reset, times) in [
+        ("Go on", None, 1),
+        (NOTICE, None, 1),
+        (NOTICE, first, 2),
+        (NOTICE, first, 2),
+        (NOTICE, second, 3),
+        // The person's own turn at the same limit is told as before.
+        ("Try again", second, 4),
+    ] {
+        agent.report(&core, "UserPromptSubmit", json!({"prompt": prompt}));
+        agent.report(&core, "StopFailure", json!({"error": "rate_limit"}));
+        if let Some(reset) = reset {
+            agent.status_line(&core, reset);
+        }
+        let idle = json!({"notification_type": "idle_prompt"});
+        agent.report(&core, "Notification", idle);
+        wait_until_told(&core, LIMIT, times).await;
+        // The tab is looked at once a second.
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert_eq!(told(&core, LIMIT), times, "{prompt} {reset:?}");
+    }
+}
+
+/// Types and waits until the tab has it, at a time of its own.
+async fn typed_into(core: &Core, agent: &Agent, data: &str) {
+    let service = core.service();
+    let last = || service.pty.test_prompt_last_write(&agent.terminal);
+    let before = last();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    service.pty.test_type(&agent.terminal, data.as_bytes());
+    tokio::time::timeout(BOUND, async {
+        while last() == before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the tab takes the input");
+}
+
+/// Why a reap would keep the agent's role, `None` when it would not.
+async fn kept(core: &Core, owner: &mut Client, project: &str, agent: &Agent) -> Option<Value> {
+    let role = {
+        let shared = core.service().store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let adapter = store.claude_generation(&agent.terminal, 1).unwrap();
+        adapter.unwrap().binding.role_id
+    };
+    let args = json!({"project_id": project, "role_ids": [role], "dry_run": true});
+    let response = owner.req("role.reap", args).await;
+    let kept = ok(&response)["kept"].as_array().unwrap();
+    kept.first().map(|kept| kept["reason"].clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_outlives_a_turn_that_the_client_began() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let worker = Agent::start(&core, &mut owner, &project, &account, "worker").await;
+    let draft = Some(json!("draft_possible"));
+
+    typed_into(&core, &worker, "Fix the build\r").await;
+    worker.turn(&core, "Fix the build");
+    // Not confirmed idle yet, but nothing unsent.
+    let working = Some(json!("working"));
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, working);
+
+    typed_into(&core, &worker, "And the ").await;
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, draft);
+    worker.report(&core, "UserPromptSubmit", json!({"prompt": NOTICE}));
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, draft);
+    worker.report(&core, "Stop", json!({}));
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, draft);
+    worker.turn(&core, NOTICE);
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, draft);
+
+    typed_into(&core, &worker, "tests\r").await;
+    worker.turn(&core, "And the tests");
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, working);
+    // Claude's idle report counts five seconds after the last input.
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+    let idle = json!({"notification_type": "idle_prompt"});
+    worker.report(&core, "Notification", idle);
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, None);
 }

@@ -388,6 +388,11 @@ impl Pending<'_> {
         hold: Option<InputHold>,
     ) -> Result<(MoveRecord, Option<i64>, Option<InputHold>)> {
         let src = self.source;
+        let permission = {
+            let mut role = live_role(&self.store.lock().expect("store poisoned"), &src.role.id)?;
+            launch.preferences(&mut role, false);
+            role.permission()
+        };
         let request = TargetRequest {
             role_key: &src.role.id,
             source: &src.account,
@@ -397,6 +402,7 @@ impl Pending<'_> {
             project: Some(&src.role.project_id),
             confirm_spend: false,
             billing: None,
+            permission,
         };
         if let Some(pick) = &launch.pick {
             self.service.admit_managed_move_target(&request)?;
@@ -431,11 +437,9 @@ impl Pending<'_> {
         if evidence == Err("continuation_pending") {
             launch.lost.push(MoveLoss::PendingContinuation);
         }
-        if last_write.is_some_and(|write| {
-            adapter
-                .last_prompt_submit
-                .is_none_or(|submitted| write > submitted)
-        }) || hold.as_ref().is_some_and(|hold| hold.0.writer.unsettled())
+        // A line typed while a turn ran is still in the input after its end.
+        if crate::pty::rest::drafted(last_write, adapter.own_turn().0)
+            || hold.as_ref().is_some_and(|hold| hold.0.writer.unsettled())
         {
             launch.lost.push(MoveLoss::PromptInput);
         }

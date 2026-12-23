@@ -7,7 +7,7 @@ use super::{
     accounts::{AccountGateStop, AccountMove},
     common::{Seq, Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
-    present_nullable,
+    present, present_nullable,
     terminals::Terminal,
 };
 
@@ -203,11 +203,31 @@ pub struct AdapterBinding {
 
 wire_enum!(AnswerLanguage { Ru, En });
 
+/// What the client may do without asking the person.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RolePermission {
+    /// As the client's own settings say.
+    #[default]
+    Default,
+    /// The client runs commands and edits files without asking.
+    Full,
+}
+
+impl RolePermission {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+}
+
 /// What a role's launches ask of its client (control.md 4.1).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleProfile {
     /// `None`: as the client's own settings say.
     pub answer_language: Option<AnswerLanguage>,
+    /// Omitted while it is `default`, as a core before this member answered.
+    #[serde(default, skip_serializing_if = "RolePermission::is_default")]
+    pub permission: RolePermission,
 }
 
 /// A patch over the saved profile: a member left out keeps its value, `null` clears it.
@@ -220,12 +240,19 @@ pub struct RoleProfileInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub answer_language: Option<Option<AnswerLanguage>>,
+    /// `default` clears it, so `null` is no value here.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permission: Option<RolePermission>,
 }
 
 impl RoleProfile {
     /// A role that asks for nothing carries no profile.
     pub(crate) fn kept(self) -> Option<Self> {
-        self.answer_language.is_some().then_some(self)
+        (self != Self::default()).then_some(self)
     }
 }
 
@@ -234,12 +261,13 @@ impl RoleProfileInput {
         let saved = saved.unwrap_or_default();
         RoleProfile {
             answer_language: self.answer_language.unwrap_or(saved.answer_language),
+            permission: self.permission.unwrap_or(saved.permission),
         }
     }
 
     /// Whether the patch asks for something a client has to apply. A clear asks for nothing.
     pub(crate) fn sets_a_value(self) -> bool {
-        self.answer_language.flatten().is_some()
+        self.answer_language.flatten().is_some() || self.permission == Some(RolePermission::Full)
     }
 }
 
@@ -253,12 +281,19 @@ pub struct SetProfileArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub answer_language: Option<Option<AnswerLanguage>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permission: Option<RolePermission>,
 }
 
 impl SetProfileArgs {
     pub(crate) fn patch(&self) -> RoleProfileInput {
         RoleProfileInput {
             answer_language: self.answer_language,
+            permission: self.permission,
         }
     }
 }
@@ -347,6 +382,11 @@ impl AdapterRole {
             mode: self.sandbox.unwrap_or_default(),
             by: self.sandbox_by.clone(),
         }
+    }
+
+    /// The permission of this launch, or the saved one before a request's patch.
+    pub(crate) fn permission(&self) -> RolePermission {
+        self.profile.unwrap_or_default().permission
     }
 
     /// Put a request's patch over the profile of this launch. Returns what to save once the

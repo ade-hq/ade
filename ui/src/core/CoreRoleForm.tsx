@@ -10,19 +10,23 @@ import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
-import type { Common_AccountClient } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_RolePermission,
+} from "../ipc/wire.generated";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
-import { AnswerLanguageField, WorktreeSandboxField } from "./RoleControl";
+import { RoleProfileFields, WorktreeSandboxField } from "./RoleControl";
+import { shownLanguage, type RoleLanguage } from "./answer-language";
 import {
-  languagePatch,
-  shownLanguage,
-  type RoleLanguage,
-} from "./answer-language";
+  profilePatch,
+  shownPermission,
+  type RoleProfileValues,
+} from "./role-permission";
 import { ManagedLaunchNotice } from "./RoleTabHeader";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
@@ -99,8 +103,11 @@ export function CoreRoleForm(props: {
   const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
   const [language, setLanguage] = createSignal<RoleLanguage>();
-  const savedLanguage = () =>
-    props.single ? props.controls.savedLanguage("agent") : null;
+  const [permission, setPermission] = createSignal<Common_RolePermission>();
+  const saved = (): RoleProfileValues =>
+    props.single
+      ? props.controls.savedProfile("agent")
+      : { language: null, permission: "default" };
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const folderId = createUniqueId();
@@ -235,7 +242,10 @@ export function CoreRoleForm(props: {
               role: { key: props.single ? "agent" : key, title: name },
               client: client(),
               ...(sandbox() ? { sandbox: mode() } : {}),
-              ...languagePatch(client(), savedLanguage(), language()),
+              ...profilePatch(client(), saved(), {
+                language: language(),
+                permission: permission(),
+              }),
               ...(source
                 ? { resume_from_session: { ...source, confirm_stop: true } }
                 : {
@@ -375,11 +385,18 @@ export function CoreRoleForm(props: {
                 />
               </div>
             </Show>
-            <AnswerLanguageField
+            <RoleProfileFields
               client={client()}
-              value={shownLanguage(client(), savedLanguage(), language())}
+              language={shownLanguage(client(), saved().language, language())}
+              permission={shownPermission(
+                client(),
+                saved().permission,
+                permission(),
+              )}
               busy={busy()}
-              change={setLanguage}
+              folderTrustOff={props.controls.folderTrustOff()}
+              changeLanguage={setLanguage}
+              changePermission={setPermission}
             />
           </div>
           <Show when={!resume() && writesInDialogue(client())}>

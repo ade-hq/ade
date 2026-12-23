@@ -424,3 +424,83 @@ async fn a_limit_in_dialogue_waits_at_once_and_is_told_once() {
     );
     assert_eq!(told(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_claude_began_in_dialogue_is_not_the_persons_answer() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let Some((program, version)) = dialogue_package(&core).await else {
+        return;
+    };
+    let (send, sent) = mpsc::channel();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                    .unwrap();
+                return;
+            }
+            let mut input = Vec::new();
+            let init = protocol_line(&ctx, &mut input).expect("managed initialization");
+            let ready = json!({"type":"control_response","response":{"subtype":"success",
+                "request_id":init["request_id"],"response":{"session_state":"idle"}}});
+            ctx.write_out(format!("{ready}\n").as_bytes()).unwrap();
+            if let Some(message) = protocol_line(&ctx, &mut input) {
+                send.send(message).unwrap();
+            }
+            while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
+                ctx.next_event(true, BOUND)
+            {}
+        }),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    core.service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .apply(&[Change::SetAgentMode {
+            project: &pair.project,
+            mode: AdapterAgentMode::Single,
+        }])
+        .unwrap();
+    let args = json!({
+        "project_id": pair.project, "client": "claude_code", "managed": true,
+        "role": {"key": "agent", "title": "Agent"}, "cwd": {"kind": "project"},
+    });
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let terminal = ok(&response)["terminal"].clone();
+    let told = || {
+        let trace = core.trace.0.lock().unwrap();
+        trace
+            .iter()
+            .filter(|event| event.stage == Stage::Core("notifications.turn_ended"))
+            .count()
+    };
+    let turn = |message: &str| {
+        claude_reports(
+            &core,
+            &terminal,
+            "UserPromptSubmit",
+            json!({"prompt": message}),
+        );
+        claude_reports(&core, &terminal, "Stop", json!({}));
+    };
+
+    claude_reports(
+        &core,
+        &terminal,
+        "SessionStart",
+        json!({"source": "startup"}),
+    );
+    let id = "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f";
+    let action = json!({"kind": "submit", "id": id, "text": "How is it going?"});
+    let args = json!({"terminal_id": terminal["id"], "expect_generation": 1, "action": action});
+    ok(&owner.req("dialogue.turn", args).await);
+    wait("the message to reach Claude", || sent.try_recv().ok()).await;
+    turn("How is it going?");
+    assert_eq!(told(), 1);
+    turn("<task-notification>\n<status>completed</status>\n</task-notification>");
+    assert_eq!(told(), 1);
+}

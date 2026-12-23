@@ -266,6 +266,7 @@ impl Press {
         press.model = args.model.clone().flatten();
         press.keep_model_client();
         press.effort = args.effort.clone().flatten();
+        press.role.patch_profile(args.profile);
         press.managed = args.managed.is_some();
         press.stays = args.go_on.is_some();
         if args.by_plan {
@@ -418,6 +419,7 @@ impl Press {
             project: Some(&self.role.project_id),
             confirm_spend: false,
             billing: None,
+            permission: self.role.permission(),
         }
     }
 
@@ -535,8 +537,10 @@ impl Press {
             }
         }
         let (kind, review) = active_route(db, &self.role)?;
+        // Settings that forbid full access are the reason, and not a lack of room.
+        let mut forbidden = None;
         loop {
-            let pick = choose_with(
+            let pick = match choose_with(
                 service,
                 db,
                 self.plan.clone(),
@@ -547,7 +551,10 @@ impl Press {
                     excluded: excluded.clone(),
                     refresh: !preview,
                 },
-            )?;
+            ) {
+                Ok(pick) => pick,
+                Err(cause) => return Err(forbidden.unwrap_or(cause)),
+            };
             let id = pick.selected.account_id.clone();
             if let Some(source) = &self.source {
                 let admitted = self.carries(service, db, &id)?
@@ -555,7 +562,12 @@ impl Press {
                         || match service.admit_managed_move_target(&self.target(source, &id)) {
                             Ok(_) => true,
                             Err(cause) if cause.code == ErrorCode::Internal => return Err(cause),
-                            Err(_) => false,
+                            Err(cause) => {
+                                if cause.code == ErrorCode::Unsupported {
+                                    forbidden = Some(cause);
+                                }
+                                false
+                            }
                         });
                 if !admitted {
                     excluded.insert(id);

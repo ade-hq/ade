@@ -613,6 +613,16 @@ impl Manager {
                     snapshot.to.client,
                     snapshot.to.account_id.as_deref(),
                 )?;
+                let mut successor = role.clone();
+                successor.patch_profile(args.profile);
+                super::roles::permission_preflight(
+                    service,
+                    &db,
+                    &successor,
+                    snapshot.to.client,
+                    snapshot.to.account_id.as_deref(),
+                    location.cwd.as_path(),
+                )?;
                 refuse_held(&db, snapshot.to.account_id.as_deref())?;
                 (role, terminal, snapshot, location, sandbox)
             };
@@ -943,6 +953,16 @@ impl Flow<'_> {
             store,
             to.client,
             to.account_id.as_deref(),
+        )?;
+        let mut successor = role.clone();
+        successor.patch_profile(self.row.request.profile);
+        super::roles::permission_preflight(
+            self.service,
+            store,
+            &successor,
+            to.client,
+            to.account_id.as_deref(),
+            terminal.cwd_canonical.as_path(),
         )?;
         Ok(mode)
     }

@@ -12,7 +12,7 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
-pub(crate) use launch::{launch_home, random_uuid, version_at_least};
+pub(crate) use launch::{forbids_full_access, launch_home, random_uuid, version_at_least};
 pub use usage::{Transcript, UsageRecord};
 
 use std::{
@@ -265,6 +265,15 @@ pub struct Generation {
     /// When the latest turn ended with a `Stop` (control.md 7.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_stop: Option<i64>,
+    /// The last prompt and the last `Stop` from before the turns that the client began itself.
+    /// `None` when the latest turn was not one of those, and in a state an older core stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) before_notice: Option<(Option<i64>, Option<i64>)>,
+    /// The start and the reset of the limit that the session stood at when the client began a
+    /// turn itself. When that turn fails at the same limit, the limit keeps its start, and with it
+    /// the id of its wait (waiting.md 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice_limit: Option<(String, Option<String>)>,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
@@ -339,6 +348,8 @@ impl Generation {
             first_prompt_submit: None,
             last_prompt_submit: None,
             last_stop: None,
+            before_notice: None,
+            notice_limit: None,
             last_status: None,
             quota_reset: None,
             limit_input: None,
@@ -379,6 +390,25 @@ impl Generation {
     /// When the agent last began or ended a turn.
     pub(crate) fn last_turn(&self) -> Option<i64> {
         self.last_prompt_submit.max(self.last_stop)
+    }
+
+    /// The last prompt and the last `Stop` of the turns that a person's line or the launch prompt
+    /// began.
+    pub(crate) fn own_turn(&self) -> (Option<i64>, Option<i64>) {
+        self.before_notice
+            .unwrap_or((self.last_prompt_submit, self.last_stop))
+    }
+
+    /// The point a possible draft is compared with (control.md 7.1): a turn that the client began
+    /// itself took no line from the tab, so neither its prompt nor its end counts.
+    pub(crate) fn last_own_turn(&self) -> Option<i64> {
+        let (prompt, stop) = self.own_turn();
+        prompt.max(stop)
+    }
+
+    /// Whether the client began the latest turn itself.
+    pub(crate) fn client_turn(&self) -> bool {
+        self.before_notice.is_some()
     }
 
     /// Whether the client reported a message or a turn of this generation. Codex reports its
@@ -567,9 +597,25 @@ impl Generation {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
         let state = match event {
             Some("UserPromptSubmit") => {
+                let notice = super::client_began(report);
+                // A notice that comes while a turn runs leaves that turn as it was.
+                let joins = notice && matches!(self.binding.state, Running | WaitingApproval);
+                if !notice {
+                    self.before_notice = None;
+                    self.notice_limit = None;
+                } else if !joins {
+                    self.before_notice = Some(self.own_turn());
+                    self.notice_limit = (self.binding.state == AtLimit).then(|| {
+                        let limit = self.binding.limit.as_ref();
+                        let reset = limit.and_then(|limit| limit.resets_at.clone());
+                        (self.binding.state_since.clone(), reset)
+                    });
+                }
                 self.first_prompt_submit
                     .get_or_insert(self.last_prompt_submit.unwrap_or(at));
-                self.last_prompt_submit = Some(at);
+                if !joins {
+                    self.last_prompt_submit = Some(at);
+                }
                 Running
             }
             Some("PermissionRequest") => WaitingApproval,
@@ -601,6 +647,7 @@ impl Generation {
                 Some("elicitation_dialog" | "elicitation_url_dialog") => WaitingApproval,
                 Some("quota_auto_resume_fired") => {
                     self.binding.limit = None;
+                    self.notice_limit = None;
                     Running
                 }
                 Some("idle_prompt") => {
@@ -618,6 +665,11 @@ impl Generation {
             _ => return,
         };
         self.state(state, at);
+        if state == AtLimit
+            && let Some((since, _)) = &self.notice_limit
+        {
+            self.binding.state_since.clone_from(since);
+        }
     }
 
     fn statusline(&mut self, report: &ReportArgs, at: i64) {
@@ -664,9 +716,16 @@ impl Generation {
                 })
                 .max()
         {
+            let resets_at = Some(timestamp(resets_at));
+            // Only now is it known whether a turn of the client's own failed at another limit.
+            if let Some((_, reset)) = self.notice_limit.take()
+                && reset != resets_at
+            {
+                self.binding.state_since = timestamp(at);
+            }
             self.binding.limit = Some(AdapterLimit {
                 kind: AdapterLimitKind::UsageLimit,
-                resets_at: Some(timestamp(resets_at)),
+                resets_at,
                 source: AdapterLimitSource::Forwarder,
             });
         }

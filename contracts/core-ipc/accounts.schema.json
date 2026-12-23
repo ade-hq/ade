@@ -695,6 +695,10 @@
             }
           },
           "additionalProperties": false
+        },
+        "permission": {
+          "description": "What the role has, or gets when the import creates it. Absent for a skipped row and one without a project. The file never names one.",
+          "$ref": "common.schema.json#/$defs/RolePermission"
         }
       },
       "additionalProperties": false
@@ -826,6 +830,22 @@
               "title": { "type": "string" },
               "answer_language": {
                 "$ref": "common.schema.json#/$defs/AnswerLanguage"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "permissions": {
+          "description": "The permission of each role the import wrote. Absent when it wrote none.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role_id", "title", "permission"],
+            "properties": {
+              "role_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+              "title": { "type": "string" },
+              "permission": {
+                "$ref": "common.schema.json#/$defs/RolePermission"
               }
             },
             "additionalProperties": false

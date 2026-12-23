@@ -159,6 +159,7 @@ fn ask(fixture: &Fixture, host: HostOs, plan: &mut LaunchPlan) -> bool {
 
     let profile = RoleProfile {
         answer_language: Some(AnswerLanguage::Ru),
+        ..RoleProfile::default()
     };
     apply_profile(host, &fixture.platform, plan, profile, &fixture.root);
     // What was asked for is shown either way, and the note says when it was not passed.
@@ -206,6 +207,46 @@ fn an_npm_codex_gets_the_language_and_a_lone_command_file_does_not_on_windows() 
         let before = plan.spec.args.clone();
         assert_eq!(ask(&fixture, HostOs::Windows, &mut plan), asked);
         assert_eq!(plan.spec.args == before, !asked);
+    }
+}
+
+/// Event: Codex installed with pnpm, whose command file has no npm package beside it.
+#[test]
+fn full_access_refuses_a_lone_codex_command_file_on_windows() {
+    use crate::{
+        clients::start::tests::{NODE_LINE, Prefix},
+        wire::agents::RolePermission,
+    };
+
+    let fixture = Fixture::new();
+    let prefix = Prefix::new();
+    let (npm, _) = prefix.install("npm", AccountClient::Codex, "bin/codex.js", NODE_LINE);
+    prefix.file("npm/node.exe", "MZ");
+    let alone = prefix.launcher("pnpm", AccountClient::Codex);
+    let windows = ade_platform::host_os() == HostOs::Windows;
+    for (program, permission, refused) in [
+        (&npm, RolePermission::Full, false),
+        (&alone, RolePermission::Default, false),
+        (&alone, RolePermission::Full, windows),
+    ] {
+        let mut plan = fixture.plan(AccountClient::Codex, "codex-cli 0.178.0", None);
+        plan.spec.program.clone_from(program);
+        let profile = RoleProfile {
+            permission,
+            ..RoleProfile::default()
+        };
+        apply_profile(
+            HostOs::Windows,
+            &fixture.platform,
+            &mut plan,
+            profile,
+            &fixture.root,
+        );
+        let checked = refuse_command_file(&fixture.platform, &plan, profile);
+        assert_eq!(checked.is_err(), refused, "{program:?} {permission:?}");
+        if let Err(cause) = checked {
+            assert_eq!(cause.details["what"], "permission_profile_launcher");
+        }
     }
 }
 

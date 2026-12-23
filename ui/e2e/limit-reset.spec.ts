@@ -217,7 +217,13 @@ for (const width of [390, 1024, 1200, 1440] as const)
       // The agent went on by itself: the core refuses, and the page says so.
       await button.click();
       await yes.click();
-      await expect(page.getByText(text.over).first()).toBeVisible();
+      // The hidden panel of the agents holds the same words.
+      const refusal = page
+        .locator(".project-panel-terminals")
+        .getByRole("alert")
+        .filter({ hasText: text.over });
+      await expect(refusal).toHaveCount(1);
+      await expect(refusal).toBeVisible();
       expect(await restarts(page)).toHaveLength(1);
       await frame(page, info, "late");
     });

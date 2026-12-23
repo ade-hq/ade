@@ -62,6 +62,7 @@ A resume under another account is the move of accounts.md 5.4, run inside `agent
   | a move step that rolled back | true | the failure that started the rollback | `move_id`, `outcome` (`rolled_back` or `old_lost`), `lost` |
 
   Event behind the step 4 row: the owner marks the target account as paid by usage in Settings while the relaunch waits for the agent's pause; the relaunch fails `metered_target`, the agent keeps running, and there is no move to look up.
+
 - Clients: Claude Code carries the transcript (accounts.md 5.5); Qwen Code uses the shared runtime directory; Codex stays refused `client_not_yet` (accounts.md 5.1) until a card after S2-5 defines Codex moves, which S3-H7 does not include; Antigravity has one account and no case B.
 
 Event: the owner moves a working Claude session to a second subscription before a long task. The move checks the source transcript, carries it to the target home and verifies that the resumed generation uses the carried file. Verification keeps two copies of the session from diverging (accounts.md 5.4, 5.5).
@@ -141,6 +142,8 @@ First prompt. The incoming generation's `prompt` (adapters.md 2.1, `Arg::Prompt`
 ```text
 adehq handed the role "<title>" in this worktree over to you from <client> (<model>). Your context is in .adehq/handover/<id>/handover.md. Read it first, then the files it lists, in its order, before you change anything. It holds the task, the role's instructions, the state of this worktree, <the previous agent's note | the end of the previous conversation> and messages for the role. Then check the worktree yourself and continue the task. If the task is unclear, ask the owner.
 ```
+
+For a role with the set `pm` or `lead` that runs Claude Code in a terminal, the three lines about its open wait follow (tasks 2.3), beyond the 1 KiB. Not built yet: ADE-530.
 
 The path is relative to the role's cwd, which is the worktree root. ADE does not check that the agent read the pack: that would mean reading its screen. The dialogue view (adapters.md 13) shows the read as the session's first tool call.
 
@@ -327,6 +330,7 @@ Class read, target role, no `op_id`, feature `agents`. Two forms, exactly one of
   - the gates of accounts.md 4.4 from the stored reading: `at` refuses (`ceiling_reached`, `share_reached`), and `unknown` is deferred (`gate_read`), since a start reads once more for an unknown gate.
 
   `checked` holds `target`, `home`, `sign_in`, `left_on_limit`, `metered`, `reading` and `gates` for what was decided, and `deferred` holds `sign_in_reported`, `reading_now` and `gate_read`. The move's admission after the wait runs the whole rule again with a reading taken then (1.3 step 4), and the panel says that the check is repeated. Event: a Qwen Code account whose recorded quota error has since reset, which the move's admission would take, shown as unavailable and replaced by a fresh session.
+
 - `{role_id, handover_id, text?: boolean}` reads a pack the core built, in one pass over its folder. The core lists the folder without following links, reads each file once, up to 32 KiB per file and 192 KiB in all, and computes `pack_sha256` by the rule of 4.4 from the bytes of that pass. The answer holds the row's `parts`, that digest, and with `text: true` the same bytes as `files`. `changed` is true when the digest differs from the row's, when the folder holds anything besides regular files and the `instructions` folder, or when a file or the total passes its bound, where the pass stops. A changed pack can be read, and the panel offers a rebuild in place of the start (4.3, 5.3). This read is what the confirmation shows. A pack no longer kept answers `parts` with `pack_kept: false` and no files.
 
 Event behind the preview: before choosing, the owner can see roughly what a replacement carries and whether continuing is possible. Event behind the `handover_id` form: in case C the owner confirms the bytes that will go, and the digest they confirm is the one of the bytes they read.
@@ -354,9 +358,22 @@ Class write, target role, `op_id`, feature `agents`. `{role_id, handover_id, act
   "deadline_at": 1765451460000,
   "input_held": false,
   "confirm": true,
-  "from": {"generation": 7, "client": "claude_code", "model": "opus", "effort": "high", "account_id": "<UUIDv7>", "session_id": "<id>"},
-  "to": {"generation": null, "client": "codex", "model": "gpt-5.5", "effort": null, "account_id": "<UUIDv7>"},
-  "note": {"state": "pending", "reason": null, "bytes": null},
+  "from": {
+    "generation": 7,
+    "client": "claude_code",
+    "model": "opus",
+    "effort": "high",
+    "account_id": "<UUIDv7>",
+    "session_id": "<id>"
+  },
+  "to": {
+    "generation": null,
+    "client": "codex",
+    "model": "gpt-5.5",
+    "effort": null,
+    "account_id": "<UUIDv7>"
+  },
+  "note": { "state": "pending", "reason": null, "bytes": null },
   "parts": [],
   "pack_sha256": null,
   "pack_bytes": null,
@@ -371,7 +388,7 @@ Class write, target role, `op_id`, feature `agents`. `{role_id, handover_id, act
 - `kind`: `other_client` (case C) or `fresh_session` (case D).
 - `phase`: `waiting_idle`, `requesting_note`, `stopping`, `building`, `confirming`, `starting`, `done`, `failed`, `cancelled`. `phase_started_at` is when it began; `deadline_at` is when its bound ends (`waiting_idle`: the wait; `requesting_note`: the note's timeout; `stopping`: the stop's grace; `building`: `handover_build_ms`), and null in `confirming` and once ended.
 - `input_held`: the lifecycle stop's input hold is set.
-- `to.profile`: the request's patch over the role's saved profile (control.md 4.1), absent when the request left it alone. The pack confirmation puts it over `AdapterRole.profile` to show the answer language the new launch will have, after a reload too.
+- `to.profile`: the request's patch over the role's saved profile (control.md 4.1), absent when the request left it alone. The pack confirmation puts it over `AdapterRole.profile` to show the answer language and the permission the new launch will have, after a reload too. A value that stays at the client's default and that the request did not change has no line there, for the language and the permission alike.
 - `note.state`: `pending`, `received`, `skipped`, `failed`. `note.reason`: `not_requested`, `no_note_transport`, `not_running`, `unverified`, `client_cannot_confirm_idle`, `not_idle`, `draft_possible`, `not_submitted`, `tool_requested`, `error`, `exited`, `no_marker`, `too_long`, `empty`, `timeout`, `not_kept`. Retain the legacy reasons for existing records.
 - `pack_sha256`: after `building`, the SHA-256 of the pack's files in name order, each as its relative name, a NUL byte, its length in decimal, a NUL byte and its bytes, computed from the bytes the build wrote; `pack_bytes`: their total size. A read (4.2) and the spawn fence (3.2) compute it the same way from the bytes they read.
 - `failure`: `{code, phase, what?, reason?, message?}`: the error code (`interrupted` for a close or a restart), the phase it ended in, and `what` for a timeout. `reason` is the reason code of the same error's details: `platform_code`, else `what`, else `reason`, and only a value that is a code (`^[a-z][a-z0-9_]{0,63}$`). `message` is the core's own message, at most 200 characters; it never holds settings, keys or the answer of a library or a client, and it is left out when it names a path. The rest of `details` is not kept. A record from before the two fields has neither and is shown without them; a build from before them reads a record that has them and ignores both.
@@ -425,8 +442,8 @@ The role tab's menu has one item, «Заменить агента…», in place
 | «Записка агента» | a checkbox «Попросить агента написать записку перед остановкой», only with the new session | With «Дождаться паузы», enable and select it when `note.possible_after_wait` is true. Otherwise disable it and explain `note.reason`. With «сейчас», use `note.eligible_now` and `note.reason_now` the same way. On excerpt-only builds either choice disables the checkbox and explains that a note transport is unavailable. |
 | «Показать перед запуском, что получит новый агент» | a checkbox, only with the new session | `confirm_default` (on for another client) |
 | «Что передать дополнительно» | a text area, up to 4,000 characters | empty |
-| «Что получит новый агент» | 5.2 | |
-| Buttons | «Заменить» and «Отмена»; «Заменить» is unavailable with its reason while another operation of the role runs | |
+| «Что получит новый агент» | 5.2 |  |
+| Buttons | «Заменить» and «Отмена»; «Заменить» is unavailable with its reason while another operation of the role runs |  |
 
 Lines under «Контекст», by case:
 
