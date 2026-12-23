@@ -38,6 +38,7 @@ import { strings } from "../strings";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
+  changedAccount,
   createLaunchPreview,
   createUnnamedPress,
   isPaused,
@@ -172,6 +173,8 @@ export function HandoverPanel(props: {
   const planMode = usePlanMode({
     actions: () => (props.sandbox ? null : props.controls.accounts()),
     projectId: props.controls.projectId,
+    // Refused for another account than the one shown: the plan is read again.
+    asked: () => changedAccount(props.controls.operationError()),
   });
   const planned = () => planMode() === "managed";
   const [picked, setPicked] = createSignal<string>();
@@ -257,7 +260,8 @@ export function HandoverPanel(props: {
         );
   // For another client, the account the role would get: its own, else the
   // launch order (accounts.md 3.1).
-  const [defaultAccount, setDefaultAccount] = createSignal<string | null>(null);
+  const [defaultAccount, setDefaultAccount] =
+    createSignal<Common_Account | null>(null);
   createEffect(
     () => ({
       actions: props.sandbox ? null : props.controls.accounts(),
@@ -276,7 +280,7 @@ export function HandoverPanel(props: {
         })
         .then(
           (result) => {
-            if (live) setDefaultAccount(result.account.label);
+            if (live) setDefaultAccount(result.account);
           },
           () => undefined,
         );
@@ -316,7 +320,13 @@ export function HandoverPanel(props: {
       rows.some((option) => option.value === props.currentAccount());
     return keepsOwn
       ? rows
-      : [{ value: "", label: text.defaultAccount(defaultAccount()) }, ...rows];
+      : [
+          {
+            value: "",
+            label: text.defaultAccount(defaultAccount()?.label ?? null),
+          },
+          ...rows,
+        ];
   };
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
   /** The list shows the plan's item until the person's own choice counts. */
@@ -631,6 +641,10 @@ export function HandoverPanel(props: {
   };
   // The press sends the account the form showed; the core refuses a changed one.
   const shownLaunch = press.hold(launch.preview);
+  /** The account in the field while the plan could not be read: nobody chose it, so it is no choice. */
+  const shownUnread = press.hold(() =>
+    planMode() === "unknown" ? listed() || defaultAccount()?.id : undefined,
+  );
   const send = () => {
     if (submitWhy()) return;
     // A pause that came during the press is drawn after it.
@@ -653,11 +667,14 @@ export function HandoverPanel(props: {
     const owner = ownerNote().trim();
     const shown = shownLaunch();
     const next = shown?.next?.account_id;
+    const unread = shownUnread();
     const planAccount = picked()
       ? { account_id: picked() }
       : picked() === "" && planned()
         ? { by_plan: true, ...(next ? { expect_account_id: next } : {}) }
-        : shownArgs(shown);
+        : unread
+          ? { expect_account_id: unread }
+          : shownArgs(shown);
     const args: HandoverSubmit["args"] = fresh()
       ? {
           session: "new",
