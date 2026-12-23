@@ -273,6 +273,13 @@ fn codex_answers_by_its_policy_sandbox_and_reviewer() {
             &[(CONFIG, "[features]\nguardian_approval = false")],
             Unknown,
         ),
+        (
+            &[(
+                CONFIG,
+                "approvals_reviewer = 'auto_review'\n[features]\nguardian_approval = false",
+            )],
+            Unknown,
+        ),
         // A project's file counts only in a trusted folder.
         (
             &[
