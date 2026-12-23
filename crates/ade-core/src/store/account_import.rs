@@ -2,8 +2,8 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use crate::wire::{
-    accounts::{AccountBinding, ImportReceipt, ImportedLanguage},
-    agents::{AccountClient, AdapterRole, RoleProfile},
+    accounts::{AccountBinding, ImportReceipt, ImportedLanguage, ImportedPermission},
+    agents::{AccountClient, AdapterRole},
 };
 
 use super::{
@@ -150,11 +150,12 @@ pub(crate) fn apply(
     languages: &[ImportedLanguage],
     at: i64,
 ) -> Result<ImportReceipt, StoreError> {
-    let result = ImportReceipt {
+    let mut result = ImportReceipt {
         accounts: account_rows.len(),
         pins: pins.len(),
         roles: roles.len(),
         languages: languages.to_vec(),
+        permissions: Vec::with_capacity(roles.len()),
     };
     for (row, _) in account_rows {
         accounts::put(connection, row)?;
@@ -195,13 +196,20 @@ pub(crate) fn apply(
         )?;
     }
     for language in languages {
-        entities::put_profile(
-            connection,
-            &language.role_id,
-            RoleProfile {
-                answer_language: Some(language.answer_language),
-            },
+        // The language alone: the permission the owner chose for the role stays.
+        connection.execute(
+            "INSERT INTO role_profiles (role_id, answer_language) VALUES (?1, ?2)
+             ON CONFLICT(role_id) DO UPDATE SET answer_language = excluded.answer_language",
+            params![language.role_id, enum_text(language.answer_language)?],
         )?;
+    }
+    for role in roles {
+        let profile = entities::role_profile(connection, &role.row.id)?;
+        result.permissions.push(ImportedPermission {
+            role_id: role.row.id.clone(),
+            title: role.row.title.clone(),
+            permission: profile.unwrap_or_default().permission,
+        });
     }
     // A language that a role lacked is its profile alone: no receipt goes with it.
     if account_rows.is_empty() && pins.is_empty() && roles.is_empty() {

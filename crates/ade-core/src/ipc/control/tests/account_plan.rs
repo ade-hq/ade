@@ -3,6 +3,7 @@
 mod holds;
 mod introduction;
 mod past_sessions;
+mod permission;
 mod role_profile;
 mod standing;
 mod team_dialogue;

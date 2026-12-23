@@ -291,6 +291,28 @@
       }
     },
     {
+      "name": "a permission of an imported role is one of the two",
+      "ref": "accounts.schema.json#/$defs/import_confirm_response",
+      "message": {
+        "t": "res",
+        "id": 172,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "accounts": 0,
+          "pins": 0,
+          "roles": 1,
+          "permissions": [
+            {
+              "role_id": "01a254bc-f780-7000-8000-5eed00000003",
+              "title": "Fixture lead",
+              "permission": null
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "import cancellation rejects invalid preview ID",
       "ref": "accounts.schema.json#/$defs/import_cancel_request",
       "message": {
@@ -318,37 +340,74 @@
     {
       "name": "model options requires a client",
       "ref": "accounts.schema.json#/$defs/model_options_request",
-      "message": { "t": "req", "id": 146, "op": "account.model_options", "args": {} }
+      "message": {
+        "t": "req",
+        "id": 146,
+        "op": "account.model_options",
+        "args": {}
+      }
     },
     {
       "name": "each model option must say whether it has a price",
       "ref": "accounts.schema.json#/$defs/model_options_response",
-      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
-        "result": { "default_model": null, "efforts": [],
-          "models": [{ "id": "example-model", "efforts": null }] } }
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": null,
+          "efforts": [],
+          "models": [{ "id": "example-model", "efforts": null }]
+        }
+      }
     },
     {
       "name": "model options refresh requires a mode",
       "ref": "accounts.schema.json#/$defs/model_options_refresh_request",
-      "message": { "t": "req", "id": 147, "op": "account.model_options_refresh",
-        "args": { "account_id": "01a254bc-f780-7006-8006-5eed00000006", "client": "claude_code" } }
+      "message": {
+        "t": "req",
+        "id": 147,
+        "op": "account.model_options_refresh",
+        "args": {
+          "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "client": "claude_code"
+        }
+      }
     },
     {
       "name": "model options refresh success requires a catalogue",
       "ref": "accounts.schema.json#/$defs/model_options_refresh_response",
-      "message": { "t": "res", "id": 147, "ev": 1, "ok": true,
-        "result": { "default_model": null, "models": [], "efforts": [] } }
+      "message": {
+        "t": "res",
+        "id": 147,
+        "ev": 1,
+        "ok": true,
+        "result": { "default_model": null, "models": [], "efforts": [] }
+      }
     },
     {
       "name": "unavailable catalogue with profile_unknown",
       "ref": "accounts.schema.json#/$defs/model_options_response",
-      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
         "result": {
-          "default_model": null, "efforts": ["low", "high"], "models": [],
+          "default_model": null,
+          "efforts": ["low", "high"],
+          "models": [],
           "catalog": {
-            "account_id": "01a254bc-f780-7006-8006-5eed00000006", "account_kind": "subscription",
-            "source": null, "fetched_at": null, "stale_at": null, "published_on": null,
-            "refreshable": false, "status": "unavailable", "error": "profile_unknown"
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "account_kind": "subscription",
+            "source": null,
+            "fetched_at": null,
+            "stale_at": null,
+            "published_on": null,
+            "refreshable": false,
+            "status": "unavailable",
+            "error": "profile_unknown"
           }
         }
       }
@@ -369,14 +428,25 @@
       "name": "client detection home variables must be an array",
       "ref": "accounts.schema.json#/$defs/detect_response",
       "message": {
-        "t": "res", "id": 1, "ev": 1, "ok": true,
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
         "result": {
-          "clients": [{
-            "client": "open_code2", "installed": false, "program": null, "version": null,
-            "home_variable": null, "home_variables": "XDG_CONFIG_HOME", "launch_available": false,
-            "default_home": "/fixture/.config/opencode", "multi_account": true,
-            "checked_at": "2026-01-01T00:00:00.000Z"
-          }],
+          "clients": [
+            {
+              "client": "open_code2",
+              "installed": false,
+              "program": null,
+              "version": null,
+              "home_variable": null,
+              "home_variables": "XDG_CONFIG_HOME",
+              "launch_available": false,
+              "default_home": "/fixture/.config/opencode",
+              "multi_account": true,
+              "checked_at": "2026-01-01T00:00:00.000Z"
+            }
+          ],
           "candidates": []
         }
       }
@@ -399,9 +469,7 @@
               "account_id": "019c0000-0000-7000-8000-000000000001",
               "generator": {
                 "name": "rulesync",
-                "evidence": [
-                  "CLAUDE.md: <!-- Generated by Rulesync -->"
-                ]
+                "evidence": ["CLAUDE.md: <!-- Generated by Rulesync -->"]
               }
             }
           ]
@@ -1192,7 +1260,7 @@
         "id": 1,
         "ev": 1,
         "ok": true,
-        "result": {"state": "closed"}
+        "result": { "state": "closed" }
       }
     },
     {
@@ -1491,10 +1559,7 @@
                 "script_url": "http://chatgpt.com/codex/install.sh",
                 "source_host": "chatgpt.com",
                 "other_hosts": [],
-                "files": [
-                  "~/.local/bin/codex",
-                  "~/.codex/packages/standalone"
-                ],
+                "files": ["~/.local/bin/codex", "~/.codex/packages/standalone"],
                 "profile_edit": "shell_profile",
                 "profile_files": ["~/.bashrc"],
                 "notes": []
@@ -1712,19 +1777,218 @@
         }
       }
     },
-    {"name": "own skills get takes no account", "ref": "accounts.schema.json#/$defs/own_skills_get_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.get", "args": {"account_id": "019c0000-0000-7000-8000-000000000001"}}},
-    {"name": "own skills folder state is known", "ref": "accounts.schema.json#/$defs/own_skills_get_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"available": true, "on": true, "folder": "/fixture/orchard", "folder_state": "new", "previous": {"skills": 1, "rules": 2, "approved_at": "2026-12-23T04:00:00.000Z"}, "skills": 1, "rules": 1, "accounts": [{"account_id": "019c0000-0000-7000-8000-000000000001", "label": "fixture", "client": "codex", "state": "waiting", "agents": [{"name": "fixture agent", "project": "fixture"}, {"name": null, "project": null}], "outside": false, "projection": {"state": "waiting", "reason": "client_running", "paths": []}}]}}},
-    {"name": "own skills preview takes a path", "ref": "accounts.schema.json#/$defs/own_skills_preview_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.preview", "args": {"folder": 7}}},
-    {"name": "own skills left out needs a known reason", "ref": "accounts.schema.json#/$defs/own_skills_preview_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"folder": "/fixture/orchard", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "items": [{"kind": "skill", "name": "marker", "change": "changed", "files": [{"path": "SKILL.md", "change": "changed"}], "everywhere": null, "dropped": ["model"], "only": null}, {"kind": "rule", "name": "fruit.md", "change": "added", "files": [], "everywhere": "codex", "dropped": [], "only": "claude_code"}], "left_out": [{"item": "a", "why": "because", "detail": null}], "needs_download": true}}},
-    {"name": "own skills set needs a known action", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "replace"}}},
-    {"name": "own skills retry names its account", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "retry"}}},
-    {"name": "own skills apply names its folder", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "apply", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
-    {"name": "own skills apply names its hash", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "apply", "folder": "/fixture/orchard"}}},
-    {"name": "own skills apply takes no account", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "apply", "folder": "/fixture/orchard", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "account_id": "019c0000-0000-7000-8000-000000000001"}}},
-    {"name": "own skills back takes no account", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "back", "account_id": "019c0000-0000-7000-8000-000000000001"}}},
-    {"name": "own skills off takes no account", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "off", "account_id": "019c0000-0000-7000-8000-000000000001"}}},
-    {"name": "own skills version has its time", "ref": "accounts.schema.json#/$defs/own_skills_get_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"available": true, "on": false, "folder": "/fixture/orchard", "folder_state": null, "previous": {"skills": 1, "rules": 2}, "skills": 0, "rules": 0, "accounts": []}}},
-    {"name": "own skills set answers with the whole state", "ref": "accounts.schema.json#/$defs/own_skills_set_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"on": false}}},
+    {
+      "name": "own skills get takes no account",
+      "ref": "accounts.schema.json#/$defs/own_skills_get_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.get",
+        "args": { "account_id": "019c0000-0000-7000-8000-000000000001" }
+      }
+    },
+    {
+      "name": "own skills folder state is known",
+      "ref": "accounts.schema.json#/$defs/own_skills_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "available": true,
+          "on": true,
+          "folder": "/fixture/orchard",
+          "folder_state": "new",
+          "previous": {
+            "skills": 1,
+            "rules": 2,
+            "approved_at": "2026-12-23T04:00:00.000Z"
+          },
+          "skills": 1,
+          "rules": 1,
+          "accounts": [
+            {
+              "account_id": "019c0000-0000-7000-8000-000000000001",
+              "label": "fixture",
+              "client": "codex",
+              "state": "waiting",
+              "agents": [
+                { "name": "fixture agent", "project": "fixture" },
+                { "name": null, "project": null }
+              ],
+              "outside": false,
+              "projection": {
+                "state": "waiting",
+                "reason": "client_running",
+                "paths": []
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "own skills preview takes a path",
+      "ref": "accounts.schema.json#/$defs/own_skills_preview_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.preview",
+        "args": { "folder": 7 }
+      }
+    },
+    {
+      "name": "own skills left out needs a known reason",
+      "ref": "accounts.schema.json#/$defs/own_skills_preview_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "folder": "/fixture/orchard",
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "items": [
+            {
+              "kind": "skill",
+              "name": "marker",
+              "change": "changed",
+              "files": [{ "path": "SKILL.md", "change": "changed" }],
+              "everywhere": null,
+              "dropped": ["model"],
+              "only": null
+            },
+            {
+              "kind": "rule",
+              "name": "fruit.md",
+              "change": "added",
+              "files": [],
+              "everywhere": "codex",
+              "dropped": [],
+              "only": "claude_code"
+            }
+          ],
+          "left_out": [{ "item": "a", "why": "because", "detail": null }],
+          "needs_download": true
+        }
+      }
+    },
+    {
+      "name": "own skills set needs a known action",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": { "action": "replace" }
+      }
+    },
+    {
+      "name": "own skills retry names its account",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": { "action": "retry" }
+      }
+    },
+    {
+      "name": "own skills apply names its folder",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "apply",
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "name": "own skills apply names its hash",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": { "action": "apply", "folder": "/fixture/orchard" }
+      }
+    },
+    {
+      "name": "own skills apply takes no account",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "apply",
+          "folder": "/fixture/orchard",
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "own skills back takes no account",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "back",
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "own skills off takes no account",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "off",
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "own skills version has its time",
+      "ref": "accounts.schema.json#/$defs/own_skills_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "available": true,
+          "on": false,
+          "folder": "/fixture/orchard",
+          "folder_state": null,
+          "previous": { "skills": 1, "rules": 2 },
+          "skills": 0,
+          "rules": 0,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "name": "own skills set answers with the whole state",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": { "on": false }
+      }
+    },
     {
       "name": "reject invalid profile review arguments",
       "ref": "accounts.schema.json#/$defs/profile_review_request",

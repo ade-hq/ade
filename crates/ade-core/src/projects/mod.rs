@@ -558,14 +558,22 @@ fn registration(
             json!({"kind": "project", "id": existing.id}),
         ));
     }
-    let same_id = |row: &&ProjectRecord| row.common_dir_file_id == repository.common_dir_file_id;
-    let restored = projects
+    let mut recorded = Vec::new();
+    for row in &projects {
+        if row.common_dir_file_id == repository.common_dir_file_id {
+            let worktrees = store.worktrees(&row.id).map_err(store_error)?;
+            if git::is_recorded_repository(row, &worktrees, repository.common_dir.as_path()) {
+                recorded.push(row);
+            }
+        }
+    }
+    let restored = recorded
         .iter()
+        .copied()
         .filter(same_path)
-        .filter(same_id)
         .filter(|row| row.removed_at.is_some() && row.origin != ProjectOrigin::Sandbox)
         .max_by_key(|row| row.removed_at);
-    let relocated = projects.iter().filter(live).filter(same_id).find(|row| {
+    let relocated = recorded.iter().copied().filter(live).find(|row| {
         row.common_dir != repository.common_dir
             && (row.state == ProjectState::Missing
                 || matches!(row.canonical_path.as_path().try_exists(), Ok(false)))

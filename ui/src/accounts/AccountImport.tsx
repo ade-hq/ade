@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import { languageName } from "../core/answer-language";
+import { permissionName } from "../core/role-permission";
 import { pickPolicySetting, settingText } from "../core/settings-registry";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
@@ -1241,6 +1242,15 @@ export function AccountImport(props: { actions: AccountActions }) {
                                   </p>
                                 )}
                               </Show>
+                              <Show when={row.permission}>
+                                {(permission) => (
+                                  <p>
+                                    {text.permission.row(
+                                      permissionName(permission()),
+                                    )}
+                                  </p>
+                                )}
+                              </Show>
                               <Show when={row.issue}>
                                 {(issue) => (
                                   <p class="accounts-warning">
@@ -1416,6 +1426,19 @@ export function AccountImport(props: { actions: AccountActions }) {
                         <li>
                           <span translate="no">{entry.title}</span>:{" "}
                           {languageName(entry.answer_language)}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+                <Show when={done().permissions?.length}>
+                  <p>{text.permission.saved}</p>
+                  <ul>
+                    <For each={done().permissions}>
+                      {(entry) => (
+                        <li>
+                          <span translate="no">{entry.title}</span>:{" "}
+                          {permissionName(entry.permission)}
                         </li>
                       )}
                     </For>

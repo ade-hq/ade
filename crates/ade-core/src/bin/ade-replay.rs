@@ -67,6 +67,8 @@ impl Launch {
                 "--name" => name = args.next().ok_or_else(value)?,
                 "--model" => model = args.next().ok_or_else(value)?,
                 "--effort" => effort = args.next().ok_or_else(value)?,
+                // A role with full access launches as Claude Code does; a replay asks for nothing.
+                "--permission-mode" => drop(args.next().ok_or_else(value)?),
                 "--" => {
                     prompt = args.next();
                     break;

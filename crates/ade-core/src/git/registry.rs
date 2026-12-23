@@ -355,22 +355,35 @@ fn set_state(
 fn put_project(context: &GitContext<'_>, row: &mut ProjectRecord) -> Result<(), Error> {
     let (trees, running, agent_mode, creation, terminal_history_lines) = {
         let mut store = context.store()?;
-        if !store
+        let current = store
             .project(&row.id)
             .map_err(store_error)?
-            .is_some_and(|current| {
+            .filter(|current| {
                 current.removed_at.is_none()
                     && current.path == row.path
                     && current.common_dir == row.common_dir
                     && current.canonical_path == row.canonical_path
             })
-        {
-            return Err(internal());
-        }
+            .ok_or_else(internal)?;
         row.updated_at = now();
-        store
-            .apply(&[Change::PutProject(row)])
-            .map_err(store_error)?;
+        // `is_recorded_repository` compares the new directory's creation time with `seen_at`. When
+        // only `.git` was restored, nothing else in the main row changes to renew it.
+        let seen = if current.common_dir_file_id == row.common_dir_file_id {
+            None
+        } else {
+            store
+                .worktrees(&row.id)
+                .map_err(store_error)?
+                .into_iter()
+                .find(|tree| tree.location == Location::Main)
+                .map(|tree| WorktreeRecord {
+                    seen_at: Some(row.updated_at),
+                    ..tree
+                })
+        };
+        let mut changes = vec![Change::PutProject(row)];
+        changes.extend(seen.iter().map(Change::PutWorktree));
+        store.apply(&changes).map_err(store_error)?;
         let trees = store.worktrees(&row.id).map_err(store_error)?;
         let terminals = store.terminals(Some(&row.id), false).map_err(store_error)?;
         let running = terminals
@@ -550,12 +563,32 @@ pub(super) fn inspect_checkout(
 /// and removes it with the worktree; `move`, `repair`, `lock` and a change of branch leave it
 /// alone, and a copy that keeps modification times keeps this one. None when it cannot be read.
 fn admin_written(admin_dir: &Path) -> Option<Millis> {
-    let written = std::fs::metadata(admin_dir.join("commondir"))
-        .and_then(|file| file.modified())
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    i64::try_from(written.as_millis()).ok()
+    millis(std::fs::metadata(admin_dir.join("commondir")).and_then(|file| file.modified()))
+}
+
+fn millis(time: std::io::Result<std::time::SystemTime>) -> Option<Millis> {
+    let since = time.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
+}
+
+/// Whether a common directory with the project's recorded file id is the project's own (§4.3).
+/// Linux can give a freed inode to the next directory, so it must also have been made no later
+/// than the project last saw its own. Git makes this directory once, while ordinary work rewrites
+/// every file it keeps there. A restored copy is made later, but it has another file id, and
+/// reconciliation renews the main row's `seen_at` in the write that stores it. A creation time that
+/// cannot be read proves nothing.
+pub(crate) fn is_recorded_repository(
+    project: &ProjectRecord,
+    rows: &[WorktreeRecord],
+    common_dir: &Path,
+) -> bool {
+    let seen = rows
+        .iter()
+        .filter(|row| row.location == Location::Main)
+        .filter_map(|row| row.seen_at)
+        .fold(project.added_at, Millis::max);
+    millis(std::fs::metadata(common_dir).and_then(|dir| dir.created()))
+        .is_some_and(|made| made <= seen)
 }
 
 /// The time to store with a checkout just inspected. A network folder stamps files by its server's

@@ -53,6 +53,18 @@ impl Turns {
         self.running = Some((message, by));
     }
 
+    /// The client began a turn itself with this notice. It is nobody's, and the last Enter stays
+    /// for the turn that it did begin. False when the person typed this very text.
+    pub(super) fn woke(&mut self, notice: &str, typed: Typed) -> bool {
+        let notice = digest(notice);
+        if typed.submitted == Some(notice) {
+            return false;
+        }
+        self.begun = true;
+        self.running = Some((Some(notice), Some(false)));
+        true
+    }
+
     /// A turn that began with no message was started by nobody's.
     pub(super) fn ended(&mut self) -> Option<bool> {
         self.running.take().map_or(Some(false), |(_, by)| by)
@@ -185,6 +197,21 @@ mod tests {
         assert_eq!(own, Some(true));
         let later = turn(&mut turns, "How is it going?", line, AT + 95_000);
         assert_eq!(later, Some(false));
+    }
+
+    #[test]
+    fn a_turn_the_client_began_is_nobodys_and_leaves_the_enter_to_its_own() {
+        let notice = "<task-notification>\n<status>completed</status>\n</task-notification>";
+        let mut turns = Turns::default();
+        // An edited line has no digest, so only its Enter explains its turn.
+        let edited = typed(None, AT);
+        assert!(turns.woke(notice, edited));
+        assert!(turns.begun());
+        assert_eq!(turns.ended(), Some(false));
+        let own = turn(&mut turns, "Fix the tests", edited, AT + 2_000);
+        assert_eq!(own, Some(true));
+        // The same text typed by the person is a line like any other.
+        assert!(!turns.woke(notice, typed(Some(notice), AT + 10_000)));
     }
 
     #[test]

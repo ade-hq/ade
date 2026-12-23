@@ -8,7 +8,7 @@ use super::{
     TerminalRecord, Uuid, WorktreeRecord,
 };
 use crate::wire::{
-    agents::{AccountClient, AdapterRole, AnswerLanguage, RoleProfile},
+    agents::{AccountClient, AdapterRole, RoleProfile},
     control::{ControlRole, ControlSet, ControlStartedBy},
 };
 
@@ -53,16 +53,7 @@ impl Store {
     }
 
     pub(crate) fn role_profile(&self, role: &str) -> Result<Option<RoleProfile>, StoreError> {
-        let language = read_one(
-            &self.connection,
-            "SELECT answer_language FROM role_profiles WHERE role_id = ?1",
-            [role],
-            |row| optional_text::<AnswerLanguage>(row, "answer_language"),
-        )?
-        .flatten();
-        Ok(language.map(|language| RoleProfile {
-            answer_language: Some(language),
-        }))
+        role_profile(&self.connection, role)
     }
 
     fn project_role(&self, mut role: AdapterRole) -> Result<AdapterRole, StoreError> {
@@ -496,6 +487,24 @@ pub(super) fn apply_changes(
     Ok(())
 }
 
+pub(super) fn role_profile(
+    connection: &Connection,
+    role: &str,
+) -> Result<Option<RoleProfile>, StoreError> {
+    let profile = read_one(
+        connection,
+        "SELECT answer_language, permission FROM role_profiles WHERE role_id = ?1",
+        [role],
+        |row| {
+            Ok(RoleProfile {
+                answer_language: optional_text(row, "answer_language")?,
+                permission: from_string(row.get("permission")?)?,
+            })
+        },
+    )?;
+    Ok(profile.and_then(RoleProfile::kept))
+}
+
 /// A role that asks for nothing has no row, as before it was ever asked.
 pub(super) fn put_profile(
     connection: &Connection,
@@ -503,9 +512,14 @@ pub(super) fn put_profile(
     profile: RoleProfile,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO role_profiles (role_id, answer_language) VALUES (?1, ?2)
-         ON CONFLICT(role_id) DO UPDATE SET answer_language = excluded.answer_language",
-        params![role, optional_enum_text(profile.answer_language)?],
+        "INSERT INTO role_profiles (role_id, answer_language, permission) VALUES (?1, ?2, ?3)
+         ON CONFLICT(role_id) DO UPDATE SET
+           answer_language = excluded.answer_language, permission = excluded.permission",
+        params![
+            role,
+            optional_enum_text(profile.answer_language)?,
+            enum_text(profile.permission)?
+        ],
     )?;
     connection.execute(
         "DELETE FROM role_profiles

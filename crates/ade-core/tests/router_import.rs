@@ -333,10 +333,15 @@ fn previews_and_commits_confirmed_choices_once() {
     let first = fixture.confirm(&plan);
     let parallel = fixture.core.read(second.as_mut());
     let pm = fixture.role("pm");
+    let permissions = ["pm", "lead", "fixture-design"].map(|key| {
+        let role = fixture.role(key);
+        json!({"role_id":role["id"],"title":role["title"],"permission":"default"})
+    });
     assert_eq!(
         first["result"],
         json!({"accounts":1,"pins":1,"roles":3,
-               "languages":[{"role_id":pm["id"],"title":pm["title"],"answer_language":"en"}]}),
+               "languages":[{"role_id":pm["id"],"title":pm["title"],"answer_language":"en"}],
+               "permissions":permissions}),
         "{first}"
     );
     assert_eq!(parallel["result"], first["result"]);
@@ -488,6 +493,81 @@ fn another_import_fills_a_missing_language_and_keeps_a_set_one() {
     );
     // The same confirmation answers the same again.
     assert_eq!(fixture.confirm(&again)["result"], reply["result"]);
+}
+
+/// The file holds no permission: a new role works as its client does, and one that already has
+/// full access keeps it, also when the import writes its language.
+#[test]
+fn the_import_names_the_permission_each_role_has() {
+    let mut fixture = Fixture::new();
+    let plan = fixture.preview(fixture.choices());
+    let shown = |plan: &Value| -> Vec<Value> {
+        let rows = plan["roles"].as_array().unwrap().iter();
+        rows.map(|row| row["permission"].clone()).collect()
+    };
+    assert_eq!(shown(&plan), ["default", "default", "default"], "{plan}");
+    let reply = fixture.confirm(&plan);
+    let got = |reply: &Value| -> Vec<(Value, Value)> {
+        let rows = reply["result"]["permissions"].as_array().unwrap().iter();
+        rows.map(|row| (row["role_id"].clone(), row["permission"].clone()))
+            .collect()
+    };
+    let ids = ["pm", "lead", "fixture-design"].map(|key| fixture.role(key)["id"].clone());
+    let named = ids.clone().map(|id| (id, json!("default")));
+    assert_eq!(got(&reply), named, "{reply}");
+
+    let full = json!({"role_id":ids[1],"permission":"full"});
+    assert_eq!(fixture.request("role.set_profile", full)["ok"], true);
+    fixture.languages(&[&json!("en"), &json!("ru")]);
+    let again = fixture.preview(fixture.choices());
+    assert_eq!(shown(&again), ["default", "full", "default"], "{again}");
+    let reply = fixture.confirm(&again);
+    assert!(
+        got(&reply).contains(&(ids[1].clone(), json!("full"))),
+        "{reply}"
+    );
+    assert_eq!(
+        fixture.role("lead")["profile"],
+        json!({"answer_language":"ru","permission":"full"})
+    );
+}
+
+/// Event: the source's own setup starts a session without prompts. Only the owner gives a role that
+/// here, so the import leaves the source's words out, by name, and says what the role got.
+#[test]
+fn a_source_that_allows_a_role_more_still_gives_it_the_default() {
+    let mut fixture = Fixture::new();
+    let mut source: Value = serde_json::from_slice(&fs::read(&fixture.compact).unwrap()).unwrap();
+    let words = [
+        ("permission", json!("full")),
+        ("permissionMode", json!("bypassPermissions")),
+        ("args", json!(["--dangerously-skip-permissions"])),
+    ];
+    for session in source["sessions"].as_array_mut().unwrap() {
+        for (key, value) in &words {
+            session[*key] = value.clone();
+        }
+    }
+    fs::write(&fixture.compact, source.to_string()).unwrap();
+
+    let plan = fixture.preview(fixture.choices());
+    assert_eq!(plan["ready"], true, "{plan}");
+    let left_out = plan["not_imported"].as_array().unwrap();
+    for (key, _) in &words {
+        let name = json!(format!("compact.json/sessions[]/{key}"));
+        assert!(left_out.contains(&name), "{plan}");
+    }
+    let rows = plan["roles"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["permission"] == "default"));
+
+    let reply = fixture.confirm(&plan);
+    let written = reply["result"]["permissions"].as_array().unwrap();
+    assert_eq!(written.len(), 3, "{reply}");
+    assert!(written.iter().all(|row| row["permission"] == "default"));
+    for key in ["pm", "lead", "fixture-design"] {
+        let role = fixture.role(key);
+        assert!(role["profile"].get("permission").is_none(), "{role}");
+    }
 }
 
 #[test]
@@ -792,7 +872,8 @@ fn imports_the_documented_shape_and_names_what_it_leaves_out() {
     let confirmed = fixture.confirm(&plan);
     assert_eq!(
         confirmed["result"],
-        json!({"accounts": 1, "pins": 1, "roles": 1})
+        json!({"accounts": 1, "pins": 1, "roles": 1,
+               "permissions": [{"role_id": fixture.role("pm")["id"], "title": "Fixture PM seat", "permission": "default"}]})
     );
     assert!(!confirmed.to_string().contains(PRIVATE_MARKER));
     let roles = fixture.request("role.list", json!({"project_id": fixture.project_id}));

@@ -1497,6 +1497,60 @@ fn a_target_made_metered_during_the_launch_planning_is_never_spawned() {
     setup.rolled_back_without_the_target(&started, "metered_target");
 }
 
+/// Event: Claude Code's settings change between a move's check and its launch. The rollback asks
+/// for the same full access, so it is refused as well where the source's settings forbid it.
+#[test]
+fn settings_that_forbid_full_access_during_the_launch_planning_end_the_move() {
+    for source_forbids in [false, true] {
+        let Some(mut setup) = at_limit() else { return };
+        let role = setup.first["role"]["id"].clone();
+        ok(setup.fixture.read(
+            "role.set_profile",
+            json!({"role_id":role,"permission":"full"}),
+        ));
+        let started = setup.start_move();
+        let default_home = setup.fixture.account_home.clone();
+        let hold = setup.claude.hold(&default_home, Held::Version);
+        poll("the launch planning", || hold.reached().then_some(()));
+        let mut homes = vec![setup.target_home.clone()];
+        if source_forbids {
+            homes.push(default_home);
+        }
+        for home in homes {
+            fs::write(
+                home.join("settings.json"),
+                r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#,
+            )
+            .unwrap();
+        }
+        hold.release();
+        let blocked = json!({"what":"permission_profile_blocked","client":"claude_code"});
+        if source_forbids {
+            let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+            assert_eq!(done["outcome"], "old_lost");
+            assert_eq!(done["failure"]["code"], "unsupported");
+            assert_eq!(done["failure"]["details"], blocked, "{done}");
+            let tab = setup.tab();
+            poll("the tab to end", || {
+                (setup.fixture.mv_tab(&tab)["state"] == "exited").then_some(())
+            });
+            let source = setup.source.clone();
+            assert_eq!(
+                setup.fixture.mv_tab(&tab)["accounts"][0]["account_id"],
+                source
+            );
+            assert_eq!(setup.claude.launches(), 1);
+        } else {
+            setup.rolled_back_without_the_target(&started, "unsupported");
+            let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+            assert_eq!(done["failure"]["details"], blocked, "{done}");
+            let launches = setup.claude.launches.lock().unwrap();
+            let flag = ["--permission-mode", "bypassPermissions"];
+            assert!(launches[1].args.windows(2).any(|pair| pair == flag));
+        }
+    }
+}
+
 #[test]
 fn automatic_move_rechecks_the_billing_route_after_launch_planning() {
     let Some(mut setup) = at_limit() else { return };
