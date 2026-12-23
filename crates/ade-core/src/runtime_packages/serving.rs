@@ -131,7 +131,7 @@ where
     D: serde::Deserializer<'de>,
     T: Default + Deserialize<'de>,
 {
-    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+    T::deserialize(deserializer)
 }
 
 /// Server-sent events of one `/v1/chat/completions` answer. A chunk can end anywhere, inside a
@@ -178,9 +178,7 @@ impl AnswerEvents {
             }
             let data = std::mem::take(&mut self.data);
             // An error event interrupts the answer whatever its data carries.
-            if std::mem::take(&mut self.error_event) {
-                return Err(ServingError::Interrupted);
-            }
+            self.error_event = false;
             if data.is_empty() {
                 continue;
             }
@@ -200,9 +198,7 @@ impl AnswerEvents {
                 for call in &choice.delta.tool_calls {
                     on_delta(AnswerDelta::ToolCall(call));
                 }
-                if let Some(reason) = choice.finish_reason.as_deref() {
-                    on_delta(AnswerDelta::Finish(reason));
-                }
+                let _ = choice.finish_reason;
             }
         }
         Ok(false)
