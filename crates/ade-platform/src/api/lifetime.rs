@@ -53,6 +53,12 @@ pub trait CoreLifetime: Send + Sync {
     /// instance has ended. Blocking, bounded by budget + 3 s. Never signals a process whose identity
     /// differs from the record.
     fn stop(&self, budget: Duration) -> Result<Stopped, PlatformError>;
+    /// `stop(budget)` that never forces, for an installer, which leaves everything as it is when the
+    /// core does not end: Timeout after `budget`, Conflict at once when the core cannot hear the
+    /// request. A core that was asked may still end later. Windows only so far.
+    fn stop_in_order(&self, _budget: Duration) -> Result<Stopped, PlatformError> {
+        Err(PlatformError::unsupported("a stop that never forces"))
+    }
     /// For offline maintenance such as a restore: `stop(budget)`, then take the instance lock for the
     /// caller, retrying for up to START_BOUND while the OS releases the old holder's lock. Conflict if
     /// another core took the lock first. While the guard lives, no core can start.
