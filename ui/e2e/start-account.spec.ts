@@ -1127,3 +1127,100 @@ test("The start form in the common list has the focus before its account is name
     expect_account_id: planned.id,
   });
 });
+
+// ADE-565: only the person starts an agent in a paused project, and reads of the pause before the
+// press: with the account they chose, with the session's own, or with none by the plan.
+const onPause = (shown: Preview): Preview => ({
+  ...shown,
+  reason: "project_paused",
+});
+const paused: Previews = {
+  new: onPause(preview(null, "start")),
+  resume: onPause(preview(own, "resume")),
+};
+const pausedChoice: Previews = {
+  new: onPause(preview(null, "start", { applies: true })),
+  resume: onPause(preview(own, "resume", { applies: true })),
+};
+
+for (const width of [390, 1440])
+  test(`A paused project says so before a start, ${width}`, async ({
+    page,
+  }, info) => {
+    const words = catalogs.ru.core.paused;
+    const picture = (name: string) =>
+      info.outputPath(`ade-565-${name}-ru-${width}.png`);
+
+    const view = await open(page, "ru", width, { previews: paused });
+    await view.openMenu();
+    await expect(
+      view.menu.getByText(words.starts(view.words.same(own.label))),
+    ).toBeVisible();
+    await expect(view.menu.getByText(words.noPlan)).toBeVisible();
+    await shot(page, { path: picture("menu") });
+
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const field = page.getByRole("combobox", {
+      name: view.handover.account,
+      exact: true,
+    });
+    await expect(field).toContainText(view.words.byPlan(own.label));
+    const why = page.locator(".handover-why", {
+      hasText: catalogs.ru.accounts.plan.paused,
+    });
+    await expect(why).toHaveText(words.starts(view.words.same(own.label)));
+    await why.scrollIntoViewIfNeeded();
+    await shot(page, { path: picture("replace-resume") });
+    await page
+      .getByRole("radio", { name: view.handover.fresh, exact: true })
+      .click();
+    await expect(field).toContainText(words.planItem);
+    await expect(why).toHaveText(words.noPlan);
+    await why.scrollIntoViewIfNeeded();
+    await shot(page, { path: picture("replace-new") });
+    expect(await view.changed()).toEqual([]);
+  });
+
+for (const [scene, previews] of [
+  ["by-plan", paused],
+  ["chosen", pausedChoice],
+] as const)
+  for (const width of [390, 1440])
+    test(`A waiting role's row says that the project is paused, ${scene} ${width}`, async ({
+      page,
+    }, info) => {
+      const lead: Common_AdapterRole = {
+        ...roles.find((role) => role.id === leadRole)!,
+        client: "codex",
+        model: "gpt-5.6",
+      };
+      const view = await open(
+        page,
+        "ru",
+        width,
+        { previews, roles: [lead] },
+        "agents",
+      );
+      const words = catalogs.ru.core.paused;
+      const line =
+        scene === "chosen"
+          ? words.starts(view.words.newChosen(chosen.label))
+          : words.noPlan;
+      const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
+      const account = row.getByText(line, { exact: true });
+      await expect(account).toBeVisible();
+      await row.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-565-row-${scene}-ru-${width}.png`),
+      });
+      // The person's press goes to the core all the same, which weighs it.
+      await row
+        .getByRole("button", {
+          name: catalogs.ru.team.roster.live.start(lead.title),
+          exact: true,
+        })
+        .click();
+      await expect.poll(view.changed).toEqual(["agent.start"]);
+    });
