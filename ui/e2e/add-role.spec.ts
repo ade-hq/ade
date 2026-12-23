@@ -27,6 +27,10 @@ import {
   workerTerminal,
 } from "./support/control-core";
 
+// No case leans on another, so each free worker takes the next one: in one process this file was
+// the longest of its part.
+test.describe.configure({ mode: "parallel" });
+
 const plainId = "01a254bc-f780-7002-8002-5eed0000000a";
 const plainGeneration = 1;
 const newTerminalId = "01a254bc-f780-7002-8002-5eed0000000b";
