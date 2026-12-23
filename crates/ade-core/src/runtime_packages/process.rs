@@ -190,6 +190,17 @@ impl Supervisor {
         Ok(())
     }
 
+    /// What a core that ends without a stop leaves: the slot lock goes with it, while the tree
+    /// keeps running and its record stays in the slot.
+    #[cfg(test)]
+    pub(super) fn end_without_stop(&mut self) {
+        if let Some(running) = self.running.take() {
+            running.slot.lock.unlock().expect("slot lock");
+            std::mem::forget(running);
+        }
+        self.state = ProcessState::Stopped;
+    }
+
     /// Clear an ambiguous ownership record after a deliberate adapter or owner check.
     /// The callback confirms the old runtime is quiescent independently of the record.
     /// Observed live processes always block this action. It never signals a process.
@@ -332,6 +343,11 @@ impl Supervisor {
         {
             return Err(Failure::Readiness);
         }
+        // A runtime starts its own children while it gets ready, so the record is taken again
+        // with every member before success is reported. Recovery after a core restart ends only
+        // recorded identities.
+        let tree = running.tree.record().map_err(|_| Failure::Process)?;
+        running.slot.save(PROCESS, &Ownership::Recorded { tree })?;
         match which {
             StartPackage::Active => {}
             StartPackage::Staged => inventory.previous = inventory.active.replace(package),

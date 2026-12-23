@@ -8,8 +8,8 @@ use std::{
 };
 
 use ade_platform::{
-    Environment, HostOs, LaunchSpec, PipedChild, PipedStdio, PlatformConfig, Signal,
-    can_kill_recovery_survivors, host_os, native,
+    Environment, HostOs, LaunchSpec, PipedChild, PipedStdio, PlatformConfig, RecordedTree,
+    Signal, can_kill_recovery_survivors, host_os, native,
 };
 use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
@@ -176,6 +176,8 @@ fn fixture_server() -> ! {
     let auth = format!("Bearer {}", std::env::var("STRATA_API_KEY").unwrap());
     let instance = Uuid::now_v7().simple().to_string();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let pid = std::process::id().to_string();
+    fs::write(runtime.join("server-pid"), pid).unwrap();
     publish(
         &runtime.join("instance.json"),
         &json!({
@@ -750,6 +752,72 @@ async fn a_start_after_a_core_restart_without_proof_keeps_the_saved_profile() {
     fixture.serving.start(&other).await.unwrap();
     assert_eq!(fixture.saved_profile()["overrides"]["parallel"], 8);
     fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_core_restart_ends_the_host_and_the_server_it_started() {
+    let mut fixture = Fixture::new().await;
+    let settings = fixture.settings("run.json", &json!({}));
+    fixture.serving.start(&settings).await.unwrap();
+    let (address, lost) = (fixture.address(), fixture.runtime());
+    let server: u32 = fs::read_to_string(lost.join("server-pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let record = fixture
+        .serving
+        .packages
+        .store
+        .directory(RUNTIME)
+        .unwrap()
+        .join("process.json");
+    let record = read_json(&record).unwrap();
+    assert_eq!(record["state"], "recorded");
+    let tree: RecordedTree = serde_json::from_value(record["tree"].clone()).unwrap();
+    // The host starts its server after the launch, so only the record taken at readiness has it.
+    assert!(tree.members.iter().any(|member| member.pid == server));
+
+    // The core ends without a stop and a new one starts on the same data.
+    fixture.serving.supervisor.end_without_stop();
+    let restarted = native(PlatformConfig {
+        root_override: Some(fixture.root.path().join("data prefix")),
+        instance_suffix: Some(Uuid::now_v7().simple().to_string()[16..].to_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    let lost_core = std::mem::replace(&mut fixture.serving, StrataServing::new(&restarted));
+    let saved = fixture.saved_profile();
+    let mut changed = settings;
+    changed.parallel = Some(4);
+    let result = fixture.serving.start(&changed).await;
+    let refused: Result<(), ServingError> = Err(Failure::RecoveryRequired.into());
+    if can_kill_recovery_survivors() {
+        // Both ended by their recorded identities, and the containment decides the proof.
+        assert!(refuses(address));
+        let left = restarted
+            .processes
+            .find_survivors(&[tree])
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(left.exact.is_empty() && left.related.is_empty(), "{left:?}");
+        if result.is_ok() {
+            assert_eq!(fixture.saved_profile()["overrides"]["parallel"], 4);
+            assert!(!lost.exists());
+            fixture.serving.stop().unwrap();
+        } else {
+            assert_eq!(result, refused);
+            assert_eq!(fixture.saved_profile(), saved);
+        }
+    } else {
+        // No kill by PID: the host and its server keep running and the start is refused.
+        assert_eq!(result, refused);
+        assert_eq!(fixture.saved_profile(), saved);
+        assert!(!refuses(address));
+        fs::write(lost.join("stop"), b"").unwrap();
+        wait_until(|| refuses(address));
+    }
+    drop(lost_core);
 }
 
 #[tokio::test(flavor = "multi_thread")]
