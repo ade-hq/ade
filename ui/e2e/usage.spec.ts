@@ -12,6 +12,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
@@ -61,6 +62,7 @@ async function captureAt(target: Locator, info: TestInfo, name: string) {
   const page = target.page();
   await page.evaluate(() => document.fonts.ready);
   await target.evaluate((element) => element.scrollIntoView({ block: "end" }));
+  await expectColumns(page);
   const width = page.viewportSize()?.width ?? 0;
   await shot(page, {
     path: info.outputPath(
@@ -2178,21 +2180,6 @@ const forecastSizes = [
   { width: 1200, height: 900 },
 ] as const;
 
-async function showCard3Rail(page: Page, width: number) {
-  // At 1024px the rail is normally a drawer. Capture the content beside it.
-  if (width === 1024) {
-    await page.addStyleTag({
-      content: `
-        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-        .sections { grid-row: 2; grid-column: 1; display: flex; }
-        .shell { grid-row: 2; grid-column: 2; }
-        .topbar-menu { display: none; }
-      `,
-    });
-  }
-  if (width > 390) await expect(page.locator(".sections")).toBeVisible();
-}
-
 async function expectWholeForecastWords(forecasts: Locator) {
   await expect(
     await forecasts.evaluateAll((items) =>
@@ -2246,7 +2233,7 @@ for (const viewport of forecastSizes) {
       });
 
       await page.goto(`/?project=${projectId}`);
-      await showCard3Rail(page, viewport.width);
+      await expectColumns(page);
       if (viewport.width > 390)
         await expect(page.locator("#projects")).toBeVisible();
       const card = page.locator(".ov-spend");
@@ -2257,7 +2244,7 @@ for (const viewport of forecastSizes) {
       await captureAt(card, info, "overview-spend-partial");
 
       await open(page, "section=limits");
-      await showCard3Rail(page, viewport.width);
+      await expectColumns(page);
       const codex = page.locator(`[data-account="${codexId}"]`);
       await opener(codex).click();
       const budget = page.locator(".usage-account-detail .usage-budget");
@@ -2460,7 +2447,6 @@ for (const viewport of forecastSizes) {
       });
       await expectWholeForecastWords(matrix.locator("th, td, p"));
       await capture(page, info, "spend-matrix");
-      await showCard3Rail(page, viewport.width);
       await captureAt(scrolling, info, "spend-matrix-card3");
 
       await split
@@ -2678,7 +2664,7 @@ for (const viewport of forecastSizes) {
             currency: "USD",
           }).format(value);
         await openParity(page, locale);
-        await showCard3Rail(page, viewport.width);
+        await expectColumns(page);
         const row = (id: string) => page.locator(`[data-account="${id}"]`);
         const codex = row(codexId);
         const claude = row(parityClaudeId);
@@ -2819,7 +2805,7 @@ for (const viewport of forecastSizes) {
             : item,
         );
         await openParity(page, locale, accounts);
-        await showCard3Rail(page, viewport.width);
+        await expectColumns(page);
 
         const row = page.locator(`[data-account="${parityApiId}"]`);
         await expect(opener(row)).toHaveAttribute("aria-expanded", "false");

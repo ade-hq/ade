@@ -19,6 +19,7 @@ import {
   shot as checkedShot,
   type FixtureBuild,
 } from "./support/core-build";
+import { expectColumns } from "./support/columns";
 import type {
   Common_CodexDialogueSetup,
   Common_DialogueItem,
@@ -1483,18 +1484,7 @@ for (const locale of ["ru", "en"] as const) {
         phone,
       });
       if (!phone) {
-        if (width === 1024) {
-          // Show the desktop rail beside the content for the reference capture.
-          await page.addStyleTag({
-            content: `
-              .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-              .sections { grid-row: 2; grid-column: 1; display: flex; }
-              .shell { grid-row: 2; grid-column: 2; }
-              .topbar-menu { display: none; }
-            `,
-          });
-        }
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expectColumns(page);
         await expect(page.locator("nav.rail .project-list")).toBeVisible();
       }
       const terminal = page.locator(".role-view-terminal");
@@ -1519,6 +1509,7 @@ for (const locale of ["ru", "en"] as const) {
       ).toBeVisible();
       await actions.scrollIntoViewIfNeeded();
       if (phone) await guide.scrollIntoViewIfNeeded();
+      await expectColumns(page);
       await shot(page, info, `ade-249-${locale}-${width}-terminal`);
 
       const copyLink = guide.getByRole("button", {

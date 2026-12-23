@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
@@ -884,21 +885,8 @@ for (const width of [390, 1024, 1200, 1440]) {
       await page.goto(
         `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
       );
-      if (width === 1024) {
-        // Use the same two-rail layout as the desktop overflow capture.
-        await page.addStyleTag({
-          content: `
-          .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-          .sections { grid-row: 2; grid-column: 1; display: flex; }
-          .shell { grid-row: 2; grid-column: 2; }
-          .topbar-menu { display: none; }
-        `,
-        });
-      }
-      if (width > 390) {
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
+      if (width > 390)
         await expect(page.locator(".shell > .rail")).toBeVisible();
-      }
       const header = page.locator(".terminal-head");
       const tabs = header.getByRole("tablist");
       const launchers = [
@@ -1018,6 +1006,7 @@ for (const width of [390, 1024, 1200, 1440]) {
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBeLessThanOrEqual(width);
         await page.evaluate(() => document.fonts.ready);
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(
             `${info.project.name}-ade-288-${kind}-${width}-${locale}.png`,
@@ -1292,7 +1281,8 @@ test("the project's share saves at once with its accounts unchanged", async ({
   ]);
 });
 
-for (const width of [390, 1024, 1200, 1440]) {
+// At 800 px the pane is too narrow for every tab; at 1024 px they fit.
+for (const width of [390, 800, 1024, 1200, 1440]) {
   for (const language of ["ru", "en"] as const) {
     test.describe(`project tab overflow at ${width}px in ${language}`, () => {
       test.use({
@@ -1325,18 +1315,6 @@ for (const width of [390, 1024, 1200, 1440]) {
         await addCoreBridge(page, coreBridge, { project, terminal, epoch, at });
         const url = `/?project=${projectId}&tab=terminals&terminal=${terminalId}`;
         await page.goto(url);
-        // The normal 1024px shell uses a drawer. Also cover the pane with
-        // both columns beside it, as in the desktop Resources captures.
-        if (width === 1024) {
-          await page.addStyleTag({
-            content: `
-              .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-              .sections { grid-row: 2; grid-column: 1; display: flex; }
-              .shell { grid-row: 2; grid-column: 2; }
-              .topbar-menu { display: none; }
-            `,
-          });
-        }
         const ru = language === "ru";
         const row = page.getByRole("tablist", {
           name: ru ? "Разделы проекта" : "Project tabs",
@@ -1377,10 +1355,10 @@ for (const width of [390, 1024, 1200, 1440]) {
               box.left >= viewport.left - 1 && box.right <= viewport.right + 1
             );
           });
-        if (width === 1200 && ru)
+        if (width === 800 || (width === 1200 && ru))
           expect(
             await hasOverflow(),
-            "the 1200px regression needs clipped tabs",
+            `the ${width}px regression needs clipped tabs`,
           ).toBe(true);
         if (width === 390) {
           await expect(more).toBeHidden();
@@ -1440,7 +1418,13 @@ for (const width of [390, 1024, 1200, 1440]) {
 
         if (width > 390) {
           await expect(page.locator(".shell > .rail")).toBeVisible();
-          const rail = page.locator(".workspace > .sections");
+          await expectColumns(page);
+          // Without a column of their own the sections are in the menu's drawer.
+          const drawer = width < 1200;
+          if (drawer) await page.locator(".topbar-menu").click();
+          const rail = page.locator(
+            drawer ? "dialog.drawer[open]" : ".workspace > .sections",
+          );
           await expect(rail).toBeVisible();
           await expect(
             rail.getByRole("link", {
@@ -1467,6 +1451,10 @@ for (const width of [390, 1024, 1200, 1440]) {
           expect(clipped, "every sections rail label fits on one line").toEqual(
             [],
           );
+          if (drawer) {
+            await page.keyboard.press("Escape");
+            await expect(rail).toBeHidden();
+          }
         }
 
         if (width >= 1200) {
@@ -1479,6 +1467,7 @@ for (const width of [390, 1024, 1200, 1440]) {
             ),
           ).toBeVisible();
         }
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(
             `${info.project.name}-ade-250-${language}-${width}.png`,
@@ -3694,30 +3683,20 @@ for (const language of ["ru", "en"] as const) {
           width,
           height: width === 390 ? 844 : 900,
         });
-        const tabletRails =
-          width === 1024
-            ? await page.addStyleTag({
-                content: `
-            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-            .sections { grid-row: 2; grid-column: 1; display: flex; }
-            .shell { grid-row: 2; grid-column: 2; }
-            .topbar-menu { display: none; }
-          `,
-              })
-            : undefined;
         const base = `ade-289-${language}-${width}`;
-        const capture = (state: string) =>
-          shot(page, {
+        const capture = async (state: string) => {
+          await expectColumns(page);
+          await shot(page, {
             path: info.outputPath(`${base}-${state}.png`),
             animations: "disabled",
           });
+        };
         if (width !== 390) {
           await expect(
             page.getByRole("navigation", { name: ru ? "Проекты" : "Projects" }),
           ).toBeVisible();
         }
-        if (width > 390)
-          await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expectColumns(page);
         await changeState(running);
         await expect(stoppedCard).toHaveCount(0);
         await expect(terminalPane).toBeVisible();
@@ -3855,14 +3834,12 @@ for (const language of ["ru", "en"] as const) {
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBeLessThanOrEqual(width);
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(`ade-279-${language}-${width}-transcript.png`),
           animations: "disabled",
         });
         if (width === 1024) {
-          await tabletRails?.evaluate((style) =>
-            style.parentNode?.removeChild(style),
-          );
           const name = ru ? "Меню" : "Menu";
           await page.getByRole("button", { name, exact: true }).click();
           await expect(
@@ -3927,24 +3904,12 @@ for (const language of ["ru", "en"] as const) {
           await page.goto(
             `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
           );
-          if (width === 1024) {
-            // Keep both rails present at tablet width, as in the role menu captures.
-            await page.addStyleTag({
-              content: `
-              .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-              .sections { grid-row: 2; grid-column: 1; display: flex; }
-              .shell { grid-row: 2; grid-column: 2; }
-              .topbar-menu { display: none; }
-            `,
-            });
-          }
           if (width !== 390) {
             await expect(
               page.getByRole("navigation", {
                 name: ru ? "Проекты" : "Projects",
               }),
             ).toBeVisible();
-            await expect(page.locator(".workspace > .sections")).toBeVisible();
           }
           const header = page.getByRole("region", {
             name: terminal.title,
@@ -4073,6 +4038,7 @@ for (const language of ["ru", "en"] as const) {
             ).toBeVisible();
           }
           await page.evaluate(() => document.fonts.ready);
+          await expectColumns(page);
           await shot(page, {
             path: info.outputPath(
               `ade-294-${language}-${width}-${catalogState}.png`,
@@ -4351,21 +4317,8 @@ for (const language of ["ru", "en"] as const) {
           width,
           height: width === 390 ? 844 : 900,
         });
-        const rails =
-          width === 1024
-            ? await page.addStyleTag({
-                content: `
-          .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-          .sections { grid-row: 2; grid-column: 1; display: flex; }
-          .shell { grid-row: 2; grid-column: 2; }
-          .topbar-menu { display: none; }
-        `,
-              })
-            : undefined;
-        if (width > 390) {
-          await expect(page.locator(".workspace > .sections")).toBeVisible();
+        if (width > 390)
           await expect(page.locator(".shell > .rail")).toBeVisible();
-        }
         await sandbox.scrollIntoViewIfNeeded();
         await expect(sandbox).toBeInViewport();
         if (available) {
@@ -4380,15 +4333,13 @@ for (const language of ["ru", "en"] as const) {
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBeLessThanOrEqual(width);
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(
             `ade-324-start-${language}-${width}-${available ? "available" : "unavailable"}.png`,
           ),
           animations: "disabled",
         });
-        await rails?.evaluate((element) =>
-          element.parentNode?.removeChild(element),
-        );
       }
       if (available) {
         await page.goto(
@@ -4402,34 +4353,19 @@ for (const language of ["ru", "en"] as const) {
             width,
             height: width === 390 ? 844 : 900,
           });
-          const rails =
-            width === 1024
-              ? await page.addStyleTag({
-                  content: `
-            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-            .sections { grid-row: 2; grid-column: 1; display: flex; }
-            .shell { grid-row: 2; grid-column: 2; }
-            .topbar-menu { display: none; }
-          `,
-                })
-              : undefined;
-          if (width > 390) {
-            await expect(page.locator(".workspace > .sections")).toBeVisible();
+          if (width > 390)
             await expect(page.locator(".shell > .rail")).toBeVisible();
-          }
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth),
           ).toBeLessThanOrEqual(width);
           await expect(
             page.locator(".role-tab-header .worktree-sandbox-mark"),
           ).toBeInViewport();
+          await expectColumns(page);
           await shot(page, {
             path: info.outputPath(`ade-324-mark-${language}-${width}.png`),
             animations: "disabled",
           });
-          await rails?.evaluate((element) =>
-            element.parentNode?.removeChild(element),
-          );
         }
       }
     });

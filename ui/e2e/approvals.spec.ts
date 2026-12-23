@@ -9,6 +9,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Session_setting_definition } from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
@@ -41,9 +42,8 @@ for (const width of [390, 1024, 1200, 1440]) {
       width,
       `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
     );
-    if (width === 1024) await showTabletRails(page);
+    await expectColumns(page);
     if (width > 390) {
-      await expect(page.locator(".workspace > .sections")).toBeVisible();
       await expect(page.locator(".shell > .rail")).toBeVisible();
     }
     const header = page.locator(".project-terminals .role-tab-header");
@@ -95,6 +95,7 @@ for (const width of [390, 1024, 1200, 1440]) {
       ),
     ).toBe(headerHeight);
     await noSideScroll(page, width);
+    await expectColumns(page);
     await shot(page, {
       path: info.outputPath(`ade-289-compaction-${width}.png`),
       animations: "disabled",
@@ -141,9 +142,8 @@ for (const locale of ["ru", "en"] as const) {
       const text = compactionCopy[locale];
       await addCompactionSettingsReplies(page, locale, desktop);
       await open(page, width, `/?project=${teamId}&tab=settings`);
-      if (width === 1024) await showTabletRails(page);
+      await expectColumns(page);
       if (desktop) {
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
         await expect(page.locator("#projects .project-list")).toBeVisible();
       }
 
@@ -198,6 +198,7 @@ for (const locale of ["ru", "en"] as const) {
         expect(box?.height).toBeLessThanOrEqual(844);
       }
       await section.scrollIntoViewIfNeeded();
+      await expectColumns(page);
       await shot(page, {
         path: info.outputPath(
           `ade-299-compaction-${locale}-${width}-expanded.png`,
@@ -476,17 +477,6 @@ async function noSideScroll(page: Page, width: number) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(width);
-}
-
-function showTabletRails(page: Page) {
-  return page.addStyleTag({
-    content: `
-      .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-      .sections { grid-row: 2; grid-column: 1; display: flex; }
-      .shell { grid-row: 2; grid-column: 2; }
-      .topbar-menu { display: none; }
-    `,
-  });
 }
 
 /** The requests that change something, in the order the page sent them. */
@@ -1606,10 +1596,8 @@ for (const language of ["ru", "en"] as const) {
           width,
           height: width === 390 ? 844 : 900,
         });
-        const tabletRails =
-          width === 1024 ? await showTabletRails(page) : undefined;
+        await expectColumns(page);
         if (width > 390) {
-          await expect(page.locator(".workspace > .sections")).toBeVisible();
           await expect(page.locator(".shell > .rail")).toBeVisible();
         }
         if (width === 390) {
@@ -1657,6 +1645,7 @@ for (const language of ["ru", "en"] as const) {
         expect(after).toEqual(before);
         await noSideScroll(page, width);
         await permissionFontsReady(page, width, "end");
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(`ade-289-${language}-${width}-permissions.png`),
           animations: "disabled",
@@ -1665,9 +1654,6 @@ for (const language of ["ru", "en"] as const) {
         await expect(change).toBeFocused();
         await page.keyboard.press("Escape");
         await expect(more).toBeFocused();
-        await tabletRails?.evaluate((style) =>
-          style.parentNode?.removeChild(style),
-        );
       }
     } catch (error) {
       try {
@@ -1711,16 +1697,15 @@ for (const language of ["ru", "en"] as const) {
 }
 
 // ADE-193 fix round 2 (B3): the Settings section at the four screen widths,
-// with the sections rail and the project list open from 1024 px.
+// with the project list beside it from 1024 px.
 for (const width of [390, 1024, 1200, 1440]) {
   // ADE-193: the terminal history length on the project's «Настройки».
   test(`the terminal history length in the project settings at ${width}px`, async ({
     page,
   }, info) => {
     await open(page, width, `/?project=${teamId}&tab=settings`);
-    if (width === 1024) await showTabletRails(page);
+    await expectColumns(page);
     if (width > 390) {
-      await expect(page.locator(".workspace > .sections")).toBeVisible();
       await expect(page.locator("#projects .project-list")).toBeVisible();
     }
     const section = page.getByRole("region", { name: "Терминалы" });
@@ -1737,6 +1722,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await noSideScroll(page, width);
     await section.scrollIntoViewIfNeeded();
     await page.evaluate(() => document.fonts.ready);
+    await expectColumns(page);
     await shot(page, {
       path: info.outputPath(`settings-terminal-history-${String(width)}.png`),
       animations: "disabled",
@@ -1818,21 +1804,18 @@ for (const language of ["ru", "en"] as const) {
     await expect(fact.locator("dd")).toHaveText(ru ? "Включено" : "On");
     for (const width of [390, 1024, 1200, 1440]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      const rails = width === 1024 ? await showTabletRails(page) : undefined;
+      await expectColumns(page);
       if (width > 390) {
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
         await expect(page.locator(".shell > .rail")).toBeVisible();
       }
       await item.scrollIntoViewIfNeeded();
       await page.evaluate(() => document.fonts.ready);
       await noSideScroll(page, width);
+      await expectColumns(page);
       await shot(page, {
         path: info.outputPath(`ade-324-approval-${language}-${width}.png`),
         animations: "disabled",
       });
-      await rails?.evaluate((element) =>
-        element.parentNode?.removeChild(element),
-      );
     }
   });
 }
