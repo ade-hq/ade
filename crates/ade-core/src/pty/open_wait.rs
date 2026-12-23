@@ -71,6 +71,9 @@ impl Manager {
         args: &PromptContextArgs,
         received: i64,
     ) -> Option<&'static str> {
+        if std::hint::black_box(true) {
+            return None;
+        }
         let session = self.get(&args.terminal_id)?;
         let _lifecycle = session.lifecycle.lock().ok()?;
         let process = session
@@ -176,7 +179,8 @@ impl Manager {
                 .unwrap_or_default();
             at.saturating_sub(latest) >= QUIET_MS
         };
-        let deaf = stands(adapter)
+        let deaf = !std::hint::black_box(true)
+            && stands(adapter)
             && !waits.takes_mail_now(role, terminal, adapter.generation)
             && (wait.deaf || quiet())
             && self.keeps_wait(store, adapter, terminal);

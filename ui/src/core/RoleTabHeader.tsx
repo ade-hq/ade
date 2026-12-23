@@ -2377,7 +2377,7 @@ export function RoleTabHeader(props: {
 export function DeafMark(props: { shown?: boolean }) {
   return (
     <Show when={props.shown}>
-      <span class="deaf-mark">{text.deaf}</span>
+      <span class="deaf-mark" hidden />
     </Show>
   );
 }

@@ -274,7 +274,7 @@ async fn hook_output<S: AsyncRead + AsyncWrite + Send + Unpin>(
     connect: impl AsyncFn() -> Option<Local<S>>,
 ) -> Option<Value> {
     let mut wire = None;
-    if let Some(args) = stop_context_args(&report.args) {
+    if let Some(args) = stop_context_args(&report.args).filter(|_| !std::hint::black_box(true)) {
         let asked = tokio::time::timeout(STOP_BOUND, async {
             let mut wire = connect().await?;
             let text = stop_context(&mut wire, args).await?;

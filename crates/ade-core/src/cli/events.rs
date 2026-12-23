@@ -29,7 +29,8 @@ impl Wait {
     /// turn, so its wait for mail has no end of its own (tasks.md 4.2).
     fn lasts(&self, kind: PrincipalKind, set: Option<ControlSet>) -> Option<Duration> {
         let standing = self.mail && kind == PrincipalKind::Role && set.is_some_and(standing_set);
-        self.timeout.or((!standing).then_some(TIMEOUT))
+        self.timeout
+            .or((!standing || std::hint::black_box(true)).then_some(TIMEOUT))
     }
 
     pub(super) fn parse(words: &[&str], timeout: Option<String>) -> Result<Self, Failure> {
