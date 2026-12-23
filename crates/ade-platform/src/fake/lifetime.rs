@@ -114,6 +114,32 @@ impl FakeLifetime {
         world.notify();
     }
 
+    /// Asks the live core to stop and waits up to `budget`: the instance that was asked and whether
+    /// it let go of the lock; None when no core lives.
+    fn ask_to_stop(&self, budget: Duration) -> Option<(u64, bool)> {
+        let world = &self.inst.world;
+        let record = self.live_record()?;
+        let holder = {
+            let mut state = world.lock();
+            let (holder, _) = state.core.lock?;
+            if state.cores.get(&holder) != Some(&record.process.pid) {
+                return None;
+            }
+            state.core.stop_requested.insert(holder);
+            if state.core.auto_stop.contains(&holder) {
+                return Some((holder, true));
+            }
+            holder
+        };
+        world.notify();
+        let guard = world.lock();
+        let (state, released) = world.wait_until(guard, Some(Instant::now() + budget), |s| {
+            s.core.lock.is_none_or(|(h, _)| h != holder)
+        });
+        drop(state);
+        Some((holder, released))
+    }
+
     fn start_simulated_core(&self) -> Result<u32, PlatformError> {
         let address = self.address()?;
         let (id, pid) = {
@@ -261,38 +287,29 @@ impl CoreLifetime for FakeLifetime {
     }
 
     fn stop(&self, budget: Duration) -> Result<Stopped, PlatformError> {
-        let world = &self.inst.world;
-        let Some(record) = self.live_record() else {
+        let Some((holder, released)) = self.ask_to_stop(budget) else {
             return Ok(Stopped::NotRunning);
         };
-        let holder = {
-            let mut state = world.lock();
-            let Some((holder, _)) = state.core.lock else {
-                return Ok(Stopped::NotRunning);
-            };
-            if state.cores.get(&holder) != Some(&record.process.pid) {
-                return Ok(Stopped::NotRunning);
-            }
-            state.core.stop_requested.insert(holder);
-            if state.core.auto_stop.contains(&holder) {
-                drop(state);
-                Self::end_holder(world, holder, false);
-                return Ok(Stopped::Graceful);
-            }
-            holder
-        };
-        world.notify();
-        let guard = world.lock();
-        let (state, released) = world.wait_until(guard, Some(Instant::now() + budget), |s| {
-            s.core.lock.is_none_or(|(h, _)| h != holder)
-        });
-        drop(state);
-        Self::end_holder(world, holder, !released);
+        Self::end_holder(&self.inst.world, holder, !released);
         Ok(if released {
             Stopped::Graceful
         } else {
             Stopped::Forced
         })
+    }
+
+    fn stop_in_order(&self, budget: Duration) -> Result<Stopped, PlatformError> {
+        match self.ask_to_stop(budget) {
+            None => Ok(Stopped::NotRunning),
+            Some((holder, true)) => {
+                Self::end_holder(&self.inst.world, holder, false);
+                Ok(Stopped::Graceful)
+            }
+            Some((_, false)) => Err(PlatformError::Timeout {
+                what: "wait for the core to stop",
+                after: budget,
+            }),
+        }
     }
 
     fn stop_and_hold(&self, budget: Duration) -> Result<InstanceGuard, PlatformError> {

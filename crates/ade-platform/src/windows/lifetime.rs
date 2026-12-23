@@ -450,6 +450,31 @@ impl WinLifetime {
         true
     }
 
+    /// The live recorded core, open for a wait, a query and `access`; None when none lives.
+    fn recorded_process(&self, access: u32) -> Result<Option<OwnedHandle>, PlatformError> {
+        let Some(record) = self.running()? else {
+            return Ok(None);
+        };
+        let pid = record.process.pid;
+        let access = access | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let process = match open_process(pid, access) {
+            Ok(Some(process)) => process,
+            Ok(None) => return Ok(None),
+            Err(e) if is_code(&e, ERROR_ACCESS_DENIED) => {
+                return Err(PlatformError::PermissionDenied {
+                    what: "stop the core",
+                    detail: e.to_string(),
+                });
+            }
+            Err(e) => return Err(PlatformError::io("open the recorded core", e)),
+        };
+        // From here the handle, not the pid, says which process this is.
+        let created = creation_time(raw(&process))
+            .map_err(|e| PlatformError::io("check the recorded core", e))?;
+        let ours = identity(pid, created) == record.process && !signaled(raw(&process));
+        Ok(ours.then_some(process))
+    }
+
     fn core_exe(&self) -> Result<PathBuf, PlatformError> {
         let installed = self
             .executable
@@ -758,28 +783,9 @@ impl CoreLifetime for WinLifetime {
 
     fn stop(&self, budget: Duration) -> Result<Stopped, PlatformError> {
         let deadline = Instant::now() + budget;
-        let Some(record) = self.running()? else {
+        let Some(process) = self.recorded_process(PROCESS_TERMINATE)? else {
             return Ok(Stopped::NotRunning);
         };
-        let pid = record.process.pid;
-        let access = PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
-        let process = match open_process(pid, access) {
-            Ok(Some(process)) => process,
-            Ok(None) => return Ok(Stopped::NotRunning),
-            Err(e) if is_code(&e, ERROR_ACCESS_DENIED) => {
-                return Err(PlatformError::PermissionDenied {
-                    what: "stop the core",
-                    detail: e.to_string(),
-                });
-            }
-            Err(e) => return Err(PlatformError::io("open the recorded core", e)),
-        };
-        // From here the handle, not the pid, says which process this is.
-        let created = creation_time(raw(&process))
-            .map_err(|e| PlatformError::io("check the recorded core", e))?;
-        if identity(pid, created) != record.process || signaled(raw(&process)) {
-            return Ok(Stopped::NotRunning);
-        }
         // A core that cannot hear the request is not waited for.
         if self.ask_to_stop(&process) && ended_by(&process, deadline) {
             return Ok(Stopped::Graceful);
@@ -794,6 +800,22 @@ impl CoreLifetime for WinLifetime {
             Ok(Stopped::Forced)
         } else {
             Err(timeout("wait for the ended core", budget + STOP_EXTRA))
+        }
+    }
+
+    fn stop_in_order(&self, budget: Duration) -> Result<Stopped, PlatformError> {
+        let deadline = Instant::now() + budget;
+        let Some(process) = self.recorded_process(0)? else {
+            return Ok(Stopped::NotRunning);
+        };
+        let asked = self.ask_to_stop(&process);
+        // A core that was ending by itself has no event left to hear with.
+        if (asked && ended_by(&process, deadline)) || signaled(raw(&process)) {
+            Ok(Stopped::Graceful)
+        } else if asked {
+            Err(timeout("wait for the core to stop", budget))
+        } else {
+            Err(conflict("the core cannot be asked to stop"))
         }
     }
 
@@ -972,6 +994,28 @@ mod tests {
             .expect("an answer");
         assert!(matches!(state, Autostart::Unavailable { .. }), "{state:?}");
         assert_eq!(test.value(), None);
+    }
+
+    /// The installer's stop: a core that outlives the budget is asked and left alone. The core is
+    /// this test's own process, so a stop that forced would end the whole run.
+    #[test]
+    fn a_stop_in_order_never_ends_a_slow_core() {
+        let test = Refused::new("order");
+        let lifetime = &test.lifetime;
+        let budget = Duration::from_millis(300);
+        let none = lifetime.stop_in_order(budget).expect("no core");
+        assert_eq!(none, Stopped::NotRunning);
+
+        let guard = lifetime.acquire_instance().expect("lock");
+        let slow = lifetime.stop_in_order(budget);
+        assert!(
+            matches!(slow, Err(PlatformError::Timeout { .. })),
+            "{slow:?}"
+        );
+        assert_eq!(*lifetime.stop.borrow(), Some(StopCause::StopRequest));
+        drop(guard);
+        let gone = lifetime.stop_in_order(budget).expect("no core again");
+        assert_eq!(gone, Stopped::NotRunning);
     }
 
     /// A program that is alone in its console is one Windows opened the console for.
