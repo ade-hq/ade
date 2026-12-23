@@ -84,6 +84,11 @@ fn each_wait_and_a_finished_turn_have_words_in_both_languages() {
             "Нужно ваше разрешение",
         ),
         (
+            WaitReason::Question,
+            "Asks you a question",
+            "Задаёт вам вопрос",
+        ),
+        (
             WaitReason::HooksQuestion,
             "Codex asks about adehq's hooks",
             "Codex спрашивает о хуках adehq",

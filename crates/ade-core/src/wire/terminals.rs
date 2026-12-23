@@ -26,6 +26,7 @@ wire_enum!(CloseOutcome {
 
 wire_enum!(WaitReason {
     Permission,
+    Question,
     HooksQuestion,
     Limit,
     MoveBlocked,

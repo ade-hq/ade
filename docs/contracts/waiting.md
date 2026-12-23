@@ -19,6 +19,7 @@ The first that holds is the tab's wait.
 | --- | --- | --- |
 | `hooks_question` | Codex runs in `waiting_approval` with a `pending` binding: before the binding it can only ask about ADE's hooks (homes.md 3.3) | the state's start |
 | `permission` | any client runs in `waiting_approval` | the request's id in a managed dialogue (adapters.md 13.6); in a raw terminal the state's start, or the first request after the person typed there |
+| `question` | the same, and the request of a managed dialogue is Claude Code's question tool. In a raw terminal the core does not keep the tool's name, so a question there is a `permission` | as for `permission` |
 | `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes | the state's start |
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |

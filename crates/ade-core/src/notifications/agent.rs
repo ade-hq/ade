@@ -191,7 +191,7 @@ impl Agent {
         let at = now();
         let wait = Waits {
             id: waits::permission_id(self.generation, &asked, at),
-            reason: WaitReason::Permission,
+            reason: asked.reason(),
             since: timestamp(at),
         };
         self.tell(service, &wait);
@@ -231,8 +231,8 @@ impl Agent {
             return;
         };
         let asked = Asked {
-            request: None,
             again_at: self.asked_again_at(),
+            ..Asked::default()
         };
         let (adapter, wait) = {
             let store = shared.lock().expect("store poisoned");

@@ -27,6 +27,7 @@ impl From<WaitReason> for Asks {
     fn from(reason: WaitReason) -> Self {
         match reason {
             WaitReason::Permission => Self::Permission,
+            WaitReason::Question => Self::Question,
             WaitReason::HooksQuestion => Self::HooksQuestion,
             WaitReason::Limit => Self::Limit,
             WaitReason::MoveBlocked => Self::MoveBlocked,

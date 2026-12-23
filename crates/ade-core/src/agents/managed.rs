@@ -686,10 +686,10 @@ impl Runtime {
         }
     }
 
-    /// The id of the request the owner is asked now.
-    pub(crate) fn open_request(&self) -> Option<&str> {
+    /// The id of the request the owner is asked now, and whether it is a question.
+    pub(crate) fn open_request(&self) -> Option<(&str, bool)> {
         let approval = self.transport.approvals.front()?;
-        (!self.transport.fault).then_some(approval.id.as_str())
+        (!self.transport.fault).then_some((approval.id.as_str(), approval.tool == QUESTION_TOOL))
     }
 
     /// Whether the latest turn is a message the person sent from the composer. Those have an id

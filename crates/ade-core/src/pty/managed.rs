@@ -203,9 +203,13 @@ impl Manager {
             .lock()
             .expect("managed transport poisoned")
             .as_ref()
-            .and_then(|runtime| runtime.open_request().map(str::to_owned));
+            .and_then(|runtime| {
+                let (id, question) = runtime.open_request()?;
+                Some((id.to_owned(), question))
+            });
         Asked {
-            request,
+            question: request.as_ref().is_some_and(|(_, question)| *question),
+            request: request.map(|(id, _)| id),
             again_at: process
                 .agent
                 .as_ref()

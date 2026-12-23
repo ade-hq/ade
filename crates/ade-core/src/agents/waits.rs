@@ -24,6 +24,8 @@ const RESUME_BOUND: i64 = 60_000;
 pub(crate) struct Asked {
     /// The id that a managed dialogue has for its request.
     pub request: Option<String>,
+    /// The request is Claude Code's question tool. Known only in a managed dialogue.
+    pub question: bool,
     /// When a raw terminal asked again after the person had answered there.
     pub again_at: Option<i64>,
 }
@@ -62,6 +64,16 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
     Ok(rule(tab, &moves, now))
 }
 
+impl Asked {
+    pub fn reason(&self) -> WaitReason {
+        if self.question {
+            WaitReason::Question
+        } else {
+            WaitReason::Permission
+        }
+    }
+}
+
 /// The id a notice and its row share for one request.
 pub(crate) fn permission_id(generation: u64, asked: &Asked, since: i64) -> String {
     match &asked.request {
@@ -94,7 +106,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
                 .map_or(since, |asked_at| asked_at.max(since));
             return Some(Waits {
                 id: permission_id(tab.generation, &tab.asked, since),
-                reason: WaitReason::Permission,
+                reason: tab.asked.reason(),
                 since: timestamp(since),
             });
         }
@@ -387,6 +399,16 @@ mod tests {
             ..Asked::default()
         };
         assert_ne!(id(request("one"), AT), id(request("two"), AT));
+        let question = Tab {
+            asked: Asked {
+                question: true,
+                ..request("one")
+            },
+            ..tab(&binding)
+        };
+        let wait = rule(&question, &Moves::default(), AT).unwrap();
+        assert_eq!(wait.reason, WaitReason::Question);
+        assert_eq!(wait.id, id(request("one"), AT));
         assert_eq!(id(request("one"), AT), id(request("one"), AT + 500));
     }
 }
