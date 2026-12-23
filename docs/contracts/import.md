@@ -239,7 +239,7 @@ insertion. Realistic event: a project-qualified PM or lead title becomes a longe
 the worker set, losing its grants. `crates/ade-core/src/wire/control.rs:133`,
 `crates/ade-core/src/store/creations.rs:254`
 
-**Role account.** The account that the owner names for a role is their choice for that role (`chosen_by: person`, [accounts §3.4](accounts.md#34-role-and-project-settings)), as if they had named it at a start. In a project with a plan the pick would otherwise replace the role's client, model and effort at its first start. A project that has a plan, or gets one in this import, also offers `by_plan`: the plan picks the account, the model and the effort of each start, no choice is saved, and a choice the role had is cleared. The pending session then waits on the first account of the plan that the import can use. The preview's row has `by_plan` only where a plan exists.
+**Role account.** The account that the owner names for a role is their choice for that role (`chosen_by: person`, [accounts §3.4](accounts.md#34-role-and-project-settings)), as if they had named it at a start. In a project with a plan the pick would otherwise replace the role's client, model and effort at its first start. A project that has a plan, or gets one in this import, also offers `by_plan`: the plan picks the account, the model and the effort of each start, no choice is saved, and the account, the model and the effort chosen for the role before are cleared. The pending session then waits on the first account of the plan that the import can use. The preview's row has `by_plan` only where a plan exists.
 
 **Model and effort.** Realistic event: an imported lead starts for the first time on a model or an effort that nobody chose for it.
 

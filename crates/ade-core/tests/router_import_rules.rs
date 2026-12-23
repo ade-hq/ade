@@ -542,6 +542,10 @@ fn unread(path: &Path) -> std::time::SystemTime {
         .unwrap()
         .set_times(fs::FileTimes::new().set_accessed(old))
         .unwrap();
+    accessed(path)
+}
+
+fn accessed(path: &Path) -> std::time::SystemTime {
     fs::metadata(path).unwrap().accessed().unwrap()
 }
 
@@ -646,6 +650,7 @@ fn a_role_left_to_the_plan_keeps_no_choice_and_no_model() {
     let mut fixture = Fixture::new();
     let session = json!({"model":MODEL, "effort":"high"});
     let by_plan = json!({"by_plan":true});
+    let pair = |role: Value| [role["model"].clone(), role["effort"].clone()];
     let none = fixture.preview(&session, false, &by_plan);
     assert_eq!(none["roles"][0]["issue"], "choose_role_account", "{none}");
     assert!(none["roles"][0].get("by_plan").is_none());
@@ -654,17 +659,18 @@ fn a_role_left_to_the_plan_keeps_no_choice_and_no_model() {
     assert_eq!(shown["roles"][0]["by_plan"], true, "{shown}");
     assert_eq!(fixture.confirm(&shown)["roles"], 1);
     assert_eq!(fixture.choice(), None);
-    let saved = fixture.role();
-    assert_eq!(saved.get("model").unwrap_or(&Value::Null), &Value::Null);
+    assert_eq!(pair(fixture.role()), [Value::Null, Value::Null]);
 
-    // A name given later is the person's choice, and the plan takes it back the same way.
-    let account = json!({"account":fixture.work});
+    // A name and a pair given later are the person's choice, and the plan takes back all three.
+    let account = json!({"account":fixture.work, "take_model":true});
     let named = fixture.preview(&session, true, &account);
     assert_eq!(fixture.confirm(&named)["roles"], 1);
     assert_eq!(fixture.choice().as_deref(), fixture.work.as_str());
+    assert_eq!(pair(fixture.role()), [json!(MODEL), json!("high")]);
     let back = fixture.preview(&session, true, &by_plan);
     assert_eq!(fixture.confirm(&back)["roles"], 1);
     assert_eq!(fixture.choice(), None);
+    assert_eq!(pair(fixture.role()), [Value::Null, Value::Null]);
 }
 
 /// The list of a Claude Code API account takes its key, so the import says "not checked" there.
@@ -675,10 +681,16 @@ fn the_import_reads_no_key_to_check_a_model() {
     let before = unread(&settings);
     let session = json!({"model":"claude-fixture-1", "effort":"high"});
     let shown = fixture.preview(&session, false, &json!({"account":metered}));
-    assert_eq!(fs::metadata(&settings).unwrap().accessed().unwrap(), before);
+    assert_eq!(accessed(&settings), before);
     assert_eq!(shown["ready"], true, "{shown}");
     assert_eq!(shown["roles"][0]["model"]["status"], "not_checked");
     assert_eq!(shown["roles"][0]["model"]["outcome"], "take");
+    assert_eq!(fixture.confirm(&shown)["roles"], 1);
+    assert_eq!(accessed(&settings), before);
+
+    // Where the file system keeps no access times, the checks above would see no read at all.
+    fs::read(&settings).unwrap();
+    assert_ne!(accessed(&settings), before);
 }
 
 #[test]

@@ -1315,6 +1315,11 @@ impl Roles<'_, '_> {
                 return Ok(Some("role_occupied"));
             }
         }
+        if choice.by_plan {
+            // The plan picks both at each start. A pair left here would come back without a plan.
+            row.model = None;
+            row.effort = None;
+        }
         row.updated_at = at;
         copy_language(view, source, &mut row, plan);
         plan.seats.extend(seat);
