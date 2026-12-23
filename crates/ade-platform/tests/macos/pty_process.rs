@@ -240,6 +240,75 @@ fn an_unseen_detached_process_keeps_a_macos_unit_from_empty() {
     );
 }
 
+/// Mac-3: the same detached process, started with the terminal's variables by a program that is
+/// not an Apple one, is found by them, so the answer is `Found`, not `SessionEmpty` (platform.md
+/// 1.5.1, "A detached helper").
+#[test]
+fn a_detached_helper_with_the_terminals_variables_is_found() {
+    bounded(
+        "a_detached_helper_with_the_terminals_variables_is_found",
+        || {
+            let env = native("a_detached_helper_with_the_terminals_variables_is_found");
+            let marker = env.marker("helper");
+            let mut spec = env.spec(&[
+                "--grandchild",
+                "--setsid",
+                "--double-fork",
+                "--exit",
+                "0",
+                "--marker",
+                marker.to_str().unwrap(),
+            ]);
+            spec.env.set(
+                "ADE_TERMINAL_ID",
+                format!("term_variables_{}", std::process::id()),
+            );
+            spec.env.set("ADE_GENERATION", "1");
+            let child = env
+                .platform
+                .processes
+                .spawn_piped(
+                    &spec,
+                    PipedStdio {
+                        stdin: true,
+                        stdout: false,
+                        stderr: false,
+                    },
+                )
+                .expect("piped spawn");
+            assert!(
+                child.tree.wait(WAIT).expect("wait").is_some(),
+                "the root exits"
+            );
+            let helper = marker_pid(
+                &wait_marker(&marker, WAIT, |line| line.starts_with("grandchild "))
+                    .expect("the detached helper"),
+            );
+            let found = |unit: &UnitState| {
+                matches!(unit, UnitState::Found { members }
+                    if members.iter().any(|member| member.pid == helper))
+            };
+            let unit = child.tree.unit().expect("unit");
+            assert!(found(&unit), "the helper carries the variables: {unit:?}");
+            let report = child
+                .tree
+                .stop(Signal::Terminate, Duration::from_secs(1))
+                .expect("stop");
+            assert!(found(&report.unit), "{report:?}");
+            assert!(
+                !report.forced,
+                "the helper is reported, not killed: {report:?}"
+            );
+            // SAFETY: the pid is the fixture's grandchild, which ignores HUP and TERM and still
+            // lives, since nothing above signalled it.
+            assert_eq!(
+                unsafe { libc::kill(helper as libc::pid_t, libc::SIGKILL) },
+                0
+            );
+        },
+    );
+}
+
 #[test]
 fn boot_id_matches_darwin_sysctl() {
     let env = native("boot_id_matches_darwin_sysctl");
