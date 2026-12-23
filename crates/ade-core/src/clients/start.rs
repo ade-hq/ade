@@ -206,9 +206,10 @@ fn standalone(client: AccountClient, launcher: &Path) -> Option<(PathBuf, PathBu
     let bin = launcher
         .parent()
         .filter(|_| client == AccountClient::QwenCode)?;
-    let root = bin
-        .parent()
-        .filter(|_| bin.file_name().is_some_and(|name| name == "bin"))?;
+    let root = bin.parent().filter(|_| {
+        bin.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+    })?;
     let node = root.join("node").join("node.exe");
     let script = root.join("lib").join("cli-entry.js");
     (node.is_file() && script.is_file()).then_some((node, script))

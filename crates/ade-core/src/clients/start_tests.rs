@@ -254,6 +254,19 @@ fn qwens_own_installer_starts_with_its_node_and_script() {
     assert_eq!(start(QWEN, &shim, &no_node), Ok(None));
 }
 
+/// Windows opens the folder in any letter case, and PATH may spell it so.
+#[test]
+fn qwens_own_installer_is_known_in_any_letter_case() {
+    let prefix = Prefix::new();
+    let vendor = prefix.launcher("qwen-code/BIN", QWEN);
+    let node = prefix.file("qwen-code/node/node.exe", "MZ");
+    let script = prefix.file("qwen-code/lib/cli-entry.js", NODE_LINE);
+    assert_eq!(
+        start(QWEN, &vendor, &no_node),
+        Ok(Some((node, vec![script.into()])))
+    );
+}
+
 #[test]
 fn a_command_file_counts_as_its_client() {
     for (name, client) in [
