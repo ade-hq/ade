@@ -29,6 +29,10 @@ A limit after which work goes on without the person is not a wait:
 - Claude Code often resumes at the reset. Its limit waits once it has confirmed idle, or 60 s after a reset that passed without it.
 - While ADE moves the session there is no wait. Where the project has automatic moves on, the limit waits 60 s later, so that ADE's own move is tried first.
 
+A request that the person closes in Claude Code's terminal with Escape or No has no report of its own but `Interrupt`, and no `Stop` follows. ADE listens to it from Claude Code 2.1.335 on: `waiting_approval` becomes `waiting_input` and the wait goes at once. `running` becomes `waiting_input` in the same way after Escape in the middle of an answer. A managed dialogue does not follow this report, since the core holds its requests and turns itself.
+
+Below 2.1.335, and where the version is not known, ADE leaves the hook out: an older client opens a warning dialog for a name it does not know and waits there before the session starts. There the state changes only with the next report, as a rule the person's next message, so until then a closed request still counts as a wait and an interrupted answer still shows `running`.
+
 ## 3. What is not a wait
 
 - A finished turn (`waiting_input`), however long ago it ended. No row, no number.
@@ -43,7 +47,7 @@ One for each `id`, for every client, in the language of the interface, over the 
 
 These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Waiting for your approval", the limit and five minutes without output.
 
-**A finished turn** has a notice of its own, «Закончил ход: посмотрите ответ». A press opens the tab: `?project=<project>&tab=worktree&terminal=<terminal>`. Only the single agent of a project and the PM of a team have it, and only for a turn that the person's own message started. A turn from the launch prompt, from mail, a task or a timer is silent, and so is one that ended with an error.
+**A finished turn** has a notice of its own, «Закончил ход: посмотрите ответ». A press opens the tab: `?project=<project>&tab=worktree&terminal=<terminal>`. Only the single agent of a project and the PM of a team have it, and only for a turn that the person's own message started. A turn from the launch prompt, from mail, a task or a timer is silent, and so is one that ended with an error or that the person interrupted.
 
 ADE types no message into a terminal (control.md 7.2). So the core compares what the client says about the turn with what the person typed there:
 

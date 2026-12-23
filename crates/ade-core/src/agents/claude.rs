@@ -428,6 +428,14 @@ impl Generation {
             Some("PermissionRequest") => WaitingApproval,
             Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
             Some("Stop") => WaitingInput,
+            // Escape, or No on a request: the turn is over and no `Stop` follows. A managed
+            // dialogue knows its own turns, and a denial there does not end one.
+            Some("Interrupt")
+                if matches!(self.binding.state, Running | WaitingApproval)
+                    && !self.binding.notes.contains(&AdapterNote::ManagedDialogue) =>
+            {
+                WaitingInput
+            }
             Some("StopFailure") => {
                 let error = report.payload.get("error").and_then(Value::as_str);
                 if error == Some("rate_limit") {

@@ -9,6 +9,7 @@ import {
   addControlCore,
   agentTerminal,
   controlRequests,
+  publishTerminal,
   singleId,
   teamId,
   waitingCore,
@@ -429,6 +430,35 @@ test("a role's permission request is answered in place", async ({ page }) => {
       },
     },
   ]);
+});
+
+test("a request closed with Escape in its terminal leaves the list and the count", async ({
+  page,
+}) => {
+  const setup = everythingWaits();
+  const worker = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const agent = worker.agent!;
+  worker.agent = { ...agent, state: "waiting_approval" };
+  await open(page, setup);
+  // The worker's refused move has a row of its own, which stays.
+  const asked = kind(page, "permissions").locator(
+    `[data-waiting="${workerTerminal}"]`,
+  );
+  await expect(asked).toBeVisible();
+  await expect(railCount(page)).toHaveText(labels.ru.count(10));
+  // Claude Code's Interrupt makes the core publish this state.
+  await publishTerminal(page, {
+    ...worker,
+    agent: {
+      ...agent,
+      state: "waiting_input",
+      state_since: new Date().toISOString(),
+    },
+  });
+  await expect(asked).toHaveCount(0);
+  await expect(railCount(page)).toHaveText(labels.ru.count(9));
 });
 
 test("a permission request opens its own dialogue, and an answer there takes the row away", async ({

@@ -1,8 +1,12 @@
 //! What the owner is told about an agent in a raw terminal (docs/contracts/waiting.md).
 use super::*;
 use crate::{
+    agents::waits,
     ipc::object,
-    wire::agents::{AdapterReportSource, ReportArgs},
+    wire::{
+        agents::{AdapterReportSource, AdapterState, ReportArgs},
+        terminals::State,
+    },
 };
 
 const PERMISSION: &str = "notifications.owner_permission";
@@ -52,6 +56,29 @@ impl Agent {
     fn turn(&self, core: &Core, message: &str) {
         self.report(core, "UserPromptSubmit", json!({"prompt": message}));
         self.report(core, "Stop", json!({}));
+    }
+
+    /// Escape, or No on a request.
+    fn interrupted(&self, core: &Core, reason: &str) {
+        let payload = json!({"source": "user", "reason": reason, "via": "terminal"});
+        self.report(core, "Interrupt", payload);
+    }
+
+    /// The state the clients are shown, and whether the rule sees a wait in it.
+    fn state(&self, core: &Core) -> (AdapterState, bool) {
+        let shared = core.service().store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let adapter = store.claude_generation(&self.terminal, 1).unwrap().unwrap();
+        let tab = waits::Tab {
+            id: &self.terminal,
+            project: None,
+            state: State::Running,
+            generation: 1,
+            binding: &adapter.binding,
+            asked: waits::Asked::default(),
+        };
+        let wait = waits::read(&store, &tab, crate::supervisor::now()).unwrap();
+        (adapter.binding.state, wait.is_some())
     }
 
     fn types(&self, core: &Core, line: &str) {
@@ -145,4 +172,32 @@ async fn a_single_agent_tells_its_answer_and_a_limit_claude_does_not_leave_itsel
     agent.turn(&core, "Try again");
     assert_eq!(told(&core, TURN_ENDED), 1);
     assert_eq!(told(&core, LIMIT), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_request_waits_no_longer_and_an_interrupted_answer_is_not_told() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+
+    let question = json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": []}});
+    pm.report(&core, "PermissionRequest", question);
+    wait_until_told(&core, PERMISSION, 1).await;
+    assert_eq!(pm.state(&core), (AdapterState::WaitingApproval, true));
+    pm.interrupted(&core, "permission_denied");
+    assert_eq!(pm.state(&core), (AdapterState::WaitingInput, false));
+
+    pm.types(&core, "How is it going?");
+    pm.report(
+        &core,
+        "UserPromptSubmit",
+        json!({"prompt": "How is it going?"}),
+    );
+    assert_eq!(pm.state(&core), (AdapterState::Running, false));
+    pm.interrupted(&core, "stop");
+    assert_eq!(pm.state(&core), (AdapterState::WaitingInput, false));
+    assert_eq!(told(&core, TURN_ENDED), 0);
+    assert_eq!(told(&core, PERMISSION), 1);
 }
