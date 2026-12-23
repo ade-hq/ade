@@ -557,6 +557,11 @@ impl Manager {
                         role_terminal(&db, &role)?.generation,
                         Some(args.expect_generation),
                     )?;
+                    // The plan has no account for a client that cannot start, so the language
+                    // refusal of a named client comes first here as well (control.md 4.1).
+                    if let Some(client) = args.client {
+                        super::roles::refuse_profile_client(args.profile, client)?;
+                    }
                     managed_plan::route::Press::relaunch(service, &db, args)?
                 } else {
                     None
