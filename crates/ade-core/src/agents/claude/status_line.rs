@@ -31,7 +31,10 @@ use ade_platform::{
 use serde_json::json;
 
 use super::LaunchPlan;
-use crate::{homes::service::ensure_stable_launcher, wire::agents::AccountClient};
+use crate::{
+    homes::service::ensure_stable_launcher,
+    wire::agents::{AccountClient, AdapterNote},
+};
 
 /// The launcher's stem under `<data>/bin/`. Windows needs the extension to find a program by name.
 const HOOK_LAUNCHER: &str = "ade-hook";
@@ -98,6 +101,11 @@ impl StatusLine {
             } => "adapter.claude.statusline_bare_name",
             Self::OwnerKept => "adapter.claude.statusline_owner_kept",
         }
+    }
+
+    /// Why the role's limit has no reading in this session, for its tab (adapters.md 6.1).
+    fn note(&self) -> Option<AdapterNote> {
+        (*self == Self::OwnerKept).then_some(AdapterNote::StatuslineUnavailable)
     }
 }
 
@@ -205,26 +213,36 @@ impl LaunchPlan {
     /// Settles the status line command of a Claude Code launch on Windows, once the child's
     /// environment is final and before the settings file is written. `env` is that environment.
     /// Elsewhere the quoted string `settings` wrote stays.
-    pub(crate) fn choose_status_line(&mut self, platform: &Platform, env: &Environment) {
+    ///
+    /// Returns the note the choice adds to the binding. The launch is stored, or prepared for a
+    /// handover, before its environment is final, so the caller adds the note there too.
+    pub(crate) fn choose_status_line(
+        &mut self,
+        platform: &Platform,
+        env: &Environment,
+    ) -> Option<AdapterNote> {
         if host_os() != HostOs::Windows
             || self.generation.binding.client != AccountClient::ClaudeCode
         {
-            return;
+            return None;
         }
-        let Ok(forwarder) = std::env::current_exe() else {
-            return;
-        };
-        let Some(text) = forwarder.to_str() else {
-            return;
-        };
+        let forwarder = std::env::current_exe().ok()?;
+        let text = forwarder.to_str()?;
         let facts = gather(platform, &forwarder, text, env);
         let choice = status_line(HostOs::Windows, text, &facts);
         platform
             .trace
             .emit(&self.spec.tag, None, Stage::Core(choice.stage()));
+        self.settle_status_line(choice)
+    }
+
+    fn settle_status_line(&mut self, choice: StatusLine) -> Option<AdapterNote> {
+        let note = choice.note();
+        self.generation.binding.notes.extend(note);
         if let Some(settings) = self.settings.as_mut() {
             apply(settings, choice);
         }
+        note
     }
 }
 

@@ -47,6 +47,13 @@ pub(crate) struct SessionLease {
 }
 
 impl PreparedLaunch {
+    /// Adds a note found after the launch was prepared and before it is written.
+    pub(crate) fn add_note(&mut self, note: AdapterNote) -> Result<(), StoreError> {
+        self.state.binding.notes.push(note);
+        self.recorded["adapter"] = serde_json::to_value(&self.state)?;
+        Ok(())
+    }
+
     pub(super) fn write(&self, connection: &Connection) -> Result<(), StoreError> {
         let n = sqlite_integer(self.state.generation)?;
         let updated = connection.execute(
@@ -110,6 +117,22 @@ impl Store {
     pub fn put_claude_plan(&mut self, terminal: &str, plan: &LaunchPlan) -> Result<(), StoreError> {
         let launch = self.prepare_claude_launch(terminal, plan)?;
         self.apply(&[super::Change::PutClaudeLaunch(&launch)])
+    }
+
+    /// Adds a note found after the generation's launch was written.
+    pub(crate) fn add_launch_note(
+        &mut self,
+        terminal: &str,
+        generation: u64,
+        note: AdapterNote,
+    ) -> Result<(), StoreError> {
+        let mut state =
+            self.claude_generation(terminal, generation)?
+                .ok_or(StoreError::InvalidData(
+                    "Claude generation has not been admitted",
+                ))?;
+        state.binding.notes.push(note);
+        self.save_claude(terminal, &state)
     }
 
     /// Drain the old reader and capture the boundary before reserving the new generation.

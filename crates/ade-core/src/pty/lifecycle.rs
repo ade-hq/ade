@@ -639,7 +639,18 @@ impl Manager {
                     prepare_folder_trust(service, plan, &mut spec, &directory, project.as_path())?;
                 }
                 // The child's environment is final here: settle how the status line names ADE.
-                plan.choose_status_line(&service.platform, &spec.env);
+                // The launch is already stored, or a handover stores the prepared one.
+                if let Some(note) = plan.choose_status_line(&service.platform, &spec.env) {
+                    let noted = match &mut handover {
+                        Some(commit) => commit.prepared.add_note(note),
+                        None => store.lock().expect("store poisoned").add_launch_note(
+                            &row.id,
+                            row.generation,
+                            note,
+                        ),
+                    };
+                    noted.map_err(store_failure)?;
+                }
                 plan.write_settings(&service.platform, &directory)
                     .map_err(|_| {
                         error(
