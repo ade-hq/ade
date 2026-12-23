@@ -21,6 +21,7 @@ import { TabPanel } from "../overview/TabPanel";
 import { BranchIcon, FolderIcon, PlusIcon } from "../shell/icons";
 import { createdStillListed } from "./created-worktree";
 import { ErrorMessage, Progress, createAction } from "./parts";
+import { WorktreeCleanup, WorktreePin } from "./WorktreeCleanup";
 import {
   WorktreePeople,
   createFolderPeople,
@@ -184,6 +185,7 @@ function WorktreeRow(
         people={props.people}
         links={props.links}
       />
+      <WorktreePin core={props.core} worktree={props.worktree} />
       <Show when={removable() && !confirmation()}>
         <button
           type="button"
@@ -477,6 +479,7 @@ export function CoreWorktreeTab(props: {
   // ADE-73: the new worktree form opens from one button, out of the way of
   // the terminals.
   const [creating, setCreating] = createSignal(false);
+  const [listed, setListed] = createSignal(0);
   const createId = createUniqueId();
   const projectId = createMemo(() => props.project.id);
   const reader = createMemo(() =>
@@ -486,9 +489,10 @@ export function CoreWorktreeTab(props: {
     () => ({ projectId: projectId(), live: reader() !== undefined }),
     ({ projectId, live }) => {
       if (live)
-        void reconcile.run(async () =>
-          people.listed(await props.core.reconcileWorktrees(projectId)),
-        );
+        void reconcile.run(async () => {
+          people.listed(await props.core.reconcileWorktrees(projectId));
+          setListed((count) => count + 1);
+        });
     },
   );
   return (
@@ -496,6 +500,12 @@ export function CoreWorktreeTab(props: {
       <Show when={connected(props.core) && reconcile.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
+      <WorktreeCleanup
+        core={props.core}
+        projectId={props.project.id}
+        listed={listed()}
+        tasks={props.tasks}
+      />
       <WorktreeList
         core={props.core}
         projectId={props.project.id}
