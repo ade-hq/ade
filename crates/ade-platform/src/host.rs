@@ -96,6 +96,18 @@ pub fn replace_process(command: &mut std::process::Command) -> std::io::Result<i
     }
 }
 
+/// Keeps Windows from opening a console window for a program that a process without a console
+/// starts in the background: the window, or a core started from it. Its own children share the
+/// hidden console. Nothing changes on Linux and macOS, nor for a program that is not a console one.
+pub fn without_console(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Make `link` name the executable `target`: a symbolic link on Linux and macOS, a copy on Windows,
 /// where a link needs a privilege. The program is started by the link's path.
 pub fn link_executable(target: &Path, link: &Path) -> std::io::Result<()> {

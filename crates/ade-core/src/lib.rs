@@ -12,6 +12,7 @@ pub mod git;
 pub mod handover;
 pub mod homes;
 mod hosts;
+pub mod installer;
 pub mod ipc;
 mod lan;
 mod local_models;
