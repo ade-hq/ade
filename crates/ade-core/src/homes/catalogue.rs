@@ -279,11 +279,20 @@ mod tests {
             server("search", Place::PerProject, false),
             server("basic-memory", Place::PerProject, false),
         ]);
+        // A data folder that is absolute on this platform, so the command is the real path with
+        // one kind of separator.
+        let windows = ade_platform::host_os() == ade_platform::HostOs::Windows;
+        let data = Path::new(if windows { r"C:\d" } else { "/d" });
+        let command = if windows {
+            r"C:\d\bin\ade-mcp"
+        } else {
+            "/d/bin/ade-mcp"
+        };
         let mut projection = empty();
         extend(
             &mut projection,
             &home,
-            Path::new("/d"),
+            data,
             &approvals,
             &root,
             &record,
@@ -301,7 +310,7 @@ mod tests {
         };
         assert_eq!(
             *value,
-            json!({"command": "/d/bin/ade-mcp", "args": ["docs"], "env_vars": ["ADE_MCP_ON", "DOCS_TOKEN"]})
+            json!({"command": command, "args": ["docs"], "env_vars": ["ADE_MCP_ON", "DOCS_TOKEN"]})
         );
         assert_eq!(projection.targets[0].scope, Scope::CreatedHome);
     }

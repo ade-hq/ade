@@ -1029,7 +1029,7 @@ async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
         ] {
             let core = match settings {
                 Some(settings) => Core::start_with_claude_managed_settings(settings),
-                None => Core::start(FakeContainment::Cgroup),
+                None => Core::start_without_program_files(),
             };
             let mut owner = core.owner().await;
             let base = core
