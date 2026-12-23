@@ -48,9 +48,20 @@ export const plainHome = (
   account.home.origin !== "created";
 
 /**
- * The accounts a move by hand offers. The core refuses one with an overage or
- * without a sign-in (accounts.md 5.3), so neither is offered.
+ * Another account that a move could use, its origin aside. The core refuses one
+ * with an overage or without a sign-in (accounts.md 5.3).
  */
+const usable = (
+  account: Common_Account,
+  currentId: string | undefined,
+): boolean =>
+  account.id !== currentId &&
+  account.kind === "subscription" &&
+  account.overage === "none" &&
+  account.sign_in.state !== "signed_out" &&
+  account.sign_in.state !== "expired";
+
+/** The accounts a move by hand offers. */
 export function moveTargets(
   accounts: readonly Common_Account[],
   currentId: string | undefined,
@@ -58,15 +69,16 @@ export function moveTargets(
   const current = accounts.find((account) => account.id === currentId);
   if (current && plainHome(current)) return [];
   return accounts.filter(
-    (account) =>
-      account.id !== currentId &&
-      account.kind === "subscription" &&
-      account.overage === "none" &&
-      account.sign_in.state !== "signed_out" &&
-      account.sign_in.state !== "expired" &&
-      !plainHome(account),
+    (account) => usable(account, currentId) && !plainHome(account),
   );
 }
+
+/** Whether an account is left out of the targets for its origin alone. */
+export const originBars = (
+  accounts: readonly Common_Account[],
+  currentId: string | undefined,
+): boolean =>
+  accounts.some((account) => usable(account, currentId) && plainHome(account));
 
 const text = strings.terminal.role;
 

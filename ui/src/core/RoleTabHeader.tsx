@@ -60,6 +60,7 @@ import {
   moveSkipText,
   moveStepText,
   moveTargets as targetsOf,
+  originBars,
   plainHome,
 } from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
@@ -634,9 +635,7 @@ export function RoleTabHeader(props: {
   };
   const noTargetReason = () => {
     if (moveTargets().length) return undefined;
-    return accounts().some(
-      (account) => account.id !== currentAccount() && plainHome(account),
-    )
+    return originBars(accounts(), currentAccount())
       ? text.moveOnlyCreated
       : text.moveNoTarget;
   };

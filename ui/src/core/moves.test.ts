@@ -11,6 +11,7 @@ import {
   moveSkipText,
   moveStepText,
   moveTargets,
+  originBars,
   plainHome,
   settled,
   withMove,
@@ -227,6 +228,34 @@ describe("the accounts a move offers", () => {
       expect(offered(accounts, "adopted")).toEqual([]);
     });
   }
+
+  test("the origin is the reason when nothing else bars the account", () => {
+    const accounts = [
+      account("current", "codex", "created"),
+      account("overage", "codex", "created", { overage: "possible" }),
+      account("adopted", "codex", "adopted"),
+    ];
+    expect(offered(accounts, "current")).toEqual([]);
+    expect(originBars(accounts, "current")).toBe(true);
+  });
+
+  test("the origin is not the reason when each account is barred without it", () => {
+    const signIn = account("any", "codex", "adopted").sign_in;
+    const accounts = [
+      account("current", "codex", "created"),
+      account("created", "codex", "created", { overage: "possible" }),
+      account("adopted", "codex", "adopted", { overage: "possible" }),
+      account("key", "codex", "adopted", { kind: "api_key" }),
+      account("out", "codex", "adopted", {
+        sign_in: { ...signIn, state: "signed_out" },
+      }),
+      account("expired", "codex", "adopted", {
+        sign_in: { ...signIn, state: "expired" },
+      }),
+    ];
+    expect(offered(accounts, "current")).toEqual([]);
+    expect(originBars(accounts, "current")).toBe(false);
+  });
 
   test("Claude Code moves from and to an account the app did not create", () => {
     const accounts = [
