@@ -611,6 +611,8 @@ export type ControlSetup = {
   dialogueItems?: Result<"dialogue.read">["items"];
   /** Observe these searches and hold the first refusal for the first text. */
   paletteSearchTexts?: readonly [held: string, next?: string];
+  /** `role.set_profile` answers only when `releaseLanguage` lets it. */
+  holdLanguage?: boolean;
 };
 
 type PaletteSearchEntry = {
@@ -809,6 +811,16 @@ function controlBridge(setup: BridgeSetup) {
     else delete role.profile;
     publish("role.updated", { role });
   };
+  let heldLanguage: (() => void) | undefined;
+  if (setup.holdLanguage)
+    Object.assign(window, {
+      ADE_CONTROL_RELEASE_LANGUAGE: () => {
+        const save = heldLanguage;
+        heldLanguage = undefined;
+        save?.();
+        return save !== undefined;
+      },
+    });
   const searchTexts = setup.paletteSearchTexts;
   const searchEntries: PaletteSearchEntry[] = [];
   let droppedSearchEntries = 0;
@@ -1358,11 +1370,16 @@ function controlBridge(setup: BridgeSetup) {
       case "role.set_profile": {
         const found = roles.find((item) => item.id === args.role_id);
         if (!found) return refuse(id, "not_found");
-        saveLanguage(
-          found,
-          args.answer_language as Common_AnswerLanguage | null,
-        );
-        return reply(id, { role: found });
+        const save = () => {
+          saveLanguage(
+            found,
+            args.answer_language as Common_AnswerLanguage | null,
+          );
+          reply(id, { role: found });
+        };
+        if (setup.holdLanguage) heldLanguage = save;
+        else save();
+        return;
       }
       case "role.set_control": {
         const found = roles.find((item) => item.id === args.role_id);
@@ -1560,6 +1577,15 @@ export function controlPaletteSearch(page: Page, release = false) {
         window as unknown as { ADE_CONTROL_PALETTE_SEARCH: PaletteSearchProbe }
       ).ADE_CONTROL_PALETTE_SEARCH(release),
     release,
+  );
+}
+
+/** Lets the held `role.set_profile` save and answer; false when none is held. */
+export function releaseLanguage(page: Page) {
+  return page.evaluate(() =>
+    (
+      window as unknown as { ADE_CONTROL_RELEASE_LANGUAGE: () => boolean }
+    ).ADE_CONTROL_RELEASE_LANGUAGE(),
   );
 }
 

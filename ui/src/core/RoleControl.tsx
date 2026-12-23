@@ -66,7 +66,7 @@ export function WorktreeSandboxField(props: {
         label={words.label}
         anchored={props.anchored}
         value={props.value}
-        disabled={props.busy}
+        busy={props.busy}
         describedBy={hint() ? `${id}-hint` : undefined}
         options={[
           { value: "off", label: words.off },
@@ -121,7 +121,7 @@ export function AnswerLanguageField(props: {
         label={words.label}
         anchored={props.anchored}
         value={props.value ?? "client"}
-        disabled={props.busy}
+        busy={props.busy}
         describedBy={describedBy()}
         options={[
           { value: "client", label: languageName(null) },
