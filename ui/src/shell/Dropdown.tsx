@@ -17,6 +17,7 @@ import {
 import type { JSX } from "@solidjs/web";
 import { strings } from "../strings";
 import { ChevronDown } from "./icons";
+import { pointerMoved } from "./pointer-moved";
 import "./dropdown.css";
 
 export interface DropdownOption<T extends string> {
@@ -39,22 +40,6 @@ type Group<T extends string> = {
   label: string | undefined;
   options: { option: DropdownOption<T>; index: number }[];
 };
-
-// WebKit repeats the last pointermove after a scroll, so a list that opens under
-// a mouse lying still gets one too, and the next arrow would count from the row
-// under it. The place is kept for the whole page: a list can come up later than
-// the mouse has stopped.
-let pointerPlace: { x: number; y: number } | undefined;
-let pointerMoved = false;
-globalThis.document?.addEventListener(
-  "pointermove",
-  ({ clientX: x, clientY: y }) => {
-    pointerMoved =
-      !!pointerPlace && (pointerPlace.x !== x || pointerPlace.y !== y);
-    pointerPlace = { x, y };
-  },
-  true,
-);
 
 /** Room the popup wants below its button before it opens upward instead. */
 const roomBelow = 200;
@@ -476,7 +461,8 @@ export function Dropdown<T extends string>(props: {
                       }
                       lang={option.lang}
                       onPointerMove={() => {
-                        if (pointerMoved && !option.disabled) setActive(index);
+                        if (pointerMoved() && !option.disabled)
+                          setActive(index);
                       }}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => choose(index)}
