@@ -16,6 +16,7 @@ use std::{
 
 use ade_platform::{
     Environment, HostOs, LaunchSpec, Platform, PlatformError, host_os, is_runnable_file,
+    portable::win_cmdline::{MAX_COMMAND_LINE, command_line},
 };
 use serde_json::Value;
 
@@ -303,6 +304,19 @@ fn node_on_path(platform: &Platform, env: &Environment) -> Option<PathBuf> {
 pub(crate) fn through_cmd(platform: &Platform, spec: &LaunchSpec) -> bool {
     host_os() == HostOs::Windows
         && expand(platform, spec).map_or(true, |spec| is_command_file(&spec.program))
+}
+
+/// Whether Windows takes this launch as one command line with `spare` UTF-16 units left. The line
+/// is the spawner's own, so this can be asked on every system.
+pub(crate) fn fits_windows_line(platform: &Platform, spec: &LaunchSpec, spare: usize) -> bool {
+    let units = |text: &OsStr| -> Vec<u16> { text.to_string_lossy().encode_utf16().collect() };
+    expand(platform, spec).is_ok_and(|spec| {
+        let args: Vec<_> = spec.args.iter().map(|arg| units(arg)).collect();
+        let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
+        let program = units(spec.program.as_os_str());
+        command_line(&program, &args, &units(OsStr::new("cmd.exe")))
+            .is_ok_and(|built| built.line.len() + spare < MAX_COMMAND_LINE)
+    })
 }
 
 /// A file Windows runs in `cmd.exe`.

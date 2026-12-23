@@ -2,10 +2,13 @@
 
 mod adoption;
 #[cfg(test)]
+mod introduction_tests;
+#[cfg(test)]
 mod launchers_in_use_tests;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
 
+use ade_platform::{HostOs, Platform};
 use std::sync::MutexGuard;
 
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
@@ -2686,8 +2689,6 @@ fn introduce(
     owner_home: &std::path::Path,
     row: &TerminalRecord,
 ) -> Result<()> {
-    use crate::agents::introduction::Introduced;
-
     let text = {
         let store = service.store_handle().ok_or_else(internal)?;
         let store = store.lock().expect("store poisoned");
@@ -2696,20 +2697,51 @@ fn introduce(
     let Some(text) = text else {
         return Ok(());
     };
-    let left_out = if crate::clients::start::through_cmd(&service.platform, &plan.spec) {
-        "introduction.command_file"
-    } else {
-        match plan.introduce(&text, owner_home).map_err(|_| internal())? {
-            Introduced::Passed | Introduced::Empty => return Ok(()),
-            Introduced::OwnerConfigUnreadable => "introduction.owner_config_unreadable",
-            Introduced::Unsupported => "introduction.unsupported",
-        }
-    };
-    service
-        .platform
-        .trace
-        .emit(&row.id, None, ade_platform::Stage::Core(left_out));
+    let host = ade_platform::host_os();
+    if let Some(left_out) = introduce_on(host, &service.platform, plan, &text, owner_home)? {
+        service
+            .platform
+            .trace
+            .emit(&row.id, None, ade_platform::Stage::Core(left_out));
+    }
     Ok(())
+}
+
+/// Room on a Windows command line for what a Codex launch gets after this step: the billing
+/// provider and the trust of its folder, which holds the folder's path.
+const LATER_ARGS: usize = 1_024;
+
+/// The stage to trace when the launch goes on without the text.
+fn introduce_on(
+    host: HostOs,
+    platform: &Platform,
+    plan: &mut LaunchPlan,
+    text: &str,
+    owner_home: &std::path::Path,
+) -> Result<Option<&'static str>> {
+    use crate::{agents::introduction::Introduced, clients::start};
+
+    if start::through_cmd(platform, &plan.spec) {
+        return Ok(Some("introduction.command_file"));
+    }
+    let (args, recorded) = (plan.spec.args.clone(), plan.recorded.clone());
+    Ok(
+        match plan.introduce(text, owner_home).map_err(|_| internal())? {
+            // The person's own long Codex instructions or a long first message share the line.
+            Introduced::Passed
+                if host == HostOs::Windows
+                    && plan.spec.args != args
+                    && !start::fits_windows_line(platform, &plan.spec, LATER_ARGS) =>
+            {
+                plan.spec.args = args;
+                plan.recorded = recorded;
+                Some("introduction.too_long")
+            }
+            Introduced::Passed | Introduced::Empty => None,
+            Introduced::OwnerConfigUnreadable => Some("introduction.owner_config_unreadable"),
+            Introduced::Unsupported => Some("introduction.unsupported"),
+        },
+    )
 }
 
 /// The project's memory (homes.md 4.2, 4.3): when its switch (or the catalogue's default) turns it
