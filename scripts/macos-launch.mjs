@@ -126,6 +126,8 @@ const READING_BOUND = 40_000;
 const CLOSE_BOUND = 15_000;
 /** The page of a new window connects to the core and watches for its close. */
 const PAGE_READY = 5_000;
+/** The menu of the Dock icon opens; a slow machine takes more than a moment. */
+const MENU_BOUND = 5_000;
 /** The core's ordered stop takes at most 35 s (platform.md 3.2). */
 const STOP_BOUND = 40_000;
 /**
@@ -701,7 +703,15 @@ function quitFromDock() {
     'tell process "Dock"',
     'tell (first UI element of list 1 whose name is "ADE")',
     'perform action "AXShowMenu"',
-    "delay 0.5",
+    "set waited to 0",
+    "repeat",
+    "try",
+    'if exists menu item "Quit" of menu 1 then exit repeat',
+    "end try",
+    `if waited * 100 > ${MENU_BOUND} then error "the menu of the Dock icon has no Quit item"`,
+    "delay 0.1",
+    "set waited to waited + 1",
+    "end repeat",
     'click menu item "Quit" of menu 1',
     "end tell",
     "end tell",
@@ -1322,7 +1332,9 @@ try {
     await sleep(PAGE_READY);
     await pressQuit(pid, 2);
     await ended(windowProgram, STOP_BOUND);
-    await ended(coreProgram, STOP_BOUND);
+    // With «stop» chosen, the app ends only after its core.
+    if ((await processes(coreProgram)).length)
+      throw new Error("the app ended before its core");
     core.close();
   });
 } catch (error) {
