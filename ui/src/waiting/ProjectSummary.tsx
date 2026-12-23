@@ -515,7 +515,9 @@ function Projects(props: {
       <Show when={watch.problem()}>
         {(problem) => (
           <p class="project-now-note" role="status">
-            {strings.usage.problems[problem()]}
+            {problem() === "failed"
+              ? text.limitsFailed
+              : strings.usage.problems[problem()]}
           </p>
         )}
       </Show>

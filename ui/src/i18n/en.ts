@@ -2026,6 +2026,8 @@ export const en = {
       unknown: "limit unknown",
       noAccounts: "no accounts",
       limitLoading: "reading limit…",
+      /** The rest of the card was read, so the line names the limits. */
+      limitsFailed: "Could not get the limits from the adehq core.",
       others: (count: number) => `${numbers.format(count)} more`,
       othersUnknown: (count: number) => `${numbers.format(count)} unknown`,
       withoutAgents: (count: number) =>

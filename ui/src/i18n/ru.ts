@@ -2032,6 +2032,8 @@ export const ru: typeof en = {
       unknown: "лимит неизвестен",
       noAccounts: "нет аккаунтов",
       limitLoading: "читаю лимит…",
+      /** The rest of the card was read, so the line names the limits. */
+      limitsFailed: "Не удалось получить лимиты от ядра adehq.",
       others: (count: number) => `ещё ${numbers.format(count)}`,
       othersUnknown: (count: number) =>
         counted(count, {
