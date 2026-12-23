@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
@@ -2138,6 +2139,98 @@ test.describe("actions that wait", () => {
           await expect(line).toHaveCount(0);
           expect(await actionMenuLayout(menu)).toEqual(before);
         }
+      });
+
+      test(`probe of the low window, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        await start(page, width, running);
+        const header = page.locator(".project-terminals .role-tab-header");
+        const toggle = header.getByRole("button", { name: more, exact: true });
+        const menu = header.getByRole("group", { name: more, exact: true });
+        await toggle.evaluate((button) => {
+          const log: string[] = [];
+          const name = (node: EventTarget | null) =>
+            node instanceof Element
+              ? `${node.tagName}.${String(node.getAttribute("class"))}`
+              : String(node);
+          for (const type of [
+            "resize",
+            "focusin",
+            "focusout",
+            "pointerdown",
+            "click",
+            "keydown",
+          ])
+            window.addEventListener(
+              type,
+              (event) =>
+                log.push(
+                  `${performance.now().toFixed(1)} ${type} ${name(event.target)} -> ${name(event instanceof FocusEvent ? event.relatedTarget : null)}`,
+                ),
+              true,
+            );
+          new MutationObserver(() =>
+            log.push(
+              `${performance.now().toFixed(1)} expanded ${button.getAttribute("aria-expanded")}`,
+            ),
+          ).observe(button, { attributeFilter: ["aria-expanded"] });
+          Object.assign(window, { PROBE_LOG: log, PROBE_NAME: name });
+        });
+        const under = (step: string) =>
+          toggle.evaluate((button, step) => {
+            const name = Reflect.get(window, "PROBE_NAME") as (
+              node: EventTarget | null,
+            ) => string;
+            const box = button.getBoundingClientRect();
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            return {
+              step,
+              now: performance.now(),
+              window: [innerWidth, innerHeight],
+              button: [box.x, box.y, box.width, box.height],
+              stack: document.elementsFromPoint(x, y).slice(0, 8).map(name),
+              top: (() => {
+                const top = document.elementFromPoint(x, y);
+                const rect = top?.getBoundingClientRect();
+                return [name(top), rect?.x, rect?.y, rect?.width, rect?.height];
+              })(),
+            };
+          }, step);
+        const seen: unknown[] = [];
+        await toggle.click();
+        const { height } = (await actionMenuLayout(menu)).panel;
+        seen.push({ height });
+        await toggle.press("Escape");
+        await expect(menu).toBeHidden();
+        const top = Math.ceil(height) + 24;
+        await page.addStyleTag({
+          content: `.role-tab-more { position: fixed; inset-block-start: ${top}px; }`,
+        });
+        seen.push(await under("styled"));
+        await page.setViewportSize({ width, height: top + 80 });
+        for (let look = 0; look < 6; look++) {
+          seen.push(await under(`resized ${look}`));
+          await page.evaluate(
+            () => new Promise((done) => requestAnimationFrame(done)),
+          );
+        }
+        await shot(page, { path: info.outputPath("probe.png") });
+        let failure = "";
+        await toggle.click({ timeout: 4_000 }).catch((error: unknown) => {
+          failure = String(error);
+        });
+        seen.push(await under("clicked"));
+        const log = await page.evaluate(
+          () => Reflect.get(window, "PROBE_LOG") as string[],
+        );
+        writeFileSync(
+          info.outputPath("probe.json"),
+          JSON.stringify({ seen, failure, log }, null, 1),
+        );
+        expect(failure).toBe("");
+        await expect(menu).toBeVisible();
       });
 
       test(`Start after the limit's reset says what still holds it, ${language} ${width}`, async ({
