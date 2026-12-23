@@ -63,6 +63,7 @@ import {
 import { readRegistry } from "../../registry";
 import { foundOf } from "../../actions/registry";
 import { createRemoteSearch } from "./remote";
+import { isMacOS } from "../../terminal/word-keys";
 import type { WizardNav } from "../../wizard/wizard-nav";
 import { settingsHref, type Sections } from "../section-list";
 import { developerMode } from "../developer";
@@ -71,6 +72,7 @@ import { sectionTitle, shownSettingsSections } from "../Settings";
 /** Settings whose page needs the computer's core to show them. */
 const coreSettings = new Set([
   "skip_folder_trust",
+  "new_roles_permission",
   "start_at_login",
   "close_behavior",
 ]);
@@ -307,6 +309,9 @@ export function createPaletteContext(deps: {
       const waiting = item.state === "never_started";
       const states: Partial<Record<string, string>> =
         strings.terminal.role.state;
+      const tab = core
+        ?.terminals(project.id)
+        .find((terminal) => terminal.agent?.role_id === item.id);
       return [
         {
           projectId: project.id,
@@ -315,7 +320,10 @@ export function createPaletteContext(deps: {
           client: null,
           state: waiting
             ? strings.team.roster.live.waiting
-            : (states[item.state ?? ""] ?? strings.terminal.role.state.unknown),
+            : tab
+              ? roleStateLabel(tab)
+              : (states[item.state ?? ""] ??
+                strings.terminal.role.state.unknown),
           ...(waiting ? { waiting: true as const } : {}),
           sandbox: project.sandbox,
         },
@@ -529,6 +537,9 @@ export function createPaletteContext(deps: {
           setting.id === "developer_mode" &&
           (!deps.developer.tools || deps.developer.shown)
         )
+          return [];
+        // Mac-2: as in «Настройки», macOS only (platform.md 8).
+        if (setting.id === "terminal_option_as_meta" && !isMacOS(navigator))
           return [];
         return [
           {

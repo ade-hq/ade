@@ -27,19 +27,56 @@ pub(crate) fn paths(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, Platform
     };
     let dirs = match &ctx.root_override {
         Some(root) => portable::override_dirs(root),
-        None => {
-            let support = home.join("Library/Application Support").join(PRODUCT_NAME);
-            AdeDirs {
-                config: support.join("config"),
-                state: support.join("state"),
-                data: support.join("data"),
-                cache: home.join("Library/Caches").join(PRODUCT_NAME),
-                logs: home.join("Library/Logs").join(PRODUCT_NAME),
-                runtime: support.join("run"),
-            }
-        }
+        None => user_dirs(&home),
     };
     Ok(Arc::new(MacPaths { home, dirs }))
+}
+
+/// The longest socket path `sun_path` takes: 104 bytes with the terminating NUL (contract 2.1).
+const SOCKET_PATH_MAX: usize = 103;
+
+fn user_dirs(home: &Path) -> AdeDirs {
+    let support = home.join("Library/Application Support").join(PRODUCT_NAME);
+    AdeDirs {
+        config: support.join("config"),
+        state: support.join("state"),
+        data: support.join("data"),
+        cache: home.join("Library/Caches").join(PRODUCT_NAME),
+        logs: home.join("Library/Logs").join(PRODUCT_NAME),
+        runtime: runtime_dir(&support),
+    }
+}
+
+/// `run` in Application Support, or in the user's cache directory when the socket would not fit
+/// there (contract 2.1). It depends on the user record alone, so every party picks the same one.
+/// Without a cache directory the long path stays, and `rendezvous` refuses it.
+fn runtime_dir(support: &Path) -> PathBuf {
+    let runtime = support.join("run");
+    if runtime.join(SOCKET_FILE).as_os_str().len() <= SOCKET_PATH_MAX {
+        return runtime;
+    }
+    user_cache_dir().map_or(runtime, |cache| cache.join(PRODUCT_NAME).join("run"))
+}
+
+/// `/var/folders/<…>/C/`: macOS makes it for this user with mode 0700, takes no part of it from
+/// the environment and does not clean it, unlike the temporary items directory beside it.
+fn user_cache_dir() -> Option<PathBuf> {
+    let mut buffer = [0_u8; libc::MAXPATHLEN as usize];
+    // SAFETY: confstr writes at most the given length, with the terminating NUL, to the buffer.
+    let needed = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    // Zero is a failure, and more than the buffer is a truncated path.
+    if needed == 0 || needed > buffer.len() {
+        return None;
+    }
+    let path = CStr::from_bytes_until_nul(&buffer).ok()?;
+    let path = PathBuf::from(OsStr::from_bytes(path.to_bytes()));
+    path.is_absolute().then_some(path)
 }
 
 struct MacPaths {
@@ -164,10 +201,12 @@ impl Paths for MacPaths {
     fn rendezvous(&self) -> Result<Rendezvous, PlatformError> {
         let runtime_dir = self.dirs.runtime.clone();
         let socket = runtime_dir.join(SOCKET_FILE);
-        const LIMIT: usize = 103;
         let len = utf8(&socket)?.len();
-        if len > LIMIT {
-            return Err(PlatformError::PathTooLong { len, max: LIMIT });
+        if len > SOCKET_PATH_MAX {
+            return Err(PlatformError::PathTooLong {
+                len,
+                max: SOCKET_PATH_MAX,
+            });
         }
         Ok(Rendezvous {
             lock: runtime_dir.join(LOCK_FILE),
@@ -406,7 +445,16 @@ impl Paths for MacPaths {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use super::*;
+    use crate::fake::fixture::{append_marker, read_markers};
+    use crate::{InstancePhase, IpcListener, Platform, Stopped, Trace};
 
     #[test]
     fn paths_rendezvous_darwin_limit() {
@@ -426,5 +474,431 @@ mod tests {
             paths_for_socket_len(104).rendezvous(),
             Err(PlatformError::PathTooLong { len: 104, max: 103 })
         ));
+    }
+
+    /// The paths of a user whose socket in Application Support takes `len` bytes.
+    fn paths_for_home(len: usize) -> MacPaths {
+        let tail = "/Library/Application Support/ADE/run/core.sock".len();
+        let home = Path::new("/").join("x".repeat(len - tail - 1));
+        MacPaths {
+            dirs: user_dirs(&home),
+            home,
+        }
+    }
+
+    #[test]
+    fn a_long_home_puts_the_socket_in_the_private_cache_directory_of_the_user() {
+        let cache = user_cache_dir().expect("the user's cache directory");
+        let meta = fs::metadata(&cache).expect("inspect the cache directory");
+        assert_eq!(meta.uid(), uid());
+        assert_eq!(meta.mode() & 0o077, 0, "closed to other users");
+
+        for len in [104, 400] {
+            let paths = paths_for_home(len);
+            let rendezvous = paths.rendezvous().expect("a socket that fits");
+            assert_eq!(rendezvous.runtime_dir, cache.join("ADE/run"));
+            assert_eq!(rendezvous.runtime_dir, paths.dirs().runtime);
+            assert_eq!(rendezvous.lock, rendezvous.runtime_dir.join(LOCK_FILE));
+            assert!(rendezvous.endpoint.raw().len() <= SOCKET_PATH_MAX);
+            assert!(paths.dirs().state.starts_with(paths.home()));
+        }
+    }
+
+    #[test]
+    fn a_home_whose_socket_fits_keeps_it_in_application_support() {
+        let paths = paths_for_home(103);
+        let rendezvous = paths.rendezvous().expect("a socket that fits");
+        assert_eq!(rendezvous.endpoint.raw().len(), 103);
+        assert_eq!(
+            rendezvous.runtime_dir,
+            paths.home().join("Library/Application Support/ADE/run")
+        );
+    }
+
+    /// A home of Cyrillic words: its socket path fits 103 characters but not 103 bytes.
+    fn non_ascii_home(parent: &Path) -> PathBuf {
+        parent.join("Домашняя папка ".repeat(3).trim_end())
+    }
+
+    #[test]
+    fn a_long_home_named_in_other_than_ascii_gets_a_socket_path_in_utf8() {
+        let cache = user_cache_dir().expect("the user's cache directory");
+        let home = non_ascii_home(Path::new("/Users"));
+        let support = home.join("Library/Application Support/ADE/run/core.sock");
+        let support = support.to_str().expect("a home in UTF-8");
+        assert!(support.chars().count() <= SOCKET_PATH_MAX);
+        assert!(support.len() > SOCKET_PATH_MAX, "sun_path counts bytes");
+        let mut bytes = b"/Users/".to_vec();
+        bytes.extend([0xff_u8; 60]);
+        let not_utf8 = PathBuf::from(OsStr::from_bytes(&bytes));
+        assert!(not_utf8.to_str().is_none());
+
+        for home in [home, not_utf8] {
+            let paths = MacPaths {
+                dirs: user_dirs(&home),
+                home,
+            };
+            let rendezvous = paths
+                .rendezvous()
+                .expect("a socket path in UTF-8 that fits");
+            assert_eq!(rendezvous.runtime_dir, cache.join("ADE/run"));
+            let EndpointAddress::UnixSocket(socket) = &rendezvous.endpoint else {
+                panic!("a Unix socket");
+            };
+            let socket = socket.to_str().expect("a socket path in UTF-8");
+            assert!(socket.len() <= SOCKET_PATH_MAX);
+            assert!(rendezvous.lock.to_str().is_some());
+            assert!(paths.dirs().state.starts_with(paths.home()));
+        }
+
+        // Only the length moves the socket: a short home keeps its path and is refused as before.
+        let short = PathBuf::from(OsStr::from_bytes(b"/Users/\xff"));
+        let paths = MacPaths {
+            dirs: user_dirs(&short),
+            home: short.clone(),
+        };
+        assert!(paths.dirs().runtime.starts_with(&short));
+        assert!(matches!(
+            paths.rendezvous(),
+            Err(PlatformError::UnsupportedPath {
+                reason: PathRefusal::NotUtf8,
+            })
+        ));
+    }
+
+    #[test]
+    fn a_socket_path_of_103_bytes_stays_and_one_of_104_moves() {
+        let cache = user_cache_dir().expect("the user's cache directory");
+        for (len, moves) in [(103, false), (104, true)] {
+            let paths = paths_for_home(len);
+            let support = paths.home().join("Library/Application Support/ADE/run");
+            assert_eq!(support.join(SOCKET_FILE).as_os_str().len(), len);
+            let runtime = if moves {
+                cache.join("ADE/run")
+            } else {
+                support
+            };
+            assert_eq!(paths.dirs().runtime, runtime);
+            let rendezvous = paths.rendezvous().expect("a socket that fits");
+            assert_eq!(rendezvous.runtime_dir, runtime);
+            assert_eq!(rendezvous.lock, runtime.join(LOCK_FILE));
+            assert_eq!(
+                rendezvous.endpoint,
+                EndpointAddress::UnixSocket(runtime.join(SOCKET_FILE))
+            );
+        }
+    }
+
+    /// The role of a child of the two-process test, which runs this test binary again.
+    const ROLE_ENV: &str = "ADE_TEST_LONG_HOME_ROLE";
+    /// The long home a child takes as the home of its user record.
+    const HOME_ENV: &str = "ADE_TEST_LONG_HOME";
+    /// The file a child appends what it resolved and did to.
+    const MARKER_ENV: &str = "ADE_TEST_LONG_HOME_MARKER";
+    /// The full name of the two-process test, which each child runs alone.
+    const PROCESSES_TEST: &str = "macos::paths::tests::processes_with_a_long_home_share_one_core";
+    /// How long the parent waits for one step of a child.
+    const CHILD_WAIT: Duration = Duration::from_secs(30);
+    /// How long a stop request waits for the core to exit.
+    const STOP_BUDGET: Duration = Duration::from_secs(10);
+
+    /// The native platform of a process whose user record names `home`: the directories `paths()`
+    /// picks for that home with no `root_override`, and every other module as the core builds it.
+    /// The suffix keeps launchd out of the test; the rendezvous does not carry it.
+    fn platform_for_home(home: &Path) -> Platform {
+        let paths = MacPaths {
+            dirs: user_dirs(home),
+            home: home.to_path_buf(),
+        };
+        let context = NativeContext {
+            root_override: None,
+            instance_suffix: Some("longhome".into()),
+            paths_override: Some(Arc::new(paths)),
+            probe_exe: None,
+            trace: Arc::new(Trace::new(Vec::new(), None)),
+            shared: Mutex::new(HashMap::new()),
+        };
+        super::super::native(Arc::new(context)).expect("the native platform")
+    }
+
+    /// One line with the runtime directory, lock and socket that a party resolved.
+    fn resolved_line(role: &str, rendezvous: &Rendezvous) -> String {
+        format!(
+            "{role} resolved {} {} {}",
+            rendezvous.runtime_dir.display(),
+            rendezvous.lock.display(),
+            rendezvous.endpoint.raw()
+        )
+    }
+
+    fn mark(marker: &Path, line: &str) {
+        append_marker(marker, line).expect("write a marker line");
+    }
+
+    fn child_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("start the runtime")
+    }
+
+    /// The owner: takes the instance, binds the socket, echoes what a client sends and ends when it
+    /// is asked to stop, as a core does.
+    fn serve_as_owner(home: &Path, marker: &Path) {
+        let platform = platform_for_home(home);
+        let guard = platform
+            .lifetime
+            .acquire_instance()
+            .expect("take the instance");
+        let listener = platform.ipc.bind(&guard).expect("bind the socket");
+        guard
+            .set_phase(InstancePhase::Serving)
+            .expect("publish the serving phase");
+        let rendezvous = platform.paths.rendezvous().expect("the rendezvous");
+        mark(marker, &resolved_line("owner", &rendezvous));
+        mark(marker, &format!("owner serving {}", std::process::id()));
+        let runtime = child_runtime();
+        runtime.spawn(echo(listener));
+        runtime.block_on(platform.lifetime.stop_requested());
+        guard
+            .set_phase(InstancePhase::Stopping)
+            .expect("publish the stopping phase");
+        drop(runtime);
+        drop(guard);
+    }
+
+    async fn echo(mut listener: Box<dyn IpcListener>) {
+        while let Ok(mut connection) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 64];
+                loop {
+                    match connection.stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            if connection.stream.write_all(&buffer[..read]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /// The client: exchanges bytes with the owner over the socket, then tries to take the instance
+    /// as a second core would.
+    fn connect_as_client(home: &Path, marker: &Path) {
+        let platform = platform_for_home(home);
+        let rendezvous = platform.paths.rendezvous().expect("the rendezvous");
+        mark(marker, &resolved_line("client", &rendezvous));
+        let runtime = child_runtime();
+        let peer = runtime.block_on(async {
+            let mut connection = platform
+                .ipc
+                .connect(CHILD_WAIT)
+                .await
+                .expect("connect to the owner");
+            connection
+                .stream
+                .write_all(b"long home")
+                .await
+                .expect("send to the owner");
+            let mut answer = [0_u8; 9];
+            connection
+                .stream
+                .read_exact(&mut answer)
+                .await
+                .expect("read the echo");
+            assert_eq!(&answer, b"long home");
+            connection.peer.pid.expect("the owner's pid")
+        });
+        mark(marker, &format!("client echoed by {peer}"));
+        match platform.lifetime.acquire_instance() {
+            Err(PlatformError::AlreadyRunning { pid, endpoint }) => {
+                assert_eq!(endpoint, rendezvous.endpoint);
+                let pid = pid.expect("the owner's pid");
+                mark(marker, &format!("client refused by {pid}"));
+            }
+            Err(other) => panic!("a second owner: {other}"),
+            Ok(_) => panic!("a second owner took the instance"),
+        }
+    }
+
+    /// A child of the two-process test, killed if the test ends first.
+    struct RoleProcess {
+        role: &'static str,
+        child: Child,
+        log: PathBuf,
+    }
+
+    impl RoleProcess {
+        /// Starts this test binary in `role`, with its own HOME and TMPDIR under `folder`. Neither
+        /// names the long home: what the child finds comes from that home and from confstr.
+        fn start(role: &'static str, home: &Path, marker: &Path, folder: &Path) -> Self {
+            let own_home = folder.join("home");
+            let temporary = folder.join("tmp");
+            for dir in [&own_home, &temporary] {
+                fs::create_dir_all(dir).expect("create the child's folders");
+            }
+            let log = folder.join("log");
+            let output = File::create(&log).expect("create the child's log");
+            let child = Command::new(std::env::current_exe().expect("this test binary"))
+                .args(["--exact", PROCESSES_TEST, "--nocapture"])
+                .env(ROLE_ENV, role)
+                .env(HOME_ENV, home)
+                .env(MARKER_ENV, marker)
+                .env("HOME", &own_home)
+                .env("TMPDIR", &temporary)
+                .stdin(Stdio::null())
+                .stdout(output.try_clone().expect("share the child's log"))
+                .stderr(output)
+                .spawn()
+                .expect("start the child");
+            Self { role, child, log }
+        }
+
+        fn pid(&self) -> u32 {
+            self.child.id()
+        }
+
+        fn log(&self) -> String {
+            fs::read_to_string(&self.log).unwrap_or_default()
+        }
+
+        /// Waits until the marker file holds `line`; fails if the child ends first.
+        fn wait_for(&mut self, marker: &Path, line: &str) {
+            let deadline = Instant::now() + CHILD_WAIT;
+            while !read_markers(marker).iter().any(|written| written == line) {
+                if let Ok(Some(status)) = self.child.try_wait() {
+                    panic!(
+                        "{} ended ({status}) before {line:?}: {}",
+                        self.role,
+                        self.log()
+                    );
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{} wrote no {line:?}: {}",
+                    self.role,
+                    self.log()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Waits for the child to exit and checks that its test passed.
+        fn wait_success(&mut self) {
+            let deadline = Instant::now() + CHILD_WAIT;
+            let status = loop {
+                if let Some(status) = self.child.try_wait().expect("wait for the child") {
+                    break status;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{} did not exit: {}",
+                    self.role,
+                    self.log()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert!(status.success(), "{} failed: {}", self.role, self.log());
+        }
+    }
+
+    impl Drop for RoleProcess {
+        fn drop(&mut self) {
+            if matches!(self.child.try_wait(), Ok(None)) {
+                let _ = self.child.kill();
+            }
+            let _ = self.child.wait();
+        }
+    }
+
+    /// Removes the test's scratch folder, and `ADE` in the user's cache directory when the test
+    /// made it.
+    struct Cleanup(Vec<PathBuf>);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                let _ = fs::remove_dir_all(path);
+            }
+        }
+    }
+
+    /// The bits of `path` that are not the owner's, after checking that this user owns it.
+    fn others_bits(path: &Path) -> u32 {
+        let meta = fs::symlink_metadata(path).expect("inspect the path");
+        assert_eq!(meta.uid(), uid(), "{path:?} belongs to the user");
+        meta.mode() & 0o077
+    }
+
+    /// The window, the core and the `ade` command are separate processes (platform.md 2.1): each
+    /// one here has its own HOME and TMPDIR, resolves the long home's runtime directory itself and
+    /// meets the others at one lock and one socket, through a stop and a restart.
+    #[test]
+    fn processes_with_a_long_home_share_one_core() {
+        if let Some(role) = std::env::var_os(ROLE_ENV) {
+            let home = PathBuf::from(std::env::var_os(HOME_ENV).expect("the long home"));
+            let marker = PathBuf::from(std::env::var_os(MARKER_ENV).expect("the marker file"));
+            match role.to_str() {
+                Some("owner") => serve_as_owner(&home, &marker),
+                Some("client") => connect_as_client(&home, &marker),
+                _ => panic!("an unknown role {role:?}"),
+            }
+            return;
+        }
+        let cache = user_cache_dir().expect("the user's cache directory");
+        let product = cache.join(PRODUCT_NAME);
+        let scratch_name = format!("ade-long-home-{}", std::process::id());
+        let scratch = std::env::temp_dir().join(scratch_name);
+        let mut made = vec![scratch.clone()];
+        if !product.exists() {
+            made.push(product.clone());
+        }
+        let _cleanup = Cleanup(made);
+        let home = non_ascii_home(&scratch);
+        fs::create_dir_all(&home).expect("create the long home");
+        let marker = scratch.join("markers");
+
+        // The test process is a party too: it resolves on its own and asks the core to stop.
+        let stopper = platform_for_home(&home);
+        let rendezvous = stopper.paths.rendezvous().expect("a socket that fits");
+        assert_eq!(rendezvous.runtime_dir, cache.join("ADE/run"));
+        let EndpointAddress::UnixSocket(socket) = &rendezvous.endpoint else {
+            panic!("a Unix socket");
+        };
+
+        for round in ["first", "restarted"] {
+            let folder = scratch.join(round);
+            let mut owner = RoleProcess::start("owner", &home, &marker, &folder.join("owner"));
+            owner.wait_for(&marker, &format!("owner serving {}", owner.pid()));
+            owner.wait_for(&marker, &resolved_line("owner", &rendezvous));
+            assert_eq!(others_bits(&cache), 0);
+            assert_eq!(others_bits(&product), 0);
+            assert_eq!(others_bits(&rendezvous.runtime_dir), 0);
+            assert_eq!(others_bits(&rendezvous.lock), 0);
+            assert_eq!(others_bits(socket), 0);
+
+            let mut client = RoleProcess::start("client", &home, &marker, &folder.join("client"));
+            client.wait_success();
+            for line in [
+                resolved_line("client", &rendezvous),
+                format!("client echoed by {}", owner.pid()),
+                format!("client refused by {}", owner.pid()),
+            ] {
+                client.wait_for(&marker, &line);
+            }
+
+            assert_eq!(
+                stopper.lifetime.stop(STOP_BUDGET).expect("stop the core"),
+                Stopped::Graceful,
+                "{}",
+                owner.log()
+            );
+            owner.wait_success();
+            let record = stopper.lifetime.running().expect("read the record");
+            assert!(record.is_none(), "no core after the stop");
+        }
     }
 }

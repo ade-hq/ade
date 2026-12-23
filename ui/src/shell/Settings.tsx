@@ -19,6 +19,7 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CliSessions } from "../core/CliSessions";
 import { DailyBackupSettings } from "../core/DailyBackups";
 import { EditorSetting } from "../core/Editor";
+import { NewRolesPermission } from "../core/NewRolesPermission";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { PickPolicySettings } from "../core/PickPolicySettings";
 import { createAction, ErrorMessage, useCore } from "../core/parts";
@@ -39,7 +40,8 @@ import {
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, strings } from "../strings";
-import { screenReaderMode } from "../terminal/preferences";
+import { optionAsMeta, screenReaderMode } from "../terminal/preferences";
+import { isMacOS } from "../terminal/word-keys";
 import { developerMode } from "./developer";
 import { Dropdown } from "./Dropdown";
 import {
@@ -247,7 +249,25 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         }
       />
     ),
+    // Only macOS has the choice (platform.md 8); elsewhere Alt always sends
+    // ESC, and an iPhone or an iPad gets no row.
+    terminal_option_as_meta: () =>
+      isMacOS(navigator) && (
+        <SettingsSwitch
+          class="terminal-option-as-meta"
+          label={settingText("terminal_option_as_meta", "label")}
+          hint={settingText("terminal_option_as_meta", "description")}
+          checked={optionAsMeta()}
+          disabled={action.running()}
+          onChange={(checked) =>
+            void action.run(() =>
+              savePreference(core, "terminal_option_as_meta", checked),
+            )
+          }
+        />
+      ),
     skip_folder_trust: () => core && <FolderTrust core={core} />,
+    new_roles_permission: () => core && <NewRolesPermission core={core} />,
     start_at_login: () => <StartAtLoginSettings />,
     developer_mode: () => (
       <Show when={props.offerDeveloper}>

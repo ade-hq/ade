@@ -20,7 +20,11 @@ import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
-import { RoleProfileFields, WorktreeSandboxField } from "./RoleControl";
+import {
+  PermissionWarning,
+  RoleProfileFields,
+  WorktreeSandboxField,
+} from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import {
   profilePatch,
@@ -95,6 +99,7 @@ export function CoreRoleForm(props: {
   const clientId = createUniqueId();
   const accountId = createUniqueId();
   const confirmStopHintId = createUniqueId();
+  const warningId = createUniqueId();
   const [client, setClient] = createSignal<Common_AccountClient>(
     props.defaults?.client ?? "claude_code",
   );
@@ -106,8 +111,8 @@ export function CoreRoleForm(props: {
   const [permission, setPermission] = createSignal<Common_RolePermission>();
   const saved = (): RoleProfileValues =>
     props.single
-      ? props.controls.savedProfile("agent")
-      : { language: null, permission: "default" };
+      ? props.controls.savedProfile("agent", client())
+      : props.controls.newRoleProfile(client());
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const folderId = createUniqueId();
@@ -395,10 +400,17 @@ export function CoreRoleForm(props: {
               )}
               busy={busy()}
               folderTrustOff={props.controls.folderTrustOff()}
+              warningId={warningId}
               changeLanguage={setLanguage}
               changePermission={setPermission}
             />
           </div>
+          <PermissionWarning
+            id={warningId}
+            client={client()}
+            value={shownPermission(client(), saved().permission, permission())}
+            folderTrustOff={props.controls.folderTrustOff()}
+          />
           <Show when={!resume() && writesInDialogue(client())}>
             <SettingsSwitch
               class="single-agent-managed"

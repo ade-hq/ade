@@ -19,6 +19,7 @@ import type {
 } from "../src/ipc/wire.generated";
 import {
   accounts,
+  leadRole,
   roles,
   teamProject,
   terminals,
@@ -234,6 +235,30 @@ function bridge(setup: Setup) {
         }
         return name();
       }
+      case "search.query": {
+        // The palette finds a role that has not started yet through the core.
+        const { text } = args as Args<"search.query">;
+        const found: Result<"search.query"> = {
+          hits: setup.roles
+            .filter((role) => role.title === text)
+            .map((role) => ({
+              kind: "role",
+              project_id: role.project_id,
+              id: role.id,
+              title: role.title,
+              detail: role.key,
+              state: role.state,
+              task_id: null,
+              task_key: null,
+              role_id: role.id,
+              matched: "title",
+              at,
+            })),
+          skipped: [],
+          truncated: [],
+        };
+        return result(found);
+      }
       case "agent.handover_pack":
         return result({
           estimate: true,
@@ -332,8 +357,10 @@ async function open(
   page: Page,
   language: Language,
   width: number,
-  scene: Pick<Setup, "previews" | "refusals" | "after" | "naming">,
-  tab = "terminals",
+  scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
+    Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
+  /** A tab of the project, or the common «Агенты». */
+  tab: "terminals" | "agents" | "common list" = "terminals",
   running = true,
 ) {
   const source = terminals[0]!;
@@ -370,7 +397,9 @@ async function open(
     ...scene,
   });
   await page.goto(
-    `/?project=${teamProject.id}&tab=${tab}${tab === "terminals" ? `&terminal=${workerTerminal}` : ""}`,
+    tab === "common list"
+      ? "/?section=agents"
+      : `/?project=${teamProject.id}&tab=${tab}${tab === "terminals" ? `&terminal=${workerTerminal}` : ""}`,
   );
   const words = catalogs[language];
   const role = words.terminal.role;
@@ -981,4 +1010,120 @@ test("The role form names the account of a first start and sends it", async ({
   });
   expect(sent!.args).not.toHaveProperty("account_id");
   expect(sent!.args).not.toHaveProperty("by_plan");
+});
+
+/** Past the frames in which the app and a palette's arrival settle the focus. */
+const settled = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        let frames = 20;
+        const next = () =>
+          frames-- > 0 ? requestAnimationFrame(next) : done();
+        next();
+      }),
+  );
+
+// The core's answer about the account comes after the page: the button the way leads to waits for
+// it with the focus, and a press before it starts nothing.
+for (const way of ["common list", "palette"] as const)
+  for (const width of [390, 1440])
+    test(`A waiting role opened from the ${way} has the focus before its account is named, ${width}`, async ({
+      page,
+    }) => {
+      const lead: Common_AdapterRole = {
+        ...roles.find((role) => role.id === leadRole)!,
+        client: "codex",
+        model: "gpt-5.6",
+      };
+      const view = await open(
+        page,
+        "ru",
+        width,
+        { previews: byPlan, naming: "hold", roles: [lead] },
+        "common list",
+      );
+      const listed = page.locator(
+        `.global-roster a.agent-row[href*="role=${leadRole}"]`,
+      );
+      await expect(listed).toBeVisible();
+      if (way === "common list") await listed.click();
+      else {
+        await page.keyboard.press("Control+K");
+        const palette = page.getByRole("dialog", {
+          name: catalogs.ru.shell.palette.title,
+        });
+        await palette.getByRole("combobox").fill(lead.title);
+        await palette
+          .getByRole("option", { name: lead.title, exact: true })
+          .click();
+      }
+      await expect(page).toHaveURL(/[?&]tab=agents(?:&|$)/);
+      const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
+      const start = row.getByRole("button", {
+        name: catalogs.ru.team.roster.live.start(lead.title),
+        exact: true,
+      });
+      await expect(start).toBeFocused();
+      await settled(page);
+      await expect(start).toBeFocused();
+      // The palette's arrival never scrolls the page (arrival.ts).
+      if (way === "common list")
+        await expect(start).toBeInViewport({ ratio: 1 });
+      await expect(row).toContainText(catalogs.ru.accounts.plan.checking);
+      await expect(start).toBeDisabled();
+      await page.keyboard.press("Enter");
+      await start.dispatchEvent("click");
+      expect(await view.changed()).toEqual([]);
+
+      await view.nameAccounts();
+      await expect(row).toContainText(view.words.newByPlan(planned.label));
+      await expect(start).toBeEnabled();
+      await expect(start).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect.poll(view.changed).toEqual(["agent.start"]);
+      expect((await view.changes())[0]!.args).toMatchObject({
+        role: { key: lead.key },
+        expect_account_id: planned.id,
+      });
+    });
+
+test("The start form in the common list has the focus before its account is named", async ({
+  page,
+}) => {
+  const view = await open(
+    page,
+    "ru",
+    1440,
+    {
+      previews: byPlan,
+      naming: "hold",
+      project: { ...teamProject, agent_mode: "single" },
+      accounts: [accounts[0]!, own, planned],
+      roles: [],
+      // Another project's tab: this one has no agent yet.
+      terminal: terminals[1]!,
+    },
+    "common list",
+  );
+  await page
+    .getByRole("button", {
+      name: catalogs.ru.projectRun.startAgent,
+      exact: true,
+    })
+    .click();
+  const start = page.locator('.single-agent-start button[type="submit"]');
+  await expect(start).toBeFocused();
+  await expect(start).toBeDisabled();
+  await page.keyboard.press("Enter");
+  expect(await view.changed()).toEqual([]);
+
+  await view.nameAccounts();
+  await expect(start).toBeEnabled();
+  await expect(start).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(view.changed).toEqual(["agent.start"]);
+  expect((await view.changes())[0]!.args).toMatchObject({
+    expect_account_id: planned.id,
+  });
 });

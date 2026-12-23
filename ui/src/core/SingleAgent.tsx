@@ -6,7 +6,11 @@
 // beside what waits for you, and the agent's limits beside CI. The agent's
 // terminal, as every other, is on «Терминалы»; «Диалог» opens its tab there with
 // the dialogue in view (ADE-83).
-import { RoleProfileFields, WorktreeSandboxField } from "./RoleControl";
+import {
+  PermissionWarning,
+  RoleProfileFields,
+  WorktreeSandboxField,
+} from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import { profilePatch, shownPermission } from "./role-permission";
 import {
@@ -431,7 +435,7 @@ export function AgentIdle(props: {
           onClick={() => {
             const opening = !shown();
             setShown(opening);
-            // Keep the submit button focused while history loads.
+            // Keep the submit button focused while history or the account loads.
             if (opening)
               onSettled(() =>
                 (
@@ -955,7 +959,7 @@ export function StartForm(props: {
   const mode = () => sandbox() ?? props.controls.savedSandbox("agent");
   const [language, setLanguage] = createSignal<RoleLanguage>();
   const [permission, setPermission] = createSignal<Common_RolePermission>();
-  const saved = () => props.controls.savedProfile("agent");
+  const saved = () => props.controls.savedProfile("agent", client());
   const linked = () => {
     const source = past.selected();
     const id = source ? source.worktree_id : folder();
@@ -970,6 +974,7 @@ export function StartForm(props: {
     client: createUniqueId(),
     account: createUniqueId(),
     folder: createUniqueId(),
+    warning: createUniqueId(),
     reason: createUniqueId(),
   };
   const starts = createStarts(
@@ -1239,10 +1244,17 @@ export function StartForm(props: {
               )}
               busy={busy()}
               folderTrustOff={props.controls.folderTrustOff()}
+              warningId={ids.warning}
               changeLanguage={setLanguage}
               changePermission={setPermission}
             />
           </div>
+          <PermissionWarning
+            id={ids.warning}
+            client={client()}
+            value={shownPermission(client(), saved().permission, permission())}
+            folderTrustOff={props.controls.folderTrustOff()}
+          />
           <Show when={writesInDialogue(client())}>
             <SettingsSwitch
               class="single-agent-managed"
@@ -1258,11 +1270,9 @@ export function StartForm(props: {
           <button
             type="submit"
             class="primary"
-            disabled={
-              busy() || Boolean(blocked()) || sandboxBlocked() || naming()
-            }
-            aria-disabled={past.loading() ? "true" : undefined}
-            aria-busy={past.loading() ? "true" : undefined}
+            disabled={busy() || Boolean(blocked()) || sandboxBlocked()}
+            aria-disabled={past.loading() || naming() ? "true" : undefined}
+            aria-busy={past.loading() || naming() ? "true" : undefined}
             aria-describedby={blocked() ? ids.reason : undefined}
           >
             <ClientMark client={client()} />

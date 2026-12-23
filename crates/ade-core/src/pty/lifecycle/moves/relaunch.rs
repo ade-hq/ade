@@ -241,7 +241,10 @@ impl Manager {
                 src.binding.client,
                 Some(target),
             )?;
-            if let Some(result) = launch.receipt.admit(&mut db, &phase, &[])? {
+            let decision =
+                (to.pick.as_ref()).and_then(|pick| pick.admitted(None, src.row.generation + 1));
+            let changes = managed_plan::history::changes(decision.as_ref());
+            if let Some(result) = launch.receipt.admit(&mut db, &phase, &changes)? {
                 return Ok(result);
             }
             service.approvals.consume(service, &checked);
@@ -353,12 +356,12 @@ impl Pending<'_> {
                 let Some(process) = process else {
                     return self.admit_ready(launch, &adapter, None);
                 };
+                let last_write = process.writer.last_write();
                 let held = if wait_ms == 0 {
                     process.writer.hold_for_handover();
                     true
                 } else {
-                    let last_write = process.writer.last_write();
-                    adapter.confirmed_idle(last_write)
+                    crate::pty::rest::stands(&adapter, &process.writer, last_write)
                         && process.writer.check_handover_idle(last_write, true)
                 };
                 if held {
@@ -366,12 +369,7 @@ impl Pending<'_> {
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return Err(error(
-                        ErrorCode::NotIdle,
-                        "The agent did not confirm idle",
-                        true,
-                        json!({}),
-                    ));
+                    return Err(crate::pty::rest::not_idle(&adapter, &process.writer));
                 }
                 remaining
             };
@@ -437,9 +435,9 @@ impl Pending<'_> {
         if evidence == Err("continuation_pending") {
             launch.lost.push(MoveLoss::PendingContinuation);
         }
-        // A line typed while a turn ran is still in the input after its end.
-        if crate::pty::rest::drafted(last_write, adapter.own_turn().0)
-            || hold.as_ref().is_some_and(|hold| hold.0.writer.unsettled())
+        if hold
+            .as_ref()
+            .is_some_and(|hold| hold.0.writer.line_stands() || hold.0.writer.unsettled())
         {
             launch.lost.push(MoveLoss::PromptInput);
         }

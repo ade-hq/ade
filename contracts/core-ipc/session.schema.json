@@ -370,6 +370,7 @@
         "environment": { "$ref": "common.schema.json#/$defs/EnvInfo" },
         "projects_root": { "$ref": "common.schema.json#/$defs/AbsPath" },
         "skip_folder_trust": { "type": "boolean" },
+        "new_roles_permission": { "$ref": "common.schema.json#/$defs/RolePermission" },
         "limits": { "$ref": "#/$defs/Limits" },
         "sandbox": { "$ref": "#/$defs/SandboxAvailability" },
         "close_behavior": { "$ref": "#/$defs/CloseBehavior" },

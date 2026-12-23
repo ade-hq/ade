@@ -82,6 +82,31 @@
     }
   },
   {
+    "id": "terminal_option_as_meta",
+    "section": "general",
+    "scope": "app",
+    "kind": "boolean",
+    "default": false,
+    "allowed": [
+      false,
+      true
+    ],
+    "label": {
+      "en": "Option as Meta in terminals",
+      "ru": "Option как Meta в терминале"
+    },
+    "description": {
+      "en": "On a Mac, Option with a key sends Meta to the terminal instead of typing a special character.",
+      "ru": "На Mac сочетание Option с клавишей отправляет в терминал Meta, а не печатает особый символ."
+    },
+    "effect": {
+      "en": "Changes the Option key in open terminals.",
+      "ru": "Меняет действие Option в открытых терминалах."
+    },
+    "restart_required": false,
+    "guard": "none"
+  },
+  {
     "id": "skip_folder_trust",
     "section": "general",
     "scope": "app",
@@ -108,6 +133,35 @@
     "summary": {
       "en": "folder trust",
       "ru": "доверие к папкам"
+    }
+  },
+  {
+    "id": "new_roles_permission",
+    "section": "general",
+    "scope": "app",
+    "kind": "choice",
+    "default": "default",
+    "allowed": [
+      "default",
+      "full"
+    ],
+    "label": {
+      "en": "Permissions of new roles",
+      "ru": "Права новых ролей"
+    },
+    "description": {
+      "en": "The permissions adehq gives a new role. Roles on OpenCode always have the client's own.",
+      "ru": "С какими правами adehq создаёт новые роли. У ролей на OpenCode права всегда как у клиента."
+    },
+    "effect": {
+      "en": "Applies to roles created after the change. Existing roles keep their permissions.",
+      "ru": "Действует для ролей, созданных после изменения. Права существующих ролей не меняются."
+    },
+    "restart_required": false,
+    "guard": "owner_only",
+    "summary": {
+      "en": "permissions of new roles",
+      "ru": "права новых ролей"
     }
   },
   {

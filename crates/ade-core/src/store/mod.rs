@@ -18,6 +18,7 @@ mod arguments;
 #[cfg(feature = "write-census")]
 mod census;
 mod claude;
+mod cleanup;
 pub(crate) mod control;
 mod creations;
 pub mod daily;
@@ -40,6 +41,7 @@ pub(crate) mod window_close;
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
 pub(crate) use claude::PreparedLaunch;
+pub(crate) use cleanup::FolderTasks;
 pub use creations::{CreationRecord, Journal, Substep};
 pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
@@ -453,6 +455,12 @@ pub enum Change<'a> {
     SetTerminalHistory {
         project: &'a str,
         lines: u32,
+    },
+    /// The person's pin on a task folder (core-ipc 4.4.9). `PutWorktree` leaves it alone, so a
+    /// writer that holds an older copy of the row cannot lose it.
+    SetWorktreePin {
+        worktree: &'a str,
+        pinned_at: Option<Millis>,
     },
     /// A handover row, inserted or updated with the writes that go with it (core-ipc 16.4).
     PutHandover(&'a HandoverRecord),

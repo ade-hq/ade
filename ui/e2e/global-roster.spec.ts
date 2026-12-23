@@ -13,6 +13,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type { Args } from "../src/ipc/wire";
 import type {
@@ -1033,17 +1034,8 @@ for (const locale of ["ru", "en"] as const) {
           ".global-roster-relaunch button",
         ),
       ).toBeEnabled();
-      if (width === 1024) {
-        await page.addStyleTag({
-          content: `
-            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-            .sections { grid-row: 2; grid-column: 1; display: flex; }
-            .shell { grid-row: 2; grid-column: 2; }
-            .topbar-menu { display: none; }
-          `,
-        });
-      }
-      if (width !== 390)
+      await expectColumns(page);
+      if (width >= 1200)
         await expect(page.locator(".sections")).toBeInViewport();
       expect(await horizontalOverflow(page)).toEqual([]);
       await capture(page, info, `actions-${locale}`);

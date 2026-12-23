@@ -166,7 +166,7 @@ function RoleRow(props: {
           <HookStatusChip
             terminal={props.terminal}
             launchNoticeShown={
-              unverifiedLaunch(control(), props.terminal.generation) !== null
+              unverifiedLaunch(control(), props.terminal) !== null
             }
           />
         </AgentRowName>
@@ -234,7 +234,7 @@ function RosterLaunch(props: {
     <Show
       when={
         !explainsLaunch(props.terminal) &&
-        unverifiedLaunch(control(), props.terminal.generation)
+        unverifiedLaunch(control(), props.terminal)
       }
     >
       <div class="roster-launch" data-launch="unverified">
@@ -318,13 +318,15 @@ function WaitingRow(props: {
       accountName(props.controls.accounts(), id),
     ) ??
     live.accountAtLaunch;
-  const start = () =>
+  const start = () => {
+    if (naming()) return;
     startWaitingRole(
       props.controls,
       props.role,
       undefined,
       shownArgs(launch.preview()),
     );
+  };
   return (
     <div
       class="agent-row agent-row-waiting"
@@ -368,7 +370,11 @@ function WaitingRow(props: {
         <button
           type="button"
           class="ov-button"
-          disabled={props.controls.busy() || naming()}
+          disabled={props.controls.busy()}
+          // The way to the role focuses this button once, maybe before the
+          // name is in, and a disabled one takes no focus.
+          aria-disabled={naming() ? "true" : undefined}
+          aria-busy={naming() ? "true" : undefined}
           aria-label={live.start(title())}
           onClick={start}
         >

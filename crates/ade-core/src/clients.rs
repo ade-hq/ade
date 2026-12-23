@@ -99,6 +99,8 @@ pub struct ClientCapabilities {
     pub limit_probe: Option<LimitSource>,
     pub effort_options: &'static [&'static str],
     pub sandbox_replay: bool,
+    /// ADE passes the role's answer language and permission to it (control.md 4.1).
+    pub role_profile: bool,
 }
 
 pub(crate) enum WindowsInstall {
@@ -336,6 +338,7 @@ const CLAUDE_CODE: ClientDefinition = ClientDefinition {
         limit_probe: Some(LimitSource::ClaudeUsageCommand),
         effort_options: &["low", "medium", "high", "xhigh", "max", "ultracode"],
         sandbox_replay: true,
+        role_profile: true,
     },
 };
 
@@ -371,6 +374,7 @@ const CODEX: ClientDefinition = ClientDefinition {
         limit_probe: Some(LimitSource::CodexAppServer),
         effort_options: &["low", "medium", "high", "xhigh", "max", "ultra"],
         sandbox_replay: false,
+        role_profile: true,
     },
 };
 
@@ -396,6 +400,7 @@ const QWEN_CODE: ClientDefinition = ClientDefinition {
         limit_probe: None,
         effort_options: &["low", "medium", "high", "xhigh", "max"],
         sandbox_replay: false,
+        role_profile: true,
     },
 };
 
@@ -421,6 +426,7 @@ const ANTIGRAVITY: ClientDefinition = ClientDefinition {
         limit_probe: Some(LimitSource::AgyUsage),
         effort_options: &["none", "low", "medium", "high", "xhigh", "max"],
         sandbox_replay: false,
+        role_profile: true,
     },
 };
 
@@ -446,6 +452,7 @@ const OPENCODE_2: ClientDefinition = ClientDefinition {
         limit_probe: Some(LimitSource::OpenCode2Console),
         effort_options: &[],
         sandbox_replay: false,
+        role_profile: false,
     },
 };
 

@@ -11,6 +11,7 @@ import {
   CoreSilent,
   prepareOperation,
 } from "../ipc/client";
+import { takesPermission } from "../core/role-permission";
 import { createCoreStore, offersControl } from "../ipc/store";
 import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
@@ -922,6 +923,23 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         skip_folder_trust: skip,
       });
     },
+    newRolesPermission: () => store.core()?.new_roles_permission,
+    async setNewRolesPermission(value) {
+      await live().request("settings.set", {
+        id: "new_roles_permission",
+        value,
+      });
+    },
+    async rolesToChange(permission) {
+      const { roles } = await live().request("role.list", {});
+      return roles.filter(
+        (role) =>
+          takesPermission(role.client) &&
+          (role.profile?.permission ?? "default") !== permission,
+      ).length;
+    },
+    applyNewRolesPermission: (permission) =>
+      live().request("role.apply_permission_default", { permission }),
     buildCheck() {
       const build = desktop();
       if (build === null || connection().state !== "live") return null;

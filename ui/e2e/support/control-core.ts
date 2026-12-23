@@ -620,6 +620,10 @@ export type ControlSetup = {
   holdLanguage?: boolean;
   /** Whether adehq answers the clients' trust questions; without it an older core. */
   skipFolderTrust?: boolean;
+  /** The app-wide permission of new roles; without it an older core. */
+  newRolesPermission?: "default" | "full";
+  /** The setting changes elsewhere before the core applies it to the roles. */
+  settingChanges?: boolean;
 };
 
 type PaletteSearchEntry = {
@@ -712,6 +716,7 @@ const phoneOps = [
   "control.overage.set",
   "role.set_control",
   "role.set_profile",
+  "role.apply_permission_default",
   "project.set_agent_mode",
   "role.keep",
   "role.reap",
@@ -765,6 +770,7 @@ function controlBridge(setup: BridgeSetup) {
     git: { available: true, version: null },
     projects_root: "/projects",
     skip_folder_trust: setup.skipFolderTrust,
+    new_roles_permission: setup.newRolesPermission,
   };
   const control = setup.available
     ? { available: true }
@@ -1131,13 +1137,21 @@ function controlBridge(setup: BridgeSetup) {
       op.startsWith("control.") ||
       op.endsWith(".set_control") ||
       op === "role.set_profile" ||
+      op === "role.apply_permission_default" ||
       op === "role.recovery.set" ||
       op === "project.set_agent_mode" ||
-      (op === "settings.set" && args.id === "terminal_history_lines")
+      (op === "settings.set" &&
+        (args.id === "terminal_history_lines" ||
+          args.id === "new_roles_permission"))
     )
       requests.push({ op, args });
     // A paired phone calls only what its grants name (core-ipc 4.7).
-    if (setup.phone && !setup.phoneOps.includes(op))
+    // `settings.set` is not among them, but for the one setting the phone changes (20).
+    if (
+      setup.phone &&
+      !setup.phoneOps.includes(op) &&
+      !(op === "settings.set" && args.id === "new_roles_permission")
+    )
       return refuse(id, "permission_denied", { op, reason: "owner_only" });
     const listed = answerWaiting(id, op, args);
     if (listed) return listed();
@@ -1402,6 +1416,28 @@ function controlBridge(setup: BridgeSetup) {
         else save();
         return;
       }
+      case "role.apply_permission_default": {
+        if (setup.settingChanges) {
+          status.new_roles_permission =
+            args.permission === "full" ? "default" : "full";
+          publish("core.updated", status);
+        }
+        if (args.permission !== status.new_roles_permission)
+          return refuse(id, "conflict", { state: "setting_changed" });
+        const counts = { changed: 0, unchanged: 0, unsupported: 0 };
+        for (const role of roles) {
+          if (role.client === "open_code2") counts.unsupported += 1;
+          else if ((role.profile?.permission ?? "default") === args.permission)
+            counts.unchanged += 1;
+          else {
+            counts.changed += 1;
+            saveProfile(role, {
+              permission: args.permission as "default" | "full",
+            });
+          }
+        }
+        return reply(id, counts);
+      }
       case "role.set_control": {
         const found = roles.find((item) => item.id === args.role_id);
         if (!found?.control) return refuse(id, "not_found");
@@ -1452,7 +1488,12 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { project: found });
       }
       case "settings.set": {
-        // core-ipc 24.1: the bridge answers the terminal history only.
+        if (args.id === "new_roles_permission") {
+          status.new_roles_permission = args.value as "default" | "full";
+          publish("core.updated", status);
+          return reply(id, { value: args.value, configured: true });
+        }
+        // core-ipc 24.1: of the others the bridge answers the terminal history only.
         if (args.id !== "terminal_history_lines")
           return refuse(id, "unsupported", { what: op });
         const found = projects.find((item) => item.id === args.project_id);

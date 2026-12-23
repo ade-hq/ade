@@ -316,6 +316,34 @@ export type Wire = {
       };
       idempotent: true;
     };
+    "worktree.pin": {
+      args: {
+        worktree_id: Common_Uuid7;
+        pinned: boolean;
+      };
+      result: {
+        worktree: Common_Worktree & unknown;
+      };
+      idempotent: false;
+    };
+    "worktree.cleanup.plan": {
+      args: {
+        project_id: Common_Uuid7;
+        worktree_ids?: Common_Uuid7[];
+        after?: Common_Uuid7;
+      };
+      result: {
+        mode: Worktrees_CleanupMode;
+        project_mode: "inherit" | "off" | "suggest" | "automatic";
+        days: number;
+        automatic_available: boolean;
+        default_branch: Common_BranchName | null;
+        folders: Worktrees_CleanupFolder[];
+        next: Common_Uuid7 | null;
+        last_pass: Worktrees_CleanupPass | null;
+      };
+      idempotent: false;
+    };
     "terminal.list": {
       args: {
         project_id?: Common_Uuid7;
@@ -621,6 +649,11 @@ export type Wire = {
     "role.set_profile": {
       args: Common_role_set_profile_args;
       result: Common_control_role_set_control_result;
+      idempotent: false;
+    };
+    "role.apply_permission_default": {
+      args: Common_role_apply_permission_default_args;
+      result: Common_role_apply_permission_default_result;
       idempotent: false;
     };
     "role.list": {
@@ -1561,6 +1594,7 @@ export type Session_status_result = {
   environment: Common_EnvInfo;
   projects_root: Common_AbsPath;
   skip_folder_trust?: boolean;
+  new_roles_permission?: Common_RolePermission;
   limits: Session_Limits;
   sandbox?: Session_SandboxAvailability;
   close_behavior?: Session_CloseBehavior;
@@ -1725,6 +1759,7 @@ export type Common_Terminal = {
   position: number;
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
+  unsent_line?: boolean;
   unread_mail?: boolean;
   unread_mail_count?: number;
   accounts?: Common_AccountBinding[];
@@ -1874,6 +1909,7 @@ export type Common_Worktree = {
   failure?: Common_Error;
   holders: Common_Holder[];
   status?: Common_WorktreeStatus;
+  pinned_at?: Common_Timestamp | null;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
 } & unknown &
@@ -1920,6 +1956,37 @@ export type Worktrees_BranchOutcome = {
     | "not_merged"
     | "git_failed";
   detail?: string;
+};
+
+export type Worktrees_CleanupMode = "off" | "suggest" | "automatic";
+
+export type Common_BranchName = string;
+
+export type Worktrees_CleanupFolder = {
+  worktree_id: Common_Uuid7;
+  branch: Common_BranchName | null;
+  head: Common_CommitId | null;
+  task_ids: Common_Uuid7[];
+  reason: Worktrees_FolderReason | null;
+  holds: "all" | "automatic" | null;
+  details: Worktrees_FolderDetails;
+  partly_removed: boolean;
+} & unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown;
+
+export type Worktrees_CleanupPass = {
+  at: Common_Timestamp;
+  mode: Worktrees_CleanupMode;
+  removed: number;
+  freed_bytes: number | null;
+  removable: number;
+  kept: Record<string, number>;
 };
 
 export type Common_AccountClient =
@@ -2188,6 +2255,16 @@ export type Common_role_set_profile_args = {
   role_id: Common_Uuid7;
   answer_language?: Common_AnswerLanguage | null;
   permission?: Common_RolePermission;
+};
+
+export type Common_role_apply_permission_default_args = {
+  permission: Common_RolePermission;
+};
+
+export type Common_role_apply_permission_default_result = {
+  changed: number;
+  unchanged: number;
+  unsupported: number;
 };
 
 export type Common_adapter_role_list_args = {
@@ -3732,6 +3809,7 @@ export type Common_ErrorCode =
   | "worktree_path_taken"
   | "worktree_is_main"
   | "worktree_locked"
+  | "worktree_kept"
   | "worktree_dirty"
   | "worktree_has_ignored"
   | "worktree_has_holders"
@@ -3864,6 +3942,8 @@ export type Common_GitInfo = {
   version: string | null;
 };
 
+export type Common_RolePermission = "default" | "full";
+
 export type Session_Limits = {
   max_frame_bytes: number;
   max_inflight: number;
@@ -3939,6 +4019,7 @@ export type Events_core_data = {
   environment: Common_EnvInfo;
   projects_root?: Common_AbsPath;
   skip_folder_trust?: boolean;
+  new_roles_permission?: Common_RolePermission;
 };
 
 export type Events_machine_load =
@@ -4073,8 +4154,6 @@ export type Projects_ci_run = {
   };
   jobs?: Projects_ci_job[];
 };
-
-export type Common_BranchName = string;
 
 export type Common_ProjectOrigin =
   | {
@@ -4216,6 +4295,54 @@ export type Common_WorktreeStatus = {
   ahead: number | null;
   behind: number | null;
   computed_at: Common_Timestamp;
+};
+
+export type Worktrees_FolderReason =
+  | "main_folder"
+  | "pinned"
+  | "external"
+  | "busy"
+  | "missing"
+  | "in_use"
+  | "may_be_in_use"
+  | "outside_program"
+  | "will_resume"
+  | "task_open"
+  | "run_folder"
+  | "locked"
+  | "submodules"
+  | "uncommitted"
+  | "changed_since_close"
+  | "not_in_main"
+  | "ignored_files"
+  | "not_by_ade"
+  | "no_closed_task"
+  | "pushed_only"
+  | "removal_failed"
+  | "waiting"
+  | "not_checked";
+
+export type Worktrees_FolderDetails = {
+  prunable?: string | null;
+  terminal_ids?: Common_Uuid7[];
+  programs?: string[];
+  task_ids?: Common_Uuid7[];
+  lock_reason?: string | null;
+  modified?: number;
+  untracked?: number;
+  recorded?: {
+    task_id: Common_Uuid7;
+    head: Common_CommitId;
+  };
+  merge_recorded?: boolean;
+  groups?: {
+    path: string;
+    files: number;
+  }[];
+  count?: number;
+  code?: string;
+  until?: Common_Timestamp;
+  what?: Worktrees_FolderReason;
 };
 
 export type Common_PastSessionRef = {
@@ -4434,8 +4561,6 @@ export type Common_DialogueItem =
     };
 
 export type Common_AnswerLanguage = "ru" | "en";
-
-export type Common_RolePermission = "default" | "full";
 
 export type Common_RecoveryAuthority = "none" | "ade" | "duty" | "outside";
 
@@ -4906,6 +5031,7 @@ export type Common_UsageLimitsAccount = {
   codex_credits?: Common_CodexCredits;
   codex_reset_grants?: Common_CodexResetGrants;
   api_grant?: Common_ApiGrantObservation;
+  pace?: Common_UsagePace;
 };
 
 export type Common_UsageSpendPeriod = Common_UsagePeriod | string;
@@ -5973,6 +6099,7 @@ export type Common_DetailsByCode = unknown &
   unknown &
   unknown &
   unknown &
+  unknown &
   unknown;
 
 export type Common_AdapterReportSource =
@@ -6904,6 +7031,12 @@ export type Common_ApiGrantObservation = {
   remaining_usd?: number;
   spent_usd?: number;
   spend_usd_per_day?: number;
+};
+
+export type Common_UsagePace = {
+  mode: "slowed" | "full";
+  until?: Common_Timestamp;
+  reasons: Common_UsagePaceReason[];
 };
 
 export type Common_UsageEquivalent = {
@@ -7910,6 +8043,22 @@ export type Common_UsageLimitWindow = {
   state: "current" | "reset" | "ended";
   model?: string;
   forecast?: Common_UsageForecast;
+  room_percent?: number;
+};
+
+export type Common_UsagePaceReason = {
+  reason:
+    | "no_room"
+    | "reserve_reached"
+    | "new_worker_room"
+    | "high_risk_margin"
+    | "claude_week_spare"
+    | "weekly_pace";
+  window: string;
+  some_models?: true;
+  used_percent: number;
+  until: Common_Timestamp | null;
+  runs_out_at?: Common_Timestamp;
 };
 
 export type Common_UsageMatrixAmount = {

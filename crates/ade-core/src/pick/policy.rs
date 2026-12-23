@@ -383,6 +383,18 @@ impl Policy {
             .any(|pause| pause.client == client && pause.model == model)
     }
 
+    /// The models of a client that some kind of work uses only while the week lasts.
+    pub(crate) fn while_lasts_models(&self, client: AccountClient) -> impl Iterator<Item = &str> {
+        let projects = self.projects.values().map(|rule| &rule.kinds);
+        let options = std::iter::once(&self.kinds).chain(projects);
+        let models: BTreeSet<_> = options
+            .flat_map(|kinds| kinds.values().flatten())
+            .filter(|option| option.while_lasts && option.client == client)
+            .map(|option| option.model.as_str())
+            .collect();
+        models.into_iter()
+    }
+
     pub fn account_rule(&self, account: &str) -> AccountRule {
         self.account_rules.get(account).cloned().unwrap_or_default()
     }

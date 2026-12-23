@@ -1,0 +1,119 @@
+name: Real model engines
+
+# The #[ignore] tests that download a pinned model engine, start it on the CPU
+# and ask it something. They run in the full run of a branch that changes the
+# local models or their pinned versions, and by hand. The unit runs list them as
+# ignored. It is not part of the `gate` check.
+#
+# scripts/ci/real-engines.mjs holds the tests of each system. A system without
+# one is skipped. A red run says in its annotation and its summary whether the
+# download, the start of the engine or its answer failed.
+on:
+  push:
+    branches: ["full/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-real-engines-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  plan:
+    name: Select local model changes
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      linux: ${{ steps.choose.outputs.linux }}
+      macos: ${{ steps.choose.outputs.macos }}
+      windows: ${{ steps.choose.outputs.windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Choose the systems
+        id: choose
+        run: node scripts/ci/real-engines.mjs plan
+
+  # One job per system, so that a failed download on one hides nothing on the others.
+  linux:
+    name: Real engines (Linux)
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *setup-node
+      - &bun
+        name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - &build-web
+        name: Build the web assets
+        run: bun run build
+      - &restore-cargo
+        name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Install, start and ask the real engines
+        run: node scripts/ci/real-engines.mjs run linux
+
+  macos:
+    name: Real engines (macOS)
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *setup-node
+      - *bun
+      - *install
+      - *build-web
+      - *restore-cargo
+      - name: Install, start and ask the real engines
+        run: node scripts/ci/real-engines.mjs run macos
+
+  windows:
+    name: Real engines (Windows)
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.windows == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *setup-node
+      - *bun
+      - *install
+      - *build-web
+      - *restore-cargo
+      - name: Install, start and ask the real engines
+        run: node scripts/ci/real-engines.mjs run windows
