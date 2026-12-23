@@ -22,8 +22,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        claude: ["2.1.357"]
-        case: [plain-default, esc-default, esc]
+        include:
+          - {claude: "2.1.357", case: bash-esc-default}
+          - {claude: "2.1.357", case: bash-no-default}
+          - {claude: "2.1.357", case: stream-esc-default}
+          - {claude: "2.1.234", case: esc-default}
+          - {claude: "2.1.334", case: esc-default}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,4 +43,4 @@ jobs:
           "$RUNNER_TEMP/claude/node_modules/.bin/claude" --version
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q pyte==0.8.2
-      - run: timeout 150 "$RUNNER_TEMP/venv/bin/python" scripts/probe/claude_question.py "$RUNNER_TEMP/claude/node_modules/.bin/claude" ${{ matrix.case }}
+      - run: timeout 200 "$RUNNER_TEMP/venv/bin/python" scripts/probe/claude_question.py "$RUNNER_TEMP/claude/node_modules/.bin/claude" ${{ matrix.case }}

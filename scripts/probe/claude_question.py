@@ -2,7 +2,7 @@
 
 A fake model on localhost answers, the API key is a made-up word, nothing is spent.
 """
-import fcntl, http.server, json, os, pty, select, struct, sys, tempfile, termios, threading, time
+import fcntl, http.server, json, os, pty, re, select, struct, sys, tempfile, termios, threading, time
 from pathlib import Path
 
 import pyte
@@ -13,6 +13,9 @@ QUESTION = "Which colour should the paper boat be?"
 INPUT = {"questions": [{"question": QUESTION, "header": "Colour", "multiSelect": False, "options": [
     {"label": "Teal", "description": "Blue and green"},
     {"label": "Amber", "description": "Warm yellow"}]}]}
+BASH = CASE.startswith("bash")
+TOOL = "Bash" if BASH else "AskUserQuestion"
+TOOL_INPUT = {"command": "touch paper-boat.txt", "description": "Create an empty file"} if BASH else INPUT
 EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PermissionDenied",
           "Notification", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "Elicitation",
           "Stop", "StopFailure", "SessionEnd", "Interrupt"]
@@ -39,6 +42,29 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def slow(self, model):
+        """A text answer of one word a second, to be interrupted."""
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        def send(event):
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+            self.wfile.flush()
+        try:
+            send({"type": "message_start", "message": {
+                "id": "msg_slow", "type": "message", "role": "assistant", "content": [], "model": model,
+                "stop_reason": None, "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1}}})
+            send({"type": "content_block_start", "index": 0,
+                  "content_block": {"type": "text", "text": ""}})
+            for number in range(40):
+                send({"type": "content_block_delta", "index": 0,
+                      "delta": {"type": "text_delta", "text": f"slow-word-{number}\n\n"}})
+                time.sleep(1)
+            say(f"model: slow answer ran to its end at {now()}")
+        except OSError:
+            say(f"model: the client closed the slow answer at {now()}")
+
     def do_HEAD(self):
         self.reply(200, "text/plain", b"")
 
@@ -62,12 +88,15 @@ class Model(http.server.BaseHTTPRequestHandler):
             places = [i for i in range(len(text)) if text.startswith("AskUserQuestion", i)]
             for place in places[:5]:
                 say("model: AskUserQuestion in the prompt:", text[max(0, place - 150):place + 150])
+        if CASE.startswith("stream") and len(tools) > 1 and not asked.is_set():
+            asked.set()
+            return self.slow(request.get("model"))
         if results:
             say("model: tool results received:", json.dumps(results))
             block = {"type": "text", "text": "FAKE-MODEL-DONE"}
         elif len(tools) > 1 and not asked.is_set():
             asked.set()
-            block = {"type": "tool_use", "id": "toolu_probe1", "name": "AskUserQuestion", "input": INPUT}
+            block = {"type": "tool_use", "id": "toolu_probe1", "name": TOOL, "input": TOOL_INPUT}
         else:
             block = {"type": "text", "text": "ok"}
         is_tool = block["type"] == "tool_use"
@@ -134,7 +163,7 @@ env = {"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "xterm-256color", 
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work)
-    os.execve(CLAUDE, [CLAUDE, "--settings", str(root / "settings.json")]
+    os.execve(CLAUDE, [CLAUDE, "--settings", str(root / "settings.json"), "--debug-file", str(root / "debug.log")]
               + (["--permission-mode", "default"] if CASE.endswith("-default") else []), env)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
 screen = pyte.Screen(120, 40)
@@ -187,8 +216,23 @@ def key(name, data):
     os.write(fd, data)
 
 
+def choose(pattern):
+    for _ in range(6):
+        if re.search(pattern, text()):
+            return True
+        key("Down", b"\x1b[B")
+        pump(1)
+    return False
+
+
 pump(8)
 show("start")
+# A dialog about the settings file would stand here instead of the prompt.
+if "to confirm" in text().lower():
+    choose(r"❯.*Continue")
+    key("Enter", b"\r")
+    pump(6)
+    show("after the start dialog")
 key("message", b"Say hello")
 pump(1)
 key("Enter", b"\r")
@@ -196,20 +240,37 @@ if CASE == "deny":
     until("FAKE-MODEL-DONE", 20)
     pump(10)
     show("after the message")
+elif CASE.startswith("stream"):
+    say("answer on screen:", until("slow-word-3", 30), "at", now())
+    show("the model is answering")
+    key("Escape", b"\x1b")
 else:
-    say("question on screen:", until(QUESTION, 20), "at", now())
-    # No key for 15 s: the permission_prompt notification is timed from the last key.
-    pump(15)
-    show("question left alone for 15 s")
-    if CASE.startswith("esc"):
+    word = "Do you want to proceed" if BASH else QUESTION
+    say("dialog on screen:", until(word, 20), "at", now())
+    # No key for 9 s: the permission_prompt notification is timed from the last key.
+    pump(9)
+    show("dialog left alone")
+    if CASE.startswith(("esc", "bash-esc")):
         key("Escape", b"\x1b")
     else:
-        key("Down", b"\x1b[B")
+        if BASH:
+            say("No chosen:", choose(r"❯\s*\d\.\s*No\b"))
+        else:
+            key("Down", b"\x1b[B")
         pump(1)
-        show("second option chosen")
+        show("choice before Enter")
         key("Enter", b"\r")
+if CASE != "deny":
     pump(8)
-    show("after the answer")
+    show("8 s later")
+    # Long enough for idle_prompt, about 60 s after a finished answer.
+    pump(70 if CASE.startswith(("bash", "stream")) else 2)
+    show("before the second message")
+    key("message", b"Say more")
+    pump(1)
+    key("Enter", b"\r")
+    pump(8)
+    show("after the second message")
 for _ in range(3):
     try:
         os.write(fd, b"\x03")
@@ -223,6 +284,11 @@ try:
 except ProcessLookupError:
     pass
 os.waitpid(pid, 0)
+say("=== debug log lines on the settings file and Interrupt")
+debug = root / "debug.log"
+lines = debug.read_text(errors="replace").splitlines() if debug.exists() else []
+for line in [l for l in lines if re.search(r"Interrupt|[Ii]nvalid|[Ss]ettings (error|warning)|claude-code/settings|settings\.json", l)][:25]:
+    say("debug:", line[:400])
 say("=== hook events, in order")
 for record in sorted(map(json.loads, log.read_text().splitlines()), key=lambda r: r["at"]):
     say(f"{record['at']:.2f} {record['event']} {json.dumps(record['input'])}")
