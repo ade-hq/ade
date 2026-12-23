@@ -2072,12 +2072,18 @@ test.describe("actions that wait", () => {
         for (const item of items) await expect(item).toBeEnabled();
         await expect(line).toHaveCount(0);
         const { rows } = await actionMenuLayout(menu);
+        const colours = await Promise.all(
+          items.map((item) =>
+            item.evaluate((button) => getComputedStyle(button).color),
+          ),
+        );
 
         const expectBusy = async () => {
           await expect(line).toBeInViewport({ ratio: 1 });
-          for (const item of items) {
+          for (const [index, item] of items.entries()) {
             await expect(item).toBeVisible();
             await expect(item).toBeDisabled();
+            await expect(item).not.toHaveCSS("color", colours[index]!);
           }
         };
 
