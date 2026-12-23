@@ -12,6 +12,7 @@ fn read_all(chunks: &[&[u8]]) -> Result<(String, Vec<Value>, bool), ServingError
         done = events.read(chunk, &mut |delta| match delta {
             AnswerDelta::Text(piece) => text.push_str(piece),
             AnswerDelta::ToolCall(call) => calls.push(call.clone()),
+            AnswerDelta::Finish(_) => {}
         })?;
     }
     Ok((text, calls, done))
@@ -68,6 +69,47 @@ fn an_error_event_interrupts_the_answer() {
         b"data: {\"error\":{\"message\":\"out of memory\"}}\n\n",
     ]);
     assert_eq!(result, Err(ServingError::Interrupted));
+}
+
+#[test]
+fn an_error_event_without_an_error_key_interrupts_the_answer() {
+    let result = read_all(&[
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+        b"event: error\ndata: {\"message\":\"out of memory\"}\n\n",
+        b"data: [DONE]\n\n",
+    ]);
+    assert_eq!(result, Err(ServingError::Interrupted));
+}
+
+#[test]
+fn null_delta_and_tool_calls_count_as_absent() {
+    let (text, calls, done) = read_all(&[
+        b"data: {\"choices\":[{\"delta\":null,\"finish_reason\":null}]}\n\n",
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\",\"tool_calls\":null}}]}\n\n",
+        b"data: [DONE]\n\n",
+    ])
+    .unwrap();
+    assert_eq!(text, "ok");
+    assert!(calls.is_empty());
+    assert!(done);
+}
+
+#[test]
+fn the_finish_reason_reaches_the_caller_after_the_text() {
+    let mut events = AnswerEvents::default();
+    let mut pieces = Vec::new();
+    let done = events
+        .read(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"cut\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+            &mut |delta| match delta {
+                AnswerDelta::Text(piece) => pieces.push(format!("text:{piece}")),
+                AnswerDelta::ToolCall(_) => pieces.push("tool_call".to_owned()),
+                AnswerDelta::Finish(reason) => pieces.push(format!("finish:{reason}")),
+            },
+        )
+        .unwrap();
+    assert_eq!(pieces, ["text:cut", "finish:length"]);
+    assert!(done);
 }
 
 #[test]

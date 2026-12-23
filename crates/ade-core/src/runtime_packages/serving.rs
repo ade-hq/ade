@@ -98,26 +98,40 @@ pub enum AnswerDelta<'event> {
     Text(&'event str),
     /// One element of `delta.tool_calls`, for the engine's own parser.
     ToolCall(&'event Value),
+    /// The `finish_reason` of a choice, after its pieces. `length` means the token limit cut the
+    /// answer, so the adapter reports it as cut, never as complete (local-engines.md 5).
+    Finish(&'event str),
 }
 
 #[derive(Deserialize)]
 struct ChatEvent {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     choices: Vec<ChatChoice>,
     error: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
 struct ChatChoice {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     delta: ChatDelta,
+    finish_reason: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 struct ChatDelta {
     content: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     tool_calls: Vec<Value>,
+}
+
+/// Servers send `"delta": null` and `"tool_calls": null` for a piece without them, so null counts
+/// as an absent field (local-engines.md 5).
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 /// Server-sent events of one `/v1/chat/completions` answer. A chunk can end anywhere, inside a
@@ -126,11 +140,14 @@ struct ChatDelta {
 pub struct AnswerEvents {
     line: Vec<u8>,
     data: Vec<u8>,
+    /// The event being read has the field `event: error`.
+    error_event: bool,
 }
 
 impl AnswerEvents {
     /// True once the final `[DONE]` event has arrived. Errors: `Interrupted` for an error event,
-    /// an event over `EVENT_LIMIT` or an event that is not JSON.
+    /// named by `event: error` or by an `error` key, an event over `EVENT_LIMIT` or an event that
+    /// is not JSON.
     pub fn read(
         &mut self,
         chunk: &[u8],
@@ -154,10 +171,16 @@ impl AnswerEvents {
                     }
                     self.data
                         .extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+                } else if let Some(name) = line.strip_prefix(b"event:") {
+                    self.error_event = name.strip_prefix(b" ").unwrap_or(name) == b"error";
                 }
                 continue;
             }
             let data = std::mem::take(&mut self.data);
+            // An error event interrupts the answer whatever its data carries.
+            if std::mem::take(&mut self.error_event) {
+                return Err(ServingError::Interrupted);
+            }
             if data.is_empty() {
                 continue;
             }
@@ -176,6 +199,9 @@ impl AnswerEvents {
                 }
                 for call in &choice.delta.tool_calls {
                     on_delta(AnswerDelta::ToolCall(call));
+                }
+                if let Some(reason) = choice.finish_reason.as_deref() {
+                    on_delta(AnswerDelta::Finish(reason));
                 }
             }
         }
