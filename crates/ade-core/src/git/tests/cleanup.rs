@@ -80,7 +80,8 @@ fn id() -> String {
 fn entries(dir: &Path, found: &mut Vec<(PathBuf, std::time::SystemTime, Vec<u8>)>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        let kind = fs::symlink_metadata(&path).unwrap();
+        let kind = fs::symlink_metadata(&path)
+            .unwrap_or_else(|failure| panic!("{}: {failure}", path.display()));
         let content = if kind.is_file() {
             // One case makes a file that nobody can read.
             fs::read(&path).unwrap_or_default()
@@ -500,7 +501,21 @@ impl Case {
             registry == self.registry(),
             "the plan wrote to the registry"
         );
-        assert!(disk == self.disk(), "the plan wrote to the disk");
+        let after = self.disk();
+        let differs = |these: &[(PathBuf, std::time::SystemTime, Vec<u8>)],
+                       others: &[(PathBuf, std::time::SystemTime, Vec<u8>)]| {
+            these
+                .iter()
+                .filter(|entry| !others.contains(entry))
+                .map(|(path, time, content)| (path.clone(), *time, content.len()))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            disk == after,
+            "the plan wrote to the disk\nonly before: {:#?}\nonly after: {:#?}",
+            differs(&disk, &after),
+            differs(&after, &disk)
+        );
         plan
     }
 

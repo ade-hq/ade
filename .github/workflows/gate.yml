@@ -694,10 +694,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Windows
-            os: windows-2025
-            # Report-only unit tests until ADE-49 lands (the store tests' file locks on Windows).
-            required: false
           - name: macOS
             os: macos-15
     runs-on: ${{ matrix.os }}
@@ -778,13 +774,39 @@ jobs:
             bun run test
             exit
           fi
-          # Check types and build web assets already wrote ui/dist on this runner.
-          time bun run test:ui
-          result=0
-          time bun run test:rust --no-fail-fast || result=1
-          time bun run test:rust:loopback --no-fail-fast || result=1
-          time bun run test:rust:desktop-e2e --no-fail-fast || result=1
-          exit "$result"
+          # Probe of ADE-599: one case, as it is and without Git's automatic maintenance, in turns.
+          case=git::tests::cleanup::a_fact_that_cannot_be_read_keeps_the_folder_and_names_its_row
+          cargo test --color never --locked -p ade-core --lib --features sandbox --no-run 2>&1 |
+            tee "$RUNNER_TEMP/build.log"
+          binary="$PWD/$(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$RUNNER_TEMP/build.log")"
+          test -x "$binary"
+          cd crates/ade-core
+          export RUST_BACKTRACE=1
+          as_it_is=0 without=0 ran=0
+          for round in $(seq 1 40); do
+            if ((SECONDS > 2400)); then
+              echo "PROBE stopped by time before round $round"
+              break
+            fi
+            for half in as_it_is without; do
+              for copy in 1 2 3; do
+                (
+                  if [[ $half == without ]]; then export ADE_PROBE_NO_MAINTENANCE=1; fi
+                  "$binary" --exact "$case" --nocapture >"$RUNNER_TEMP/$half-$copy" 2>&1 || true
+                ) &
+              done
+              wait
+              for copy in 1 2 3; do
+                if ! grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/$half-$copy"; then
+                  printf -v "$half" '%d' "$((${!half} + 1))"
+                  echo "PROBE red: $half, round $round, copy $copy"
+                  cat "$RUNNER_TEMP/$half-$copy"
+                fi
+              done
+            done
+            ran=$((ran + 3))
+            echo "PROBE round $round at $SECONDS s: as it is $as_it_is red, without maintenance $without red, of $ran each"
+          done
       # The job stays green on a report-only row, so its red tests are printed here.
       - name: Report the unit tests
         env:

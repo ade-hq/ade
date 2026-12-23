@@ -103,6 +103,9 @@ impl Fixture {
             traced,
         };
         fixture.git(&fixture.repo, &["init", "--initial-branch=main"]);
+        if std::env::var_os("ADE_PROBE_NO_MAINTENANCE").is_some() {
+            fixture.git(&fixture.repo, &["config", "maintenance.auto", "false"]);
+        }
         fixture.git(&fixture.repo, &["config", "user.name", "ADE Git tests"]);
         fixture.git(
             &fixture.repo,
