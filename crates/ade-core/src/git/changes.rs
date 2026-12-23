@@ -353,8 +353,13 @@ impl Folder<'_> {
                 .map(Vec::as_slice)
                 .filter(|folder| name.starts_with(folder))
         };
+        let same_folder = |one: &&[u8], next: &&[u8]| {
+            let folder = folder_of(one);
+            folder.is_some() && folder == folder_of(next)
+        };
         // `npm install` alone can print more than the core reads. Its folder is one row anyway, so
-        // the list is read again without it, and the agent's other files stay in sight.
+        // the list is read again without it, and the agent's other files stay in sight. The cut can
+        // fall into a small folder after it, so the largest one that was read goes first.
         let mut masses: Vec<&[u8]> = Vec::new();
         let printed = loop {
             let command = ["ls-files", "--others", "--exclude-standard", "-z"];
@@ -362,10 +367,13 @@ impl Folder<'_> {
             if !cut {
                 break printed;
             }
-            let mass = names(&printed).last().and_then(folder_of).filter(|folder| {
-                let files = names(&printed).filter(|name| name.starts_with(folder));
-                files.count() > FOLDER_FILES && !masses.contains(folder)
-            });
+            let read: Vec<_> = names(&printed).collect();
+            let mass = read
+                .chunk_by(same_folder)
+                .filter(|group| group.len() > FOLDER_FILES)
+                .max_by_key(|group| group.len())
+                .and_then(|group| folder_of(group[0]))
+                .filter(|folder| !masses.contains(folder));
             match mass {
                 Some(folder) => masses.push(folder),
                 None => {
@@ -380,10 +388,7 @@ impl Folder<'_> {
         // With the number of its files where a row stands for a whole folder.
         let mut entries: Vec<(&[u8], Option<Option<u64>>)> =
             masses.iter().map(|folder| (*folder, Some(None))).collect();
-        for group in names.chunk_by(|one, next| {
-            let folder = folder_of(one);
-            folder.is_some() && folder == folder_of(next)
-        }) {
+        for group in names.chunk_by(same_folder) {
             match folder_of(group[0]) {
                 Some(folder) if group.len() > FOLDER_FILES => {
                     entries.push((folder, Some(Some(group.len() as u64))));
