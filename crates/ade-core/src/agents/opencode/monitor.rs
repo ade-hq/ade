@@ -340,11 +340,13 @@ fn receive_event(
     event: &Value,
 ) -> bool {
     let data = &event["data"];
-    if data["sessionID"].as_str() != Some(id)
-        || !event["location"]["directory"]
+    // OpenCode names no location where a turn starts or ends, only the session.
+    let elsewhere = event.get("location").is_some_and(|location| {
+        !location["directory"]
             .as_str()
             .is_some_and(|path| endpoint.matches_location(Path::new(path)))
-    {
+    });
+    if data["sessionID"].as_str() != Some(id) || elsewhere {
         return false;
     }
     let Some(at) = event["created"].as_i64().filter(|at| *at >= boundary) else {
@@ -862,6 +864,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The frames as OpenCode 2.4.1 and 2.5.1 send them, with made-up ids and times.
+    #[test]
+    fn a_turn_starts_and_ends_by_events_that_name_no_location() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
+        let snapshot = Mutex::new(Snapshot::default());
+        let started = json!({
+            "id": "evt_started",
+            "created": 1000,
+            "type": "session.execution.started",
+            "data": {"sessionID": "ses_fixture"},
+            "durable": {"aggregateID": "ses_fixture", "seq": 2, "version": 1},
+        });
+        let ended = json!({
+            "id": "evt_ended",
+            "created": 2000,
+            "type": "session.execution.succeeded",
+            "data": {"sessionID": "ses_fixture"},
+            "durable": {"aggregateID": "ses_fixture", "seq": 23, "version": 1},
+        });
+        let hears = |id: &str, event: &Value| receive_event(&endpoint, id, &snapshot, 1000, event);
+
+        assert!(!hears("ses_fixture", &started));
+        assert_eq!(snapshot.lock().unwrap().state, Some(AdapterState::Running));
+
+        assert!(!hears("ses_neighbor", &ended));
+        for location in [json!({"directory": other.path()}), json!({}), Value::Null] {
+            let mut event = ended.clone();
+            event["location"] = location;
+            assert!(!hears("ses_fixture", &event));
+        }
+        assert!(snapshot.lock().unwrap().heard.is_none());
+
+        assert!(hears("ses_fixture", &ended));
+        assert!(matches!(
+            snapshot.lock().unwrap().heard,
+            Some((Turn::Succeeded, 2000))
+        ));
     }
 
     #[tokio::test]
