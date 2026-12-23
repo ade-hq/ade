@@ -2641,7 +2641,7 @@
               },
               "state": "at_limit",
               "state_since": "2026-12-08T08:25:00.000Z",
-              "idle_confirmed_at": null,
+              "idle_confirmed_at": "2026-12-08T08:30:12.345Z",
               "limit": {
                 "kind": "usage_limit",
                 "resets_at": null,
