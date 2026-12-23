@@ -1011,7 +1011,7 @@ fn the_two_hundred_and_fifty_seventh_wait_is_refused() {
 fn an_ordered_stop_answers_a_waiting_call_at_once_and_does_not_wait_for_it() {
     run(async {
         let core = Core::start();
-        let mut owner = core.owner(&FEATURES).await;
+        let mut owner = core.endpoint_owner(&FEATURES).await;
         owner.ready().await;
         let project = core.seed_project("shop");
         let db = Connection::open(core.database()).unwrap();

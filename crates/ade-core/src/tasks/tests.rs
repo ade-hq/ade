@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{policy, record};
 use crate::{
-    ipc::{self, Authentication, Caller, Carrier, Fault, Receive},
+    ipc::{self, Authentication, Caller, Carrier, Fault, Local, Receive},
     store::{Change, ProjectRecord},
     supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
     wire::{
@@ -66,13 +66,14 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let stopped = self.lifetime.stop(BOUND).unwrap();
+        if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
+            // Its thread may never end, so nothing waits for it. A second panic would end the
+            // whole test run and hide the first.
+            assert!(thread::panicking(), "the core did not stop by itself");
+            return;
+        }
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap().unwrap();
-        }
-        // A second panic would end the whole test run and hide the first.
-        if !thread::panicking() {
-            assert_ne!(stopped, Stopped::Forced, "the core did not stop by itself");
         }
     }
 }
@@ -185,7 +186,8 @@ impl Core {
     }
 
     /// Runs a connection where the core runs its own. On the test's runtime it would hold the
-    /// service for as long as the stop blocks that runtime.
+    /// service for as long as the stop blocks that runtime. The core does not wait for it at a
+    /// stop, as it does for one of `endpoint_owner`.
     fn spawn(&self, connection: impl Future<Output = ()> + Send + 'static) {
         self.service.runtime_handle.get().unwrap().spawn(connection);
     }
@@ -238,27 +240,37 @@ impl Core {
         hello_auth: Option<Value>,
         features: &[&str],
     ) -> Client {
-        let (input, receive) = mpsc::unbounded_channel();
-        let (send, output) = mpsc::unbounded_channel();
-        let mut client = Client {
-            input,
-            output,
-            welcome: Value::Null,
-            id: 0,
-        };
-        let mut hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"tasks-test","version":"1"},"features":features});
-        if let Some(auth) = hello_auth {
-            hello["auth"] = auth;
-        }
-        client.send(hello);
-        self.spawn(ipc::connection(
-            self.service.clone(),
-            MemoryCarrier { receive, send },
-            auth,
-            BOUND,
-        ));
-        client.welcome = client.read().await;
-        assert_eq!(client.welcome["t"], "welcome");
+        let (mut client, carrier) = Client::new(hello_auth, features);
+        self.spawn(ipc::connection(self.service.clone(), carrier, auth, BOUND));
+        client.enter().await;
+        client
+    }
+
+    /// The owner over the core's own endpoint, as the window connects. The core accepts this
+    /// connection, runs it, and at a stop waits for it to end.
+    async fn endpoint_owner(&self, features: &[&str]) -> Client {
+        let (mut client, mut carrier) = Client::new(None, features);
+        let connected = self.service.platform.ipc.connect(BOUND).await.unwrap();
+        let limit = self.service.limits.max_frame_bytes;
+        tokio::spawn(async move {
+            let mut wire = Local::new(connected.stream);
+            loop {
+                let passed = tokio::select! {
+                    message = carrier.receive(limit) => match message {
+                        Receive::Text(text) => wire.send(&text).await.is_ok(),
+                        _ => false,
+                    },
+                    message = wire.receive(limit) => match message {
+                        Receive::Text(text) => carrier.send(&text).await.is_ok(),
+                        _ => false,
+                    },
+                };
+                if !passed {
+                    break;
+                }
+            }
+        });
+        client.enter().await;
         client
     }
 
@@ -304,6 +316,29 @@ struct Client {
 }
 
 impl Client {
+    /// With its hello sent. The carrier is the other end.
+    fn new(auth: Option<Value>, features: &[&str]) -> (Self, MemoryCarrier) {
+        let (input, receive) = mpsc::unbounded_channel();
+        let (send, output) = mpsc::unbounded_channel();
+        let client = Self {
+            input,
+            output,
+            welcome: Value::Null,
+            id: 0,
+        };
+        let mut hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"tasks-test","version":"1"},"features":features});
+        if let Some(auth) = auth {
+            hello["auth"] = auth;
+        }
+        client.send(hello);
+        (client, MemoryCarrier { receive, send })
+    }
+
+    async fn enter(&mut self) {
+        self.welcome = self.read().await;
+        assert_eq!(self.welcome["t"], "welcome");
+    }
+
     fn send(&self, message: Value) {
         self.input.send(message).unwrap();
     }
