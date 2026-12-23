@@ -235,8 +235,30 @@ function bridge(setup: Setup) {
         }
         return name();
       }
-      case "search.query":
-        return result({ hits: [], skipped: [], truncated: [] });
+      case "search.query": {
+        // The palette finds a role that has not started yet through the core.
+        const { text } = args as Args<"search.query">;
+        const found: Result<"search.query"> = {
+          hits: setup.roles
+            .filter((role) => role.title === text)
+            .map((role) => ({
+              kind: "role",
+              project_id: role.project_id,
+              id: role.id,
+              title: role.title,
+              detail: role.key,
+              state: role.state,
+              task_id: null,
+              task_key: null,
+              role_id: role.id,
+              matched: "title",
+              at,
+            })),
+          skipped: [],
+          truncated: [],
+        };
+        return result(found);
+      }
       case "agent.handover_pack":
         return result({
           estimate: true,
