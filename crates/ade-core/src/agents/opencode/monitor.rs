@@ -39,6 +39,8 @@ enum Turn {
 struct Snapshot {
     state: Option<AdapterState>,
     confirmed: bool,
+    /// The end of a turn as its event told it, until a look finds nothing left open.
+    heard: Option<(Turn, i64)>,
     finished: Option<(Turn, i64)>,
     incomplete: bool,
     records: BTreeMap<String, UsageRecord>,
@@ -233,7 +235,9 @@ async fn follow(
                         }
                         pending.extend_from_slice(&chunk);
                         for_each_event(&mut pending, |event| {
-                            receive_event(&endpoint, &id, &snapshot, boundary, &event);
+                            if receive_event(&endpoint, &id, &snapshot, boundary, &event) {
+                                reconcile_at = tokio::time::Instant::now();
+                            }
                         });
                     }
                     () = tokio::time::sleep_until(reconcile_at) => {
@@ -300,23 +304,24 @@ fn for_each_event(buffer: &mut Vec<u8>, mut consume: impl FnMut(Value)) {
     buffer.drain(..offset);
 }
 
+/// Whether the event ends a turn. Only the next look says whether it left something open.
 fn receive_event(
     endpoint: &Endpoint,
     id: &str,
     snapshot: &Mutex<Snapshot>,
     boundary: i64,
     event: &Value,
-) {
+) -> bool {
     let data = &event["data"];
     if data["sessionID"].as_str() != Some(id)
         || !event["location"]["directory"]
             .as_str()
             .is_some_and(|path| endpoint.matches_location(Path::new(path)))
     {
-        return;
+        return false;
     }
     let Some(at) = event["created"].as_i64().filter(|at| *at >= boundary) else {
-        return;
+        return false;
     };
     let mut state = snapshot.lock().expect("OpenCode reports poisoned");
     let turn = match event["type"].as_str() {
@@ -334,21 +339,19 @@ fn receive_event(
             } else {
                 state.incomplete = true;
             }
-            return;
+            return false;
         }
-        _ => return,
+        _ => return false,
     };
     state.confirmed = true;
-    state.state = Some(match turn {
-        Turn::Started => {
-            state.finished = None;
-            AdapterState::Running
-        }
-        _ => {
-            state.finished = Some((turn, at));
-            AdapterState::WaitingInput
-        }
-    });
+    state.finished = None;
+    if matches!(turn, Turn::Started) {
+        state.heard = None;
+        state.state = Some(AdapterState::Running);
+        return false;
+    }
+    state.heard = Some((turn, at));
+    true
 }
 
 async fn reconcile(endpoint: &Endpoint, id: &str, snapshot: &Mutex<Snapshot>, boundary: i64) {
@@ -378,13 +381,18 @@ async fn reconcile(endpoint: &Endpoint, id: &str, snapshot: &Mutex<Snapshot>, bo
         )
     {
         let waits = snapshot.waits_for_person(permissions, forms, Instant::now());
+        let runs = active.contains_key(id);
         snapshot.state = Some(if waits {
             AdapterState::WaitingApproval
-        } else if active.contains_key(id) {
+        } else if runs {
             AdapterState::Running
         } else {
             AdapterState::WaitingInput
         });
+        // A subagent or an MCP server can still ask after the session's own turn has ended.
+        if !runs && permissions.is_empty() && forms.is_empty() && snapshot.heard.is_some() {
+            snapshot.finished = snapshot.heard.take();
+        }
     } else {
         snapshot.state = Some(AdapterState::Unknown);
     }
@@ -664,6 +672,123 @@ mod tests {
         .unwrap()
     }
 
+    /// The routes one look reads, with the same answers every time.
+    async fn serve(
+        listener: TcpListener,
+        cwd: std::path::PathBuf,
+        active: Value,
+        permissions: Value,
+        forms: Value,
+    ) {
+        let session = json!({"id":"ses_fixture","location":{"directory":cwd},"time":{}});
+        let messages = json!([]);
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            assert!(stream.read_line(&mut line).await.unwrap() > 0);
+            let request = line.split_ascii_whitespace().nth(1).unwrap().to_owned();
+            while line != "\r\n" {
+                line.clear();
+                assert!(stream.read_line(&mut line).await.unwrap() > 0);
+            }
+            let (route, query) = request.split_once('?').unwrap_or((&request, ""));
+            let data = match route {
+                "/api/session/ses_fixture" => &session,
+                "/api/session/active" => &active,
+                "/api/session/ses_fixture/message" => &messages,
+                "/api/permission/request" | "/api/form" => {
+                    assert!(query.starts_with("location%5Bdirectory%5D="), "{query}");
+                    if route == "/api/form" {
+                        &forms
+                    } else {
+                        &permissions
+                    }
+                }
+                _ => panic!("unexpected OpenCode request: {request}"),
+            };
+            let body = json!({"data": data}).to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ends_with_something_open_is_finished_only_after_the_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let records = pending();
+        let none = json!([]);
+        let form = json!([records["question"]]);
+        let read = json!([records["read"]]);
+        for (auto, permissions, forms, expected) in [
+            (false, &none, &form, AdapterState::WaitingApproval),
+            (false, &read, &none, AdapterState::WaitingApproval),
+            // `--auto` has not answered yet.
+            (true, &read, &none, AdapterState::WaitingInput),
+        ] {
+            let snapshot = Mutex::new(Snapshot {
+                auto,
+                ..Snapshot::default()
+            });
+            for (permissions, forms, state, finished) in [
+                (permissions, forms, expected, false),
+                (&none, &none, AdapterState::WaitingInput, true),
+            ] {
+                let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                    .await
+                    .unwrap();
+                let endpoint = Endpoint::fixture(
+                    &format!("http://{}", listener.local_addr().unwrap()),
+                    cwd.clone(),
+                );
+                let server = tokio::spawn(serve(
+                    listener,
+                    cwd.clone(),
+                    json!({}),
+                    permissions.clone(),
+                    forms.clone(),
+                ));
+                if !finished {
+                    let event = json!({
+                        "type": "session.execution.succeeded",
+                        "created": 2000,
+                        "location": {"directory": cwd},
+                        "data": {"sessionID": "ses_fixture"},
+                    });
+                    assert!(receive_event(
+                        &endpoint,
+                        "ses_fixture",
+                        &snapshot,
+                        1000,
+                        &event
+                    ));
+                    assert!(snapshot.lock().unwrap().finished.is_none());
+                }
+                tokio::time::timeout(
+                    CONNECT_BOUND,
+                    reconcile(&endpoint, "ses_fixture", &snapshot, 1000),
+                )
+                .await
+                .unwrap();
+                let snapshot = snapshot.lock().unwrap();
+                assert_eq!(snapshot.state, Some(state));
+                assert_eq!(
+                    matches!(snapshot.finished, Some((Turn::Succeeded, 2000))),
+                    finished
+                );
+                server.abort();
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_form_or_a_request_left_open_makes_the_role_wait_for_the_person() {
         let root = tempfile::tempdir().unwrap();
@@ -689,46 +814,13 @@ mod tests {
                 &format!("http://{}", listener.local_addr().unwrap()),
                 cwd.clone(),
             );
-            let session = json!({"id":"ses_fixture","location":{"directory":cwd},"time":{}});
-            let (permissions, forms) = (permissions.clone(), forms.clone());
-            let server = tokio::spawn(async move {
-                loop {
-                    let (stream, _) = listener.accept().await.unwrap();
-                    let mut stream = BufReader::new(stream);
-                    let mut line = String::new();
-                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
-                    let request = line.split_ascii_whitespace().nth(1).unwrap().to_owned();
-                    while line != "\r\n" {
-                        line.clear();
-                        assert!(stream.read_line(&mut line).await.unwrap() > 0);
-                    }
-                    let (route, query) = request.split_once('?').unwrap_or((&request, ""));
-                    let data = match route {
-                        "/api/session/ses_fixture" => session.clone(),
-                        "/api/session/active" => json!({"ses_fixture":{"type":"running"}}),
-                        "/api/session/ses_fixture/message" => json!([]),
-                        "/api/permission/request" | "/api/form" => {
-                            assert!(query.starts_with("location%5Bdirectory%5D="), "{query}");
-                            if route == "/api/form" {
-                                forms.clone()
-                            } else {
-                                permissions.clone()
-                            }
-                        }
-                        _ => panic!("unexpected OpenCode request: {request}"),
-                    };
-                    let body = json!({"data": data}).to_string();
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    stream
-                        .get_mut()
-                        .write_all(response.as_bytes())
-                        .await
-                        .unwrap();
-                }
-            });
+            let server = tokio::spawn(serve(
+                listener,
+                cwd.clone(),
+                json!({"ses_fixture":{"type":"running"}}),
+                permissions.clone(),
+                forms.clone(),
+            ));
             let snapshot = Mutex::new(Snapshot {
                 auto,
                 ..Snapshot::default()
