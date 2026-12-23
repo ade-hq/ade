@@ -1,6 +1,7 @@
 //! What the plan chose and why (pick.md, Decision history): every case goes through a real launch
 //! and reads `pick.history`, and none writes the table.
 use super::*;
+use crate::{store::Store, wire::common::CoreState};
 
 const HOUR: i64 = 3_600_000;
 const PROMPT: &str = "Fix the login page before the release";
@@ -246,15 +247,37 @@ async fn a_core_lost_between_admission_and_start_leaves_an_interrupted_decision(
 
     assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
     core.thread.take().unwrap().join().unwrap().unwrap();
+    // A new file, not new contents: a connection still open to the old one would hold its lock.
+    fs::remove_file(state.join("ade.sqlite3")).unwrap();
     for name in ["ade.sqlite3-wal", "ade.sqlite3-shm"] {
         let _ = fs::remove_file(state.join(name));
     }
     fs::copy(&lost, state.join("ade.sqlite3")).unwrap();
+    {
+        // The copy is not in WAL mode and a crashed store is: opening it once sets that.
+        let platform = core.machine.another_instance();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        drop(Store::open(platform.paths.as_ref(), &guard).expect("the store as it was lost"));
+    }
     let bin = core.root.path().canonicalize().unwrap().join("bin");
     let machine = core.machine.another_instance();
     let (service, thread) = Core::serve(machine, &bin, core.program_files.as_deref(), None);
     core.service = service;
     core.thread = Some(thread);
+    wait_blocking("the next core", || {
+        core.service().status_data().core.state != CoreState::Starting
+    });
+    let state = core.service().status_data().core.state;
+    if state != CoreState::Ready {
+        let events = core.trace.0.lock().unwrap();
+        let last: Vec<_> = events
+            .iter()
+            .rev()
+            .take(12)
+            .map(|event| &event.stage)
+            .collect();
+        panic!("the recovery ended as {state:?} after {last:?}");
+    }
 
     let mut owner = core.owner().await;
     let response = owner.mutation("agent.start", args, op).await;
