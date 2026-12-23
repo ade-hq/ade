@@ -1863,12 +1863,21 @@ pub(crate) mod tests_hook {
             }
         }
 
+        /// Whether a request parks at the gate within `bound`.
+        pub(crate) fn parks_within(&self, bound: std::time::Duration) -> bool {
+            let state = self.state.lock().expect("gate poisoned");
+            let waited = self
+                .changed
+                .wait_timeout_while(state, bound, |state| !state.0);
+            waited.expect("gate poisoned").0.0
+        }
+
         pub(crate) fn open(&self) {
             self.state.lock().expect("gate poisoned").1 = true;
             self.changed.notify_all();
         }
 
-        fn park(&self) {
+        pub(super) fn park(&self) {
             let mut state = self.state.lock().expect("gate poisoned");
             state.0 = true;
             self.changed.notify_all();

@@ -48,6 +48,7 @@ struct Queue {
     draft: Sha256,
     edited: bool,
     entered: Option<i64>,
+    typed: Option<i64>,
     line: Line,
 }
 
@@ -62,7 +63,9 @@ impl Queue {
     fn owner_input(&mut self, data: &[u8]) {
         self.owner.position += 1;
         self.owner.submitted = None;
-        self.line.typed(data);
+        if self.line.typed(data) {
+            self.typed = Some(crate::supervisor::now());
+        }
         // Escape and Enter together make a new line, not a message.
         if data.ends_with(b"\r") && !data.ends_with(b"\x1b\r") {
             self.entered = Some(crate::supervisor::now());
@@ -272,9 +275,30 @@ impl Writer {
         self.state.lock().expect("PTY input poisoned").entered
     }
 
+    /// When the person last pressed a key (`Line::typed`).
+    pub fn typed(&self) -> Option<i64> {
+        self.state.lock().expect("PTY input poisoned").typed
+    }
+
+    #[cfg(test)]
+    pub fn age_typing(&self, by: i64) {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        queue.typed = queue.typed.map(|at| at - by);
+    }
+
+    /// Whether the client may still hold a message of the person's in its queue.
+    pub fn message_queued(&self) -> bool {
+        self.state.lock().expect("PTY input poisoned").line.queued()
+    }
+
     /// Whether an unsent line may stand in the agent's input (control.md 7.1).
     pub fn line_stands(&self) -> bool {
         self.state.lock().expect("PTY input poisoned").line.stands()
+    }
+
+    /// Whether the person typed text after their last Enter.
+    pub fn line_begun(&self) -> bool {
+        self.state.lock().expect("PTY input poisoned").line.begun()
     }
 
     pub fn line_report(&self, report: &crate::wire::agents::ReportArgs) {

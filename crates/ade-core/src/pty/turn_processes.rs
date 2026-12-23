@@ -59,14 +59,26 @@ impl Running {
         });
     }
 
-    fn left_by_turns(&self) -> OwnWork {
+    /// What the turns left running, beside the processes in `waits` and the shells above them.
+    pub(super) fn left_by_turns(&self, waits: &[u32]) -> OwnWork {
         let Some(Some(before)) = self.turn_processes.before.get() else {
             return OwnWork::Unknown;
         };
-        match self.tree.members() {
-            Ok(now) if now.processes.iter().any(|one| !before.contains(one)) => OwnWork::GoesOn,
-            Ok(now) if now.complete => OwnWork::Nothing,
-            _ => OwnWork::Unknown,
+        let Ok(now) = self.tree.members() else {
+            return OwnWork::Unknown;
+        };
+        let mut left = now.processes;
+        left.retain(|one| !before.contains(one));
+        for wait in waits {
+            let mut above = Some(*wait);
+            while let Some(at) = above.and_then(|pid| left.iter().position(|one| one.pid == pid)) {
+                above = self.tree.parent(left.swap_remove(at).pid);
+            }
+        }
+        match (left.is_empty(), now.complete) {
+            (false, _) => OwnWork::GoesOn,
+            (true, true) => OwnWork::Nothing,
+            (true, false) => OwnWork::Unknown,
         }
     }
 
@@ -95,7 +107,7 @@ impl Running {
         if !asked {
             return Ok(());
         }
-        let left = self.left_by_turns();
+        let left = self.left_by_turns(&[]);
         let mut store = store.lock().expect("store poisoned");
         if let Some(mut adapter) = read(&store)?
             && let Some(end) = &mut adapter.turn.end

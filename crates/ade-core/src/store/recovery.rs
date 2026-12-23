@@ -461,6 +461,47 @@ impl Store {
         .flatten())
     }
 
+    /// Whether the role was already told to go on after the reset at `reset`, by a restart of a
+    /// standing role or by an episode.
+    pub(crate) fn restarted_after(&self, role: &str, reset: Millis) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'continuation' AND reason = 'sent' AND cause = 'reset'
+               AND at >= ?2)",
+            params![role, reset],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// When the core last restarted this role because it stood after a limit reset. A line in a
+    /// dialogue starts no generation.
+    fn last_restart(&self, role: &str) -> Result<Option<Millis>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT at FROM recovery_history
+             WHERE role_id = ?1 AND episode_id IS NULL AND from_generation <> to_generation
+               AND kind = 'continuation' AND reason = 'sent' AND source = 'core'
+             ORDER BY seq DESC LIMIT 1",
+            params![role],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    /// Whether the core itself restarted a standing role into this generation.
+    pub(crate) fn restarted_by_core(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM recovery_history
+             WHERE role_id = ?1 AND to_generation = ?2 AND episode_id IS NULL
+               AND kind = 'continuation' AND reason = 'sent' AND source = 'core')",
+            params![role, sqlite_integer(generation)?],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Such a line when the core stopped before it wrote down what became of it, for a generation
     /// in `from..=to`: its generation, when, and its turn id.
     pub(crate) fn undecided_line(
@@ -544,6 +585,7 @@ impl Store {
                 .map(timestamp),
             deadline_at: open.as_ref().map(|episode| timestamp(episode.deadline_at)),
             last,
+            restarted_at: self.last_restart(role)?.map(timestamp),
         }))
     }
 }

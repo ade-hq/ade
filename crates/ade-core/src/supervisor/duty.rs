@@ -265,7 +265,11 @@ fn scan(
         let Some(generation) = store.generation(terminal, row.generation)? else {
             continue;
         };
-        if generation.ended_at.is_none() || store.episode_of(&role.id, generation.n)?.is_some() {
+        // Between its stop and its start a role that the core restarts is down on purpose.
+        if generation.ended_at.is_none()
+            || store.episode_of(&role.id, generation.n)?.is_some()
+            || service.pty.restarts(terminal)
+        {
             continue;
         }
         // An attempt's own end belongs to the episode that launched it: a
@@ -319,8 +323,11 @@ fn classify(
     // and an owner's stop of a role sitting at its limit is still the owner's.
     // The limit is the one the generation held when it ended, recorded before
     // the adapter's end cleared it, or when an orderly drain began.
-    let limit =
-        gate_stop || (reason != EndReason::Closed && (mark.at_limit || drain == Some(&true)));
+    let limit = gate_stop
+        || (reason != EndReason::Closed && (mark.at_limit || drain == Some(&true)))
+        // The core stopped the role at its limit to restart it, and the start failed.
+        || (reason == EndReason::SpawnFailed
+            && store.restarted_by_core(&policy.role_id, generation.n)?);
     let drained = drain.is_some();
     let cause = if limit {
         RecoveryCause::Reset
