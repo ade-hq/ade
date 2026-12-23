@@ -381,7 +381,7 @@ function FolderRow(props: {
   return (
     <li class="wt-cleanup-row" data-cleanup={props.row.worktree.id}>
       <Show
-        when={props.row.folder.holds !== "all"}
+        when={props.row}
         fallback={
           <span class="wt-cleanup-name" translate="no">
             {name()}
@@ -402,9 +402,7 @@ function FolderRow(props: {
         </label>
       </Show>
       <div class="wt-cleanup-why">
-        <div id={whyId}>
-          <For each={why()}>{(line) => <p>{line}</p>}</For>
-        </div>
+        <div id={whyId}></div>
         <Show when={props.row.folder.partly_removed}>
           <button
             type="button"

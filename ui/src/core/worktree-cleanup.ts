@@ -52,7 +52,6 @@ export function isTicked(
   /** The last removal left it, so only the person ticks it again. */
   refused: boolean,
 ): boolean {
-  if (folder.holds === "all") return false;
   if (choice && choice.reason === folder.reason) return choice.ticked;
   return folder.reason === null && !refused;
 }
