@@ -2793,3 +2793,96 @@ for (const [id, name] of [
     await view.openMenu();
     await expect(view.menu.getByText(`${name}.`)).toBeVisible();
   });
+
+// ADE-605: a card of the common list has no column names, so it says in one line what nobody has
+// chosen yet. The table says it under the column's name.
+const listSizes: [Language, number][] = [
+  ["ru", 390],
+  ["en", 390],
+  ["ru", 1440],
+];
+for (const [language, width] of listSizes) {
+  const live = catalogs[language].team.roster.live;
+  const words = catalogs[language].core.launchAccount;
+  /** What stands on the screen, and not what the other layout keeps hidden. */
+  const onScreen = { useInnerText: true };
+  const cells = (page: Page, role: Common_AdapterRole) => {
+    const row = page.locator(`.global-roster a[data-role="${role.id}"]`);
+    return {
+      model: row.locator(".agent-row-model"),
+      account: row.locator(".agent-row-account"),
+    };
+  };
+  const expectWhole = async (cell: Locator) =>
+    expect(
+      await cell.evaluate((node) => node.scrollWidth - node.clientWidth),
+    ).toBeLessThanOrEqual(0);
+
+  test(`The common list says once what the plan picks, ${language} ${width}`, async ({
+    page,
+  }, info) => {
+    const chose: Common_AdapterRole = {
+      ...upperRole,
+      id: "01a254bc-f780-7003-8003-5eed00000605",
+      key: "chosen",
+      title: "Аналитик",
+    };
+    await open(
+      page,
+      language,
+      width,
+      {
+        previews: byPlan,
+        byRole: {
+          [lowerRole.id]: preview(null, "start"),
+          [chose.id]: byChoice.new,
+        },
+        roles: [upperRole, lowerRole, chose],
+      },
+      "common list",
+    );
+    const table = width === 1440;
+    // The plan has given the client and the model, and the account is still its to pick.
+    const known = cells(page, upperRole);
+    await expect(known.model).toHaveText("Codex · GPT-5.6", onScreen);
+    await expect(known.account).toHaveText(
+      table ? words.planPicks : words.planPicksAccount,
+      onScreen,
+    );
+    // It has given nothing.
+    const unpicked = cells(page, lowerRole);
+    if (table)
+      await expect(unpicked.model).toHaveText(words.planPicks, onScreen);
+    else await expect(unpicked.model).toBeHidden();
+    await expect(unpicked.account).toHaveText(
+      table ? words.planPicks : words.planPicksAll,
+      onScreen,
+    );
+    // The person has chosen this one's account, so the plan does not.
+    await expect(cells(page, chose).account).toHaveText(
+      live.accountAtLaunch,
+      onScreen,
+    );
+    for (const { account } of [known, unpicked]) await expectWhole(account);
+    await shot(page, {
+      path: info.outputPath(`ade-605-common-list-${language}-${width}.png`),
+    });
+  });
+
+  test(`The common list says once that the launch decides after a failed answer, ${language} ${width}`, async ({
+    page,
+  }) => {
+    await open(
+      page,
+      language,
+      width,
+      { previews: byPlan, naming: "refuse", roles: [upperRole] },
+      "common list",
+    );
+    const { model, account } = cells(page, upperRole);
+    await expect(account).toHaveText(live.accountAtLaunch, onScreen);
+    if (width === 1440)
+      await expect(model).toHaveText(live.accountAtLaunch, onScreen);
+    else await expect(model).toBeHidden();
+  });
+}

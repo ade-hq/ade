@@ -711,6 +711,9 @@ export const ru: typeof en = {
         `Клиента и модель выберет план: ${client}, ${model}.`,
       /** ADE-582: the core names nobody, and the plan can give any client. */
       planPicks: "Выберет план",
+      /** ADE-605: the same on a card of the common list, which has no column names. */
+      planPicksAll: "Клиента, модель и аккаунт выберет план",
+      planPicksAccount: "Аккаунт выберет план",
       newPair: (pair: string) => `Клиент и модель: ${pair}.`,
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет план: ${model}.`,
