@@ -1,5 +1,6 @@
 //! macOS session containment, process reaping and crash recovery (contract 1.5).
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::RawFd;
 use std::os::unix::process::ExitStatusExt;
@@ -8,20 +9,25 @@ use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::identity::{start_variables, unique_ids};
 use super::kqueue::{self, ExitWatch};
 use super::libproc::{self, ProcInfo, gone, positive_pid};
 use crate::api::process::{KILL_WAIT, MEMBERS_BOUND, SUPERVISOR_BOUND};
 use crate::unix::process::{self as unix, Mailbox, cvt, poll, poll_fd};
 use crate::{
-    BootId, CLOSE_EXTRA, Containment, ExactSurvivor, ExitStatus, KillOutcome, LaunchSpec, Members,
-    NativeContext, PipedChild, PipedStdio, PlatformError, ProcessIdentity, ProcessSupervisor,
-    ProcessTree, RecordedTree, Signal, Stage, StopReport, Survivors, Trace, UnitState, UserId,
+    BootId, CLOSE_EXTRA, Containment, Environment, ExactSurvivor, ExitStatus, KillOutcome,
+    LaunchSpec, Members, NativeContext, PipedChild, PipedStdio, PlatformError, ProcessIdentity,
+    ProcessSupervisor, ProcessTree, RecordedTree, Signal, Stage, StopReport, Survivors, Trace,
+    UnitState, UserId,
 };
 
 const SAMPLE: Duration = Duration::from_millis(15);
 /// How long a stop that found no member keeps checking before it settles for `NoneFound`, so a
 /// zombie launchd has not reaped yet does not decide the answer (platform.md 1.5.1, Mac-3).
 const EMPTY_PROOF_SETTLE: Duration = Duration::from_millis(200);
+/// The variables the core starts each terminal with; a detached process that still carries both
+/// values of a tree is that tree's helper (platform.md 1.5.1, Mac-3).
+const TERMINAL_VARIABLES: [&str; 2] = ["ADE_TERMINAL_ID", "ADE_GENERATION"];
 /// Full listings the proof of an empty session makes one after the other (platform.md 1.5.1,
 /// step 3).
 const SESSION_LISTINGS: usize = 2;
@@ -83,6 +89,7 @@ impl Host {
             containment: Containment::Session { sid: pid, tty },
             tty,
             lineage: Mutex::new(Lineage::of_root(pid, info.started)),
+            variables: terminal_variables(&spec.env),
             watch,
             child: Mutex::new(child),
             status: Mutex::new(None),
@@ -150,6 +157,8 @@ pub(super) struct Tree {
     containment: Containment,
     tty: Option<u64>,
     lineage: Mutex<Lineage>,
+    /// Both of `TERMINAL_VARIABLES` with their values, when the launch set them.
+    variables: Option<Vec<(OsString, OsString)>>,
     watch: Option<ExitWatch>,
     child: Mutex<Child>,
     status: Mutex<Option<ExitStatus>>,
@@ -286,14 +295,69 @@ impl Tree {
 
     /// `NoneFound` becomes `SessionEmpty` only by the proof of platform.md 1.5.1, finished by
     /// `deadline`. macOS never reports `Empty`: a process that left the session while no check saw
-    /// it is outside the proof (platform.md 1.5.1, "The scope of `SessionEmpty`").
-    fn unit_from(&self, members: Vec<ProcInfo>, finished: bool, deadline: Instant) -> UnitState {
+    /// it is outside the proof (platform.md 1.5.1, "The scope of `SessionEmpty`"). A detached
+    /// helper that carries the tree's variables turns the answer into `Found`. The flag is true
+    /// when the proof held, so a stop ends without signalling such a helper.
+    fn unit_from(
+        &self,
+        members: Vec<ProcInfo>,
+        finished: bool,
+        deadline: Instant,
+    ) -> (UnitState, bool) {
         let unit = self.found_from(members, finished);
-        if matches!(unit, UnitState::NoneFound) && self.proves_session_empty(deadline) {
-            UnitState::SessionEmpty
-        } else {
-            unit
+        if !matches!(unit, UnitState::NoneFound) || !self.proves_session_empty(deadline) {
+            return (unit, false);
         }
+        let helpers = self.detached_helpers(deadline);
+        if helpers.is_empty() {
+            (UnitState::SessionEmpty, true)
+        } else {
+            (self.found_from(helpers, true), true)
+        }
+    }
+
+    /// Processes of this user, started after the root, that carry both of the tree's variables
+    /// (platform.md 1.5.1, "A detached helper"). Best effort: a read that fails or passes the
+    /// deadline leaves that process out, because the variables never prove a unit empty.
+    fn detached_helpers(&self, deadline: Instant) -> Vec<ProcInfo> {
+        let Some(variables) = &self.variables else {
+            return Vec::new();
+        };
+        let Ok(pids) = libproc::all_pids(deadline) else {
+            return Vec::new();
+        };
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let user = unsafe { libc::getuid() };
+        let own = std::process::id();
+        let mut helpers = Vec::new();
+        for pid in pids.into_iter().filter_map(|pid| u32::try_from(pid).ok()) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if pid == 0 || pid == own || pid == self.identity.pid {
+                continue;
+            }
+            let Some(before) = unique_ids(pid) else {
+                continue;
+            };
+            let Ok(info) = ProcInfo::read(pid) else {
+                continue;
+            };
+            if !info.alive || info.uid != user || info.started < self.started {
+                continue;
+            }
+            let carries = start_variables(pid).is_some_and(|found| {
+                variables
+                    .iter()
+                    .all(|variable| found.iter().any(|entry| entry == variable))
+            });
+            // The same unique id after the read: the variables are this process's, not those of
+            // a process that took its pid meanwhile.
+            if carries && unique_ids(pid).is_some_and(|after| after.own == before.own) {
+                helpers.push(info);
+            }
+        }
+        helpers
     }
 
     /// The four steps of platform.md 1.5.1, in order. False when any step fails or passes the
@@ -489,19 +553,21 @@ impl Tree {
         (members, finished)
     }
 
-    fn wait_for_unit(&self, timeout: Duration, seen: &mut Vec<ProcInfo>) -> UnitState {
+    /// The unit, and whether the proof of platform.md 1.5.1 held for it.
+    fn wait_for_unit(&self, timeout: Duration, seen: &mut Vec<ProcInfo>) -> (UnitState, bool) {
         let start = Instant::now();
         let mut settle_until = None;
         loop {
             let _ = self.wait_activity(-1, Some(Duration::ZERO));
             let left = timeout.saturating_sub(start.elapsed());
-            let unit = if left.is_zero() && settle_until.is_some() {
+            let (unit, proved) = if left.is_zero() && settle_until.is_some() {
                 // An earlier check after the reap found nothing; only the proof is missing.
-                return UnitState::NoneFound;
+                return (UnitState::NoneFound, false);
             } else if left.is_zero() {
-                UnitState::Unknown {
+                let unit = UnitState::Unknown {
                     reason: "process unit still live or unreadable at stop deadline",
-                }
+                };
+                (unit, false)
             } else {
                 let deadline = Instant::now() + left.min(MEMBERS_BOUND);
                 let (members, finished) = self.snapshot_with_seen(deadline, seen);
@@ -510,15 +576,16 @@ impl Tree {
             if self.try_status().is_some() && matches!(unit, UnitState::NoneFound) {
                 settle_until.get_or_insert(Instant::now() + EMPTY_PROOF_SETTLE);
             }
-            if matches!(unit, UnitState::SessionEmpty)
+            if proved
                 || settle_until.is_some_and(|until| Instant::now() >= until)
                 || timeout.saturating_sub(start.elapsed()).is_zero()
             {
-                return match unit {
+                let unit = match unit {
                     // A check that could not finish does not undo an earlier one that found nothing.
                     UnitState::Unknown { .. } if settle_until.is_some() => UnitState::NoneFound,
                     unit => unit,
                 };
+                return (unit, proved);
             }
             let pause = timeout.saturating_sub(start.elapsed()).min(SAMPLE);
             if self.try_status().is_some() {
@@ -536,11 +603,15 @@ impl Tree {
         self.emit(if forced { Stage::Kill } else { Stage::Hangup });
         let first_result = self.signal_members(first, &seen);
         if !forced {
-            let unit = self.wait_for_unit(grace.saturating_sub(begun.elapsed()), &mut seen);
-            if matches!(
-                unit,
-                UnitState::NoneFound | UnitState::SessionEmpty | UnitState::Empty
-            ) {
+            let (unit, proved) =
+                self.wait_for_unit(grace.saturating_sub(begun.elapsed()), &mut seen);
+            // A detached helper found by its variables is reported, not signalled (1.5.1).
+            if proved
+                || matches!(
+                    unit,
+                    UnitState::NoneFound | UnitState::SessionEmpty | UnitState::Empty
+                )
+            {
                 return Ok(StopReport {
                     root: self.try_status().unwrap_or(ExitStatus::Unknown),
                     forced: false,
@@ -553,7 +624,7 @@ impl Tree {
         } else {
             first_result?;
         }
-        let unit = self.wait_for_unit(KILL_WAIT, &mut seen);
+        let (unit, _) = self.wait_for_unit(KILL_WAIT, &mut seen);
         Ok(StopReport {
             root: self.try_status().unwrap_or(ExitStatus::Unknown),
             forced: true,
@@ -683,7 +754,7 @@ impl ProcessTree for ProcessHandle {
     fn unit(&self) -> Result<UnitState, PlatformError> {
         let deadline = Instant::now() + MEMBERS_BOUND;
         let (members, finished) = self.tree.snapshot(deadline);
-        Ok(self.tree.unit_from(members, finished, deadline))
+        Ok(self.tree.unit_from(members, finished, deadline).0)
     }
 
     fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError> {
@@ -958,4 +1029,15 @@ impl ProcessSupervisor for Host {
         // SAFETY: getuid has no preconditions and cannot fail.
         UserId::Uid(unsafe { libc::getuid() })
     }
+}
+
+/// Both of `TERMINAL_VARIABLES` with their values from the launch, or `None` when one is missing.
+fn terminal_variables(environment: &Environment) -> Option<Vec<(OsString, OsString)>> {
+    TERMINAL_VARIABLES
+        .iter()
+        .map(|&name| {
+            let value = environment.get(OsStr::new(name))?;
+            Some((OsString::from(name), value.to_os_string()))
+        })
+        .collect()
 }
