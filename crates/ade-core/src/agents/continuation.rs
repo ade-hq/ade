@@ -292,6 +292,7 @@ mod tests {
             usage: None,
             notes: vec![],
             gate_stop: None,
+            profile: None,
         };
         Past {
             state: Generation::new_unbound(binding, generation, home.into()),
