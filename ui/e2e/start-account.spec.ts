@@ -2307,6 +2307,7 @@ const rowSizes: [Language, number][] = [
   ["ru", 1200],
   ["ru", 1440],
   ["en", 390],
+  ["en", 1440],
 ];
 
 /** The parts of a waiting role in the project's list. */
@@ -2436,6 +2437,10 @@ for (const [language, width] of rowSizes) {
     });
     await view.menu.getByRole("button", { name: view.role.newSession }).click();
     await expect(page.locator(".core-confirm")).toContainText(line);
+    await page.locator(".core-confirm").scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-582-question-${language}-${width}.png`),
+    });
     await page
       .getByRole("button", {
         name: view.role.confirmYes(view.role.newSession),
@@ -2678,92 +2683,96 @@ for (const width of [390, 1440]) {
     );
   });
 
-  test(`A replacement names the model the plan gives and sends its effort, ${width}`, async ({
-    page,
-  }, info) => {
-    const words = catalogs.ru;
-    // The client's own default is another model than the plan's.
-    const listed = (of: Common_Account) =>
-      modelsOf(of, { id: "gpt-5.5" }, { id: "gpt-5.6" });
-    const view = await open(page, "ru", width, {
-      previews: byPlan,
-      models: { [own.id]: listed(own), [planned.id]: listed(planned) },
-    });
-    await view.openMenu();
-    await view.menu
-      .getByRole("button", { name: view.handover.menu, exact: true })
-      .click();
-    await page
-      .getByRole("radio", { name: view.handover.fresh, exact: true })
-      .click();
-    const list = (name: string) =>
-      page.getByRole("combobox", { name, exact: true });
-    const account = list(view.handover.account);
-    const model = list(words.modelPicker.model);
-    const line = page
-      .locator(".handover-model")
-      .getByText(view.words.planModel("GPT-5.6"), { exact: true });
-    await expect(account).toContainText(view.words.byPlan(planned.label));
-    // The agent's own model stands in the field, and it is what the press sends.
-    await expect(line).toHaveCount(0);
-    await model.click();
-    await page.getByRole("option").first().click();
-    await expect(line).toBeVisible();
-    await expect(model).toHaveText(words.modelPicker.default);
-    await line.scrollIntoViewIfNeeded();
-    await shot(page, {
-      path: info.outputPath(`ade-582-replacement-ru-${width}.png`),
-    });
-
-    // On an account picked by name the client's own default starts.
-    await account.click();
-    await page.getByRole("option", { name: chosen.label }).click();
-    await expect(line).toHaveCount(0);
-    await account.click();
-    await page
-      .getByRole("option", { name: view.words.byPlan(planned.label) })
-      .click();
-    await expect(line).toBeVisible();
-    await list(words.modelPicker.effort).click();
-    await page.getByRole("option").nth(1).click();
-    await view.submitReplacement();
-    await expect.poll(view.relaunches).toHaveLength(1);
-    expect((await view.relaunches())[0]).toMatchObject({
-      session: "new",
-      by_plan: true,
-      expect_account_id: planned.id,
-      model: null,
-      effort: "low",
-    });
-  });
-
-  test(`The common list names the client and the model of the project's list, ${width}`, async ({
-    page,
-  }, info) => {
-    const view = await open(
+  for (const language of ["ru", "en"] as const)
+    test(`A replacement names the model the plan gives and sends its effort, ${language} ${width}`, async ({
       page,
-      "ru",
-      width,
-      {
+    }, info) => {
+      const words = catalogs[language];
+      // The client's own default is another model than the plan's.
+      const listed = (of: Common_Account) =>
+        modelsOf(of, { id: "gpt-5.5" }, { id: "gpt-5.6" });
+      const view = await open(page, language, width, {
         previews: byPlan,
-        byRole: { [lowerRole.id]: preview(null, "start") },
-        roles: [upperRole, lowerRole],
-      },
-      "common list",
-    );
-    const listed = (role: Common_AdapterRole) =>
-      page.locator(`.global-roster a.agent-row[data-role="${role.id}"]`);
-    const said = [
-      [upperRole, "Codex · GPT-5.6"],
-      [lowerRole, view.words.planPicks],
-    ] as const;
-    for (const [role, words] of said)
-      await expect(listed(role).locator(".agent-row-model")).toHaveText(words);
-    await shot(page, {
-      path: info.outputPath(`ade-582-common-list-ru-${width}.png`),
+        models: { [own.id]: listed(own), [planned.id]: listed(planned) },
+      });
+      await view.openMenu();
+      await view.menu
+        .getByRole("button", { name: view.handover.menu, exact: true })
+        .click();
+      await page
+        .getByRole("radio", { name: view.handover.fresh, exact: true })
+        .click();
+      const list = (name: string) =>
+        page.getByRole("combobox", { name, exact: true });
+      const account = list(view.handover.account);
+      const model = list(words.modelPicker.model);
+      const line = page
+        .locator(".handover-model")
+        .getByText(view.words.planModel("GPT-5.6"), { exact: true });
+      await expect(account).toContainText(view.words.byPlan(planned.label));
+      // The agent's own model stands in the field, and it is what the press sends.
+      await expect(line).toHaveCount(0);
+      await model.click();
+      await page.getByRole("option").first().click();
+      await expect(line).toBeVisible();
+      await expect(model).toHaveText(words.modelPicker.default);
+      await line.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-582-replacement-${language}-${width}.png`),
+      });
+
+      // On an account picked by name the client's own default starts.
+      await account.click();
+      await page.getByRole("option", { name: chosen.label }).click();
+      await expect(line).toHaveCount(0);
+      await account.click();
+      await page
+        .getByRole("option", { name: view.words.byPlan(planned.label) })
+        .click();
+      await expect(line).toBeVisible();
+      await list(words.modelPicker.effort).click();
+      await page.getByRole("option").nth(1).click();
+      await view.submitReplacement();
+      await expect.poll(view.relaunches).toHaveLength(1);
+      expect((await view.relaunches())[0]).toMatchObject({
+        session: "new",
+        by_plan: true,
+        expect_account_id: planned.id,
+        model: null,
+        effort: "low",
+      });
     });
-    await listed(upperRole).click();
-    for (const [role, words] of said)
-      await expect(waitingRow(page, "ru", role).model).toHaveText(words);
-  });
+
+  for (const language of ["ru", "en"] as const)
+    test(`The common list names the client and the model of the project's list, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      const view = await open(
+        page,
+        language,
+        width,
+        {
+          previews: byPlan,
+          byRole: { [lowerRole.id]: preview(null, "start") },
+          roles: [upperRole, lowerRole],
+        },
+        "common list",
+      );
+      const listed = (role: Common_AdapterRole) =>
+        page.locator(`.global-roster a.agent-row[data-role="${role.id}"]`);
+      const said = [
+        [upperRole, "Codex · GPT-5.6"],
+        [lowerRole, view.words.planPicks],
+      ] as const;
+      for (const [role, words] of said)
+        await expect(listed(role).locator(".agent-row-model")).toHaveText(
+          words,
+        );
+      await shot(page, {
+        path: info.outputPath(`ade-582-common-list-${language}-${width}.png`),
+      });
+      await listed(upperRole).click();
+      for (const [role, words] of said)
+        await expect(waitingRow(page, language, role).model).toHaveText(words);
+    });
 }
