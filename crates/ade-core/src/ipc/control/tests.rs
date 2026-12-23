@@ -36,6 +36,7 @@ mod project_run;
 mod prompt_context;
 mod return_dispatch;
 mod waits;
+mod worktree_cleanup;
 
 const BOUND: Duration = Duration::from_secs(10);
 const FEATURES: &[&str] = &[

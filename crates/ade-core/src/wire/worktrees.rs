@@ -355,3 +355,41 @@ pub type CreateResponse = Success<CreateResult>;
 pub type RemoveResponse = Success<RemoveResult>;
 pub type PinResponse = Success<PinResult>;
 pub type CleanupPlanResponse = Success<CleanupPlanResult>;
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::wire::common::Operation;
+
+    /// A receipt of a removal is read again later (`operation.get`), also by a connection that
+    /// does not know the pin.
+    #[test]
+    fn a_receipt_names_the_pin_in_a_code_the_connection_knows() {
+        let mut operation: Operation = serde_json::from_value(json!({
+            "op_id": "01a254bc-f780-7003-8003-5eed00000003", "op": "worktree.remove",
+            "state": "failed", "phase": null,
+            "error": {
+                "code": "worktree_kept", "message": "The person pinned this folder",
+                "retryable": false, "admitted": true, "details": {"reason": "pinned"},
+            },
+            "created_at": "2026-01-02T03:04:05.000Z", "updated_at": "2026-01-02T03:04:05.000Z",
+        }))
+        .unwrap();
+        hide_cleanup(&mut operation);
+        let shown = serde_json::to_value(&operation).unwrap();
+        assert_eq!(shown["error"]["code"], "worktree_locked");
+        assert_eq!(shown["error"]["details"], json!({"reason": "pinned"}));
+
+        operation.outcome = OperationOutcome::Succeeded {
+            result: json!({"worktree": {"id": "one", "pinned_at": null}})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        };
+        hide_cleanup(&mut operation);
+        let shown = serde_json::to_value(&operation).unwrap();
+        assert_eq!(shown["result"], json!({"worktree": {"id": "one"}}));
+    }
+}
