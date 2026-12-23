@@ -316,6 +316,34 @@ export type Wire = {
       };
       idempotent: true;
     };
+    "worktree.pin": {
+      args: {
+        worktree_id: Common_Uuid7;
+        pinned: boolean;
+      };
+      result: {
+        worktree: Common_Worktree & unknown;
+      };
+      idempotent: false;
+    };
+    "worktree.cleanup.plan": {
+      args: {
+        project_id: Common_Uuid7;
+        worktree_ids?: Common_Uuid7[];
+        after?: Common_Uuid7;
+      };
+      result: {
+        mode: Worktrees_CleanupMode;
+        project_mode: "inherit" | "off" | "suggest" | "automatic";
+        days: number;
+        automatic_available: boolean;
+        default_branch: Common_BranchName | null;
+        folders: Worktrees_CleanupFolder[];
+        next: Common_Uuid7 | null;
+        last_pass: Worktrees_CleanupPass | null;
+      };
+      idempotent: false;
+    };
     "terminal.list": {
       args: {
         project_id?: Common_Uuid7;
@@ -1874,6 +1902,7 @@ export type Common_Worktree = {
   failure?: Common_Error;
   holders: Common_Holder[];
   status?: Common_WorktreeStatus;
+  pinned_at?: Common_Timestamp | null;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
 } & unknown &
@@ -1920,6 +1949,35 @@ export type Worktrees_BranchOutcome = {
     | "not_merged"
     | "git_failed";
   detail?: string;
+};
+
+export type Worktrees_CleanupMode = "off" | "suggest" | "automatic";
+
+export type Common_BranchName = string;
+
+export type Worktrees_CleanupFolder = {
+  worktree_id: Common_Uuid7;
+  branch: Common_BranchName | null;
+  head: Common_CommitId | null;
+  task_ids: Common_Uuid7[];
+  reason: Worktrees_FolderReason | null;
+  holds: "all" | "automatic" | null;
+  details: Worktrees_FolderDetails;
+  partly_removed: boolean;
+} & unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown;
+
+export type Worktrees_CleanupPass = {
+  at: Common_Timestamp;
+  mode: Worktrees_CleanupMode;
+  removed: number;
+  freed_bytes: number | null;
+  removable: number;
+  kept: Record<string, number>;
 };
 
 export type Common_AccountClient =
@@ -3732,6 +3790,7 @@ export type Common_ErrorCode =
   | "worktree_path_taken"
   | "worktree_is_main"
   | "worktree_locked"
+  | "worktree_kept"
   | "worktree_dirty"
   | "worktree_has_ignored"
   | "worktree_has_holders"
@@ -4073,8 +4132,6 @@ export type Projects_ci_run = {
   jobs?: Projects_ci_job[];
 };
 
-export type Common_BranchName = string;
-
 export type Common_ProjectOrigin =
   | {
       kind: "local";
@@ -4215,6 +4272,50 @@ export type Common_WorktreeStatus = {
   ahead: number | null;
   behind: number | null;
   computed_at: Common_Timestamp;
+};
+
+export type Worktrees_FolderReason =
+  | "main_folder"
+  | "pinned"
+  | "external"
+  | "busy"
+  | "missing"
+  | "in_use"
+  | "may_be_in_use"
+  | "outside_program"
+  | "will_resume"
+  | "task_open"
+  | "run_folder"
+  | "locked"
+  | "submodules"
+  | "uncommitted"
+  | "changed_since_close"
+  | "not_in_main"
+  | "ignored_files"
+  | "not_by_ade"
+  | "no_closed_task"
+  | "pushed_only"
+  | "not_checked";
+
+export type Worktrees_FolderDetails = {
+  prunable?: string | null;
+  terminal_ids?: Common_Uuid7[];
+  programs?: string[];
+  task_ids?: Common_Uuid7[];
+  lock_reason?: string | null;
+  modified?: number;
+  untracked?: number;
+  recorded?: {
+    task_id: Common_Uuid7;
+    head: Common_CommitId;
+  };
+  merge_recorded?: boolean;
+  groups?: {
+    path: string;
+    files: number;
+  }[];
+  count?: number;
+  what?: Worktrees_FolderReason;
 };
 
 export type Common_PastSessionRef = {
@@ -5882,6 +5983,7 @@ export type Common_Grant = {
 export type Common_ErrorCodeSyntax = string;
 
 export type Common_DetailsByCode = unknown &
+  unknown &
   unknown &
   unknown &
   unknown &

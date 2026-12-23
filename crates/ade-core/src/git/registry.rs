@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use ade_platform::{CanonicalPath, Paths, PlatformError};
 use serde_json::json;
@@ -69,14 +69,69 @@ pub fn verify_identity(
     if !turn.matches(context.queue, &project.common_dir) {
         return Err(internal());
     }
+    read_identity(context, &project).or_else(|unfit| {
+        if let Some(state) = unfit.state {
+            set_state(context, &mut project, state)?;
+        }
+        Err(unfit.error)
+    })
+}
+
+/// The live project, recognised in its repository turn as `verify_identity` and a removal do, but
+/// without writing what was found (§4.4.9).
+pub(super) fn recognised(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    id: &str,
+) -> Result<ProjectRecord, Error> {
+    let project = project(context, id)?;
+    if !turn.matches(context.queue, &project.common_dir) {
+        return Err(internal());
+    }
+    let identity = read_identity(context, &project).map_err(|unfit| unfit.error)?;
+    if let RepositoryIdentity::ChangedFileIds {
+        worktree,
+        common_dir,
+    } = &identity
+    {
+        return Err(repository_mismatch(
+            &project,
+            json!({"file_id": worktree, "common_dir_file_id": common_dir}),
+        ));
+    }
+    Ok(project)
+}
+
+/// Why a project's checkout is not its repository, and the state that shows it.
+struct Unfit {
+    state: Option<ProjectState>,
+    error: Error,
+}
+
+impl From<Error> for Unfit {
+    fn from(error: Error) -> Self {
+        Self { state: None, error }
+    }
+}
+
+fn read_identity(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+) -> Result<RepositoryIdentity, Unfit> {
+    let unfit = |state, error| Unfit {
+        state: Some(state),
+        error,
+    };
     let paths = context.runner.platform.paths.as_ref();
     let cwd = Path::new(&project.path);
     if !cwd.try_exists().map_err(|_| platform_error_for_path())? {
-        set_state(context, &mut project, ProjectState::Missing)?;
-        return Err(error(
-            "not_found",
-            "Project checkout is missing",
-            json!({"kind": "project", "id": project.id}),
+        return Err(unfit(
+            ProjectState::Missing,
+            error(
+                "not_found",
+                "Project checkout is missing",
+                json!({"kind": "project", "id": project.id}),
+            ),
         ));
     }
 
@@ -93,22 +148,23 @@ pub fn verify_identity(
         let is_bare = bare.exit_code() == Some(0)
             && matches!(bare.stdout.as_slice(), b"true\n" | b"true\r\n");
         if no_repository || is_bare {
-            set_state(context, &mut project, ProjectState::NotARepository)?;
-            return Err(error(
-                "not_a_repository",
-                "Project is no longer a non-bare Git repository",
-                json!({"reason": if is_bare { "bare" } else { "no_git" }}),
+            return Err(unfit(
+                ProjectState::NotARepository,
+                error(
+                    "not_a_repository",
+                    "Project is no longer a non-bare Git repository",
+                    json!({"reason": if is_bare { "bare" } else { "no_git" }}),
+                ),
             ));
         }
-        return top.checked().and_then(|_| Err(internal()));
+        return Err(top.checked().err().unwrap_or_else(internal).into());
     }
     let top = canonical_from_git(paths, &top.stdout)?;
     let common = rev_path(context.runner, cwd, "--git-common-dir")?;
     if top != project.canonical_path || common != project.common_dir {
-        set_state(context, &mut project, ProjectState::IdentityChanged)?;
-        return Err(repository_mismatch(
-            &project,
-            json!({"path": top, "common_dir": common}),
+        return Err(unfit(
+            ProjectState::IdentityChanged,
+            repository_mismatch(project, json!({"path": top, "common_dir": common})),
         ));
     }
     let main = paths.file_id(top.as_path()).map_err(platform_error)?;
@@ -199,9 +255,17 @@ fn list(context: &GitContext<'_>, args: ListArgs, reconciling: bool) -> Result<L
             .unwrap_or(usize::MAX)
     });
     let mut holders = super::project_holders(context, &args.project_id)?;
+    let pins = context
+        .store()?
+        .worktree_pins(&args.project_id)
+        .map_err(store_error)?;
     let mut worktrees = Vec::with_capacity(rows.len());
     for row in &rows {
-        let mut item = view(row, holders.remove(&row.id).unwrap_or_default());
+        let mut item = view(
+            row,
+            holders.remove(&row.id).unwrap_or_default(),
+            pins.get(&row.id).copied(),
+        );
         if reconciling
             && args.status == Some(true)
             && row.state == State::Ready
@@ -625,13 +689,14 @@ fn written_before_seen(row: &WorktreeRecord, admin_dir: &Path) -> bool {
 
 /// Whether Git still keeps the recorded worktree at some path, read without its checkout.
 fn git_keeps(project: &ProjectRecord, row: &WorktreeRecord) -> bool {
-    row.admin_dir
-        .as_ref()
-        .and_then(|admin_dir| admin_dir.as_path().file_name())
-        .is_some_and(|name| {
-            let admin_dir = project.common_dir.as_path().join("worktrees").join(name);
-            written_before_seen(row, &admin_dir)
-        })
+    kept_record(project, row).is_some()
+}
+
+/// Git's own record of the row's worktree, proven without its checkout as `is_recorded` does.
+pub(super) fn kept_record(project: &ProjectRecord, row: &WorktreeRecord) -> Option<PathBuf> {
+    let name = row.admin_dir.as_ref()?.as_path().file_name()?;
+    let admin_dir = project.common_dir.as_path().join("worktrees").join(name);
+    written_before_seen(row, &admin_dir).then_some(admin_dir)
 }
 
 /// The location of a listed path and, for a sibling, its folder under the project's worktrees.
@@ -1023,7 +1088,11 @@ fn apply_rows(
     Ok(())
 }
 
-pub(super) fn view(row: &WorktreeRecord, holders: Vec<Holder>) -> Worktree {
+pub(super) fn view(
+    row: &WorktreeRecord,
+    holders: Vec<Holder>,
+    pinned_at: Option<Millis>,
+) -> Worktree {
     Worktree {
         id: row.id.clone(),
         project_id: row.project_id.clone(),
@@ -1042,6 +1111,7 @@ pub(super) fn view(row: &WorktreeRecord, holders: Vec<Holder>) -> Worktree {
         failure: row.failure.clone(),
         holders,
         status: None,
+        pinned_at: Some(pinned_at.map(timestamp)),
         created_at: timestamp(row.created_at),
         updated_at: timestamp(row.updated_at),
     }

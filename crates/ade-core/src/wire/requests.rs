@@ -234,6 +234,8 @@ requests! {
     ProjectCreationDismiss(Call<projects::CreationArgs>) => "project.creation_dismiss", "projects", "creation_dismiss_request";
     SandboxCreate(IdempotentCall<EmptyArgs>) => "project.create_sandbox", "projects", "sandbox_create_request";
     SandboxRemove(IdempotentCall<projects::SandboxRemoveArgs>) => "project.remove_sandbox", "projects", "sandbox_remove_request";
+    WorktreePin(Call<worktrees::PinArgs>) => "worktree.pin", "worktrees", "pin_request";
+    WorktreeCleanupPlan(Call<worktrees::CleanupPlanArgs>) => "worktree.cleanup.plan", "worktrees", "cleanup_plan_request";
     WorktreeList(Call<worktrees::ListArgs>) => "worktree.list", "worktrees", "list_request";
     WorktreeCreate(IdempotentCall<worktrees::CreateArgs>) => "worktree.create", "worktrees", "create_request";
     WorktreeRemove(IdempotentCall<worktrees::RemoveArgs>) => "worktree.remove", "worktrees", "remove_request";

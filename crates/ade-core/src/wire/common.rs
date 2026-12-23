@@ -81,6 +81,7 @@ wire_enum!(ErrorCode {
     WorktreePathTaken,
     WorktreeIsMain,
     WorktreeLocked,
+    WorktreeKept,
     WorktreeDirty,
     WorktreeHasIgnored,
     WorktreeHasHolders,

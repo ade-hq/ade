@@ -350,7 +350,7 @@ pub(super) fn settle_create(
             }
         }
         let result = CreateResult {
-            worktree: view(&row, Vec::new()),
+            worktree: view(&row, Vec::new(), None),
         };
         return super::recovery::finish(
             context,
