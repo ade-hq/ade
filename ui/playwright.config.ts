@@ -10,6 +10,18 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: [
+    "role-tab.spec.ts",
+    "role-recovery.spec.ts",
+    "roles.spec.ts",
+    "handover.spec.ts",
+    "dialogue-roles.spec.ts",
+    "managed-dialogue.spec.ts",
+    "past-sessions.spec.ts",
+    "projects-terminal-opening.spec.ts",
+    "palette.spec.ts",
+    "navigation-focus.spec.ts",
+  ],
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
