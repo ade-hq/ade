@@ -148,6 +148,23 @@ fn fixture_host(args: &[&str]) -> ! {
         std::process::exit(6);
     }
 
+    // The server starts only once core has taken its first record of the tree, so that record
+    // lacks it and only the record taken at readiness can hold it (local-models.md, Strata
+    // serving bridge, "Stop and recovery").
+    let record = runtime
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("process.json");
+    let deadline = Instant::now() + BOUND;
+    while !fs::read(&record).is_ok_and(|bytes| {
+        serde_json::from_slice::<Value>(&bytes).is_ok_and(|saved| saved["state"] == "recorded")
+    }) {
+        assert!(Instant::now() < deadline, "core took no record of the host");
+        thread::sleep(Duration::from_millis(10));
+    }
+
     let mut server = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &fixture_name(), "--ignored"])
         .env(FIXTURE_ARGS, SERVER)
@@ -774,7 +791,8 @@ async fn a_core_restart_ends_the_host_and_the_server_it_started() {
     let record = read_json(&record).unwrap();
     assert_eq!(record["state"], "recorded");
     let tree: RecordedTree = serde_json::from_value(record["tree"].clone()).unwrap();
-    // The host starts its server after the launch, so only the record taken at readiness has it.
+    // The fixture host starts its server after the first record, so only the record taken at
+    // readiness has it.
     assert!(tree.members.iter().any(|member| member.pid == server));
 
     // The core ends without a stop and a new one starts on the same data.
