@@ -1159,7 +1159,10 @@ fn a_junction_goes_before_git_and_what_it_leads_to_stays() {
         fs::create_dir_all(links[at].parent().unwrap()).unwrap();
         let made = Command::new("cmd.exe")
             .args(["/d", "/c", "mklink", "/J"])
-            .args([&links[at], &target])
+            .args([&links[at], &target].map(|path| {
+                // It reads a forward slash as the start of an option.
+                path.to_str().unwrap().replace('/', "\\")
+            }))
             .status()
             .unwrap();
         assert!(made.success(), "mklink /J {}", links[at].display());
