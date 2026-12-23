@@ -296,6 +296,7 @@ pub(crate) fn terminal(
         waits: None,
         restore_limit: None,
         return_stop_pending: false,
+        unsent_line: false,
         unread_mail: false,
         unread_mail_count: None,
         output_epoch: current.map_or_else(

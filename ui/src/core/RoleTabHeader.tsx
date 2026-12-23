@@ -504,6 +504,47 @@ export function RoleTabHeader(props: {
     const gate = result?.shares?.find((share) => share.account_id === id);
     return gate ? { limit: result?.settings.limit_share_percent, gate } : null;
   });
+  // ADE-531: whether the core would move this session by itself (accounts.md
+  // 5.3), asked only while a line that may stand unsent holds that move.
+  const [movesItself, setMovesItself] = createSignal(false);
+  createEffect(
+    () => {
+      const actions = props.controls.accounts();
+      const project = props.terminal.project_id;
+      return {
+        actions:
+          props.terminal.unsent_line && agent().state === "at_limit"
+            ? actions
+            : null,
+        project,
+        plan: accountPlan.enabled(),
+        from: currentAccount(),
+        revision: project && actions?.projectRevision(project),
+      };
+    },
+    ({ actions, project, plan, from }) => {
+      setMovesItself(false);
+      if (!actions || !project) return;
+      let active = true;
+      const saved = plan
+        ? actions.getPlan(project).then((result) => result.plan)
+        : actions.getProject(project).then((result) => result.settings);
+      void saved
+        .then((rules) => {
+          if (active && rules)
+            setMovesItself(
+              rules.auto_move &&
+                rules.allowed.some((entry) => entry.account_id !== from),
+            );
+        })
+        .catch(() => undefined);
+      return () => {
+        active = false;
+      };
+    },
+  );
+  const lineHoldsMove = () =>
+    props.terminal.unsent_line === true && movesItself() && !moveBlock();
   const gates = (): RoleGate[] => {
     const account = liveAccount();
     const share = projectShare();
@@ -806,9 +847,13 @@ export function RoleTabHeader(props: {
     if (!reached) return undefined;
     const line = text.limitLine(currentAccountLabel(), reached.resetsAt);
     const stopped = props.terminal.state !== "running";
+    const more = lineHoldsMove()
+      ? text.unsentHoldsMove
+      : stopped && gateReason()
+        ? text.limitStartRefused
+        : undefined;
     return {
-      line:
-        stopped && gateReason() ? `${line} ${text.limitStartRefused}` : line,
+      line: more ? `${line} ${more}` : line,
       restore: false,
       describes: stopped,
     };
@@ -1924,7 +1969,7 @@ export function RoleTabHeader(props: {
               when={resetWait()}
               fallback={
                 <RoleAction
-                  label={text.changeAccount}
+                  label={lineHoldsMove() ? text.moveAction : text.changeAccount}
                   reason={busyReason()}
                   run={changeAccount}
                   expanded={panel() === accountPanel()}
@@ -2138,6 +2183,11 @@ export function RoleTabHeader(props: {
                     />
                   </div>
                 </div>
+                <Show when={props.terminal.unsent_line}>
+                  <p class="role-tab-notice" role="status">
+                    {text.moveUnsentLoss}
+                  </p>
+                </Show>
                 <Show when={movePreview()?.billing_route_verified !== true}>
                   <p class="role-tab-notice" role="status">
                     {text.moveBillingWarning}

@@ -3120,6 +3120,87 @@ test.describe("account move", () => {
   }
 
   for (const width of [390, 1440]) {
+    test(`a line that may be unsent is named while it holds the account's change at ${width}px`, async ({
+      context,
+    }, info) => {
+      const why =
+        "Возможно, в терминале неотправленный текст. Аккаунт сменится сам, когда вы его отправите.";
+      const loss =
+        "Если в терминале остался неотправленный текст, он пропадёт.";
+      const resets_at = new Date(Date.now() + 3_600_000).toISOString();
+      const open = async (unsent: boolean, auto_move: boolean) => {
+        const page = await context.newPage();
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: {
+            ...stopped,
+            ...(unsent ? { unsent_line: true } : {}),
+            agent: {
+              ...stopped.agent!,
+              limit: { ...stopped.agent!.limit!, resets_at },
+            },
+          },
+          epoch,
+          at,
+          accounts: [subscription, second],
+          projectSettings: {
+            project_id: projectId,
+            auto_move,
+            allowed: [
+              {
+                account_id: secondAccountId,
+                client: "claude_code",
+                spend_cap: null,
+              },
+            ],
+          } satisfies Common_AccountProjectSettings,
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        const header = page.getByRole("region", { name: "Агент", exact: true });
+        const form = header.getByRole("form", {
+          name: "Перенести на другой аккаунт",
+        });
+        return { page, limit: header.locator(".role-tab-limit"), form };
+      };
+
+      const held = await open(true, true);
+      await expect(held.limit).toContainText(why);
+      await held.page.evaluate(() => document.fonts.ready);
+      await shot(held.page, {
+        path: info.outputPath(`ade-531-header-ru-${width}.png`),
+        animations: "disabled",
+      });
+      await held.limit
+        .getByRole("button", { name: "Перенести на другой аккаунт" })
+        .click();
+      await expect(held.form.getByText(loss)).toBeVisible();
+      expect(
+        await held.page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(held.page, {
+        path: info.outputPath(`ade-531-move-ru-${width}.png`),
+        animations: "disabled",
+      });
+
+      // Where no account changes by itself the header promises nothing, and
+      // the form still says what the move costs.
+      for (const unsent of [true, false]) {
+        const other = await open(unsent, !unsent);
+        await other.limit
+          .getByRole("button", { name: "Сменить аккаунт", exact: true })
+          .click();
+        await expect(other.form).toBeVisible();
+        await expect(other.form.getByText(loss)).toHaveCount(unsent ? 1 : 0);
+        await expect(other.limit).not.toContainText(why);
+      }
+    });
+
     test(`a session that is not idle at the limit prompt cannot be moved at ${width}px`, async ({
       page,
     }, info) => {

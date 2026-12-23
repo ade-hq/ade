@@ -621,6 +621,7 @@ impl Manager {
         // A long prompt cuts its report down to the name, and the line went out all the same.
         if accepted || report.truncated {
             process.writer.line_report(report);
+            process.adapter_dirty.store(true, Ordering::Release);
         }
         if before.binding.session.verification == AdapterVerification::Verified
             && (!verified || state.binding.session.id != before.binding.session.id)
@@ -978,6 +979,9 @@ impl Manager {
                     if let Some(at) = running.writer.last_write() {
                         adapter.input(at);
                     }
+                    terminal.unsent_line = terminal.state == State::Running
+                        && adapter.binding.client == AccountClient::ClaudeCode
+                        && running.writer.line_stands();
                 } else if terminal.state == State::Running
                     && let Some(monitor) = &running.hand_session
                 {
@@ -1405,7 +1409,11 @@ impl Manager {
             }
         }
         let _pass = enter(fence, principal)?;
+        let stood = process.writer.line_stands();
         let completion = reserved.submit(data)?;
+        if process.writer.line_stands() != stood {
+            process.adapter_dirty.store(true, Ordering::Release);
+        }
         if let Some(agent) = &process.agent {
             agent.input();
         }

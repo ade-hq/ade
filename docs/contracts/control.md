@@ -566,6 +566,8 @@ Everything that ends or replaces a standing Claude Code tab asks this. Event: th
 | Closing the window (core-ipc 4.10) | That role is not stopped and gets no Escape; its failure has the reason `draft_possible`, and the person decides in the dialog |
 | `account.move` by hand, `agent.relaunch` with `wait_ms` 0 onto another account | Goes on, since the person asked for this end; the move's `lost` names `prompt_input` |
 
+`Terminal.unsent_line` is `true` while such a line may stand in a running Claude Code tab, and is omitted otherwise. The core does not see text deleted by hand, so no screen says that the text is there, only that it may be. The role header at a limit gives it as the reason why the account has not changed by itself, with a link to the move by hand: a person who cleared the line is not left waiting. The move form says that such text will be lost, and the dialog of closing the window names it beside the role.
+
 The adapter classifies focus, mouse and keyboard input for the idle check in adapters 6.1. An idle or draft check governs lifecycle operations only. It grants no permission to deliver a message.
 
 Codex's `notify` callback reports a turn's end. The TUI can then start a queued follow-up or open a dialog. A quiet tab is insufficient evidence for a lifecycle operation requiring rest. [Codex notify source](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/hooks/src/legacy_notify.rs), [Codex TUI turn handling](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/chatwidget/turn_runtime.rs#L185-L272).

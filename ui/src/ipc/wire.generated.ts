@@ -1725,6 +1725,7 @@ export type Common_Terminal = {
   position: number;
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
+  unsent_line?: boolean;
   unread_mail?: boolean;
   unread_mail_count?: number;
   accounts?: Common_AccountBinding[];

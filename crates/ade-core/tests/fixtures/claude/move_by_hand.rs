@@ -1804,8 +1804,10 @@ fn no_automatic_move_takes_a_begun_line_along() {
         let count = fixture.mv_count(&format!("SELECT COUNT(*) FROM {table}"), []);
         assert_eq!(count, 0, "{table}");
     }
-    assert_eq!(fixture.mv_tab(&tab)["generation"], 1);
-    assert_eq!(fixture.mv_tab(&tab)["state"], "running");
+    let standing = fixture.mv_tab(&tab);
+    assert_eq!(standing["generation"], 1);
+    assert_eq!(standing["state"], "running");
+    assert_eq!(standing["unsent_line"], true);
 }
 
 #[test]

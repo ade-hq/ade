@@ -167,7 +167,8 @@ export const en = {
       count === 1
         ? "Stopping 1 agent…"
         : `Stopping ${numbers.format(count)} agents…`,
-    couldNotStop: "These agents could not be stopped in time.",
+    couldNotStop: "These agents were not stopped.",
+    unsentText: "Possibly unsent text in the terminal",
     interruptSent: "Turn interrupt sent",
     stopFailed: "Could not stop the core.",
     restoring: "Restoring the agents that stopped…",
@@ -1306,6 +1307,8 @@ export const en = {
       goOn: "Restart and go on",
       goOnWarning:
         "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost.",
+      unsentHoldsMove:
+        "There may be unsent text in the terminal. The account changes by itself once you send it.",
       limitStartRefused:
         "Starting on this account is refused for now: switch accounts.",
       closeOptions: "Close options",
@@ -1385,6 +1388,7 @@ export const en = {
       moveHoldEnded: (role: string) =>
         `${role}: the account's hold has ended, start the agent again`,
       moveTo: "Account",
+      moveUnsentLoss: "Any unsent text left in the terminal will be lost.",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
       moveClient: "Antigravity supports a single account.",
