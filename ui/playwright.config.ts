@@ -21,6 +21,8 @@ export default defineConfig({
       : undefined,
   outputDir: "../artifacts/browser",
   forbidOnly: true,
+  repeatEach: 100,
+  grep: /replace sends the effort shown|a press lasts|a new session pressed|press record/,
   workers: 1,
   use: {
     baseURL: `http://127.0.0.1:${port}`,

@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
@@ -4435,3 +4436,71 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+/** Probe: presses, and where the radio stood, in the page's own order. */
+async function recordPresses(page: Page) {
+  await page.addInitScript(() => {
+    const log: string[] = [];
+    Object.assign(window, { ADE_PRESSES: log });
+    const now = () =>
+      document.querySelector<HTMLInputElement>(
+        '.handover-panel input[value="now"]',
+      );
+    const wait = () =>
+      document.querySelector<HTMLInputElement>(
+        '.handover-panel input[value="wait"]',
+      );
+    const at = () => {
+      const radio = now();
+      return radio
+        ? `now.top=${radio.getBoundingClientRect().top.toFixed(1)} now=${String(radio.checked)} wait=${String(wait()?.checked)} why=${document.querySelector(".handover-actions small")?.checkVisibility({ visibilityProperty: true }) ? "shown" : "none"}`
+        : "no form";
+    };
+    const name = (target: EventTarget | null) =>
+      target instanceof HTMLInputElement
+        ? `input[${target.value}]`
+        : target instanceof Element
+          ? `${target.tagName}.${target.className}`
+          : "?";
+    for (const type of ["mousedown", "mouseup", "click", "change"])
+      window.addEventListener(
+        type,
+        (event) => {
+          const y = event instanceof MouseEvent ? event.clientY : -1;
+          log.push(
+            `${performance.now().toFixed(1)} ${type} ${name(event.target)} y=${String(y)} ${at()}`,
+          );
+        },
+        true,
+      );
+    let last = "";
+    new MutationObserver(() => {
+      const next = at();
+      if (next !== last)
+        log.push(`${performance.now().toFixed(1)} drawn ${next}`);
+      last = next;
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+  });
+}
+
+async function savePresses(page: Page, path: string) {
+  const log = await page.evaluate(
+    () => Reflect.get(window, "ADE_PRESSES") as string[],
+  );
+  writeFileSync(path, log.join("\n"));
+}
+
+test.beforeEach(async ({ page }) => {
+  await recordPresses(page);
+});
+test.afterEach(async ({ page }, info) => {
+  if (info.status === info.expectedStatus) return;
+  const file = info.outputPath("presses.txt");
+  mkdirSync(info.outputDir, { recursive: true });
+  await savePresses(page, file);
+});
