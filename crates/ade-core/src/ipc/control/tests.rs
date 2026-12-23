@@ -39,6 +39,8 @@ mod turn_end;
 mod waits;
 
 const BOUND: Duration = Duration::from_secs(10);
+/// More than a start has; a core that repeats a step must not fill the log.
+const START_STEPS: usize = 30;
 const FEATURES: &[&str] = &[
     "agents",
     "accounts",
@@ -268,7 +270,7 @@ impl Core {
                 .unwrap()
                 .contains(&json!("create_project"))
         );
-        tokio::time::timeout(BOUND, async {
+        let ready = tokio::time::timeout(BOUND, async {
             loop {
                 let status = owner.req("core.status", json!({})).await;
                 if status["result"]["core"]["state"] == "ready" {
@@ -277,9 +279,44 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await
-        .unwrap();
+        .await;
+        if ready.is_err() {
+            panic!(
+                "the core was not ready in {BOUND:?}: {}",
+                self.start_steps()
+            );
+        }
         owner
+    }
+
+    /// The core's state and what its last start came through, each step with its time since the
+    /// platform was built. Only states and the core's own markers: no path and no value of the
+    /// environment, because the log of a run is public.
+    fn start_steps(&self) -> String {
+        let state = self.service.upgrade().map_or_else(
+            || String::from("the service is gone"),
+            |service| {
+                let status = service.status_data();
+                format!(
+                    "core {:?}, store {:?}",
+                    status.core.state, status.store.state
+                )
+            },
+        );
+        let trace = self.trace.0.lock().unwrap();
+        let start = trace
+            .iter()
+            .rposition(|event| event.stage == Stage::Core("endpoint.serving"))
+            .unwrap_or(0);
+        let steps: Vec<_> = trace[start..]
+            .iter()
+            .filter_map(|event| match event.stage {
+                Stage::Core(step) => Some(format!("{step} at {} ms", event.at.as_millis())),
+                _ => None,
+            })
+            .take(START_STEPS)
+            .collect();
+        format!("{state}; {}", steps.join(", "))
     }
 
     async fn hello(&self, pid: u32, auth: Option<Value>, features: &[&str]) -> (Client, Value) {
