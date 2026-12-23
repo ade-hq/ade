@@ -82,6 +82,7 @@ import {
   accountName,
   createLaunchPreview,
   launchLine,
+  newSessionPair,
   refusedBeforePress,
   shownArgs,
   type LaunchSession,
@@ -91,6 +92,7 @@ import {
   createClientPrompts,
   longestClientPromptsLine,
 } from "./client-prompts";
+import { rosterModel } from "./roster-model";
 import { StartError } from "./StartError";
 import {
   AnswerLanguageField,
@@ -941,13 +943,19 @@ export function RoleTabHeader(props: {
     accountPlan.mode() === "loading" || launchPreviews[session].loading()
       ? strings.accounts.plan.checking
       : undefined;
-  const launchAccount = (session: LaunchSession) =>
-    launchLine(
-      launchPreviews[session].preview(),
-      session,
-      currentAccount(),
-      nameOf,
-    );
+  const launchAccount = (session: LaunchSession) => {
+    const shown = launchPreviews[session].preview();
+    const line = launchLine(shown, session, currentAccount(), nameOf);
+    // A chosen account that cannot start starts nothing.
+    const blocked = shown?.choice?.applies && shown.choice.reason;
+    const pair =
+      session === "new" && !blocked
+        ? newSessionPair(shown, agent())
+        : undefined;
+    return line && pair
+      ? `${line}. ${strings.core.launchAccount.newPair(rosterModel(pair))}`
+      : line;
+  };
   const shownNow = (session: LaunchSession) =>
     accountPlan.mode() !== "none"
       ? shownArgs(launchPreviews[session].preview())
