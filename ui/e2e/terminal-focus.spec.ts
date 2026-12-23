@@ -1,7 +1,7 @@
 // ADE-506: where the keyboard goes. A press anywhere in the terminal's field
 // takes the focus, and so does an agent a person starts, unless the person has
 // moved on. The core holds each start's reply, so a case acts in between.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./support/core-build";
 import {
@@ -349,19 +349,30 @@ async function shown(page: Page, terminal: Common_Terminal) {
   await expect(screen(page)).toHaveAttribute("data-attachment", "attached");
 }
 
+/** The page has taken the core's reply to the start. */
+const answered = (page: Page) =>
+  expect(page.locator(".project-terminals .core-progress")).toHaveCount(0);
+
+/** Presses it as Safari does: the button gets no focus, the page has none. */
+async function openFromNothing(page: Page, button: Locator) {
+  await button.evaluate((element: HTMLElement) => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    element.click();
+  });
+}
+
+const sent = (page: Page, terminal: Common_Terminal) =>
+  page.evaluate(
+    (id) =>
+      (window as unknown as { ADE_FOCUS_FIXTURE: Fixture }).ADE_FOCUS_FIXTURE
+        .input[id],
+    terminal.id,
+  );
+
 /** The key a person types next reaches this terminal. */
 async function typed(page: Page, terminal: Common_Terminal, letter = "k") {
   await page.keyboard.press(letter);
-  await expect
-    .poll(() =>
-      page.evaluate(
-        (id) =>
-          (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
-            .ADE_FOCUS_FIXTURE.input[id],
-        terminal.id,
-      ),
-    )
-    .toBe(letter);
+  await expect.poll(() => sent(page, terminal)).toBe(letter);
 }
 
 /** «Терминал с агентом», «Запустить Claude»; the core holds its reply. */
@@ -517,6 +528,71 @@ test("a person on another tab keeps the focus there", async ({ page }) => {
   await release(page);
   await shown(page, claude);
   await expect(tab).toBeFocused();
+});
+
+test("a person typing in another terminal goes on typing there", async ({
+  page,
+}) => {
+  await open(page, [shell]);
+  await shown(page, shell);
+  const { edge } = await besideRows(page);
+  await startClaude(page);
+  await screen(page).click({ position: edge });
+  await expect(input(page)).toBeFocused();
+  await typed(page, shell, "a");
+  await release(page);
+  await answered(page);
+  await expect(
+    page.locator(`.terminal-tabs [data-terminal="${claude.id}"]`),
+  ).toBeVisible();
+  // One text field serves every tab, so the tab stays with what is typed.
+  await expect(selectedTab(page)).toHaveAttribute("data-terminal", shell.id);
+  await expect(input(page)).toBeFocused();
+  await page.keyboard.press("b");
+  await expect.poll(() => sent(page, shell)).toBe("ab");
+  expect(await sent(page, claude)).toBeUndefined();
+});
+
+test("a start that lands in the dialogue asks for nothing later", async ({
+  page,
+}) => {
+  await open(page, [{ ...role, ...ended }], 900);
+  const views = page.locator(".role-views");
+  await views.getByRole("button", { name: "Диалог", exact: true }).click();
+  await page
+    .locator(".role-tab-header")
+    .getByRole("button", { name: "Запустить", exact: true })
+    .click();
+  await held(page);
+  await release(page);
+  await answered(page);
+  await expect(screen(page)).toHaveCount(0);
+  await openFromNothing(
+    page,
+    views.getByRole("button", { name: "Терминал", exact: true }),
+  );
+  await shown(page, { ...role, generation: 2 });
+  await expect(input(page)).not.toBeFocused();
+});
+
+test("a start whose page was left asks for nothing on the way back", async ({
+  page,
+}) => {
+  await open(page, [shell]);
+  await shown(page, shell);
+  await startClaude(page);
+  const tabs = page.locator(".project-page > .project-tabs-frame");
+  await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
+  await expect(screen(page)).toBeHidden();
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await release(page);
+  await answered(page);
+  await openFromNothing(
+    page,
+    tabs.getByRole("tab", { name: "Терминалы", exact: true }),
+  );
+  await shown(page, claude);
+  await expect(input(page)).not.toBeFocused();
 });
 
 test("a person in another section keeps the focus, also on the way back", async ({
