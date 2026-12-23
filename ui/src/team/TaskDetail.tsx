@@ -266,16 +266,19 @@ function ChecksBody(props: { task: Task; checks: Checks | null }) {
 }
 
 function CheckResults(props: { task: Task; checks: Checks | null }) {
-  /** Then the line above says how the checks are, and "running" would deny it. */
-  const stalled = () => {
+  /** Beside a check that stands still, "running" would deny the line above. */
+  const denied = () => {
     const state = props.task.ciStanding?.state;
-    return state === "not_started" || state === "no_change";
+    return (
+      props.task.ci === "running" &&
+      (state === "not_started" || state === "no_change")
+    );
   };
   return (
     <Show
       when={props.checks}
       fallback={
-        <Show when={!stalled()}>
+        <Show when={!denied()}>
           <p class="muted">
             {props.task.ci ? detail.ciState[props.task.ci] : detail.checksNone}
           </p>

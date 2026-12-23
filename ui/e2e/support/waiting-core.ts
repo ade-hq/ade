@@ -394,3 +394,12 @@ export const ciWaits = () => {
   ];
   return setup;
 };
+
+/** GitHub stopped answering after the check was found to stand still. */
+export const stallUnanswered = () => {
+  const setup = ciWaits();
+  setup.waiting.tasks = setup.waiting.tasks
+    .filter(({ id }) => id === stalledTask)
+    .map((task) => ({ ...task, ci: "unavailable" }));
+  return setup;
+};
