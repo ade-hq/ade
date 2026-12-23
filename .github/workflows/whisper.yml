@@ -10,7 +10,7 @@ name: Whisper transcription
 # failed download, a passed deadline or a wrong transcription.
 on:
   push:
-    branches: ["full/**"]
+    branches: ["full/**", "DXVSI/probe-ade-475-*"]
   schedule:
     - cron: "47 21 * * *"
   workflow_dispatch:
