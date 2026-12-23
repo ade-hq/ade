@@ -135,7 +135,7 @@ apt_install() {
   # Download alone first: it is safe to stop, and the cache keeps what has arrived. The last
   # attempt has the longest limit, so that a slow download that works still passes. All six limits
   # end before the shortest job limit of 15 minutes, so that the job fails with a reason.
-  apt_attempts download '90 90 180' "${install[@]}" --download-only "$@" || {
+  apt_attempts download '0.5 90 180' "${install[@]}" --download-only "$@" || {
     echo 'apt could not download the ADE system packages in 3 attempts' >&2
     exit 1
   }
