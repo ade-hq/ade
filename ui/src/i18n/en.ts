@@ -493,7 +493,7 @@ export const en = {
         stale_hold: "This hold was replaced. Refresh the list and try again.",
       },
       repairHint:
-        "The policy on disk is invalid. Edit the release defaults below or paste a corrected policy, then save the repair.",
+        "The rules file is damaged. Below are adehq's default rules, not yours. Saving them removes project pauses, model bans and effort limits. Make a copy of the file first.",
       repair: "Save repair",
       conflict:
         "The saved policy changed while you were editing. Your draft is still here.",
@@ -746,6 +746,17 @@ export const en = {
         `The account was put on hold until ${moment(until)} while the agent was starting. Start the agent again and ${appName} will choose another account.`,
       noneFree: (until: string) =>
         `No account is free: a suitable one is on hold until ${moment(until)}.`,
+    },
+    /** ADE-565: a project on pause, where only the person starts an agent. */
+    paused: {
+      refused:
+        "The project is paused. The pause can be lifted on the owner's computer: Settings → Model selection.",
+      starts: (line: string) => `The project is paused. ${line}`,
+      noPlan:
+        "The project is paused, so the plan starts no agent. To start one anyway, choose an account.",
+      /** Where no list of accounts is at hand. */
+      noPlanHere: "The project is paused, so the plan starts no agent.",
+      planItem: "By the project plan: the project is paused",
     },
     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
     waitOver: "The agent is no longer waiting, no restart is needed.",
@@ -5055,6 +5066,7 @@ export const en = {
       clientUnavailable: "Client or platform path unavailable",
       billing: "Subscription route unverified",
       held: "Account on hold",
+      paused: "The project is paused",
       noCandidate: "No eligible account",
       noRoles: "Add a role to preview account selection.",
       resume: "Can continue the session if the client verifies the move",
@@ -6441,6 +6453,8 @@ export const en = {
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
         account_held: "for the account's hold to end",
+        project_paused: "for the project's pause to be lifted",
+        invalid_pick_policy: "for the model selection rules to be fixed",
       } as Record<string, string>,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
@@ -6457,6 +6471,8 @@ export const en = {
         attempts: "three attempts failed",
         deadline: "eight days passed",
         no_evidence: "no limit reading for a day",
+        project_paused: "the project is paused",
+        invalid_pick_policy: "the model selection rules cannot be read",
         crash_budget: "three crash recoveries today",
         possible_survivors: "the old process may still run",
         unverified: "the session is not confirmed",

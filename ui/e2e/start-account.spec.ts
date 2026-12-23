@@ -111,6 +111,8 @@ type Setup = FixtureBuild & {
   roles: Common_AdapterRole[];
   terminal: Common_Terminal;
   previews: Previews;
+  /** The preview of a new session for these roles, instead of `previews`. */
+  byRole?: Record<string, Preview>;
   /** Answer the first starts and relaunches, one each; the later ones wait for good. */
   refusals?: Refusal[];
   /** The previews after the first refusal, when it changes them. */
@@ -215,6 +217,9 @@ function bridge(setup: Setup) {
       case "account.plan.preview": {
         const { session } = args as { session?: "new" | "resume" };
         const name = () => result(previews[session ?? "new"]);
+        const { role_id } = args as { role_id?: string };
+        const ofRole = setup.byRole?.[role_id ?? ""];
+        if (ofRole) return result(ofRole);
         if (naming === "refuse")
           return send({
             t: "res",
@@ -358,6 +363,7 @@ async function open(
   language: Language,
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
+    Pick<Setup, "byRole"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -1127,3 +1133,223 @@ test("The start form in the common list has the focus before its account is name
     expect_account_id: planned.id,
   });
 });
+
+// ADE-565: only the person starts an agent in a paused project, and reads of the pause before the
+// press: with the account they chose, with the session's own, or with none by the plan.
+const onPause = (shown: Preview): Preview => ({
+  ...shown,
+  reason: "project_paused",
+});
+const paused: Previews = {
+  new: onPause(preview(null, "start")),
+  resume: onPause(preview(own, "resume")),
+};
+const pausedChoice: Previews = {
+  new: onPause(preview(null, "start", { applies: true })),
+  resume: onPause(preview(own, "resume", { applies: true })),
+};
+
+for (const width of [390, 1440])
+  test(`A paused project says so before a start, ${width}`, async ({
+    page,
+  }, info) => {
+    const words = catalogs.ru.core.paused;
+    const picture = (name: string) =>
+      info.outputPath(`ade-565-${name}-ru-${width}.png`);
+
+    const view = await open(page, "ru", width, { previews: paused });
+    await view.openMenu();
+    await expect(
+      view.menu.getByText(words.starts(view.words.same(own.label))),
+    ).toBeVisible();
+    await expect(view.menu.getByText(words.noPlan)).toBeVisible();
+    await shot(page, { path: picture("menu") });
+
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const field = page.getByRole("combobox", {
+      name: view.handover.account,
+      exact: true,
+    });
+    await expect(field).toContainText(view.words.byPlan(own.label));
+    const why = page.locator(".handover-why", {
+      hasText: catalogs.ru.accounts.plan.paused,
+    });
+    await expect(why).toHaveText(words.starts(view.words.same(own.label)));
+    await why.scrollIntoViewIfNeeded();
+    await shot(page, { path: picture("replace-resume") });
+    await page
+      .getByRole("radio", { name: view.handover.fresh, exact: true })
+      .click();
+    await expect(field).toContainText(words.planItem);
+    await expect(why).toHaveText(words.noPlan);
+    await why.scrollIntoViewIfNeeded();
+    await shot(page, { path: picture("replace-new") });
+    // The pause stays in sight whatever account is picked, and by the plan again.
+    await field.click();
+    await page.getByRole("option", { name: chosen.label }).click();
+    await expect(field).toContainText(chosen.label);
+    await expect(why).toHaveText(catalogs.ru.accounts.plan.paused);
+    await expect(why).toBeVisible();
+    await why.scrollIntoViewIfNeeded();
+    await shot(page, { path: picture("replace-picked") });
+    await field.click();
+    await page.getByRole("option", { name: words.planItem }).click();
+    await expect(why).toHaveText(words.noPlan);
+    expect(await view.changed()).toEqual([]);
+  });
+
+for (const [scene, previews] of [
+  ["by-plan", paused],
+  ["chosen", pausedChoice],
+] as const)
+  for (const width of [390, 1440])
+    test(`A waiting role's row says that the project is paused, ${scene} ${width}`, async ({
+      page,
+    }, info) => {
+      const lead: Common_AdapterRole = {
+        ...roles.find((role) => role.id === leadRole)!,
+        client: "codex",
+        model: "gpt-5.6",
+      };
+      const view = await open(
+        page,
+        "ru",
+        width,
+        { previews, roles: [lead] },
+        "agents",
+      );
+      const words = catalogs.ru.core.paused;
+      const line =
+        scene === "chosen"
+          ? words.starts(view.words.newChosen(chosen.label))
+          : words.noPlanHere;
+      const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
+      const account = row.getByText(line, { exact: true });
+      await expect(account).toBeVisible();
+      await row.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-565-row-${scene}-ru-${width}.png`),
+      });
+      // The person's press goes to the core all the same, which weighs it.
+      await row
+        .getByRole("button", {
+          name: catalogs.ru.team.roster.live.start(lead.title),
+          exact: true,
+        })
+        .click();
+      await expect.poll(view.changed).toEqual(["agent.start"]);
+    });
+
+test("Both pause lines go across the whole row under the role, 1440", async ({
+  page,
+}, info) => {
+  const byPlanRole: Common_AdapterRole = {
+    ...roles.find((role) => role.id === leadRole)!,
+    client: "codex",
+    model: "gpt-5.6",
+  };
+  const chosenRole: Common_AdapterRole = {
+    ...byPlanRole,
+    id: "01a254bc-f780-7003-8003-5eed00000565",
+    key: "reviewer",
+    title: "Ревьюер",
+  };
+  const view = await open(
+    page,
+    "ru",
+    1440,
+    {
+      previews: paused,
+      byRole: { [chosenRole.id]: pausedChoice.new },
+      roles: [byPlanRole, chosenRole],
+    },
+    "agents",
+  );
+  const words = catalogs.ru.core.paused;
+  for (const [key, line] of [
+    [byPlanRole.key, words.noPlanHere],
+    [chosenRole.key, words.starts(view.words.newChosen(chosen.label))],
+  ] as const) {
+    const row = page.locator(`.agent-row-waiting[data-role-key="${key}"]`);
+    const account = row.getByText(line, { exact: true });
+    await expect(account).toBeVisible();
+    const [whole, mark, state, said] = await Promise.all(
+      [
+        row,
+        row.locator(".agent-mark"),
+        row.locator(".agent-row-state"),
+        account,
+      ].map(async (part) => (await part.boundingBox())!),
+    );
+    expect(said!.width).toBeGreaterThan(whole!.width * 0.9);
+    expect(said!.y).toBeGreaterThanOrEqual(mark!.y + mark!.height);
+    // One line of text, and the state stays beside the role.
+    expect(said!.height).toBeLessThan(30);
+    expect(state!.y).toBeLessThan(mark!.y + mark!.height);
+  }
+  await shot(page, { path: info.outputPath("ade-565-rows-ru-1440.png") });
+});
+
+for (const width of [390, 1440])
+  test(`A new role's form keeps the pause in sight when an account is picked, ${width}`, async ({
+    page,
+  }, info) => {
+    const claude: Common_Account = {
+      ...account("Claude 1", 6),
+      client: "claude_code",
+    };
+    const view = await open(
+      page,
+      "ru",
+      width,
+      { previews: paused, accounts: [own, planned, chosen, claude] },
+      "agents",
+    );
+    const { roleForm, roster } = catalogs.ru.team;
+    await page.getByRole("button", { name: roster.add, exact: true }).click();
+    const form = page.getByRole("form", { name: roleForm.title });
+    const field = form.getByRole("combobox", {
+      name: catalogs.ru.terminal.single.account,
+      exact: true,
+    });
+    await expect(field).toContainText(catalogs.ru.core.paused.planItem);
+    await field.click();
+    await page.getByRole("option", { name: claude.label }).click();
+    await expect(field).toContainText(claude.label);
+    const pause = form.getByText(catalogs.ru.accounts.plan.paused, {
+      exact: true,
+    });
+    await expect(pause).toBeVisible();
+    await pause.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-565-new-role-picked-ru-${width}.png`),
+    });
+    if (width === 1440) {
+      // The list of accounts has just closed: the fields below stay side by side.
+      const { answerLanguage, rolePermission, worktreeSandbox } = catalogs.ru;
+      const boxes = await Promise.all(
+        [worktreeSandbox.label, answerLanguage.label, rolePermission.label].map(
+          async (name) =>
+            (await form
+              .getByRole("combobox", { name, exact: true })
+              .boundingBox())!,
+        ),
+      );
+      const dialogue = (await form
+        .getByText(catalogs.ru.terminal.dialogue.composer.enable, {
+          exact: true,
+        })
+        .boundingBox())!;
+      for (const [index, box] of boxes.entries()) {
+        const before = boxes[index - 1];
+        if (before) {
+          expect(Math.abs(box.y - before.y)).toBeLessThan(2);
+          expect(box.x).toBeGreaterThanOrEqual(before.x + before.width);
+        }
+        expect(box.y + box.height).toBeLessThanOrEqual(dialogue.y);
+      }
+    }
+    expect(await view.changed()).toEqual([]);
+  });

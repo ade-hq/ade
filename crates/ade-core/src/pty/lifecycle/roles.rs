@@ -39,7 +39,9 @@ use crate::{
 };
 
 use super::managed_plan::{
+    check_pause,
     history::{self, Asked},
+    is_person, paused, refuse_paused,
     route::{self, Choice},
 };
 use super::*;
@@ -66,6 +68,11 @@ pub(super) struct RoleLaunch {
     pub(super) saves_account: bool,
     /// What the launch does to the account the person chose (accounts.md 3.4).
     pub(super) choice: Choice,
+    /// The person asked for it without a receipt here, so a paused project lets it through.
+    pub(super) by_person: bool,
+    /// A relaunch has stopped the running agent for it. The pause was checked right before that
+    /// stop, and one saved since then does not leave the agent stopped.
+    replaces_running: bool,
     /// The start checks the ceiling and the share again before the spawn.
     pub(super) gated: bool,
     /// A move's rollback resumes the binding the move began with, which the
@@ -241,6 +248,7 @@ fn relaunchable(
         resumes,
     )?;
     let role = live_role(store, &args.role_id)?;
+    check_pause(service, store, principal, &role.project_id)?;
     super::handovers::refuse(store, &role.id)?;
     let row = role_terminal(store, &role)?;
     expect_generation(row.generation, Some(args.expect_generation))?;
@@ -979,6 +987,7 @@ impl Manager {
                     existing.as_ref(),
                 )?;
             }
+            check_pause(service, &store, principal, &args.project_id)?;
             if mode == AdapterAgentMode::Single
                 && existing.is_none()
                 && (has_role || args.role.key != "agent")
@@ -1793,6 +1802,7 @@ impl Manager {
                         store,
                         resume.as_ref().map(|expected| (&launch, expected)),
                     )?;
+                    check_pause(service, store, &receipt.request.principal, &project)?;
                     if let Some(pick) = &launch.account_pick {
                         pick.recheck(service, store, None)?;
                     }
@@ -1808,6 +1818,7 @@ impl Manager {
                     Ok(())
                 },
             )?;
+            launch.replaces_running = session.running().is_some();
             self.stop_role_process(service, store, &session, args.grace_ms, None)?;
             let turn = repository_turn(service, store, &project)?;
             {
@@ -2223,6 +2234,8 @@ impl Manager {
             new_profile,
             saves_account,
             choice,
+            by_person,
+            replaces_running,
             gated,
             rollback,
             non_metered,
@@ -2241,6 +2254,13 @@ impl Manager {
             .or(task);
         let receipt = receipt.map(|receipt| role_receipt(receipt, &row, &role, task));
         let generation = spawning(service, &row, receipt.as_ref());
+        let by_person = by_person
+            || receipt
+                .as_ref()
+                .is_some_and(|receipt| is_person(&receipt.request.principal));
+        // A move's rollback and a relaunch that stopped its agent go on with work that was running.
+        let unless_paused =
+            (!by_person && !rollback && !replaces_running).then(|| role.project_id.clone());
         let mut progress = progress("spawning");
         let prepared;
         let assignment_id;
@@ -2257,6 +2277,14 @@ impl Manager {
             {
                 return Ok(result);
             }
+            if let Some(project) = &unless_paused {
+                refuse_paused(service, &store, project)?;
+            }
+            // A replacement that a pause saved since the stop lets through never costs money. Rules
+            // that cannot be read may hold a pause.
+            let paused_since_stop = replaces_running
+                && !by_person
+                && paused(service, &store, &role.project_id).unwrap_or(true);
             if let Some(pick) = &account_pick {
                 pick.recheck(service, &store, None)?;
             }
@@ -2277,7 +2305,7 @@ impl Manager {
                 // commits the spawn, because the planning before it ran without
                 // the store's lock and the owner can edit the account meanwhile.
                 if gated
-                    && non_metered
+                    && (non_metered || paused_since_stop)
                     && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
                 {
                     return Err(refusal);
@@ -2641,6 +2669,7 @@ impl Manager {
                 }),
                 recovery,
                 account_pick,
+                unless_paused,
                 save_sandbox,
                 save_profile,
                 prompt_from,
@@ -3193,6 +3222,8 @@ fn plan_start(
         approval: None,
         saves_account: true,
         choice: Choice::Keep,
+        by_person: false,
+        replaces_running: false,
         gated: options.gated,
         rollback: false,
         non_metered: false,
