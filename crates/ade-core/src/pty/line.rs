@@ -1,7 +1,10 @@
 //! Whether an unsent line stands in an agent's input (control.md 7.1), told from the bytes a
 //! person typed and from the client's reports. Where these leave a doubt, a line stands.
 
-use crate::{agents::client_began, wire::agents::ReportArgs};
+use crate::{
+    agents::{client_began, managed::QUESTION_TOOL},
+    wire::agents::ReportArgs,
+};
 
 const PASTE_END: &[u8] = b"\x1b[201~";
 
@@ -15,6 +18,9 @@ pub(super) struct Line {
     /// Permission requests on the screen. They take a digit, Enter or Escape as the answer, but
     /// only over an empty line: Claude Code 2.1.357 keeps every key for a line that was begun.
     requests: u32,
+    /// The agent's own question is on the screen. It can have several parts and a field for text,
+    /// so over an empty line every key is for it.
+    question: bool,
     /// Inside a bracketed paste, with this many bytes of its end seen. A long paste comes in
     /// several writes.
     paste: Option<usize>,
@@ -43,6 +49,9 @@ impl Line {
             data = &data[length..];
             let answers = self.requests > 0 && !self.text;
             match key {
+                // Escape closes the question. Claude Code before 2.1.335 reports nothing then,
+                // and the next key begins a line.
+                _ if self.question && !self.text => self.question = !matches!(key, Key::Escape),
                 Key::Digit | Key::Enter | Key::Escape if answers => self.requests -= 1,
                 Key::Text | Key::Digit => self.text = true,
                 Key::Enter => self.sent |= std::mem::take(&mut self.text),
@@ -98,17 +107,28 @@ impl Line {
 
     /// A report of the generation's own session. A cut one keeps only its name.
     pub fn report(&mut self, report: &ReportArgs) {
+        let tool = report.payload.get("tool_name");
+        let question = tool.is_some_and(|tool| tool == QUESTION_TOOL);
         match report.event.as_deref() {
+            Some("PermissionRequest") if question => self.question = true,
             Some("PermissionRequest") => self.requests += 1,
+            // A cut report does not say whose tool ended.
+            Some("PostToolUse" | "PostToolUseFailure") if question || report.truncated => {
+                self.question = false;
+            }
             // The person's own prompt, reported at its Enter, a queued one too. The client's
             // notice took nothing from the line.
             Some("UserPromptSubmit" | "PreInvocation") if !client_began(report) => {
-                self.sent = false;
+                // With no line sent, the keys went to a question that is gone.
+                self.question &= std::mem::take(&mut self.sent);
             }
             // `/clear` and `/compact` went out and reported no prompt.
             Some("SessionStart") => self.sent = false,
             // No request outlives its turn.
-            Some("Stop" | "StopFailure" | "Interrupt") => self.requests = 0,
+            Some("Stop" | "StopFailure" | "Interrupt") => {
+                self.requests = 0;
+                self.question = false;
+            }
             _ => {}
         }
     }
@@ -124,13 +144,21 @@ mod tests {
     const NOTICE: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
 
     fn report(line: &mut Line, event: &str, prompt: &str) {
+        reported(line, event, json!({"prompt": prompt}), false);
+    }
+
+    fn question(line: &mut Line, event: &str) {
+        reported(line, event, json!({"tool_name": QUESTION_TOOL}), false);
+    }
+
+    fn reported(line: &mut Line, event: &str, payload: serde_json::Value, truncated: bool) {
         line.report(&ReportArgs {
             terminal_id: "fixture".into(),
             generation: 1,
             source: AdapterReportSource::ClaudeHook,
             event: Some(event.into()),
-            payload: crate::ipc::object(json!({"prompt": prompt})),
-            truncated: false,
+            payload: crate::ipc::object(payload),
+            truncated,
             payload_bytes: 0,
             host: None,
         });
@@ -286,5 +314,83 @@ mod tests {
         report(&mut line, "PostToolUse", "");
         report(&mut line, "Stop", "");
         assert!(line.stands());
+    }
+
+    #[test]
+    fn every_key_over_the_agents_question_is_for_it() {
+        let answers: [&[&[u8]]; 4] = [
+            &[b"1", b"2"],
+            &[b"\x1b[B", b"\r", b"2", b"\r"],
+            &[
+                b"3",
+                b"Neither, take ",
+                b"\x1b[200~the 1st\r\x1b[201~",
+                b"\r",
+            ],
+            &[b" ", b"\t", b"1"],
+        ];
+        for answer in answers {
+            for end in ["PostToolUse", "PostToolUseFailure", "Stop", "StopFailure"] {
+                let mut line = Line::default();
+                question(&mut line, "PermissionRequest");
+                for data in answer {
+                    line.typed(data);
+                }
+                assert!(!line.stands(), "{answer:?}");
+                question(&mut line, end);
+                assert!(!line.stands(), "{answer:?}");
+                line.typed(b"1");
+                assert!(line.stands(), "{answer:?} {end}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_begun_before_a_question_stays_one() {
+        let mut line = typed(&[b"And the "]);
+        question(&mut line, "PermissionRequest");
+        line.typed(b"1");
+        question(&mut line, "PostToolUse");
+        report(&mut line, "Stop", "");
+        assert!(line.stands());
+
+        // Sent from under the question, it leaves the keys to it.
+        let mut line = typed(&[b"And the "]);
+        question(&mut line, "PermissionRequest");
+        line.typed(b"tests\r");
+        report(&mut line, "UserPromptSubmit", "And the tests");
+        line.typed(b"1");
+        line.typed(b"2");
+        assert!(!line.stands());
+    }
+
+    #[test]
+    fn a_question_that_closed_without_its_report_takes_no_line() {
+        // Escape, in a client that reports no interrupt.
+        let mut line = Line::default();
+        question(&mut line, "PermissionRequest");
+        line.typed(b"\x1b");
+        assert!(!line.stands());
+        line.typed(b"And the ");
+        assert!(line.stands());
+
+        // A report too long to name its tool.
+        let mut line = Line::default();
+        question(&mut line, "PermissionRequest");
+        reported(&mut line, "PostToolUse", json!({}), true);
+        line.typed(b"And the ");
+        assert!(line.stands());
+
+        // The end of another tool leaves the question open.
+        let mut line = Line::default();
+        question(&mut line, "PermissionRequest");
+        reported(
+            &mut line,
+            "PostToolUse",
+            json!({"tool_name": "Read"}),
+            false,
+        );
+        line.typed(b"2");
+        assert!(!line.stands());
     }
 }

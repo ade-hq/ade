@@ -502,3 +502,42 @@ async fn a_line_begun_during_the_persons_turn_is_a_draft_and_the_answer_to_a_req
     let draft = Some(json!("draft_possible"));
     assert_eq!(kept(&core, &mut owner, &project, &worker).await, draft);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_question_of_two_parts_leaves_no_draft_and_the_next_key_begins_one() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let worker = Agent::start(&core, &mut owner, &project, &account, "worker").await;
+    let question = json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": []}});
+
+    typed_into(&core, &worker, "Fix the build\r").await;
+    worker.report(
+        &core,
+        "UserPromptSubmit",
+        json!({"prompt": "Fix the build"}),
+    );
+    worker.report(&core, "PermissionRequest", question.clone());
+    typed_into(&core, &worker, "1").await;
+    typed_into(&core, &worker, "2").await;
+    worker.report(&core, "PostToolUse", question.clone());
+    worker.report(&core, "Stop", json!({}));
+    falls_silent(&core, &worker).await;
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, None);
+
+    typed_into(&core, &worker, "Now the tests\r").await;
+    worker.report(
+        &core,
+        "UserPromptSubmit",
+        json!({"prompt": "Now the tests"}),
+    );
+    worker.report(&core, "PermissionRequest", question.clone());
+    typed_into(&core, &worker, "1").await;
+    worker.report(&core, "PostToolUse", question);
+    typed_into(&core, &worker, "And ").await;
+    worker.report(&core, "Stop", json!({}));
+    falls_silent(&core, &worker).await;
+    let draft = Some(json!("draft_possible"));
+    assert_eq!(kept(&core, &mut owner, &project, &worker).await, draft);
+}
