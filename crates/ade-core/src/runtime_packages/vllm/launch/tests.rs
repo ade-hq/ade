@@ -76,7 +76,16 @@ fn the_device_mask_shows_exactly_the_chosen_cards_in_rank_order() {
             "{name}"
         );
     }
-    assert_eq!(environment.removed, ["ROCR_VISIBLE_DEVICES"]);
+    assert_eq!(
+        environment.removed,
+        ["ROCR_VISIBLE_DEVICES", "VLLM_TARGET_DEVICE"]
+    );
+    assert!(
+        !environment
+            .set
+            .iter()
+            .any(|(name, _)| *name == "VLLM_TARGET_DEVICE")
+    );
     for (name, value) in FIXED_VARIABLES {
         assert!(
             environment.set.contains(&(name, value.to_owned())),
@@ -92,15 +101,21 @@ fn the_cpu_path_hides_every_card() {
         mask: DeviceMask::Cpu,
     };
     let environment = profile(cpu, None).environment();
-    assert!(
-        !environment
+    for (name, value) in [
+        ("VLLM_TARGET_DEVICE", "cpu"),
+        ("HIP_VISIBLE_DEVICES", ""),
+        ("CUDA_VISIBLE_DEVICES", ""),
+        ("ROCR_VISIBLE_DEVICES", ""),
+    ] {
+        let values: Vec<&str> = environment
             .set
             .iter()
-            .any(|(name, _)| MASK_VARIABLES.contains(name))
-    );
-    for name in MASK_VARIABLES.iter().chain(&REMOVED_VARIABLES) {
-        assert!(environment.removed.contains(name), "{name}");
+            .filter(|(set, _)| *set == name)
+            .map(|(_, set)| set.as_str())
+            .collect();
+        assert_eq!(values, [value], "{name}");
     }
+    assert!(environment.removed.is_empty());
 }
 
 #[test]

@@ -16,10 +16,18 @@ pub const HOST: &str = "127.0.0.1";
 pub const MODELS_LIMIT: usize = 256 * 1024;
 
 /// The variables through which the ROCm stack chooses visible cards. vLLM requires the HIP and
-/// CUDA names to agree, and the ROCr filter renumbers cards before both, so a launch sets the
-/// first two to its mask and removes the third (local-engines.md 10, vLLM conserving memory).
+/// CUDA names to agree, and the ROCr filter renumbers cards before both, so a card launch sets
+/// the first two to its mask and removes the third (local-engines.md 10, vLLM conserving memory).
 pub const MASK_VARIABLES: [&str; 2] = ["HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"];
-pub const REMOVED_VARIABLES: [&str; 1] = ["ROCR_VISIBLE_DEVICES"];
+/// The ROCr filter, which renumbers cards before the HIP and CUDA masks.
+pub const ROCR_MASK_VARIABLE: &str = "ROCR_VISIBLE_DEVICES";
+/// The variable that chooses the vLLM platform. vLLM finds a card through `amdsmi` whatever the
+/// masks say, and only this variable set to `cpu` makes it choose the CPU platform
+/// (`resolve_current_platform_cls_qualname` in `vllm/platforms/__init__.py`, vLLM 0.34.0). The
+/// CPU path sets it; a card launch removes an inherited value (ADE-20).
+pub const TARGET_DEVICE_VARIABLE: &str = "VLLM_TARGET_DEVICE";
+/// The value of `VLLM_TARGET_DEVICE` on the CPU path.
+pub const CPU_TARGET_DEVICE: &str = "cpu";
 
 /// Weights are managed by ADE, so the server never downloads, and it sends no usage report.
 pub const FIXED_VARIABLES: [(&str, &str); 3] = [
@@ -96,17 +104,29 @@ impl LaunchProfile<'_> {
         arguments
     }
 
-    /// The CPU path hides every card; a card launch sees exactly its cards in rank order.
+    /// The CPU path chooses the vLLM CPU platform and sets every mask empty, since a removed mask
+    /// shows every card; a card launch sees exactly its cards in rank order and drops the ROCr
+    /// filter and an inherited platform choice.
     pub fn environment(&self) -> LaunchEnvironment {
         let mut environment = LaunchEnvironment {
             set: FIXED_VARIABLES
                 .iter()
                 .map(|&(name, value)| (name, value.to_owned()))
                 .collect(),
-            removed: REMOVED_VARIABLES.to_vec(),
+            removed: Vec::new(),
         };
         match &self.placement.mask {
-            DeviceMask::Cpu => environment.removed.extend(MASK_VARIABLES),
+            DeviceMask::Cpu => {
+                environment
+                    .set
+                    .push((TARGET_DEVICE_VARIABLE, CPU_TARGET_DEVICE.to_owned()));
+                environment.set.extend(
+                    MASK_VARIABLES
+                        .into_iter()
+                        .chain([ROCR_MASK_VARIABLE])
+                        .map(|name| (name, String::new())),
+                );
+            }
             DeviceMask::Cards(ordinals) => {
                 let mask = ordinals
                     .iter()
@@ -116,6 +136,9 @@ impl LaunchProfile<'_> {
                 environment
                     .set
                     .extend(MASK_VARIABLES.map(|name| (name, mask.clone())));
+                environment
+                    .removed
+                    .extend([ROCR_MASK_VARIABLE, TARGET_DEVICE_VARIABLE]);
             }
         }
         environment
