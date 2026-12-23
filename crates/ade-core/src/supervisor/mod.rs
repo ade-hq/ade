@@ -1285,7 +1285,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     service.accounts.installs.begin_stop();
     let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
         let stopping = service.clone();
-        let notified = tokio::task::spawn_blocking(move || {
+        let notified = finished_first(move || {
             let phase = stopping.guard.set_phase(InstancePhase::Stopping);
             let notify = stopping.platform.lifetime.notify_stopping();
             stopping.trace("core.stopping");
@@ -1304,7 +1304,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             service.trace("requests.drain_timeout");
         }
         let stopping = service.clone();
-        tokio::task::spawn_blocking(move || {
+        finished_first(move || {
             stopping.pty.stop_all(&stopping);
             if stopping.commit_window_close().is_err() {
                 stopping.trace("window_close.commit_failed");
@@ -1314,9 +1314,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         .map_err(|_| StartError::internal())?;
         let installing = service.clone();
         let (idle, meeting) = tokio::join!(
-            tokio::task::spawn_blocking(move || {
-                installing.accounts.installs.wait_idle(INSTALL_STOP_BOUND)
-            }),
+            finished_first(move || { installing.accounts.installs.wait_idle(INSTALL_STOP_BOUND) }),
             tokio::time::timeout(INSTALL_STOP_BOUND, service.meetings.wait_idle()),
         );
         let idle = idle.map_err(|_| StartError::internal())?;
@@ -1340,7 +1338,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         // current filesystem operation. The store stays open until it joins.
         while daily_backup.join_next().await.is_some() {}
         let closing = service.clone();
-        tokio::task::spawn_blocking(move || {
+        finished_first(move || {
             drop(io);
             drop(closing.store.write().expect("store slot poisoned").take());
             closing.trace("store.closed");
@@ -1358,6 +1356,15 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             Err(StartError::stop_timeout())
         }
     }
+}
+
+/// Probe only: the core's thread gets no processor until the blocking step is done.
+fn finished_first<T: Send + 'static>(
+    step: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let step = tokio::task::spawn_blocking(step);
+    std::thread::sleep(Duration::from_millis(50));
+    step
 }
 
 #[cfg(feature = "test-loopback")]
