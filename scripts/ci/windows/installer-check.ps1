@@ -399,7 +399,10 @@ function Test-RemovalWithoutCore([string] $folder, [string] $data, [bool] $withD
 
     Assert (Get-Registration).Task 'the task is gone, so this step proves nothing'
     Assert ((Get-Content "$data\state\installer-check.txt") -eq 'kept') 'a file in the data folder is gone'
-    Assert $told.Text.Contains('Task Scheduler') "the uninstaller does not name the task: '$($told.Text)'"
+    # The message about a task that Windows did not remove also names Task Scheduler.
+    foreach ($words in 'ade-core.exe is missing or damaged', 'Task Scheduler') {
+        Assert $told.Text.Contains($words) "the uninstaller does not say '$words': '$($told.Text)'"
+    }
     $named = $told.Text.Contains('AppData\Local\ADE')
     Assert ($named -eq $withData) "asked to delete the data: $withData, the text names it: ${named}: '$($told.Text)'"
 
