@@ -1605,8 +1605,9 @@ export const en = {
     demoTitle: "Terminal demo",
     screen: "Terminal input",
     skip: "Skip to the terminal",
-    keyboardExit: "Press Ctrl+Shift+F6 to leave the terminal.",
-    keyboardShell: "Ctrl+Shift+K sends Ctrl+K to the terminal.",
+    keyboardExit: (keys: string) => `Press ${keys} to leave the terminal.`,
+    keyboardShell: (keys: string, sent: string) =>
+      `${keys} sends ${sent} to the terminal.`,
     output: {
       title: "Output actions",
       /** ADE-266: the floating bar's short label. */

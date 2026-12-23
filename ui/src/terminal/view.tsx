@@ -1,4 +1,10 @@
-import { detectPlatform, terminalNeedsCtrlKHelp } from "../actions/keys";
+import {
+  detectPlatform,
+  type Keys,
+  keysLabel,
+  terminalKeys,
+  terminalNeedsCtrlKHelp,
+} from "../actions/keys";
 import { isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ILinkHandler, type IMarker } from "@xterm/xterm";
@@ -791,10 +797,17 @@ export function TerminalView(props: {
   }
 
   // ADE-281: on a Mac the palette is ⌘K, so Ctrl+K reaches the terminal.
-  const keyboardText = () =>
-    terminalNeedsCtrlKHelp(detectPlatform(navigator))
-      ? `${strings.terminal.keyboardExit} ${strings.terminal.keyboardShell}`
-      : strings.terminal.keyboardExit;
+  // Mac-4: the keys are named as the system names them (keys.ts).
+  const keyboardText = () => {
+    const platform = detectPlatform(navigator);
+    const label = (keys: Keys) => keysLabel(keys, platform);
+    const exit = strings.terminal.keyboardExit(label(terminalKeys.leave));
+    if (!terminalNeedsCtrlKHelp(platform)) return exit;
+    return `${exit} ${strings.terminal.keyboardShell(
+      label(terminalKeys.shellCtrlK),
+      label(terminalKeys.ctrlK),
+    )}`;
+  };
 
   return (
     <>

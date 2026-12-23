@@ -1604,8 +1604,9 @@ export const ru: typeof en = {
     demoTitle: "Демо-терминал",
     screen: "Ввод в терминал",
     skip: "К терминалу",
-    keyboardExit: "Ctrl+Shift+F6 возвращает фокус из терминала.",
-    keyboardShell: "Ctrl+Shift+K передаёт Ctrl+K в терминал.",
+    keyboardExit: (keys: string) => `${keys} возвращает фокус из терминала.`,
+    keyboardShell: (keys: string, sent: string) =>
+      `${keys} передаёт ${sent} в терминал.`,
     output: {
       title: "Действия с выводом",
       /** ADE-266: the floating bar's short label. */
