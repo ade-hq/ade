@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
+import { languageName } from "../core/answer-language";
 import { pickPolicySetting, settingText } from "../core/settings-registry";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
@@ -180,6 +181,24 @@ function reason(key: string): string {
   return Object.hasOwn(text.reasons, key)
     ? text.reasons[key as keyof typeof text.reasons]
     : text.reasons.failed;
+}
+
+/** What the import does with the role's answer language, named in the file. */
+function languageLine(
+  role: string,
+  found: NonNullable<Preview["roles"][number]["language"]>,
+): string {
+  const words = text.language;
+  switch (found.status) {
+    case "copied":
+      return words.copied(languageName(found.answer_language));
+    case "kept":
+      return words.kept(languageName(found.answer_language));
+    case "unknown":
+      return words.unknown(role);
+    case "client_unavailable":
+      return words.clientUnavailable;
+  }
 }
 
 function disposition(key: string): string {
@@ -1209,6 +1228,19 @@ export function AccountImport(props: { actions: AccountActions }) {
                               <Show when={row.effort_deferred}>
                                 <p>{text.effortDeferred}</p>
                               </Show>
+                              <Show when={row.language}>
+                                {(found) => (
+                                  <p
+                                    class={
+                                      found().status === "unknown"
+                                        ? "accounts-warning"
+                                        : undefined
+                                    }
+                                  >
+                                    {languageLine(row.title, found())}
+                                  </p>
+                                )}
+                              </Show>
                               <Show when={row.issue}>
                                 {(issue) => (
                                   <p class="accounts-warning">
@@ -1376,6 +1408,19 @@ export function AccountImport(props: { actions: AccountActions }) {
                 <p role="status">
                   {text.receipt(done().accounts, done().pins, done().roles)}
                 </p>
+                <Show when={done().languages?.length}>
+                  <p>{text.language.saved}</p>
+                  <ul>
+                    <For each={done().languages}>
+                      {(entry) => (
+                        <li>
+                          <span translate="no">{entry.title}</span>:{" "}
+                          {languageName(entry.answer_language)}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
                 <button
                   type="button"
                   class="quiet"

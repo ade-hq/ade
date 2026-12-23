@@ -33,6 +33,7 @@ import {
   unfinished,
   vendor,
 } from "./handover";
+import { launchLanguageLine } from "./answer-language";
 import { PackView } from "./HandoverPack";
 import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -215,6 +216,12 @@ export function HandoverStatus(props: {
     if (handover().phase === "confirming") {
       if (handover().kind === "other_client")
         lines.push(text.confirm.goesTo(vendor(handover().to.client)));
+      const language = launchLanguageLine(
+        handover().to.client,
+        props.controls.savedLanguage(roleId()),
+        handover().to.profile,
+      );
+      if (language) lines.push(language);
       const shown = notice();
       if (shown) lines.push(shown);
       else if (current.state === "ready" && current.changed)

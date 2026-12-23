@@ -1,11 +1,16 @@
 import { expect, test } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
-import type { Accounts_import_preview_result } from "../src/ipc/wire.generated";
+import type {
+  Accounts_import_preview_result,
+  Accounts_import_receipt,
+} from "../src/ipc/wire.generated";
 
 type Setup = FixtureBuild & {
   locale: "en" | "ru";
   preview: Accounts_import_preview_result;
   expiry?: "review" | "confirm";
+  /** The roles whose answer language the confirmed import saved. */
+  languages?: Accounts_import_receipt["languages"];
 };
 
 function bridge(setup: Setup) {
@@ -228,7 +233,12 @@ function bridge(setup: Setup) {
                   expire();
                   break;
                 }
-                reply({ accounts: 1, pins: 1, roles: 1 });
+                reply({
+                  accounts: 1,
+                  pins: 1,
+                  roles: 1,
+                  ...(setup.languages ? { languages: setup.languages } : {}),
+                });
                 break;
               case "account.import.cancel":
                 reply({});
@@ -402,6 +412,136 @@ for (const locale of ["en", "ru"] as const) {
       ).toContain("account.import.confirm");
     });
   }
+}
+
+// ADE-417 (import.md, Answer language): what the import does with a role's
+// language, and which roles got one.
+const languageLines = {
+  ru: [
+    "Язык ответов: Русский",
+    "Язык ответов: English. Он уже задан у роли, импорт его не меняет.",
+    "compact.json, sessions[].language, роль «Unknown role»: adehq не знает этот язык. Язык ответов роли не изменится.",
+    "Язык ответов: для этого клиента пока недоступно. Импорт его не сохранит.",
+  ],
+  en: [
+    "Answer language: Russian",
+    "Answer language: English. The role already has it, and the import keeps it.",
+    "compact.json, sessions[].language, role “Unknown role”: adehq does not know this language. The role's answer language stays as it is.",
+    "Answer language: not available for this client yet. The import does not save it.",
+  ],
+};
+for (const locale of ["en", "ru"] as const) {
+  const ru = locale === "ru";
+  for (const width of [390, 1024, 1200, 1440])
+    test(`router import names the answer languages at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const found = [
+        ["Fixture PM", { status: "copied", answer_language: "ru" }],
+        ["Kept role", { status: "kept", answer_language: "en" }],
+        ["Unknown role", { status: "unknown", answer_language: null }],
+        [
+          "OpenCode role",
+          { status: "client_unavailable", answer_language: null },
+        ],
+      ] as const;
+      await addCoreBridge(page, bridge, {
+        locale,
+        preview: {
+          ...preview,
+          pins: [],
+          roles: found.map(([title, language], index) => ({
+            ...pmRole,
+            title,
+            session_id: `fixture-session-${String(index)}`,
+            key: index ? `role-${String(index)}` : "pm",
+            language,
+          })),
+        },
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      await page
+        .getByRole("button", {
+          name: ru ? "Импорт настроек роутера" : "Import router settings",
+        })
+        .click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+      await dialog.getByRole("button", { name: /compact\.json/ }).click();
+      await dialog
+        .getByRole("button", {
+          name: ru ? "Предпросмотр" : "Preview",
+          exact: true,
+        })
+        .click();
+      for (const line of languageLines[locale])
+        await expect(dialog.getByText(line, { exact: true })).toBeVisible();
+      const warning = dialog.getByText(languageLines[locale][2]!, {
+        exact: true,
+      });
+      await expect(warning).toHaveClass(/accounts-warning/);
+      await warning.scrollIntoViewIfNeeded();
+      await expect
+        .poll(() =>
+          dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+        )
+        .toBe(0);
+      await shot(page, {
+        path: info.outputPath(`ade-417-import-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+
+  test(`router import lists the roles that got a language in ${locale}`, async ({
+    page,
+  }) => {
+    await addCoreBridge(page, bridge, {
+      locale,
+      preview: {
+        ...preview,
+        roles: [
+          { ...pmRole, language: { status: "copied", answer_language: "ru" } },
+        ],
+      },
+      languages: [
+        { role_id: project, title: "Fixture PM", answer_language: "ru" },
+      ],
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const press = (name: string | RegExp) =>
+      page.getByRole("button", { name, exact: true }).click();
+    await press(ru ? "Импорт настроек роутера" : "Import router settings");
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+    await dialog.getByRole("button", { name: /compact\.json/ }).click();
+    await press(ru ? "Предпросмотр" : "Preview");
+    for (const name of [
+      ru ? /временные паузы/ : /active timed holds/,
+      ru ? "Сохранить сокращённый список" : "Apply this reduced list",
+    ])
+      await dialog.getByRole("checkbox", { name }).check();
+    await press(ru ? "Подтвердить ключ роли" : "Confirm this role key");
+    await dialog
+      .getByRole("combobox", {
+        name: ru ? "Аккаунт роли" : "Role account",
+        exact: true,
+      })
+      .selectOption("source:0");
+    await press(ru ? "Проверить выбор" : "Review choices");
+    await press(ru ? "Подтвердить импорт" : "Confirm import");
+    await expect(
+      dialog.getByText(
+        ru
+          ? "Язык ответов сохранён для ролей:"
+          : "Answer language saved for these roles:",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(dialog.getByRole("listitem")).toHaveText(
+      ru ? "Fixture PM: Русский" : "Fixture PM: Russian",
+    );
+  });
 }
 
 const rules = [

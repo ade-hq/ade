@@ -230,6 +230,18 @@ export const ru: typeof en = {
   },
 
   /** The desktop window's real source: the core's connection, actions and errors. */
+  answerLanguage: {
+    label: "Язык ответов",
+    asClient: "Как у клиента",
+    names: { ru: "Русский", en: "English" },
+    nextStart: "Применится при следующем запуске",
+    unavailable: "Для OpenCode пока недоступно",
+    openCode:
+      "В OpenCode язык ответов пока не применяется. OpenCode работает со своими настройками.",
+    notApplied:
+      "При этом запуске язык ответов не задан. Агент отвечает так, как настроен его клиент.",
+    willBe: (language: string) => `Язык ответов: ${language}`,
+  },
   worktreeSandbox: {
     label: "Песочница рабочей копии",
     off: "Выключено",
@@ -4930,6 +4942,16 @@ export const ru: typeof en = {
         duty: "Дежурный",
         reviewer: "Ревьюер",
         agent: "Агент",
+      },
+      language: {
+        copied: (language: string) => `Язык ответов: ${language}`,
+        kept: (language: string) =>
+          `Язык ответов: ${language}. Он уже задан у роли, импорт его не меняет.`,
+        unknown: (role: string) =>
+          `compact.json, sessions[].language, роль «${role}»: ${appName} не знает этот язык. Язык ответов роли не изменится.`,
+        clientUnavailable:
+          "Язык ответов: для этого клиента пока недоступно. Импорт его не сохранит.",
+        saved: "Язык ответов сохранён для ролей:",
       },
       receipt: (accounts: number, pins: number, roles: number) =>
         `Сохранено аккаунтов: ${accounts}, настроек проектов: ${pins}, ролей: ${roles}.`,

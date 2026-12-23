@@ -2493,8 +2493,22 @@ test("the core's longest message wraps on a phone in both blocks", async ({
 // копии» stands among the fields. The longest texts are on the page. On a phone
 // the fields scroll in their own region above the bar (ADE-383).
 const fieldNames = {
-  ru: ["Клиент", "Аккаунт", "Модель", "Усилие", "Песочница рабочей копии"],
-  en: ["Client", "Account", "Model", "Effort", "Worktree sandbox"],
+  ru: [
+    "Клиент",
+    "Аккаунт",
+    "Модель",
+    "Усилие",
+    "Песочница рабочей копии",
+    "Язык ответов",
+  ],
+  en: [
+    "Client",
+    "Account",
+    "Model",
+    "Effort",
+    "Worktree sandbox",
+    "Answer language",
+  ],
 };
 const listLine = { ru: "Из настроек клиента", en: "From client settings" };
 

@@ -11,7 +11,12 @@ import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
-import { WorktreeSandboxField } from "./RoleControl";
+import { AnswerLanguageField, WorktreeSandboxField } from "./RoleControl";
+import {
+  languagePatch,
+  shownLanguage,
+  type RoleLanguage,
+} from "./answer-language";
 import { ManagedLaunchNotice } from "./RoleTabHeader";
 import { ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -78,6 +83,9 @@ export function CoreRoleForm(props: {
   const [model, setModel] = createSignal(props.defaults?.model ?? "");
   const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
+  const [language, setLanguage] = createSignal<RoleLanguage>();
+  const savedLanguage = () =>
+    props.single ? props.controls.savedLanguage("agent") : null;
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const folderId = createUniqueId();
@@ -162,6 +170,7 @@ export function CoreRoleForm(props: {
               role: { key: props.single ? "agent" : key, title: name },
               client: client(),
               ...(sandbox() ? { sandbox: mode() } : {}),
+              ...languagePatch(client(), savedLanguage(), language()),
               ...(source
                 ? { resume_from_session: { ...source, confirm_stop: true } }
                 : {
@@ -301,6 +310,12 @@ export function CoreRoleForm(props: {
                 />
               </div>
             </Show>
+            <AnswerLanguageField
+              client={client()}
+              value={shownLanguage(client(), savedLanguage(), language())}
+              busy={busy()}
+              change={setLanguage}
+            />
           </div>
           <Show when={!resume() && writesInDialogue(client())}>
             <SettingsSwitch

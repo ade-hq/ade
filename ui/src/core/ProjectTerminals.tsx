@@ -16,6 +16,7 @@ import type {
   Common_AccountClient,
   Common_AccountMove,
   Common_AdapterHandover,
+  Common_AdapterRole,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -49,6 +50,7 @@ import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
+import type { RoleLanguage } from "./answer-language";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
@@ -423,6 +425,11 @@ export function createProjectTerminals(
   // Without the roles topic, `role.list` is read when a role tab changes and
   // each second while a handover is unfinished.
   const [handoverTick, setHandoverTick] = createSignal(0);
+  // What that read said of the roles: where role control is not offered, the
+  // saved answer language is known from here alone.
+  const [listedRoles, setListedRoles] = createSignal<
+    readonly Common_AdapterRole[]
+  >([]);
   createEffect(
     () => {
       if (liveRoles() !== null) return null;
@@ -442,6 +449,7 @@ export function createProjectTerminals(
         .request("role.list", { project_id: projectId() })
         .then(({ roles }) => {
           if (!live) return;
+          setListedRoles(roles);
           for (const role of roles) rememberHandover(role.id, role.handover);
         })
         .catch(() => undefined);
@@ -600,6 +608,25 @@ export function createProjectTerminals(
       void action.run(() =>
         connected.request("role.set_sandbox", { role_id: roleId, sandbox }),
       );
+    },
+    /** The role's saved answer language; `null` is «Как у клиента». */
+    savedLanguage: (key: string): RoleLanguage =>
+      (liveRoles() ?? listedRoles()).find(
+        (role) => role.key === key || role.id === key,
+      )?.profile?.answer_language ?? null,
+    setLanguage(roleId: string, language: RoleLanguage) {
+      const connected = client();
+      if (!connected || busy()) return;
+      setActivity("changingRole");
+      void action.run(async () => {
+        const { role } = await connected.request("role.set_profile", {
+          role_id: roleId,
+          answer_language: language,
+        });
+        setListedRoles((listed) =>
+          listed.map((each) => (each.id === role.id ? role : each)),
+        );
+      });
     },
     worktrees,
     worktreeId,
