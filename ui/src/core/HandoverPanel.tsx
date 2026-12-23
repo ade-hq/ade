@@ -636,7 +636,7 @@ export function HandoverPanel(props: {
     // A pause that came during the press is drawn after it.
     if (isPaused(launch.preview()) && !isPaused(shownLaunch())) return;
     // The plan may give an account by now, with a client nobody saw: this press only asks.
-    if (namesNobody(shownLaunch())) {
+    if (namesNobody(launch.preview())) {
       setPlanAsked((times) => times + 1);
       unnamed.made();
       return;
