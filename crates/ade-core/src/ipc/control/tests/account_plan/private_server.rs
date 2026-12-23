@@ -24,6 +24,8 @@ const WAYS: [Way; 5] = [Way::Stop, Way::Exit, Way::Kill, Way::Restart, Way::Core
 struct Watched {
     /// The server does not go when it is told to.
     stays: AtomicBool,
+    /// Its processes can no longer be recorded.
+    unreadable: AtomicBool,
     /// Whether its generation had ended already when it was told to go.
     late: Mutex<Option<bool>>,
 }
@@ -96,6 +98,11 @@ impl ProcessTree for Server {
     }
 
     fn record(&self) -> Result<RecordedTree, PlatformError> {
+        if self.watched.unreadable.load(Ordering::SeqCst) {
+            return Err(PlatformError::Unsupported {
+                what: "process tree",
+            });
+        }
         self.tree.record()
     }
 }
@@ -161,7 +168,7 @@ fn server(core: &Core, project: &str, stays: bool) -> (Lease, Arc<Watched>, u32)
         db: database(core),
         project: project.into(),
     });
-    (Lease::new(child.stdin, tree), watched, pid)
+    (Lease::new(child.stdin, tree).unwrap(), watched, pid)
 }
 
 /// A role whose session is verified, with a private server beside its tab.
@@ -298,6 +305,20 @@ async fn a_private_server_that_does_not_go_keeps_the_session() {
         seen,
         WAYS.map(|way| (way, true, "possible".to_owned(), true))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_core_asks_about_the_private_server_even_if_its_last_record_failed() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let account = core.account(&mut owner).await;
+    let db = database(&core);
+    let role = Role::start(&core, &mut owner, &account, Way::Stop, true).await;
+    role.watched.unreadable.store(true, Ordering::SeqCst);
+    role.end(&mut core, &mut owner, Way::Stop).await;
+    let left = wait("the end of the generation", || ended(&db, &role.project)).await;
+    // The tab is empty: its tree would free the session in the next core.
+    assert_eq!(left, ("possible".to_owned(), Some(role.server)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

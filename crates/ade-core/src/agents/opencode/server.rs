@@ -9,7 +9,9 @@ use std::{
     time::Duration,
 };
 
-use ade_platform::{LaunchSpec, PipedStdio, Platform, ProcessTree, RecordedTree, Signal};
+use ade_platform::{
+    LaunchSpec, PipedStdio, Platform, PlatformError, ProcessTree, RecordedTree, Signal,
+};
 use reqwest::{Client, Method, RequestBuilder, Response, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,24 +46,38 @@ pub(crate) struct Lease {
     stdin: Option<Box<dyn Write + Send>>,
     tree: Arc<dyn ProcessTree>,
     ended: bool,
-    /// Its processes as they were before it was told to end.
-    record: Option<RecordedTree>,
+    /// Its processes, for a later core to look for: from its start on, and once more before it is
+    /// told to end.
+    record: RecordedTree,
 }
 
 /// A private server that was told to end and is not proved gone.
 pub(crate) struct Left {
     pub tree: Arc<dyn ProcessTree>,
-    pub record: Option<RecordedTree>,
+    pub record: RecordedTree,
 }
 
 impl Lease {
-    pub(crate) fn new(stdin: Option<Box<dyn Write + Send>>, tree: Box<dyn ProcessTree>) -> Self {
-        Self {
+    /// A server that cannot be recorded is ended at once: if it outlived this core, no later one
+    /// could tell that it still writes the session.
+    pub(crate) fn new(
+        stdin: Option<Box<dyn Write + Send>>,
+        tree: Box<dyn ProcessTree>,
+    ) -> Result<Self, PlatformError> {
+        let record = match tree.record() {
+            Ok(record) => record,
+            Err(failure) => {
+                drop(stdin);
+                let _ = tree.stop(Signal::Kill, Duration::ZERO);
+                return Err(failure);
+            }
+        };
+        Ok(Self {
             stdin,
             tree: Arc::from(tree),
             ended: false,
-            record: None,
-        }
+            record,
+        })
     }
 
     /// End the server and wait for it, bounded. `None` only when its processes are proved gone. A
@@ -71,7 +87,9 @@ impl Lease {
             self.tree.unit()
         } else {
             self.ended = true;
-            self.record = self.tree.record().ok();
+            if let Ok(record) = self.tree.record() {
+                self.record = record;
+            }
             // The pinned server interprets EOF as the end of its lease.
             drop(self.stdin.take());
             let _ = self.tree.wait(Duration::from_millis(350));
@@ -227,11 +245,8 @@ fn start(
             },
         )
         .map_err(|_| unavailable())?;
-    if server
-        .insert(Lease::new(child.stdin.take(), child.tree))
-        .stdin
-        .is_none()
-    {
+    let lease = Lease::new(child.stdin.take(), child.tree).map_err(|_| unavailable())?;
+    if server.insert(lease).stdin.is_none() {
         return Err(unavailable());
     }
     let stdout = child.stdout.take().ok_or_else(unavailable)?;

@@ -875,7 +875,7 @@ impl Manager {
                 drop(opencode.take());
                 if let Some(left) = server.as_mut().and_then(Lease::end) {
                     generation.unit_kind = unit_kind(left.tree.containment());
-                    generation.tree = left.record;
+                    generation.tree = Some(left.record);
                     generation.survivors = Survivors::Possible;
                     self.keep(&row.id, row.generation, vec![left.tree]);
                 }
@@ -2483,13 +2483,12 @@ fn end_server(process: &Running, end: &mut End) {
         *server = None;
         return;
     };
-    // One tree is recorded for the next core. Without the server's, an empty tab would be all it
-    // could ask about.
+    // One tree is recorded for the next core, and an empty tab says nothing about the server.
     if end.stop.unit.proves_empty() {
         end.stop.unit = UnitState::Unknown {
             reason: "the private server is not proved gone",
         };
-        end.tree = left.record.or(end.tree.take());
+        end.tree = Some(left.record);
     }
 }
 
