@@ -692,6 +692,8 @@ Rows apply in order; the first that matches decides.
 | Listed as `prunable` | `ready`, `missing` or `failed` | Row `missing` with Git's reason. ADE runs neither `git worktree prune` nor `repair`; a moved directory stays `missing` until the owner acts. `seen_at` stays as it was, because the folder may hold another worktree when it returns. |
 | Not listed | `ready`, `missing` or `failed` | Row deleted. Event `worktree.removed`. |
 
+A deleted row and the `discovered` row that replaces it, and all rows that change paths, are committed in one transaction, and their events follow the commit. A listed checkout that cannot be read, such as a locked worktree on a disk that is away, does not stop the others: they are reconciled first, then the read's error is returned. In such a run the rows of that checkout and every unlisted row stay as they are, and so does a row displaced from its path while Git still keeps its administrative directory, together with every row that would take its place.
+
 #### 4.4.7 Repository queue and holders
 
 Git commands and holder reservations of one project run through one FIFO queue keyed by the canonical path of the project's common directory. A request waits at most 60 s for its turn; then `timeout` with `what: "repo_queue"`, not admitted and retryable, so the same request may be sent again. Reads that consult only the registry do not queue. Projects do not block each other.
