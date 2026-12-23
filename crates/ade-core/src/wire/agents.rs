@@ -322,7 +322,8 @@ wire_enum!(RecoveryHistoryKind {
     PmNotice,
     OwnerNotice,
     Authority,
-    Policy
+    Policy,
+    Continuation
 });
 wire_enum!(RecoverySource { Core, Owner, Duty });
 

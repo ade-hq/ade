@@ -260,6 +260,39 @@ pub(crate) fn read_file(
     })
 }
 
+/// Whether the client's record at `path` holds a message to the agent that is exactly one of
+/// `texts`, dated `since` or later. Each of `texts` begins with `mark`. `tail` reads only that
+/// many bytes from the end.
+pub(crate) fn holds_message(
+    client: AccountClient,
+    path: &std::path::Path,
+    (mark, texts): (&str, &[String]),
+    since: i64,
+    tail: Option<u64>,
+) -> io::Result<bool> {
+    let source = source(client).ok_or(io::ErrorKind::Unsupported)?;
+    let from = match tail {
+        Some(tail) => std::fs::metadata(path)?.len().saturating_sub(tail),
+        None => 0,
+    };
+    page::any(path, source, from, mark.as_bytes(), |item| {
+        let DialogueItem::Message {
+            role: DialogueRole::User,
+            text,
+            at,
+            ..
+        } = item
+        else {
+            return false;
+        };
+        texts.iter().any(|wanted| wanted == text.trim())
+            && at
+                .as_deref()
+                .and_then(crate::wire::accounts::parse_limit_timestamp)
+                .is_none_or(|at| at >= since)
+    })
+}
+
 /// How long a generation whose file was not found waits before the search runs
 /// again (a Codex search walks a folder tree).
 const RETRY_MS: i64 = 5_000;

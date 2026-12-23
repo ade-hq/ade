@@ -543,6 +543,8 @@ impl LaunchPlan {
                 quota_reset: None,
                 limit_input: None,
                 quota_mark: None,
+                ended_in: None,
+                continuation: None,
             },
             settings,
             files: Vec::new(),

@@ -34,9 +34,74 @@ An explicit stop, pause, remove, reap, or window-close policy that stops the rol
 
 1. The instance holding the core guard is the single recovery writer. After start-up settlement and before any unattended launch, it reconciles the recorded stop, policy, authority, latest role generation, process tree and any unfinished launch, move or handover. The new duty module schedules one due attempt per role and shares account probes. Its work serializes with IPC and manual role mutations under the existing project and tab fences. This prevents the boot scan and a reset event from working from the same stopped snapshot.
 2. The writer must prove the old generation and all possible survivors gone. A boot change can prove this for recorded processes from the earlier boot. On the same boot, use process identity and containment, including any prior possibly surviving generation that holds the session lease. If liveness is ambiguous, wait for settlement or give up. A missing tab, an expired duty lease or a PID alone cannot prove exit. This stops a replacement from racing a detached child or a reused PID.
-3. Resolve the verified vendor session ID against the saved client, account, home and worktree. Check that the saved transcript or rollout is accessible and that the adapter supports an exact-ID resume. Use the existing launch path with that ID and no startup prompt. It must preserve the role and tab IDs, increment the tab's generation, keep the task assignment, and reserve the client/session lease in the spawn transaction. A changed binding gives up. When an exact resume is unavailable, use the managed replacement rules below if enabled.
+3. Resolve the verified vendor session ID against the saved client, account, home and worktree. Check that the saved transcript or rollout is accessible and that the adapter supports an exact-ID resume. Use the existing launch path with that ID. The only startup prompt it may carry is adehq's own line for Claude Code and Codex in a terminal ([below](#going-on-with-the-work-ade-444)). The launch must preserve the role and tab IDs, increment the tab's generation, keep the task assignment, and reserve the client/session lease in the spawn transaction. A changed binding gives up. When an exact resume is unavailable, use the managed replacement rules below if enabled.
 4. Right at spawn admission, recheck the expected generation and binding, stop intent, policy, authority epoch and account eligibility under the existing fences. Commit the attempt's operation ID and spawn intent before creating the process. If the core stops between admission and recording the result, the next instance must settle that same attempt from its receipt, generation and process evidence before it can retry. Treat unknown or mismatched post-spawn evidence as a failed resume. Settle the attempted process and keep the session reserved while it may still be alive. This handles an owner edit, a competing manual launch, and a lost spawn result without launching twice.
-5. A live process is only the start of verification. For a resume, require the adapter's trusted same-ID evidence for the new generation. Use the native process and matching rollout proof for an idle Codex resume where available, and reject a later conflicting hook as an identity failure. Await resume confirmation without sending a turn. If the adapter cannot establish the ID within 60 seconds, stop the attempted generation through the ordinary lifecycle and record why.
+5. A live process is only the start of verification. For a resume, require the adapter's trusted same-ID evidence for the new generation. Use the native process and matching rollout proof for an idle Codex resume where available, and reject a later conflicting hook as an identity failure. Await resume confirmation without sending anything more; in a managed dialogue adehq's own line follows once the proof is recorded. A launch that carried the line can already be in a turn. If it proves to be another session, it is stopped all the same, and the extra line there is accepted. If the adapter cannot establish the ID within 60 seconds, stop the attempted generation through the ordinary lifecycle and record why.
+
+## Going on with the work (ADE-444)
+
+A resumed session waits for a message. So the core gives the agent one line of its own: the session was interrupted, why, read the rules again, go on. It does so only where ADE's own writer brings the role back. Manual resumes and the window-close restore open no episode, so they get no line and keep their own rules. Recovery itself stays off until the owner turns a switch on.
+
+### What carries it
+
+| Client and mode | Way | How the end of the last turn is known |
+| --- | --- | --- |
+| Claude Code, terminal | The first message of the launch that resumes the exact verified session | The ended generation stood in `waiting_input` and its `Stop` is newer than its last prompt. The core saves the state a generation ended in, so an open permission or question is not an ended turn. |
+| Codex, terminal | The same | The last turn record of the saved rollout is `task_complete` without an error, written after that generation reported the session: the rollout is the session's, and an older end belongs to an older generation. Codex keeps it and flushes it, and a shutdown inside a turn writes `turn_aborted` ([kept events](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/rollout/src/policy.rs#L153-L155), [shutdown](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/core/src/session/handlers.rs#L462-L482)), so this holds after a core stop. An open permission leaves the turn without an end. |
+| Claude Code, writing in the dialogue | The managed queue, after the proof, as a turn from `core` (adapters.md 13.6) | The queue's last settled turn is `complete`. |
+| Qwen Code, Antigravity CLI, terminal | None | Not used: without a way in, the person is told instead. |
+
+Nothing is typed into a terminal (adapters.md 6.6). A generation that saw no turn says nothing about the last one; the core then looks at the episode's earlier generations. A held limit means the turn was cut, whatever the record says. A stop at a start gate, the account's ceiling or the project's share, counts as a limit too: ADE stops the role there between turns, so its last turn had ended, but its work had not, and the line is sent. When the end is unknown the line is sent, and lets the agent stop.
+
+### Terminal: chosen and recorded before the launch
+
+The core chooses after every check of the attempt has passed: authority, session, account, sign-in, billing route, room and gates. The spawn transaction repeats them and writes the attempt and a `continuation` row `sent` together, before the process exists. If a check fails there, neither the launch nor the line happens. So the line never starts a turn on an API account, on one with overage or past a limit. No setting that would allow it is added.
+
+An episode has up to three launches. A later one looks for the line that an earlier one carried: a user message with exactly this text in the session's own record, not older than the `sent` row.
+
+| The record | The next launch |
+| --- | --- |
+| holds the line | does not carry it. It was received once. |
+| was read whole, to a finished last row, and does not hold it, and the client reported no message in that generation | carries it, with a new `sent` row. The process is proved gone before any launch, so the earlier line can no longer arrive. |
+| cannot be read, or lacks the line although the client reported a message | does not carry it. Whether it arrived is unknown. |
+
+This also settles a core that dies between the row and the launch.
+
+### Managed dialogue: after the proof
+
+On the writer's tick, under the tab's lifecycle fence, the core waits for a ready transport at most `recovery_confirm_ms` from the proof, checks authority and account again, and submits the line. The turn's id is the episode's id. It is saved as `submitting` before anything is written to Claude, as a mail notice is, and never as `queued`: a queued turn outlives its generation, and a later launch by hand would send it. A queue that has this id gets no second line. If the core dies after the save, the next launch looks for the id in the transcript, as for any turn. An unread-mail notice waits for the decision, so that mail does not take the turn first. The core does not see an unsent draft in the composer; the line leaves it as it is.
+
+### History
+
+Each decision is a `recovery_history` row of the kind `continuation`, with the generation and a reason. The kind joins the wire enum. The column has no fixed list, so the store needs no migration. An older reader that checks the list can refuse a history that has the kind. The text is not stored.
+
+| Reason | Meaning | The person waits |
+| --- | --- | --- |
+| `sent` | The launch carried the line. A second row follows. | no |
+| `delivered` | The record holds the line, or Claude repeated the managed turn's id. It does not say that the work was done. | no |
+| `unconfirmed` | No such evidence within `recovery_confirm_ms` of the proof (in a dialogue, of the submission), or it cannot be known whether an earlier launch delivered it. | yes |
+| `already_sent` | An earlier launch of this episode delivered it, and the role was interrupted again. | yes |
+| `no_transport` | Qwen Code, Antigravity CLI and any other client without a way in. | yes |
+| `nothing_open` | The last turn is known to have ended, and no limit stood. | no |
+| `handover` | Recovery started a fresh session, whose first message already says to continue. | no |
+| `duty` | An integrated duty asked for the resume, and can write to the role. | no |
+| `person_wrote`, `working`, `waiting` | Dialogue only: the person's message or one queued before the stop goes first; Claude already works; the role waits on a question, a permission or a limit. | no; a request or a limit is a wait of its own |
+| `unconfirmed_turn`, `not_ready`, `policy`, `account` | Dialogue only: an earlier turn is still uncertain; the transport did not become ready; the authority or the account no longer allows it. | yes |
+
+Rows other than `sent` are written after the proof, at most one for a generation. The episode's outcome does not depend on them.
+
+### A role that stands
+
+A role that was brought back, should have gone on and stands is a wait of the person: `resumed_idle` in waiting.md, for the reasons marked above. Losing the line is therefore never silent. The wait ends when the agent starts a turn or the person sends it a message; in a dialogue it stays while an earlier uncertain turn holds that message back.
+
+### The text
+
+It is sent in the interface language, by the rule the notifications use. In a dialogue it is signed as adehq's (adapters.md 13.6); in a terminal the text names adehq itself.
+
+- «adehq: сессия прервалась и теперь возобновлена. Причина: {лимит | перезапуск компьютера или adehq | сбой}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись.»
+- "adehq: the session was interrupted and is now resumed. Cause: {a limit | a restart of the computer or adehq | a crash}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
+
+A role that is still running at its limit has no qualifying end, so it has no episode and no line here.
 
 ## Account eligibility and wakeups
 

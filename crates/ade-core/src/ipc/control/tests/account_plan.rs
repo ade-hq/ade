@@ -1158,6 +1158,77 @@ async fn reboot_replaces_a_blocked_exact_account_using_the_same_session() {
     assert_no_launch(&core);
 }
 
+/// The first message a launch carries.
+fn first_message(launch: &Launch) -> Option<&str> {
+    let at = launch.args.iter().position(|arg| arg == "--")?;
+    Some(&launch.args[at + 1])
+}
+
+/// The line that tells a role brought back after a restart to go on.
+fn restart_line(core: &Core) -> String {
+    crate::agents::continuation::line(
+        crate::wire::agents::RecoveryCause::Reboot,
+        crate::notifications::Language::chosen(&core.service()),
+    )
+}
+
+/// recovery.md, going on with the work: another account of the plan takes the same session over,
+/// and its launch carries the line as the exact one would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reboot_successor_tells_the_same_session_to_go_on_once() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, source) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    pair.first.reading(&core, 100, now() + 3_600_000);
+    drop(peer);
+    core.restart();
+    let successor = last_launch(&core);
+    assert_resume(&successor, &pair.second, &source);
+    let line = restart_line(&core);
+    assert_eq!(first_message(&successor), Some(line.as_str()));
+
+    // Claude Code writes the message into the session, and the history says that it arrived.
+    let row = json!({"type":"user","timestamp":timestamp(now()),"sessionId":source.session,
+        "uuid":Uuid::now_v7(),"message":{"role":"user","content":line}});
+    let mut record = fs::OpenOptions::new()
+        .append(true)
+        .open(transcript(&successor))
+        .unwrap();
+    std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+    let terminal = json!({"id":started["terminal"]["id"], "generation":2});
+    let _proof = verified_claude(&core, &terminal, &successor, true).await;
+    let role = started["role"]["id"].as_str().unwrap().to_owned();
+    let reasons = wait("the delivered line", || {
+        let db = core.db();
+        let mut rows = db
+            .prepare(
+                "SELECT reason FROM recovery_history
+                 WHERE role_id = ?1 AND kind = 'continuation' ORDER BY seq",
+            )
+            .unwrap();
+        let reasons: Vec<String> = rows
+            .query_map([&role], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (reasons.len() == 2).then_some(reasons)
+    })
+    .await;
+    assert_eq!(reasons, ["sent", "delivered"]);
+    assert_no_launch(&core);
+}
+
 async fn reboot_policy(owner: &mut Client, started: &Value) {
     let response = owner.req("role.recovery.set", json!({
         "role_id":started["role"]["id"], "on_reboot":true, "on_crash":false, "on_reset":false,
@@ -1331,6 +1402,8 @@ async fn codex_overflow_reboot(proof: RebootCodexProof) {
             .windows(2)
             .any(|pair| pair[0] == "resume" && pair[1] == source.session)
     );
+    let line = restart_line(&core);
+    assert_eq!(first_message(&resumed), Some(line.as_str()));
     assert_model(&resumed, "gpt-6.2-sol");
     let terminal = json!({"id":started["terminal"]["id"], "generation":2});
     let resumed_host = processes.live_stamp(resumed.pid).unwrap();

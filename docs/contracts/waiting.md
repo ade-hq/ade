@@ -1,6 +1,6 @@
 # What waits for the person
 
-One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project's card, the project's overview and the single agent's page read it from the tab's optional field `waits` (`common.schema.json#/$defs/Waits`), and none of them reads the adapter's state for it (tasks.md 9.2). A core without the field gives them no waits. `terminal.updated` comes when a wait begins, ends or gives way to the next, also when time alone did it.
+One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project's card, the project's overview and the single agent's page read it from the tab's optional field `waits` (`common.schema.json#/$defs/Waits`), and none of them reads the adapter's state for it (tasks.md 9.2). A core without the field gives them no waits. A new `reason` extends a closed list, so a reader that checks the older list can refuse the tab. `terminal.updated` comes when a wait begins, ends or gives way to the next, also when time alone did it.
 
 Questions, proposals, approvals of role control, merges and CI are not states of a tab. They keep their own sources (tasks.md 9.2, control.md 10, owner-pages.md).
 
@@ -9,7 +9,7 @@ Questions, proposals, approvals of role control, merges and CI are not states of
 A role's tab has at most one wait: `Waits` `{id, reason, since}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
 
 - `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row in Overview has the mark «Из уведомления» only while the tab's wait has this id. The agent's next request never inherits the mark, also when the row was already open as the notice was pressed. The row of a refused move compares its block's id.
-- `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
+- `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `resumed_idle` it is when the core found that the role stands. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
 
 ## 2. The reasons
 
@@ -20,6 +20,7 @@ The first that holds is the tab's wait.
 | `hooks_question` | Codex runs in `waiting_approval` with a `pending` binding: before the binding it can only ask about ADE's hooks (homes.md 3.3) | the state's start |
 | `permission` | any client runs in `waiting_approval` | the request's id in a managed dialogue (adapters.md 13.6); in a raw terminal the state's start, or the first request after the person typed there |
 | `question` | the same, and the request is Claude Code's question tool (`AskUserQuestion`). It raises `PermissionRequest` at once, in a managed dialogue and in a raw terminal; for the terminal the core remembers the tool of the open request in memory | as for `permission` |
+| `resumed_idle` | ADE brought the role back by itself, it should have gone on, and it stands: the line that tells it to go on had no way in, or did not arrive for certain (recovery.md, going on with the work). It goes when the agent starts a turn or the person sends a message there, but not while an earlier uncertain turn of a dialogue holds that message back | the generation |
 | `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes. For Codex, see below | the state's start |
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
@@ -38,6 +39,7 @@ Below 2.1.335, and where the version is not known, ADE leaves the hook out: an o
 ## 3. What is not a wait
 
 - A finished turn (`waiting_input`), however long ago it ended. No row, no number.
+- A role that ADE brought back after its last turn had ended, or that the person or the window's restore resumed.
 - A start that failed: whoever started it gets the error.
 - Codex without a first message, Antigravity and OpenCode saying nothing after the start: they report only from the first message on.
 - Claude Code or Qwen Code with its hooks known to be off (`hooks_disabled`, `unsupported_version`): the tab says so itself.

@@ -15,7 +15,11 @@ use std::{
 use ade_platform::ExitStatus;
 use uuid::Uuid;
 
-use super::{Service, now};
+use super::{
+    Service,
+    continuation::{self, GoingOn},
+    now,
+};
 use crate::{
     ipc::receipts::Receipt,
     pty::RecoveryAttempt as Attempt,
@@ -65,6 +69,9 @@ pub(crate) struct Duty {
     scan: AtomicBool,
     ready: AtomicBool,
     running: Mutex<()>,
+    /// The proved generations whose line is still on its way (recovery.md, going on with the
+    /// work). They end with this instance, so nothing of this is saved.
+    pub(super) going_on: Mutex<Vec<GoingOn>>,
 }
 
 impl Default for Duty {
@@ -77,6 +84,7 @@ impl Default for Duty {
             scan: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
+            going_on: Mutex::default(),
         }
     }
 }
@@ -186,6 +194,7 @@ pub(crate) fn tick(service: &Arc<Service>) {
             }
         }
     }
+    continuation::tick(service, &store);
     if stepped {
         // Publish the PM notices the steps committed.
         crate::tasks::mail::flush(service, &store.lock().expect("store poisoned"));
@@ -902,7 +911,11 @@ fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -
             row.reason = Some("verified".into());
             row.op_id = current.op_id.clone();
             service.trace("recovery.verified");
-            write(&mut guard, &current, vec![row])?;
+            let mut rows = vec![row];
+            rows.extend(continuation::at_proof(
+                service, &guard, &current, target, at,
+            )?);
+            write(&mut guard, &current, rows)?;
             drop(guard);
             publish_role(service, store, &current);
             Ok(())
@@ -1268,7 +1281,7 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
     }
 }
 
-fn publish_role(service: &Service, store: &Arc<Mutex<Store>>, episode: &Episode) {
+pub(super) fn publish_role(service: &Service, store: &Arc<Mutex<Store>>, episode: &Episode) {
     publish_roles(
         service,
         store,

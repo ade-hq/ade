@@ -254,6 +254,7 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   limit: UnplugIcon,
   move_blocked: UnplugIcon,
   start_unconfirmed: TerminalIcon,
+  resumed_idle: TerminalIcon,
 };
 
 /**

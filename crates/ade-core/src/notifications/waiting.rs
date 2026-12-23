@@ -19,6 +19,7 @@ pub(crate) enum Asks {
     Limit,
     MoveBlocked,
     StartUnconfirmed,
+    ResumedIdle,
     /// Asks nothing: the turn the person's message started is over.
     TurnEnded,
 }
@@ -32,12 +33,13 @@ impl From<WaitReason> for Asks {
             WaitReason::Limit => Self::Limit,
             WaitReason::MoveBlocked => Self::MoveBlocked,
             WaitReason::StartUnconfirmed => Self::StartUnconfirmed,
+            WaitReason::ResumedIdle => Self::ResumedIdle,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Language {
+pub(crate) enum Language {
     English,
     Russian,
 }
@@ -51,6 +53,13 @@ impl Language {
             Some(base) if base.eq_ignore_ascii_case("ru") => Self::Russian,
             _ => Self::English,
         }
+    }
+
+    pub(crate) fn chosen(service: &Service) -> Self {
+        Self::of(
+            service.chosen_language().as_deref(),
+            ade_platform::interface_locale().as_deref(),
+        )
     }
 }
 
@@ -97,6 +106,14 @@ impl Asks {
                 "Запуск не подтверждён: посмотрите в терминале",
                 "Открыть в «Обзоре»",
             ),
+            (Self::ResumedIdle, Language::English) => (
+                "Session resumed, but the agent did not go on: write to it",
+                "Open in Overview",
+            ),
+            (Self::ResumedIdle, Language::Russian) => (
+                "Сессия возобновлена, но агент не продолжил: напишите ему",
+                "Открыть в «Обзоре»",
+            ),
             (Self::TurnEnded, Language::English) => {
                 ("Turn finished: look at the answer", "Open terminal")
             }
@@ -115,6 +132,7 @@ impl Asks {
             Self::Limit => "notifications.owner_limit",
             Self::MoveBlocked => "notifications.owner_move_blocked",
             Self::StartUnconfirmed => "notifications.owner_start_unconfirmed",
+            Self::ResumedIdle => "notifications.owner_resumed_idle",
             Self::TurnEnded => "notifications.turn_ended",
         }
     }
@@ -169,11 +187,7 @@ impl Notifications {
         address: String,
     ) {
         service.trace(asks.stage());
-        let language = Language::of(
-            service.chosen_language().as_deref(),
-            ade_platform::interface_locale().as_deref(),
-        );
-        let (text, label) = asks.words(language);
+        let (text, label) = asks.words(Language::chosen(service));
         self.deliver_labelled(
             service,
             Reason::Input,

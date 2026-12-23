@@ -6,7 +6,9 @@ use crate::{
     supervisor::timestamp,
     wire::{
         accounts::{AccountClient, parse_limit_timestamp},
-        agents::{AdapterBinding, AdapterNote, AdapterState, AdapterVerification},
+        agents::{
+            AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
+        },
         terminals::{State, WaitReason, Waits},
     },
 };
@@ -33,6 +35,8 @@ pub(crate) struct Asked {
     pub again_at: Option<i64>,
     /// For how many milliseconds a terminal with no turn yet has shown nothing.
     pub silent: Option<i64>,
+    /// The person sent a message to this generation.
+    pub addressed: bool,
 }
 
 pub(crate) struct Tab<'a> {
@@ -68,7 +72,62 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
             _ => false,
         },
     };
-    Ok(rule(tab, &moves, now))
+    let wait = rule(tab, &moves, now);
+    if matches!(
+        &wait,
+        Some(Waits {
+            reason: WaitReason::Permission | WaitReason::Question | WaitReason::HooksQuestion,
+            ..
+        })
+    ) || moves.running
+    {
+        return Ok(wait);
+    }
+    Ok(resumed_idle(store, tab)?.or(wait))
+}
+
+/// A role ADE brought back by itself that should have gone on and stands (recovery.md, going on
+/// with the work).
+fn resumed_idle(store: &Store, tab: &Tab) -> Result<Option<Waits>, StoreError> {
+    if tab.binding.session_mode != AdapterSessionMode::Resume {
+        return Ok(None);
+    }
+    let Some((at, reason)) = store.continuation(&tab.binding.role_id, tab.generation)? else {
+        return Ok(None);
+    };
+    let began = store
+        .claude_generation(tab.id, tab.generation)?
+        .is_none_or(|state| state.began_turn());
+    Ok(stands_resumed(tab, (at, &reason), began))
+}
+
+/// `began` says that the client reported a message or a turn of this generation.
+fn stands_resumed(tab: &Tab, (at, reason): (i64, &str), began: bool) -> Option<Waits> {
+    let binding = tab.binding;
+    if began
+        || tab.state != State::Running
+        || tab.asked.addressed
+        || !super::continuation::leaves_standing(reason)
+        || !matches!(
+            binding.state,
+            AdapterState::Starting
+                | AdapterState::Unknown
+                | AdapterState::WaitingInput
+                | AdapterState::Running
+        )
+    {
+        return None;
+    }
+    // Claude Code is shown as running from a start with a message, before any turn. The others
+    // change their state only with a turn, and Antigravity CLI reports nothing else of one.
+    let moved = binding.client != AccountClient::ClaudeCode
+        && (binding.state == AdapterState::Running
+            || parse_limit_timestamp(&binding.state_since).is_some_and(|since| since > at));
+    (!moved).then(|| Waits {
+        id: format!("resumed_idle:{}", tab.generation),
+        reason: WaitReason::ResumedIdle,
+        since: timestamp(at),
+    })
 }
 
 impl Asked {
@@ -455,5 +514,71 @@ mod tests {
         assert_eq!(wait.reason, WaitReason::Question);
         assert_eq!(wait.id, id(request("one"), AT));
         assert_eq!(id(request("one"), AT), id(request("one"), AT + 500));
+    }
+
+    #[test]
+    fn a_resumed_role_waits_only_while_it_stands() {
+        let stands = |binding: &AdapterBinding, reason: &str, began: bool| {
+            stands_resumed(&tab(binding), (AT + 1000, reason), began).map(|wait| wait.reason)
+        };
+        let waits = Some(WaitReason::ResumedIdle);
+        for client in CLIENTS {
+            let mut idle = binding(client, WaitingInput, Verified);
+            for (reason, expected) in [
+                ("unconfirmed", waits),
+                ("already_sent", waits),
+                ("no_transport", waits),
+                ("unconfirmed_turn", waits),
+                ("not_ready", waits),
+                ("policy", waits),
+                ("account", waits),
+                // It goes on, had nothing open, or somebody else has it.
+                ("sent", None),
+                ("delivered", None),
+                ("nothing_open", None),
+                ("person_wrote", None),
+                ("working", None),
+                ("waiting", None),
+                ("duty", None),
+                ("handover", None),
+            ] {
+                assert_eq!(
+                    stands(&idle, reason, false),
+                    expected,
+                    "{client:?} {reason}"
+                );
+            }
+            assert_eq!(stands(&idle, "unconfirmed", true), None, "{client:?}");
+            let mut addressed = tab(&idle);
+            addressed.asked.addressed = true;
+            assert!(stands_resumed(&addressed, (AT, "unconfirmed"), false).is_none());
+            let mut closed = tab(&idle);
+            closed.state = State::Exited;
+            assert!(stands_resumed(&closed, (AT, "unconfirmed"), false).is_none());
+            for state in [WaitingApproval, AtLimit, Ended] {
+                let other = binding(client, state, Verified);
+                assert_eq!(stands(&other, "unconfirmed", false), None, "{client:?}");
+            }
+            // A client that reports no turn shows one by a later state, or by running. Claude
+            // Code is shown as running from its start with a message.
+            let running = binding(client, Running, Verified);
+            let claude = client == ClaudeCode;
+            assert_eq!(
+                stands(&running, "unconfirmed", false),
+                claude.then_some(WaitReason::ResumedIdle),
+                "{client:?}"
+            );
+            idle.state_since = timestamp(AT + 2000);
+            assert_eq!(
+                stands(&idle, "no_transport", false),
+                claude.then_some(WaitReason::ResumedIdle),
+                "{client:?}"
+            );
+        }
+        // One wait per generation: its id does not move with the state.
+        let idle = binding(ClaudeCode, WaitingInput, Verified);
+        let wait = stands_resumed(&tab(&idle), (AT, "unconfirmed"), false).unwrap();
+        assert_eq!(wait.id, "resumed_idle:3");
+        assert_eq!(wait.since, timestamp(AT));
     }
 }

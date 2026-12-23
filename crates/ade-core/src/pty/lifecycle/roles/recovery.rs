@@ -4,6 +4,7 @@
 
 use crate::{
     accounts::{gate, moves::BillingCheck},
+    agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
     ipc::receipts::Receipt,
@@ -63,6 +64,8 @@ pub(in crate::pty::lifecycle) struct Admission {
     /// The account as its billing route and sign-in were checked: an owner's
     /// edit or a sign-in change since then refuses the spawn.
     route: String,
+    /// The launch carries the line that tells the agent to go on.
+    line: bool,
 }
 
 struct ExactResume {
@@ -91,6 +94,35 @@ fn route_key(row: &AccountRecord) -> String {
         row.removed_at,
     ])
     .to_string()
+}
+
+/// Whether this launch tells the agent to go on, and with which words. The tab's fence is held
+/// and its process is gone, so what this reads stays as it is until the spawn.
+fn go_on(
+    service: &Service,
+    store: &SharedStore,
+    episode: &Episode,
+    duty: bool,
+) -> Result<(Choice, Option<String>)> {
+    let (before, managed) = {
+        let store = store.lock().expect("store poisoned");
+        (
+            continuation::Before::read(&store, episode).map_err(store_failure)?,
+            crate::pty::managed::inherited_mode(
+                &store,
+                &episode.terminal_id,
+                episode.current_generation,
+            )?,
+        )
+    };
+    let choice = before.choose(service, episode, managed, duty);
+    let line = (choice == Choice::Sent).then(|| {
+        continuation::line(
+            episode.cause,
+            crate::notifications::Language::chosen(service),
+        )
+    });
+    Ok((choice, line))
 }
 
 fn refused(reason: &str) -> Failure {
@@ -164,7 +196,7 @@ impl Admission {
         service: &Service,
         store: &Store,
         row: &TerminalRecord,
-    ) -> Result<(Episode, HistoryRow)> {
+    ) -> Result<(Episode, Vec<HistoryRow>)> {
         let mut episode = store
             .open_episode(&self.episode.role_id)
             .map_err(store_failure)?
@@ -248,7 +280,14 @@ impl Admission {
         if self.duty.is_some() {
             history.source = RecoverySource::Duty;
         }
-        Ok((episode, history))
+        let mut rows = vec![history];
+        if self.line {
+            let mut sent = HistoryRow::of(&episode, RecoveryHistoryKind::Continuation, at);
+            sent.reason = Some("sent".into());
+            sent.op_id = Some(self.op_id.clone());
+            rows.push(sent);
+        }
+        Ok((episode, rows))
     }
 }
 
@@ -536,6 +575,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             role_location(service, &db, &project.id, &role_cwd(row))?
         };
+        let (choice, line) = go_on(service, store, episode, duty.is_some())?;
         let mut launch = match plan_role(
             service,
             role.clone(),
@@ -547,7 +587,7 @@ impl Manager {
                 managed: None,
                 account_id: Some(&account.account.id),
                 registered_role: true,
-                prompt: None,
+                prompt: line.as_deref(),
                 resume: Some(binding),
                 gated: true,
             },
@@ -577,6 +617,7 @@ impl Manager {
         launch.saves_account = false;
         launch.non_metered = true;
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        launch.plan.generation.continuation = Some(choice);
         let target = launch.row.generation;
         launch.recovery = Some(Admission {
             episode: episode.clone(),
@@ -585,6 +626,7 @@ impl Manager {
             plan: plan.clone(),
             duty: duty.map(|(role, _)| role.to_owned()),
             route,
+            line: line.is_some(),
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -688,6 +730,7 @@ impl Manager {
                 plan: exact.plan.clone(),
                 duty: duty.map(|(role, _)| role.to_owned()),
                 route: route_key(&account),
+                line: false,
             };
             let resume =
                 if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
@@ -722,6 +765,7 @@ impl Manager {
                                 plan: exact.plan.clone(),
                                 duty: duty.map(|(role, _)| role.to_owned()),
                                 route: route_key(&account),
+                                line: false,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),
@@ -760,7 +804,7 @@ impl Manager {
         store: &SharedStore,
         exact: &ExactResume,
         (adapter, id): (&crate::claude::Generation, &str),
-        (pick, admission): (Arc<super::super::managed_plan::Pick>, Admission),
+        (pick, mut admission): (Arc<super::super::managed_plan::Pick>, Admission),
         duty: Option<(&str, &Receipt)>,
     ) -> Result<Result<JsonObject>> {
         use super::super::{handovers, moves};
@@ -793,6 +837,8 @@ impl Manager {
             return Ok(Err(cause));
         }
         pick.apply(&mut role);
+        let (choice, line) = go_on(service, store, &admission.episode, duty.is_some())?;
+        admission.line = line.is_some();
         let mut launch = match plan_role(
             service,
             role,
@@ -803,7 +849,7 @@ impl Manager {
                 managed: None,
                 account_id: Some(&target.account.id),
                 registered_role: true,
-                prompt: None,
+                prompt: line.as_deref(),
                 resume: Some(&exact.binding),
                 gated: true,
             },
@@ -815,6 +861,7 @@ impl Manager {
         launch.saves_account = false;
         launch.non_metered = true;
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        launch.plan.generation.continuation = Some(choice);
         launch.recovery = Some(admission);
         launch.account_pick = Some(pick);
         Ok(self.launch_role(

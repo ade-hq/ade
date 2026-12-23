@@ -38,6 +38,9 @@ const labels = {
     mark: "Из уведомления",
     card: "main · Claude Code лимит исчерпан",
     cardStart: "main · Claude Code запуск не подтверждён",
+    stands: (role: string) => `${role}: сессия возобновлена, напишите агенту`,
+    cardStands: "main · Claude Code сессия возобновлена, нужно сообщение",
+    singleStands: "Сессия возобновлена, напишите агенту",
     cardDone: "main · Claude Code свободен",
     single: "Лимит агента исчерпан",
     none: "Ждёт вас: ничего",
@@ -56,6 +59,9 @@ const labels = {
     mark: "From the notification",
     card: "main · Claude Code limit reached",
     cardStart: "main · Claude Code start not confirmed",
+    stands: (role: string) => `${role}: session resumed, write to the agent`,
+    cardStands: "main · Claude Code session resumed, needs a message",
+    singleStands: "Session resumed, write to the agent",
     cardDone: "main · Claude Code idle",
     single: "Agent limit reached",
     none: "Waiting for you: nothing",
@@ -181,6 +187,55 @@ for (const width of [390, 1440] as const)
         page.locator('.terminal-tab[aria-selected="true"]'),
       ).toHaveAttribute("data-terminal", workerTerminal);
       expect(new URL(page.url()).searchParams.get("project")).toBe(teamId);
+    });
+
+    test(`a resumed role that stands waits until it works again, ${at}`, async ({
+      page,
+    }, info) => {
+      const stands = tab(
+        agentTerminal,
+        text.agent,
+        "waiting_input",
+        wait("resumed_idle", 3),
+      );
+      await open(page, "/?section=overview", [stands]);
+      const listed = row(page, agentTerminal);
+      await expect(listed.locator(".waiting-title")).toHaveText(
+        text.stands(text.agent),
+      );
+      await expect(listed.locator(".waiting-where")).toContainText(text.open);
+      await shot(page, {
+        path: info.outputPath(`ade-444-overview-${at}.png`),
+        animations: "disabled",
+        fullPage: true,
+      });
+
+      await open(page, "/", [stands]);
+      const line = page.locator(
+        `.project-item[data-project-id="${singleId}"] .project-item-line`,
+      );
+      await expect(line).toHaveText(text.cardStands);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(`ade-444-projects-${at}.png`),
+        animations: "disabled",
+        fullPage: true,
+      });
+
+      await open(page, `/?project=${singleId}`, [stands]);
+      const overview = page.locator(".project-panel-overview");
+      await expect(
+        overview.locator(".ov-agent-waiting .ov-row-main"),
+      ).toHaveText(text.singleStands);
+      await shot(page, {
+        path: info.outputPath(`ade-444-single-${at}.png`),
+        animations: "disabled",
+        fullPage: true,
+      });
+      await publishTerminal(page, tab(agentTerminal, text.agent, "running"));
+      await expect(overview.locator(".ov-agent-waiting")).toHaveCount(0);
     });
 
     test(`the row a notice opened keeps its mark for that wait only, ${at}`, async ({

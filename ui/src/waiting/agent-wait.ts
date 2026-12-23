@@ -15,6 +15,7 @@ const titles: Record<Common_Waits["reason"], (role: string) => string> = {
   hooks_question: strings.waiting.asksAboutHooks,
   limit: strings.waiting.atLimit,
   start_unconfirmed: strings.waiting.startUnconfirmed,
+  resumed_idle: strings.waiting.resumedIdle,
   move_blocked: strings.terminal.role.moveBlocked,
 };
 
