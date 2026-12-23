@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    Failure, Manager, Result, Running, Session, Store, StoreError, lifecycle::SharedStore,
-    store_failure, terminal as terminal_row,
+    Failure, Manager, Result, Running, Session, Store, StoreError, input::Writer,
+    lifecycle::SharedStore, store_failure, terminal as terminal_row,
 };
 use crate::{
     accounts::{gate, moves::metered_refusal},
@@ -444,7 +444,7 @@ impl Manager {
         if process.writer.typed().is_some_and(|typed| typed >= since) {
             return Ok(Some(Obstacle::Typed));
         }
-        if message_left(&process, &adapter) {
+        if message_left(&process.writer, &adapter) {
             return Ok(Some(Obstacle::Unsent));
         }
         match own_work(service, &process, &adapter, terminal) {
@@ -716,14 +716,16 @@ fn used_up_until(service: &Service, reading: Option<&AccountLimitReading>, at: i
 
 /// Whether a text of the person's may be lost with the process: one that was not sent, or one that
 /// the client still holds in its queue.
-fn message_left(process: &Running, adapter: &Generation) -> bool {
+fn message_left(writer: &Writer, adapter: &Generation) -> bool {
     if adapter.binding.client == AccountClient::Codex {
-        // Codex reports no message. One sent before the turn is the turn's own.
-        return process.writer.typed().is_some_and(|typed| {
-            codex_binding::turn_began(adapter).is_none_or(|began| typed > began)
-        });
+        // Codex reports no message. One sent before the turn is the turn's own; a line begun under
+        // it is not, and nothing says that it was sent.
+        return writer.line_begun()
+            || writer.typed().is_some_and(|typed| {
+                codex_binding::turn_began(adapter).is_none_or(|began| typed > began)
+            });
     }
-    process.writer.line_stands() || process.writer.message_queued()
+    writer.line_stands() || writer.message_queued()
 }
 
 /// Whether work of the agent's own would be cut. Its own open `event.wait` is none: the line tells
@@ -938,7 +940,15 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
+    use std::{path::Path, time::Duration};
+
+    use ade_platform::{PlatformError, PtyInput, fake};
+
     use super::*;
+    use crate::{
+        supervisor::timestamp,
+        wire::agents::{AdapterBinding, AdapterSession},
+    };
 
     #[test]
     fn a_refused_restart_says_what_the_person_is_told() {
@@ -951,5 +961,85 @@ mod tests {
         assert_eq!(named, Some(Obstacle::Typed));
         assert_eq!(refused_for(&look_again()), None);
         assert_eq!(refused_for(&wait_over()), None);
+    }
+
+    struct Input;
+    impl PtyInput for Input {
+        fn write(
+            &mut self,
+            bytes: &[u8],
+            _: Duration,
+        ) -> std::result::Result<usize, PlatformError> {
+            Ok(bytes.len())
+        }
+    }
+
+    /// A Codex session whose last turn began at `began`.
+    fn codex(home: &Path, began: i64) -> Generation {
+        let sessions = home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let records = [
+            json!({"type": "session_meta", "payload": {"id": "s-1"}}),
+            json!({"type": "event_msg", "timestamp": timestamp(began),
+                   "payload": {"type": "task_started", "turn_id": "turn-1"}}),
+        ];
+        std::fs::write(
+            sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl"),
+            records.map(|record| format!("{record}\n")).concat(),
+        )
+        .unwrap();
+        let binding = AdapterBinding {
+            role_id: "019c0000-0000-7000-8000-000000000004".into(),
+            client: AccountClient::Codex,
+            session_mode: AdapterSessionMode::New,
+            model: None,
+            effort: None,
+            session: AdapterSession {
+                client: AccountClient::Codex,
+                id: Some("s-1".into()),
+                bound_by: None,
+                verification: AdapterVerification::Verified,
+                resumable: true,
+                bound_at: None,
+            },
+            state: AdapterState::AtLimit,
+            state_since: "2026-12-11T00:00:00.000Z".into(),
+            idle_confirmed_at: None,
+            limit: None,
+            last_error: None,
+            usage: None,
+            notes: vec![],
+            gate_stop: None,
+            profile: None,
+        };
+        Generation::new_unbound(binding, 1, home.to_path_buf())
+    }
+
+    #[test]
+    fn a_line_begun_under_a_queued_one_is_left_when_codex_takes_the_queued_one() {
+        const MINUTE: i64 = 60_000;
+        let temp = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(fake::FakeConfig::new(temp.path())).unwrap();
+        let writer = Writer::start(
+            Box::new(Input),
+            64,
+            "codex-fixture".into(),
+            platform.trace,
+            Arc::default(),
+        );
+        let turn = codex(&temp.path().join("codex"), now() - MINUTE);
+        // Everything is typed before the turn began.
+        let types = |data: &[u8]| {
+            let input = writer.reserve_input(data.len()).unwrap();
+            drop(input.submit(data.to_vec()).unwrap());
+            writer.age_typing(2 * MINUTE);
+        };
+        types(b"And run the tests\r");
+        assert!(!message_left(&writer, &turn), "the turn is this message's");
+        types(b"Then look at");
+        assert!(message_left(&writer, &turn), "nobody sent this line");
+        types(b" the docs\r");
+        assert!(!message_left(&writer, &turn), "it went before the turn");
+        writer.stop();
     }
 }

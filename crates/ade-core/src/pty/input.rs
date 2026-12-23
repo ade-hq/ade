@@ -280,6 +280,11 @@ impl Writer {
         self.state.lock().expect("PTY input poisoned").line.stands()
     }
 
+    /// Whether the person typed text after their last Enter.
+    pub fn line_begun(&self) -> bool {
+        self.state.lock().expect("PTY input poisoned").line.begun()
+    }
+
     pub fn line_report(&self, report: &crate::wire::agents::ReportArgs) {
         let mut queue = self.state.lock().expect("PTY input poisoned");
         queue.line.report(report);

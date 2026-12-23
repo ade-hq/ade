@@ -47,6 +47,11 @@ impl Line {
         self.text || self.sent
     }
 
+    /// Whether text came after the last Enter, whatever became of what went before it.
+    pub fn begun(&self) -> bool {
+        self.text
+    }
+
     pub fn queued(&self) -> bool {
         self.queued
     }

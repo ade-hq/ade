@@ -713,13 +713,18 @@ async fn each_reset_gives_one_restart() {
     let role = limited_again(&core, role).await;
     has_room(&core, &pair, &role, reset).await;
     held_back(&core, &mut owner, &pair, &role, "already_restarted").await;
-    // The first restart was just after its reset, and the next reset came later.
+    // A later reset that was over before that restart gives no second one.
+    let later = reset + 10 * MINUTE;
+    has_room(&core, &pair, &role, later).await;
+    held_back(&core, &mut owner, &pair, &role, "already_restarted").await;
+    assert_eq!(awaited(&core, &role), Some((later, true)));
+    // As if the restart had come just after that reset: the next one is later than both.
     let moved = core.db().execute(
         "UPDATE recovery_history SET at = ?2 WHERE role_id = ?1",
-        params![role.id.as_str(), reset + MINUTE],
+        params![role.id.as_str(), later + MINUTE],
     );
     assert!(moved.unwrap() > 0);
-    let next = reset + 10 * MINUTE;
+    let next = later + 10 * MINUTE;
     has_room(&core, &pair, &role, next).await;
     restarted(&core, role, next).await;
 }

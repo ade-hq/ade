@@ -2,7 +2,13 @@
 // reset (docs/contracts/recovery.md). When something keeps it from that, the
 // offer and the row in «Обзор» say what; when it did, the role's recovery says
 // when.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type {
   Common_RestartObstacle,
   Common_Terminal,
@@ -29,6 +35,11 @@ const labels = {
     menu: "Восстановление",
     form: "Восстановление без вас",
     restarted: /^adehq перезапустил роль после сброса лимита, .*\d{1,2}:\d{2}/,
+    restartedOn: (day: number) =>
+      new RegExp(
+        `^adehq перезапустил роль после сброса лимита, ${String(day)} \\p{L}+\\.?, \\d{2}:\\d{2}$`,
+        "u",
+      ),
     reasons: {
       off: "перезапуск после сброса лимита выключен в настройках роли",
       other_authority: "роль возвращает не adehq",
@@ -58,6 +69,11 @@ const labels = {
     menu: "Recovery",
     form: "Unattended recovery",
     restarted: /^adehq restarted the role after a limit reset, .*\d{1,2}:\d{2}/,
+    restartedOn: (day: number) =>
+      new RegExp(
+        `^adehq restarted the role after a limit reset, \\p{L}+ ${String(day)}, \\d{2}:\\d{2}$`,
+        "u",
+      ),
     reasons: {
       off: "restart after a limit reset is off in the role's settings",
       other_authority: "adehq is not the one who brings this role back",
@@ -191,9 +207,8 @@ for (const width of [390, 1024, 1200, 1440] as const)
       await expect(offer(page).locator("p")).toHaveText(text.line);
     });
 
-    test(`the recovery says when adehq restarted the role, ${at}`, async ({
-      page,
-    }, info) => {
+    /** The worker's recovery, open in its tab. */
+    const recoveryForm = async (page: Page, restarted_at?: string) => {
       const works = terminals.find((item) => item.id === workerTerminal)!;
       const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
       const recovery = {
@@ -211,28 +226,44 @@ for (const width of [390, 1024, 1200, 1440] as const)
         next_check_at: null,
         deadline_at: null,
         last: null,
-      };
-      const header = page.locator(".project-terminals .role-tab-header");
-      const form = header.getByRole("form", { name: text.form });
-      const openForm = async () => {
-        await header.getByRole("button", { name: text.more }).click();
-        await header.getByRole("button", { name: text.menu }).click();
-        await expect(form).toBeVisible();
+        ...(restarted_at ? { restarted_at } : {}),
       };
       await open(page, url, works, { recovery: { [workerRole]: recovery } });
-      await openForm();
-      await expect(form.locator("[data-restarted]")).toHaveCount(0);
+      const header = page.locator(".project-terminals .role-tab-header");
+      const form = header.getByRole("form", { name: text.form });
+      await header.getByRole("button", { name: text.more }).click();
+      await header.getByRole("button", { name: text.menu }).click();
+      await expect(form).toBeVisible();
+      return form;
+    };
+    const whole = (line: Locator) =>
+      line.evaluate((one) => one.scrollWidth <= one.clientWidth + 1);
 
-      await open(page, url, works, {
-        recovery: { [workerRole]: { ...recovery, restarted_at: ago(30) } },
-      });
-      await openForm();
+    test(`the recovery says when adehq restarted the role, ${at}`, async ({
+      page,
+    }, info) => {
+      const before = await recoveryForm(page);
+      await expect(before.locator("[data-restarted]")).toHaveCount(0);
+
+      const form = await recoveryForm(page, ago(30));
       const line = form.locator("[data-restarted]");
       await expect(line).toHaveText(text.restarted);
-      expect(
-        await line.evaluate((one) => one.scrollWidth <= one.clientWidth + 1),
-      ).toBe(true);
+      expect(await whole(line)).toBe(true);
       await line.scrollIntoViewIfNeeded();
       await frame(page, info, "history");
     });
+
+    // The longest form of the line, so on the narrowest screen.
+    if (width === 390)
+      test(`the recovery names the day of a restart that was not today, ${language}`, async ({
+        page,
+      }) => {
+        const yesterday = ago(24 * 60);
+        const form = await recoveryForm(page, yesterday);
+        const line = form.locator("[data-restarted]");
+        await expect(line).toHaveText(
+          text.restartedOn(new Date(yesterday).getDate()),
+        );
+        expect(await whole(line)).toBe(true);
+      });
   }
