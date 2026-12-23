@@ -2488,7 +2488,9 @@ fn end_server(process: &Running, end: &mut End) {
         end.stop.unit = UnitState::Unknown {
             reason: "the private server is not proved gone",
         };
-        end.tree = Some(left.record);
+        if lease.tree().record().is_ok() {
+            end.tree = Some(left.record);
+        }
     }
 }
 
