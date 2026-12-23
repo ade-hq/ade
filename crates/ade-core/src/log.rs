@@ -39,11 +39,7 @@ where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
     // `error` and `off` are already stricter than `warn` (logging.md 2.3).
-    let quiet = if level == LevelFilter::OFF || level == LevelFilter::ERROR {
-        level
-    } else {
-        LevelFilter::WARN
-    };
+    let quiet = level;
     let targets = QUIET_TARGETS
         .into_iter()
         .fold(Targets::new().with_default(level), |targets, target| {

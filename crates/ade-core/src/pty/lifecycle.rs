@@ -2463,14 +2463,6 @@ fn apply_end(
 fn publish_exit(service: &Service, terminal: &crate::wire::terminals::Terminal, final_seq: u64) {
     if let Some(exit) = terminal.exit.clone() {
         // Every end of a generation passes here once (logging.md 3).
-        tracing::info!(
-            terminal = %terminal.id,
-            generation = terminal.generation,
-            exit_status = %crate::log::wire(&exit.status),
-            reason = %crate::log::wire(&exit.reason),
-            forced = exit.forced,
-            "terminal exited"
-        );
         service.hub.publish(
             SubscriptionData::TerminalExited {
                 terminal_id: terminal.id.clone(),
