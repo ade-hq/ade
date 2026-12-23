@@ -15,6 +15,7 @@ import { strings } from "../strings";
 import { BoardTaskDetails } from "./BoardTaskDetails";
 import { TaskDispatch, TaskMergeApproval } from "./TaskActions";
 import type { TaskInspectionSlot } from "./task-actions";
+import { PartyLink, TaskFolder } from "./PartyLink";
 import {
   Badge,
   PathSteps,
@@ -58,37 +59,6 @@ import {
 
 const text = strings.team;
 const detail = text.task;
-
-/**
- * An agent's name as a control that opens the agent's live view. `place`
- * tells it apart from another control for the same agent in this view.
- */
-function AgentLink(props: {
-  session: TeamSession;
-  id: Party;
-  place: "holder" | "reviewer";
-  onOpen: (agentId: string, opener: string) => void;
-}) {
-  return (
-    <Show
-      when={props.session.agent(props.id)}
-      fallback={<span>{props.session.partyName(props.id)}</span>}
-    >
-      {(agent) => (
-        <button
-          type="button"
-          class="team-link"
-          data-opener={`${props.place}:${agent().id}`}
-          onClick={() =>
-            props.onOpen(agent().id, `${props.place}:${agent().id}`)
-          }
-        >
-          {agent().name}
-        </button>
-      )}
-    </Show>
-  );
-}
 
 const handoffTone: Record<Handoff["kind"], Tone> = {
   assign: "muted",
@@ -166,7 +136,7 @@ function LegacyReview(props: {
   return (
     <>
       <p class="team-card-meta">
-        <AgentLink
+        <PartyLink
           session={props.session}
           id={props.review.reviewer}
           place="reviewer"
@@ -696,7 +666,7 @@ function TaskBody(props: {
               <div>
                 <dt>{detail.holder}</dt>
                 <dd>
-                  <AgentLink
+                  <PartyLink
                     session={props.session}
                     id={holder()}
                     place="holder"
@@ -715,6 +685,9 @@ function TaskBody(props: {
                 </dd>
               </div>
             )}
+          </Show>
+          <Show when={props.task.recordId}>
+            <TaskFolder task={props.task} />
           </Show>
           <Show when={props.task.stackedOn}>
             {(below) => (

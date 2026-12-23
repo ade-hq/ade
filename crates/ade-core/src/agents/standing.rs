@@ -293,6 +293,22 @@ impl Standing {
         true
     }
 
+    /// The hold is over, and the account has no room all the same: a session that went on there
+    /// used up the new window. Then the wait begins again with the reset of the newest reading.
+    /// Without such a reset there is nothing to await, and the person keeps the wait.
+    pub(crate) fn starts_over(&mut self, reading: Option<&AccountLimitReading>, at: i64) -> bool {
+        if self.outcome != Some(Outcome::Held) {
+            return false;
+        }
+        let mut again = Self::new(self.generation, self.since);
+        again.look(reading, at);
+        let awaits = again.awaited.is_some();
+        if awaits {
+            *self = again;
+        }
+        awaits
+    }
+
     pub(crate) fn resets_at(&self) -> Option<i64> {
         self.awaited.as_ref().map(|awaited| awaited.resets_at)
     }

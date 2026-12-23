@@ -24,6 +24,7 @@ import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
 import { PHONE_QUERY } from "../shell/phone";
 import { strings } from "../strings";
+import { PartyLink } from "./PartyLink";
 import { Badge, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
 import type {
@@ -619,7 +620,11 @@ function RoundItem(props: { session: TeamSession; entry: ReviewRound }) {
         <span class="review-entry-name">
           {detail.roundOf(props.entry.round)}
         </span>
-        <span>{props.session.partyName(props.entry.reviewer)}</span>
+        <PartyLink
+          session={props.session}
+          id={props.entry.reviewer}
+          place={`review-${props.entry.id}`}
+        />
         <Show when={makers()}>
           {(names) => <span class="muted">{detail.makers(names())}</span>}
         </Show>

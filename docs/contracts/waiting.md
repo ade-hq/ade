@@ -30,6 +30,8 @@ A stopped agent waits behind a hold when its move at a limit or its recovery fou
 
 The block follows the holds in force. Once a second the core compares the standing blocks with them: a skipped account whose hold was lifted or has run out loses its `until`, one with a new or a longer hold gets the new end, and the tab is published with `terminal.updated`. An `account_held` skip without `until` therefore means that this account is free again. As soon as one is, the screens say that the hold has ended and the agent can be started, and no window compares clocks.
 
+A block can also name an account with the reason `slowed`: it has some of its limit left, and adehq keeps that part near the limit (pick.md, "The pace of an account"). `until` is then when a start is possible there again, absent when no reset is known. The reason only explains an account in a block: a stopped agent still gets its block from a hold, as above. Setting `full` pace does not change the block, because a move chooses as if every account were slowed.
+
 Codex reports nothing before its first turn, so its silence after a start without a first message is normal. A start with one is `start_unconfirmed` when Codex is still `starting` or `unknown` with a `pending` binding, no turn has been reported and the terminal has had neither output nor input for five minutes, as at its question about the folder. Its screen moves all through a turn, so a turn that no hook reports, as with an account that has none of ADE's, is no wait. New output, such as a redraw when the tab is opened, ends the wait and starts the five minutes again; the notice still comes once.
 
 A limit after which work goes on without the person is not a wait:

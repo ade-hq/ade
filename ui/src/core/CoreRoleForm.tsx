@@ -1,4 +1,10 @@
-import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
@@ -137,6 +143,19 @@ export function CoreRoleForm(props: {
   let key: string | undefined;
   let heading: HTMLHeadingElement | undefined;
   onSettled(() => heading?.focus());
+  // The refusal stands below the form, past a phone's edge: the person who
+  // pressed the button sees it at once. Focus stays where it is, and an error
+  // of another operation of the project moves nothing.
+  let pressed = false;
+  let refusal: HTMLDivElement | undefined;
+  createEffect(
+    () => props.controls.operationError(),
+    (error) => {
+      if (!error || !pressed) return;
+      pressed = false;
+      refusal?.scrollIntoView({ block: "nearest" });
+    },
+  );
 
   return (
     <div class="core-role-form">
@@ -163,6 +182,7 @@ export function CoreRoleForm(props: {
           const id = selectedAccount();
           const chosenModel = model().trim();
           const chosenEffort = effort();
+          pressed = true;
           props.controls.mutateRole(
             "agent.start",
             {
@@ -344,16 +364,21 @@ export function CoreRoleForm(props: {
         </Show>
         <Show when={props.controls.operationError()}>
           {(error) => (
-            <Show
-              when={resume() && adoptionReason(error())}
-              fallback={<ErrorMessage error={error()} />}
+            <div
+              class="core-role-refusal"
+              ref={(element) => (refusal = element)}
             >
-              {(message) => (
-                <p class="core-error" role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
+              <Show
+                when={resume() && adoptionReason(error())}
+                fallback={<ErrorMessage error={error()} />}
+              >
+                {(message) => (
+                  <p class="core-error" role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+            </div>
           )}
         </Show>
       </Show>

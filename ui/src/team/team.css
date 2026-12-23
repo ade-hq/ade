@@ -460,6 +460,23 @@
   line-clamp: 2;
 }
 
+/* A name that leads to the role's terminal: one line, whole in its tooltip.
+   The holder stops clipping, so the focus ring shows. */
+.stepper-holder:has(> .team-link) {
+  display: block;
+  overflow: visible;
+}
+
+.stepper-holder > .team-link {
+  display: block;
+  max-inline-size: 100%;
+  margin-inline: 0;
+  overflow: hidden;
+  text-align: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Merged tasks reuse the shell's collapsible row. */
 
 .merged-tasks .row-panel {
@@ -1941,6 +1958,10 @@
 
 .core-role-form > .managed-notice {
   margin-block-start: var(--space-4);
+}
+
+.core-role-refusal {
+  scroll-margin-block: var(--space-3);
 }
 
 .roster-item {
