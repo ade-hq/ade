@@ -4217,6 +4217,7 @@ for (const width of [390, 1440]) {
       ownerPages: true,
     });
     await page.addInitScript(() => {
+      Object.assign(window, { __ADE_DESKTOP__: { locale: "ru" } });
       const bridge = (
         window as unknown as {
           __TAURI_INTERNALS__: {
