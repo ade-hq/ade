@@ -167,13 +167,14 @@ impl SandboxCore {
         )
     }
 
-    /// The events of one stage that are in the core's trace file so far.
-    fn traced(&self, stage: &str) -> Vec<Value> {
+    /// The events in the core's trace file so far whose `field` is `name`. The platform's own
+    /// stages are named in `stage`; the core's are all `core` there and named in `marker`.
+    fn traced(&self, field: &str, name: &str) -> Vec<Value> {
         fs::read_to_string(self._scratch.path().join("trace.jsonl"))
             .unwrap_or_default()
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|event| event["stage"] == stage)
+            .filter(|event| event[field] == name)
             .collect()
     }
 
@@ -611,11 +612,12 @@ fn two_starts_after_one_replacement_ask_the_new_file_once() {
         // The spawn is traced after the question, so once it is in the file the count is final.
         let spawn = format!("{}:{}", tab["id"].as_str().unwrap(), tab["generation"]);
         core.until("the start in the trace", |core| {
-            core.traced("spawn_begin")
+            core.traced("stage", "spawn_begin")
                 .iter()
                 .any(|event| event["tag"] == spawn)
         });
-        assert_eq!(core.traced("forwarder.replaced_asked").len(), asked);
+        let questions = core.traced("marker", "forwarder.replaced_asked");
+        assert_eq!(questions.len(), asked, "{questions:?}");
         tab = verified_tab(&mut core, &project, Some(&role));
     }
     let removed = core.remove(&project);
