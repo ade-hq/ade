@@ -127,6 +127,24 @@ async fn ended(core: &Core, terminal: &Value, generation: u64) {
     .await;
 }
 
+/// The recovery has taken the proof of `generation` on its tick. A core that stops before that
+/// leaves a failed attempt, and the next one waits ten seconds (recovery.md, attempts).
+async fn watched(core: &Core, generation: i64) {
+    wait("the watch after the proof", || {
+        let watching: bool = core
+            .db()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM recovery_episodes
+                 WHERE state = 'watching' AND target_generation = ?1)",
+                [generation],
+                |row| row.get(0),
+            )
+            .unwrap();
+        watching.then_some(())
+    })
+    .await;
+}
+
 /// Restarts the computer's core and gives the message of the launch that brings the role back.
 async fn brought_back(core: &mut Core, peer: Client) -> (Launch, Option<String>) {
     drop(peer);
@@ -163,12 +181,14 @@ async fn a_restart_tells_a_lead_whose_ended_turn_had_a_wait_and_each_restart_cos
     std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
     let second = json!({"id": terminal["id"], "generation": 2});
     let peer = verified_claude(&core, &second, &launch, true).await;
+    watched(&core, 2).await;
     let (launch, message) = brought_back(&mut core, peer).await;
     assert_eq!(message, None);
 
     // Its turn has ended with the wait open again, so a later restart costs one more turn.
     let third = json!({"id": terminal["id"], "generation": 3});
     let mut peer = verified_claude(&core, &third, &launch, true).await;
+    watched(&core, 3).await;
     turn(&mut peer, &third, &launch, true).await;
     ended(&core, &terminal, 3).await;
     let (_, message) = brought_back(&mut core, peer).await;
