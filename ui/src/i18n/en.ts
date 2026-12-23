@@ -2773,6 +2773,8 @@ export const en = {
       handStarted: "Started by hand",
       makeAgent: "Make it the project agent",
       startNewAgent: "Start a new agent",
+      makeAgentReason:
+        "We couldn’t find a conversation to continue from this plain terminal.",
       makeAgentAlternative: "You can start a new session with the same client.",
       adoptionHint:
         "The terminal will stop, and the project agent will resume the conversation.",

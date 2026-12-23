@@ -2779,6 +2779,8 @@ export const ru: typeof en = {
       handStarted: "Запущен вручную",
       makeAgent: "Сделать агентом",
       startNewAgent: "Запустить нового агента",
+      makeAgentReason:
+        "Не нашли диалог этого агента в обычном терминале. Продолжить его не получится.",
       makeAgentAlternative: "Можно начать новую сессию с этим клиентом.",
       adoptionHint: "Терминал остановится, а агент проекта продолжит диалог.",
       adoptionFreshHint:
