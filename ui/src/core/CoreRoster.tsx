@@ -52,6 +52,7 @@ type Tone = "ok" | "warn" | "danger" | "muted";
 
 export function rosterTone(terminal: Common_Terminal): Tone {
   if (terminal.state === "lost") return "danger";
+  if (terminal.waits) return "warn";
   switch (terminal.agent?.state) {
     case "running":
       return "ok";

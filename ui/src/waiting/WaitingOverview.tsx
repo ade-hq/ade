@@ -9,15 +9,17 @@ import {
   Switch,
   createEffect,
   createUniqueId,
+  onCleanup,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ApprovalRows, KeptConsents } from "../core/ApprovalRows";
 import { strings } from "../strings";
+import { agentWait } from "./agent-wait";
 import {
+  AgentRow,
   CiRow,
   MergeRow,
   MoveRow,
-  PermissionRow,
   ProposalRow,
   QuestionRow,
   ReadFailed,
@@ -53,12 +55,17 @@ export function WaitingOverview(props: {
     (id) => {
       if (!id) return;
       waiting().arrived();
-      const row = page?.querySelector(`[data-waiting="${CSS.escape(id)}"]`);
+      // One tab can have two rows: a request and a refused move.
+      const named = `[data-waiting="${CSS.escape(id)}"]`;
+      const row =
+        page?.querySelector(`${named}[data-from-notice]`) ??
+        page?.querySelector(named);
       if (!row) return;
       row.querySelector("button")?.focus({ preventScroll: true });
       row.scrollIntoView({ block: "start" });
     },
   );
+  onCleanup(() => props.waiting.unmark());
   const shown = () =>
     waitingKinds.filter((kind) => {
       const { rows, failed } = waiting()[kind]();
@@ -113,13 +120,18 @@ export function WaitingOverview(props: {
                   label={text.kinds.permissions}
                 >
                   {(row) => (
-                    <PermissionRow
-                      terminal={row()}
-                      waiting={waiting()}
-                      projectId={row().project_id ?? ""}
-                      project={nameOf(row().project_id)}
-                      open={props.open}
-                    />
+                    <Show when={agentWait(row())}>
+                      {(wait) => (
+                        <AgentRow
+                          terminal={row()}
+                          wait={wait()}
+                          waiting={waiting()}
+                          projectId={row().project_id ?? ""}
+                          project={nameOf(row().project_id)}
+                          open={props.open}
+                        />
+                      )}
+                    </Show>
                   )}
                 </Rows>
               </Match>
@@ -147,6 +159,7 @@ export function WaitingOverview(props: {
                   {(row) => (
                     <MoveRow
                       terminal={row()}
+                      waiting={waiting()}
                       projectId={row().project_id ?? ""}
                       project={nameOf(row().project_id)}
                       open={props.open}

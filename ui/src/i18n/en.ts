@@ -1170,7 +1170,7 @@ export const en = {
       secondRole: "Add an agent",
       moveAction: "Move to another account",
       moveBlocked: (role: string) =>
-        `${role} is at its limit. No eligible account for an automatic move.`,
+        `${role}: limit reached. No eligible account for an automatic move.`,
       moveTo: "Account",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
@@ -1187,6 +1187,10 @@ export const en = {
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
+      /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
+      moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
+      moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,
+      movePlainHome: `The session cannot move: one of the two accounts keeps its sessions in its own folder, as an account not created in ${appName} does. To change the account, replace the agent: a new session gets the context.`,
       moveCodexTrustPending: `The session cannot move yet: Codex has not approved ${appName}'s hooks in that account. Start an agent on that account, trust the hooks when Codex asks, then retry. If Codex does not ask, update it to 0.178 or later, or turn the hooks on with /hooks.`,
       moveSkipped: {
         home: "This account's folder is not available.",
@@ -1259,7 +1263,7 @@ export const en = {
       state: {
         starting: "Starting",
         running: "Running",
-        waiting_input: "Waiting for you",
+        waiting_input: "Idle",
         waiting_approval: "Waiting for approval",
         at_limit: "At limit",
         ended: "Stopped",
@@ -1322,9 +1326,10 @@ export const en = {
         "You can start several roles in this project. Running agents will keep working.",
       teamConfirm: "Switch to team mode",
       waiting: {
-        waiting_input: "Answer the agent",
-        waiting_approval: "Approve the agent's action",
-        at_limit: "The agent hit its limit",
+        permission: "Approve the agent's action",
+        question: "Answer the agent",
+        limit: "Agent limit reached",
+        start_unconfirmed: "The agent's start is not confirmed",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -1539,8 +1544,8 @@ export const en = {
       truncated: "The text is cut.",
       codexSetup: {
         missing: `The ${appName} hooks are missing from this Codex home.`,
-        missingManaged: `The ${appName} hooks are missing from this Codex home. Open the account's projection in Accounts and check whether hooks.json was handed over to ${appName}.`,
-        approval_needed: `Open /hooks in Codex for this account and enable and approve the ${appName} hooks. Then start a new role session.`,
+        missingManaged: `${appName} cannot see this session: Codex runs without ${appName}'s hooks here. Update Codex to 0.178 or later and restart the agent: ${appName} passes its hooks to that Codex at the start.`,
+        approval_needed: `${appName} may not see what the agent is doing: Codex is not running all of ${appName}'s hooks. Start the agent if it is stopped, and trust the hooks when Codex asks in the terminal. If it does not ask, type /hooks, turn ${appName}'s hooks on, trust them and start a new session.`,
         approval_recorded: `Codex has saved an approval for the ${appName} hooks.`,
         unreadable: "The hook file could not be checked for this Codex home.",
         stopped: `The role is stopped. Dialogue will appear after you start the role and ${appName} confirms its session.`,
@@ -1738,7 +1743,7 @@ export const en = {
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
-      permissions: "Permissions: agent commands",
+      permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
       merges: "Ready to merge",
@@ -1756,11 +1761,15 @@ export const en = {
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
     },
+    /** On the row a pressed notification opened. */
+    fromNotice: "From the notification",
     retry: "Retry",
     loading: "Checking what is waiting for you…",
     away: "Waiting for the adehq core.",
     asksPermission: (role: string) => `${role}: your permission is needed`,
     asksAnswer: (role: string) => `${role}: waiting for your answer`,
+    atLimit: (role: string) => `${role}: limit reached`,
+    startUnconfirmed: (role: string) => `${role}: start not confirmed`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
@@ -3547,11 +3556,20 @@ export const en = {
       agentState: {
         starting: "starting",
         running: "working",
-        waiting_input: "waiting for you",
+        waiting_input: "idle",
         waiting_approval: "waiting for approval",
-        at_limit: "at its limit",
+        at_limit: "limit reached",
         ended: "stopped",
         unknown: "status unknown",
+      },
+      /** What a role waits for the owner with (docs/contracts/waiting.md). */
+      waits: {
+        permission: "waiting for approval",
+        question: "waiting for an answer",
+        hooks_question: "waiting for an answer",
+        limit: "limit reached",
+        move_blocked: "limit reached",
+        start_unconfirmed: "start not confirmed",
       },
     },
     badge: {
@@ -3617,11 +3635,6 @@ export const en = {
       } satisfies Record<WaitingKind, string>,
       questions: "Questions for you",
       openTerminal: "Open terminal",
-      pm: {
-        waiting_input: "The PM is waiting for your input",
-        waiting_approval: "The PM is waiting for approval",
-        at_limit: "The PM reached a limit",
-      },
       question: (from: string, question: string) =>
         `Question from ${from}: ${question}`,
       openTask: (key: string) => `Open task ${key}`,

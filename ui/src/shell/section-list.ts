@@ -6,6 +6,7 @@ import { createSignal, onSettled, type Accessor } from "solid-js";
 import { readRegistry, type Registry } from "../registry";
 import type { strings } from "../strings";
 import { dropUsageParams } from "../usage/address";
+import { keepRow } from "./list-place";
 import {
   ChartIcon,
   ChipIcon,
@@ -100,7 +101,7 @@ const sectionParam = "section";
 
 const renamed: Readonly<Record<string, Section>> = renamedSections;
 
-function sectionUrl(section: Section): URL {
+export function sectionUrl(section: Section): URL {
   const url = new URL(location.href);
   if (section === "projects") url.searchParams.delete(sectionParam);
   else url.searchParams.set(sectionParam, section);
@@ -135,6 +136,7 @@ export function followInApp(event: MouseEvent, href: string) {
   )
     return;
   event.preventDefault();
+  if (event.currentTarget instanceof Element) keepRow(event.currentTarget);
   history.pushState(null, "", href);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }

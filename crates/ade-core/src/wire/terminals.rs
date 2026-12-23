@@ -24,6 +24,24 @@ wire_enum!(CloseOutcome {
     SpawnFailed
 });
 
+wire_enum!(WaitReason {
+    Permission,
+    Question,
+    HooksQuestion,
+    Limit,
+    MoveBlocked,
+    StartUnconfirmed
+});
+
+/// What a role's tab waits for the person with (docs/contracts/waiting.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waits {
+    /// Stays while this one wait lasts, and no later wait of the tab has it.
+    pub id: String,
+    pub reason: WaitReason,
+    pub since: Timestamp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Signal {
@@ -74,6 +92,8 @@ pub struct Terminal {
     pub accounts: Option<Vec<super::accounts::AccountBinding>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_move_blocked: Option<super::accounts::AccountMoveBlocked>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
@@ -129,6 +149,7 @@ impl Terminal {
         if !agents {
             self.agent = None;
             self.hand_session = None;
+            self.waits = None;
             self.return_stop_pending = false;
             self.unread_mail = false;
             self.unread_mail_count = None;

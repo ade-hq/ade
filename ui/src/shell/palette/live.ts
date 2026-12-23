@@ -409,10 +409,15 @@ export function createPaletteContext(deps: {
    * opening, and only a tab chosen there afterwards is a move. A tab of the
    * project on screen opens as its button in the tab bar opens it, even the
    * tab already chosen: «Агенты» on one of its sections opens «Роли»
-   * (review B45).
+   * (review B45). From another section it is one step of the history, so
+   * Back returns there.
    */
   const openProject = (projectId: string, tab?: string) => {
-    sections.open("projects");
+    if (sections.section() !== "projects") {
+      navigation.openFromSection(projectId, tab);
+      if (!tab) rebaseArrival();
+      return;
+    }
     if (navigation.projectId() !== projectId) {
       navigation.open(projectId, tab);
       if (!tab) rebaseArrival();

@@ -1005,6 +1005,19 @@ impl Manager {
             terminal.unread_mail = unread > 0;
             terminal.unread_mail_count = (unread > 0).then_some(unread);
             terminal.account_move_blocked = store.active_move_block(&terminal.id)?;
+            terminal.waits = crate::agents::waits::read(
+                store,
+                &crate::agents::waits::Tab {
+                    id: &terminal.id,
+                    project: terminal.project_id.as_deref(),
+                    state: terminal.state,
+                    generation: terminal.generation,
+                    binding: &adapter.binding,
+                    prompted: adapter.prompt_passed(),
+                    asked: self.asked(&terminal.id, terminal.generation),
+                },
+                now(),
+            )?;
             let binding = &mut adapter.binding;
             if let Some(id) = &binding.session.id
                 && binding.session.verification == AdapterVerification::Verified

@@ -1184,6 +1184,10 @@ export const ru: typeof en = {
       moveWaiting:
         "Сессия сама продолжит работу после сброса лимита. Чтобы перенести её, отмените ожидание клавишей Esc в терминале: продолжение тогда не сработает.",
       moveNoTarget: "Нет другого аккаунта без доплаты за превышение лимита.",
+      /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
+      moveFromPlainHome: `Эту сессию нельзя перенести: её аккаунт создан не в ${appName} и хранит сессии в своей папке.`,
+      moveOnlyCreated: `Перенести сессию некуда: она переносится только между аккаунтами, созданными в ${appName}.`,
+      movePlainHome: `Перенести сессию нельзя: один из двух аккаунтов хранит сессии в своей папке, как аккаунт, созданный не в ${appName}. Чтобы сменить аккаунт, замените агента: новая сессия получит контекст.`,
       moveCodexTrustPending: `Перенести сессию пока нельзя: в том аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента, подтвердите доверие хукам, когда Codex спросит, и повторите перенос. Если Codex не спросит, обновите его до версии 0.178 или новее либо включите хуки через /hooks.`,
       moveSkipped: {
         home: "Папка этого аккаунта недоступна.",
@@ -1255,7 +1259,7 @@ export const ru: typeof en = {
       state: {
         starting: "Запускается",
         running: "Работает",
-        waiting_input: "Ждёт вас",
+        waiting_input: "Свободен",
         waiting_approval: "Ждёт подтверждения",
         at_limit: "Достигнут лимит",
         ended: "Остановлен",
@@ -1320,9 +1324,10 @@ export const ru: typeof en = {
         "В проекте можно будет запускать несколько ролей. Запущенные агенты продолжат работу.",
       teamConfirm: "Перейти в командный режим",
       waiting: {
-        waiting_input: "Ответить агенту",
-        waiting_approval: "Подтвердить действие агента",
-        at_limit: "Агент упёрся в лимит",
+        permission: "Подтвердить действие агента",
+        question: "Ответить агенту",
+        limit: "Лимит агента исчерпан",
+        start_unconfirmed: "Запуск агента не подтверждён",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -1534,8 +1539,8 @@ export const ru: typeof en = {
       truncated: "Текст обрезан.",
       codexSetup: {
         missing: `В этом профиле Codex нет нужных хуков ${appName}.`,
-        missingManaged: `В этом профиле Codex нет нужных хуков ${appName}. Откройте проекцию аккаунта в разделе «Аккаунты» и проверьте, передан ли файл hooks.json под управление ${appName}.`,
-        approval_needed: `Откройте /hooks в Codex с этим аккаунтом, включите и подтвердите хуки ${appName}. Затем запустите новую сессию роли.`,
+        missingManaged: `${appName} не видит эту сессию: Codex работает здесь без хуков ${appName}. Обновите Codex до версии 0.178 или новее и перезапустите агента: такому Codex ${appName} передаёт хуки при запуске.`,
+        approval_needed: `${appName} может не видеть, чем занят агент: Codex выполняет не все хуки ${appName}. Запустите агента, если он остановлен, и подтвердите доверие, когда Codex спросит в терминале. Если вопроса нет, введите /hooks, включите хуки ${appName}, подтвердите доверие и начните новую сессию.`,
         approval_recorded: `Codex сохранил подтверждение хуков ${appName}.`,
         unreadable: "Не удалось проверить файл хуков этого профиля Codex.",
         stopped: `Роль остановлена. Диалог появится после запуска, когда ${appName} подтвердит сессию.`,
@@ -1727,7 +1732,7 @@ export const ru: typeof en = {
     kinds: {
       proposals: "Предложения",
       questions: "Вопросы",
-      permissions: "Разрешения: команды агентов",
+      permissions: "Агенты ждут вас",
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
       merges: "Готово к слиянию",
@@ -1745,11 +1750,15 @@ export const ru: typeof en = {
       merges: (project: string) =>
         `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
     },
+    /** On the row a pressed notification opened. */
+    fromNotice: "Из уведомления",
     retry: "Повторить",
     loading: "Проверяем, что ждёт вас…",
     away: "Ждём подключения к ядру adehq.",
     asksPermission: (role: string) => `${role}: нужно ваше разрешение`,
     asksAnswer: (role: string) => `${role} ждёт вашего ответа`,
+    atLimit: (role: string) => `${role}: лимит исчерпан`,
+    startUnconfirmed: (role: string) => `${role}: запуск не подтверждён`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex спрашивает о хуках ${appName}`,
     answerInTerminal: "Ответьте в терминале",
@@ -3559,11 +3568,20 @@ export const ru: typeof en = {
       agentState: {
         starting: "запускается",
         running: "работает",
-        waiting_input: "ждёт вас",
+        waiting_input: "свободен",
         waiting_approval: "ждёт подтверждения",
-        at_limit: "упёрся в лимит",
+        at_limit: "лимит исчерпан",
         ended: "остановлен",
         unknown: "без статуса",
+      },
+      /** What a role waits for the owner with (docs/contracts/waiting.md). */
+      waits: {
+        permission: "ждёт подтверждения",
+        question: "ждёт ответа",
+        hooks_question: "ждёт ответа",
+        limit: "лимит исчерпан",
+        move_blocked: "лимит исчерпан",
+        start_unconfirmed: "запуск не подтверждён",
       },
     },
     badge: {
@@ -3629,11 +3647,6 @@ export const ru: typeof en = {
       } satisfies Record<WaitingKind, string>,
       questions: "Вопросы вам",
       openTerminal: "Открыть терминал",
-      pm: {
-        waiting_input: "ПМ ждёт вашего ответа",
-        waiting_approval: "ПМ ждёт подтверждения",
-        at_limit: "ПМ упёрся в лимит",
-      },
       question: (from: string, question: string) =>
         `Вопрос от ${from}: ${question}`,
       openTask: (key: string) => `Открыть задачу ${key}`,

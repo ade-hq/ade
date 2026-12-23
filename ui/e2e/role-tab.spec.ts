@@ -2441,7 +2441,7 @@ test.describe("account move", () => {
         ) => void;
         update(next);
       }, updated);
-      await expect(header.getByText("Ждёт вас", { exact: true })).toBeVisible();
+      await expect(header.getByText("Свободен", { exact: true })).toBeVisible();
       await expect(list).toBeVisible();
       expect(
         await page.evaluate(() =>
@@ -3115,7 +3115,7 @@ test.describe("account move", () => {
     const action = header.getByRole("button", { name: "Сменить аккаунт…" });
     await expect(action).toBeEnabled();
     await expect(action).toHaveAccessibleDescription(
-      "Нет другого аккаунта без доплаты за превышение лимита. Аккаунт сменится заменой агента с передачей контекста.",
+      "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Аккаунт сменится заменой агента с передачей контекста.",
     );
   });
 

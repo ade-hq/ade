@@ -186,7 +186,7 @@ test("one button starts Claude Code, whose fresh session is not written yet", as
   await agent
     .getByRole("button", { name: "Запустить Claude Code", exact: true })
     .click();
-  await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
+  await expect(roleState(agent)).toHaveText("Свободен", { timeout: 20_000 });
   await expect(roleHeader(agent)).toContainText(fixture.claudeAccount);
   // The unwritten session cannot be restarted. A new session is available.
   await openMore(agent);
@@ -208,7 +208,7 @@ test("the agent works, then waits for you, with this run's tokens", async ({
   await expect(roleState(agent)).toHaveText("Работает");
   await shots(page, agent, info, "single-agent-working");
   await typeLine(agent, "done");
-  await expect(roleState(agent)).toHaveText("Ждёт вас");
+  await expect(roleState(agent)).toHaveText("Свободен");
   // The stand-in's one response: 1,200 tokens in and 34 out.
   await expect(roleHeader(agent).getByText(/^1\s234$/)).toBeVisible();
 });
@@ -348,7 +348,7 @@ test("«Остановить» asks first while the agent works", async ({
   await expect
     .poll(async () => (await agentState(request)).generation)
     .toBe(stopped.generation + 1);
-  await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
+  await expect(roleState(agent)).toHaveText("Свободен", { timeout: 20_000 });
   await shots(page, agent, info, "single-agent-waiting");
 });
 

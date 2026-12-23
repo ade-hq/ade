@@ -394,7 +394,7 @@ for (const width of [390, 1440]) {
       await row(page).getByRole("button").first().click();
       await expect(row(page).getByRole("radio")).toHaveCount(3);
       await expect(title).toHaveText(text.asksAnswer);
-      // The next request of the same tab comes with no event of its own.
+      // The next request of the same tab is another wait of it.
       await waitingCore(page, "next", agentTerminal);
       await expect(row(page).locator(".managed-approval pre")).toHaveText([
         "npm test",
