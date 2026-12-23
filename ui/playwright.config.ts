@@ -21,6 +21,7 @@ export default defineConfig({
       : undefined,
   outputDir: "../artifacts/browser",
   forbidOnly: true,
+  testMatch: /\/(start-account|role-tab|answer-language|role-permission|limit-reset|managed-dialogue|dialogue-roles|dialogue|start-reason|agent-waits|bar-labels|role-recovery)\.spec\.ts$/,
   workers: 1,
   use: {
     baseURL: `http://127.0.0.1:${port}`,
