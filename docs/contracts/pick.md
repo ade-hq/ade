@@ -64,7 +64,7 @@ restart at night must not leave an agent standing at 93%. The move bound is for 
 
 | | Start bound | Move bound |
 | --- | --- | --- |
-| Applies to | a first or new session of a worker or a standing role, a continuation, an override or a retry other than `limit` that starts a new session, the return of the same session to its own account by recovery, in a restored window or by the plan at a person's press (Accounts §3.4, step 3), and what is shown before such a start: the plan's preview for a role that does not run, the account that a press would start on, the import's preview, the room in Limits and the last-room check of a hold | the target of a move by hand or by itself, a failback, a recovery's successor, a retry after `limit`, a press that takes a session to another account, and the plan's preview for a running role |
+| Applies to | a first or new session of a worker or a standing role, a continuation, an override or a retry other than `limit` that starts a new session, the return of the same session to its own account by recovery, in a restored window or by the plan at a person's press (Accounts §3.4, step 3), a line that the core sends to a session on the account it runs on, and what is shown before such a start: the plan's preview for a role that does not run, the account that a press would start on, the import's preview, the room in Limits and the last-room check of a hold | the target of a move by hand or by itself, a failback, a recovery's successor, a retry after `limit`, the return of a task to an account that stopped it at its limit, a press that takes a session to another account, and the plan's preview for a running role |
 | Default, nothing saved | 98 | 90 |
 | The bound itself, by default | outside: at exactly 98% nothing starts | inside: exactly 90% still has room, above it there is none |
 | A saved `limit_room_percent` | that value, and the bound itself is inside | the same |
@@ -80,12 +80,11 @@ returns to its own account is not chosen anew, so of these only the ceiling and 
 apply to it.
 
 The request to the evaluator says which bound applies, and the caller sets it. The intent alone does
-not show it, because a failback ranks with the intent `new`, as the start of a standing role does. The
-return of a task to the account that stopped it at its limit asks no evaluator, and it uses the start
-bound: the same session goes back to its own account. An account that the request names or the person
-chose is not checked against either bound at a press. The stored verdict of a
-reading (Accounts §4.2) uses the move bound, so whatever goes by the start bound compares the
-reading's windows and does not ask for the verdict `room`.
+not show it, because a failback ranks with the intent `new`, as the start of a standing role does. At
+a press, an account that the request names or the person chose is checked against neither bound when a
+session starts or stays there. The stored verdict of a reading (Accounts §4.2) uses the move bound,
+so whatever goes by the start bound compares the reading's windows and does not ask for the verdict
+`room`.
 
 ### The pace of an account
 
