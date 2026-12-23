@@ -662,22 +662,29 @@ export function createProjectTerminals(
   function moveAccount(
     args: Args<"account.move">,
     onSuccess?: () => void,
-    onFailure?: () => void,
+    onFailure?: (error: unknown) => void,
   ) {
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     setActivity("changingRole");
+    let refusal: unknown;
     void action
       .run(async (track) => {
         const operation = prepareOperation("account.move", args);
         track(operation.opId);
-        setMoved((await operation.attempt(connected)).move);
+        const result = await operation
+          .attempt(connected)
+          .catch((error: unknown) => {
+            refusal = error;
+            throw error;
+          });
+        setMoved(result.move);
         onSuccess?.();
       })
       .then((ok) => {
-        if (!ok) onFailure?.();
+        if (!ok) onFailure?.(refusal);
       });
   }
 

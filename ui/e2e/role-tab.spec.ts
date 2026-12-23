@@ -119,6 +119,7 @@ function coreBridge({
   projectSettings,
   shares,
   moveRefusal,
+  billingEnded,
   failedMoveReads,
   extraTerminal,
   extraTerminals,
@@ -144,6 +145,8 @@ function coreBridge({
   shares?: Common_AccountProjectShare[];
   /** The details of the `no_move_target` refusal `account.move` answers with. */
   moveRefusal?: object;
+  /** The billing is no longer verified: a move that relies on it is refused. */
+  billingEnded?: boolean;
   /** How many reads of the move fail before one is answered. */
   failedMoveReads?: number;
   extraTerminal?: Common_Terminal;
@@ -703,6 +706,32 @@ function coreBridge({
                   break;
                 }
                 asked = frame.args as typeof asked;
+                if (
+                  billingEnded &&
+                  Reflect.get(
+                    frame.args as object,
+                    "expect_billing_route_verified",
+                  )
+                ) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "conflict",
+                      message: "the billing is no longer verified",
+                      retryable: true,
+                      admitted: false,
+                      details: {
+                        reason: "billing_changed",
+                        account_id: asked?.to_account_id,
+                        billing_route_verified: false,
+                      },
+                    },
+                  });
+                  break;
+                }
                 reply(frame.id, { move: moveRecord("waiting_turn_end", null) });
                 break;
               case "account.move.preview":
@@ -2845,6 +2874,256 @@ test.describe("account move", () => {
       ]);
     });
   }
+
+  // ADE-591: the press relies on what the form shows. Where the core no longer
+  // confirms the billing, it refuses, and only a press under the warning counts.
+  const billingWords = {
+    ru: {
+      open: "Сменить аккаунт",
+      form: "Перенести на другой аккаунт",
+      picker: "Аккаунт",
+      move: "Перенести",
+      confirm: "Да, перенести",
+      warning: /Перенос может повлечь расходы на API/,
+      refused:
+        "Перенос не начат: оплата по подписке больше не подтверждается. Чтобы всё равно перенести, нажмите «Перенести» ещё раз.",
+      returned:
+        "Перенос отменён: перед запуском оплата по подписке перестала подтверждаться. Агент вернулся на прежний аккаунт.",
+      moved: `Сессия перенесена на «${second.label}».`,
+    },
+    en: {
+      open: "Switch account",
+      form: "Move to another account",
+      picker: "Account",
+      move: "Move",
+      confirm: "Yes, move",
+      warning: /This move may incur API charges/,
+      refused:
+        "The move did not start: subscription billing is no longer verified. To move anyway, press Move again.",
+      returned:
+        "The move was cancelled: subscription billing was no longer verified right before the start. The agent is back on the previous account.",
+      moved: `The session moved to "${second.label}".`,
+    },
+  } as const;
+  const pressed = {
+    terminal_id: terminalId,
+    expect_generation: 1,
+    to_account_id: second.id,
+  };
+  const relied = { ...pressed, expect_billing_route_verified: true };
+
+  /** The move form, with the core's word on the billing of its target. */
+  const openBillingMove = async (
+    page: Page,
+    language: keyof typeof billingWords,
+    width: number,
+    verified: boolean,
+    from = restored,
+  ) => {
+    const words = billingWords[language];
+    await page.addInitScript((locale) => {
+      localStorage.setItem("ade.ui.language.v1", locale);
+    }, language);
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await addLateAnswers(page);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: from,
+      epoch,
+      at,
+      accounts: [subscription, second, third],
+      billingEnded: true,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    await answerWith(page, movePreview, { billing_route_verified: verified });
+    await page
+      .locator(".role-tab-limit")
+      .getByRole("button", { name: words.open, exact: true })
+      .click();
+    const form = page.getByRole("form", { name: words.form });
+    const warning = form.getByText(words.warning);
+    const picker = form.getByRole("combobox", { name: words.picker });
+    await expect(picker).toHaveText(second.label);
+    await expect(warning).toHaveCount(verified ? 0 : 1);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    return {
+      words,
+      warning,
+      picker,
+      move: form.getByRole("button", { name: words.move, exact: true }),
+      refusal: page.getByRole("alert").filter({ hasText: words.refused }),
+      // The overview, not shown here, has the same lines.
+      line: (text: string) =>
+        page.getByText(text, { exact: true }).filter({ visible: true }),
+      asked: () =>
+        page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+    };
+  };
+
+  for (const [language, width] of [
+    ["ru", 390],
+    ["en", 1440],
+  ] as const) {
+    test(`a move whose billing changed is refused in words, and a press under the warning sends it, ${language} ${width}px`, async ({
+      page,
+    }, info) => {
+      const { words, warning, move, refusal, line, asked } =
+        await openBillingMove(page, language, width, true);
+      await move.click();
+      await expect(refusal).toBeInViewport();
+      await expect(warning).toBeInViewport();
+      await expect(move).toBeEnabled();
+      expect(await asked()).toEqual([relied]);
+      await shot(page, {
+        path: info.outputPath(`ade-591-refused-${language}-${width}.png`),
+        animations: "disabled",
+      });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+
+      await move.click();
+      await expect(line(words.moved)).toBeVisible({ timeout: 5000 });
+      expect(await asked()).toEqual([relied, pressed]);
+    });
+
+    test(`a move that went back for its billing says so, ${language} ${width}px`, async ({
+      page,
+    }, info) => {
+      const { words, move, line } = await openBillingMove(
+        page,
+        language,
+        width,
+        false,
+      );
+      await answerWith(page, "account.move.get", {
+        move: {
+          move_id: "01a254bc-f780-7006-8006-5eed00000006",
+          terminal_id: terminalId,
+          role_id: restored.agent!.role_id,
+          client: "claude_code",
+          from_account_id: accountId,
+          to_account_id: second.id,
+          trigger: "manual",
+          evidence: null,
+          vendor_session_id: restored.agent!.session.id,
+          state: "failed",
+          outcome: "rolled_back",
+          lost: [],
+          failure: {
+            code: "conflict",
+            message: "the billing is no longer verified",
+            retryable: true,
+            admitted: true,
+            details: {
+              reason: "billing_changed",
+              account_id: second.id,
+              billing_route_verified: false,
+            },
+          },
+          created_at: at,
+          updated_at: at,
+        },
+      });
+      await move.click();
+      await expect(line(words.returned)).toBeVisible({ timeout: 5000 });
+      await shot(page, {
+        path: info.outputPath(`ade-591-returned-${language}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+
+  test("a move under the billing warning relies on nothing", async ({
+    page,
+  }) => {
+    const { words, move, line, asked } = await openBillingMove(
+      page,
+      "ru",
+      390,
+      false,
+    );
+    await move.click();
+    await expect(line(words.moved)).toBeVisible({ timeout: 5000 });
+    expect(await asked()).toEqual([pressed]);
+  });
+
+  test("the second click of a double one does not move under a warning that just came", async ({
+    page,
+  }) => {
+    const { words, warning, move, refusal, line, asked } =
+      await openBillingMove(page, "ru", 390, true);
+    await page.evaluate(() => {
+      const clicks: unknown[] = [];
+      Object.assign(window, { ADE_CLICKS: clicks });
+      window.addEventListener(
+        "click",
+        (event) => {
+          const button = (event.target as Element).closest("button");
+          clicks.push([button?.textContent?.trim(), event.detail]);
+        },
+        true,
+      );
+    });
+    // The warning moves the button, so each click goes where it stands then.
+    const click = async (clickCount: number) => {
+      await move.scrollIntoViewIfNeeded();
+      const box = await move.boundingBox();
+      if (!box) throw new Error("Nothing to press");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down({ clickCount });
+      await page.mouse.up({ clickCount });
+    };
+    await holdAnswers(page, "account.move");
+    await click(1);
+    // Nothing takes a press while the core is asked.
+    await expect(move).toBeDisabled();
+    await releaseAnswers(page);
+    await expect(refusal).toBeVisible();
+    await expect(warning).toBeVisible();
+    await expect(move).toBeEnabled();
+    await click(2);
+    expect(
+      await page.evaluate(() => Reflect.get(window, "ADE_CLICKS") as unknown),
+    ).toEqual([
+      [words.move, 1],
+      [words.move, 2],
+    ]);
+    expect(await asked()).toEqual([relied]);
+
+    await click(1);
+    await expect(line(words.moved)).toBeVisible({ timeout: 5000 });
+    // Had the double click counted, there would be one more.
+    expect(await asked()).toEqual([relied, pressed]);
+  });
+
+  test("the question about a running agent ends when another target is picked", async ({
+    page,
+  }) => {
+    const { words, move, picker, asked } = await openBillingMove(
+      page,
+      "ru",
+      390,
+      true,
+      stopped,
+    );
+    await move.click();
+    const confirm = page.getByRole("button", { name: words.confirm });
+    await expect(confirm).toBeVisible();
+    await picker.click();
+    await page.getByRole("option", { name: third.label }).click();
+    await expect(picker).toHaveText(third.label);
+    await expect(confirm).toHaveCount(0);
+    expect(await asked()).toEqual([]);
+
+    await move.click();
+    await confirm.click();
+    await expect.poll(asked).toEqual([{ ...relied, to_account_id: third.id }]);
+  });
 
   for (const width of [390, 1440]) {
     test(`a terminal update keeps the open effort list at ${width}px`, async ({

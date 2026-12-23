@@ -1435,6 +1435,8 @@ export const en = {
       moveTo: "Account",
       moveUnsentLoss: "Any unsent text left in the terminal will be lost.",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
+      moveBillingChanged:
+        "The move did not start: subscription billing is no longer verified. To move anyway, press Move again.",
       moveApply: "Move",
       moveClient: "Antigravity supports a single account.",
       moveNotAtLimit:
@@ -1486,6 +1488,8 @@ export const en = {
       moveDone: (label: string) => `The session moved to "${label}".`,
       moveRolledBack:
         "The move failed and the session is back on the previous account.",
+      moveBillingReturned:
+        "The move was cancelled: subscription billing was no longer verified right before the start. The agent is back on the previous account.",
       moveOldLost:
         "The move failed and the session did not come back on the previous account either. Start it with Continue.",
       moveInterrupted: "The move was interrupted.",
