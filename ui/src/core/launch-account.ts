@@ -181,6 +181,10 @@ export const isPaused = (preview: LaunchPreview | undefined) =>
 export const isOverloaded = (preview: LaunchPreview | undefined) =>
   preview?.reason === "capacity_block";
 
+/** The line of a waiting role is a sentence then, too long for the account's column. */
+export const needsWholeRow = (preview: LaunchPreview | undefined) =>
+  isPaused(preview) || isOverloaded(preview);
+
 /**
  * Of an overloaded model that the person named. The press starts it all the same, so this is said
  * before it.

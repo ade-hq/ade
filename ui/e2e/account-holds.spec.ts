@@ -264,3 +264,87 @@ test("the line changes in the open window when the hold ends, ru 390", async ({
     animations: "disabled",
   });
 });
+
+// ADE-560: only the overload of its model keeps this agent from the other account. The core tries
+// again by itself, so there is no hold to lift; with automatic moves off the person starts it.
+const overloadLabels = {
+  ru: {
+    blocked:
+      /^Разработчик не может продолжить: модель сейчас перегружена у поставщика\. adehq попробует снова .*\d.*\.$/,
+    skipped:
+      /^Claude, ночной · Модель на этом аккаунте сейчас перегружена у поставщика\. adehq попробует снова .*\d.*\.$/,
+    again: "Разработчик: запустите агента снова",
+  },
+  en: {
+    blocked:
+      /^Developer cannot continue: the provider's model is overloaded right now\. adehq will try again .*\d.*\.$/,
+    skipped:
+      /^Claude, ночной · The provider's model for this account is overloaded right now\. adehq will try again .*\d.*\.$/,
+    again: "Developer: start the agent again",
+  },
+} as const;
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1440])
+    test(`an agent stopped by an overloaded model waits for the next try, ${language} ${String(width)}`, async ({
+      page,
+    }, info) => {
+      const text = overloadLabels[language];
+      const [held] = heldTab(language);
+      const tab = (until?: string): Common_Terminal => ({
+        ...held!,
+        account_move_blocked: {
+          ...held!.account_move_blocked!,
+          skipped: [
+            {
+              account_id: nightAccount,
+              reason: "model_overloaded",
+              ...(until ? { until } : {}),
+            },
+          ],
+        },
+      });
+      const waits = tab(ahead(25));
+      const role = roles.find((item) => item.id === workerRole)!;
+      const { waiting, approvals } = nothingWaits();
+      const frame = async (name: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-560-${name}-${language}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+      };
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+      await open(page, language, "/?section=overview", {
+        approvals,
+        waiting: { ...waiting, terminals: [waits] },
+        terminals: [waits],
+        roles: [{ ...role, title: labels[language].worker, state: "ended" }],
+      });
+      const row = page.locator(`[data-waiting="${workerTerminal}"]`);
+      await expect(row).toContainText(
+        new RegExp(text.blocked.source.slice(1, -1)),
+      );
+      await frame("waiting");
+
+      await page.goto(
+        `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+      );
+      const notice = page
+        .locator("div.role-tab-notice")
+        .filter({ hasText: labels[language].worker });
+      await expect(notice.locator("p")).toHaveText(text.blocked);
+      await expect(notice.locator("li")).toHaveText(text.skipped);
+      await expect(liftLink(notice, language)).toHaveCount(0);
+      await notice.scrollIntoViewIfNeeded();
+      await frame("role-tab");
+
+      await publishTerminal(page, tab());
+      await expect(notice.locator("p")).toHaveText(text.again);
+      await expect(notice.locator("li")).toHaveCount(0);
+    });

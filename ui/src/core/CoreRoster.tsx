@@ -29,7 +29,7 @@ import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   createLaunchPreview,
-  isPaused,
+  needsWholeRow,
   launchLine,
   namedArgs,
   shownArgs,
@@ -366,7 +366,9 @@ function WaitingRow(props: {
         </span>
         <span
           class="agent-row-account"
-          data-paused={!naming() && isPaused(launch.preview()) ? "" : undefined}
+          data-paused={
+            !naming() && needsWholeRow(launch.preview()) ? "" : undefined
+          }
           title={account()}
         >
           {account()}
