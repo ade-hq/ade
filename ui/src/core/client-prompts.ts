@@ -27,6 +27,12 @@ export function clientPromptsLine(
   }
 }
 
+/** The longest of the lines, for a place that keeps room for the one that comes. */
+export const longestClientPromptsLine = (): string =>
+  [text.clientDoesNotAsk, text.clientReviews, text.clientUnknown].reduce(
+    (longest, line) => (line.length > longest.length ? line : longest),
+  );
+
 /** A core that does not know the question leaves the form as it was before it. */
 export function promptsAfterRefusal(error: unknown): ClientPrompts | undefined {
   if (!(error instanceof CoreError)) return undefined;

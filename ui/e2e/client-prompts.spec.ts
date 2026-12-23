@@ -38,6 +38,7 @@ import {
   answerWith,
   holdAnswers,
   pressThroughAnswer,
+  releaseAnswers,
 } from "./support/late-answer";
 
 const OP = "agent.client_prompts";
@@ -388,6 +389,60 @@ test.describe("what the client will ask, the rules of the line", () => {
     await expect
       .poll(() => lastQuestion(page))
       .toEqual({ ...asked, cwd: { kind: "project" } });
+  });
+
+  // Event: on a phone the menu opens above its button, and the answer comes a moment later. A menu
+  // that grew then put «Удалить роль» under the finger that had just opened it.
+  test("an answer in the role's open menu moves none of its rows", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(
+      page,
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+      {},
+    );
+    await answerWith(page, OP, { prompts: "does_not_ask" });
+    await holdAnswers(page, OP);
+    const name = ru.terminal.role.more;
+    const header = page.locator(".project-terminals .role-tab-header");
+    const more = header.getByRole("button", { name, exact: true });
+    await more.click();
+    const menu = header.getByRole("group", { name, exact: true });
+    const row = menu.getByRole("button", { name: text.label, exact: true });
+    await answerIsLate(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expect(row).toHaveAccessibleDescription(text.asClient);
+    const places = () =>
+      menu.getByRole("button").evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { top, bottom } = button.getBoundingClientRect();
+          return [Math.round(top), Math.round(bottom)];
+        }),
+      );
+    const before = await places();
+    await releaseAnswers(page);
+    for (const prompts of [...said, "asks"] as const) {
+      await answerNow(page, prompts);
+      const line = {
+        does_not_ask: text.clientDoesNotAsk,
+        reviews: text.clientReviews,
+        unknown: text.clientUnknown,
+        asks: undefined,
+      }[prompts];
+      await expect(row).toHaveAccessibleDescription(
+        line ? `${text.asClient}. ${line}` : text.asClient,
+      );
+      expect(await places()).toEqual(before);
+    }
+    const [button, panel] = await Promise.all([
+      more.boundingBox(),
+      menu.boundingBox(),
+    ]);
+    if (!button || !panel) throw new Error("No menu or its button");
+    expect(
+      panel.y + panel.height <= button.y || panel.y >= button.y + button.height,
+    ).toBe(true);
   });
 
   // Event: the core reads the client's version for the first time while the person presses.

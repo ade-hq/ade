@@ -3,7 +3,11 @@ import { expect, test } from "vitest";
 import { CoreError } from "../ipc/client";
 import type { Wire } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { clientPromptsLine, promptsAfterRefusal } from "./client-prompts";
+import {
+  clientPromptsLine,
+  longestClientPromptsLine,
+  promptsAfterRefusal,
+} from "./client-prompts";
 
 const text = strings.rolePermission;
 
@@ -13,6 +17,12 @@ test("only a client that asks has no line", () => {
   expect(clientPromptsLine("unknown")).toBe(text.clientUnknown);
   expect(clientPromptsLine("asks")).toBeUndefined();
   expect(clientPromptsLine(undefined)).toBeUndefined();
+});
+
+test("the room kept for a line is enough for each of them", () => {
+  const room = longestClientPromptsLine().length;
+  for (const prompts of ["does_not_ask", "reviews", "unknown"] as const)
+    expect(clientPromptsLine(prompts)?.length).toBeLessThanOrEqual(room);
 });
 
 function refusal(code: Wire["error"]["code"]) {
