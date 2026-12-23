@@ -447,7 +447,7 @@ The state is for display. Operations that must not interrupt work use confirmed 
 
 Confirmed idle (`AdapterBinding.idle_confirmed_at`). For Claude Code it is set by an `idle_prompt` notification from the live generation. Claude Code sends it when "Claude finished responding about 60 seconds ago and you haven't typed since", only when no background agent runs, and never while a limit wait runs [cc-hooks `Notification`]. Activity clears it:
 
-- any input bytes written to the tab, including focus or mouse reports the emulator writes. Every keystroke from the window and the phone goes through the terminal's writer (core-ipc 5.4), so ADE sees all input; this errs toward "not idle";
+- any input bytes written to the tab, including focus or mouse reports the emulator writes; the core's own replies to terminal queries are not input (core-ipc 5.5). Every keystroke from the window and the phone goes through the terminal's writer (core-ipc 5.4), so ADE sees all input; this errs toward "not idle";
 - any hook report from the generation other than `idle_prompt`;
 - a status line report whose `prompt_id` or `cost.total_api_duration_ms` differs from the generation's previous status line report, which means a new prompt or a new API response.
 
