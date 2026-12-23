@@ -847,11 +847,11 @@ for (const expiry of ["review", "confirm"] as const) {
 }
 
 // ADE-512: the lists of the window are the app's own dropdown.
-const manyAccounts = Array.from({ length: 14 }, (_, index) => ({
-  selection: `source:${String(index)}`,
-  label: index ? `studio-${String(index)}` : "work",
-  client: "codex" as const,
-  home: `/fixture/existing-accounts/codex-${String(index)}`,
+const manyProjects = Array.from({ length: 14 }, (_, index) => ({
+  id: index
+    ? `01a254bc-f780-7000-8000-${String(100 + index).padStart(12, "0")}`
+    : project,
+  name: index ? `Studio project ${String(index)}` : "Fixture project",
 }));
 const openChoices = {
   ...preview,
@@ -868,7 +868,7 @@ const openChoices = {
     },
   ],
   roles: [{ ...pmRole, project_id: null }],
-  account_options: manyAccounts,
+  projects: manyProjects,
 } satisfies Accounts_import_preview_result;
 
 async function openImport(page: Page, locale: "en" | "ru") {
@@ -918,7 +918,7 @@ for (const locale of ["en", "ru"] as const) {
     await place.focus();
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");
-    await expect(place).toHaveText("Fixture project");
+    await expect(place).toHaveText("Studio project 13");
     // Typing a label's first letters finds it, as in the system list.
     const roleAccount = field(text.roleAccount);
     await roleAccount.focus();
@@ -947,8 +947,8 @@ for (const locale of ["en", "ru"] as const) {
       for (const [name, option] of [
         [text.kind, text.kinds.api_key],
         [text.overage, text.overages.possible],
-        [text.project, "Fixture project"],
-        [text.roleAccount, "studio-3 · Codex"],
+        [text.project, "Studio project 12"],
+        [text.roleAccount, suggestedAccount(locale)],
       ] as const) {
         const list = field(name);
         await list.scrollIntoViewIfNeeded();
@@ -981,16 +981,16 @@ for (const locale of ["en", "ru"] as const) {
       const kind = field(text.kind);
       await kind.evaluate((node) => node.scrollIntoView({ block: "center" }));
       await capture("account");
-      const roleAccount = field(text.roleAccount);
+      const place = field(text.project);
       const popup = dialog.locator(".dropdown-popup:visible");
       for (const block of ["start", "end"] as const) {
-        await roleAccount.evaluate(
+        await place.evaluate(
           (node, at) => node.scrollIntoView({ block: at }),
           block,
         );
         const before = await dialog.evaluate((node) => node.scrollTop);
         expect(before).toBeGreaterThan(0);
-        await roleAccount.click();
+        await place.click();
         await expect(popup).toHaveCount(1);
         // Every edge of the list is on the screen and nothing covers or cuts it.
         await expect
@@ -1014,6 +1014,10 @@ for (const locale of ["en", "ru"] as const) {
         await page.keyboard.press("Escape");
         await expect(popup).toHaveCount(0);
       }
+      await field(text.roleAccount).click();
+      await expect(popup).toHaveCount(1);
+      await capture("role-account");
+      await page.keyboard.press("Escape");
       expect(
         await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
       ).toBe(0);
