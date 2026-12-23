@@ -129,6 +129,9 @@ import { isRendered } from "../format";
 
 const text = strings.terminal.role;
 
+/** How long a new billing warning stands before a press under it counts. */
+const WARNING_STANDS_MS = 500;
+
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
 
@@ -474,6 +477,18 @@ export function RoleTabHeader(props: {
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
+  // The second of two quick presses can come together with the warning, by mouse, finger or a
+  // held key: one counts only when the warning has stood for a moment. A memo, so that another
+  // target's answer under the same warning does not start it again.
+  const warningDrawn = createMemo(() => moving() && billingUnverified());
+  const [warningStood, setWarningStood] = createSignal(false);
+  createEffect(warningDrawn, (drawn) => {
+    setWarningStood(false);
+    if (!drawn) return;
+    const timer = setTimeout(() => setWarningStood(true), WARNING_STANDS_MS);
+    return () => clearTimeout(timer);
+  });
+  const warningIsNew = () => billingUnverified() && !warningStood();
   const shownMoveTargets = press.hold(() => (moving() ? moveTargets() : []));
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
@@ -2231,6 +2246,7 @@ export function RoleTabHeader(props: {
                 }}
                 onSubmit={(event) => {
                   event.preventDefault();
+                  if (warningIsNew()) return;
                   const to = moveChoice(shownMoveTargets());
                   // Nothing is sent until the core has answered about the
                   // target picked: a read gives the earlier answer till then.
@@ -2326,11 +2342,7 @@ export function RoleTabHeader(props: {
                     type="submit"
                     class="primary"
                     disabled={Boolean(pending() || moveReason())}
-                    onClick={(event) => {
-                      // The second click of a double one can land on a warning
-                      // that nobody has read. The keyboard's click has 0.
-                      if (event.detail > 1) event.preventDefault();
-                    }}
+                    aria-disabled={warningIsNew() ? "true" : undefined}
                   >
                     {text.moveApply}
                   </button>

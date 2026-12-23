@@ -3052,52 +3052,54 @@ test.describe("account move", () => {
     expect(await asked()).toEqual([pressed]);
   });
 
-  test("the second click of a double one does not move under a warning that just came", async ({
+  test("two presses at once send one request, and the next counts once the warning has stood", async ({
     page,
   }) => {
-    const { words, warning, move, refusal, line, asked } =
-      await openBillingMove(page, "ru", 390, true);
-    await page.evaluate(() => {
-      const clicks: unknown[] = [];
-      Object.assign(window, { ADE_CLICKS: clicks });
-      window.addEventListener(
-        "click",
-        (event) => {
-          const button = (event.target as Element).closest("button");
-          clicks.push([button?.textContent?.trim(), event.detail]);
-        },
-        true,
-      );
-    });
-    // The warning moves the button, so each click goes where it stands then.
-    const click = async (clickCount: number) => {
-      await move.scrollIntoViewIfNeeded();
-      const box = await move.boundingBox();
-      if (!box) throw new Error("Nothing to press");
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await page.mouse.down({ clickCount });
-      await page.mouse.up({ clickCount });
-    };
+    const { words, move, refusal, line, asked } = await openBillingMove(
+      page,
+      "ru",
+      390,
+      true,
+    );
     await holdAnswers(page, "account.move");
-    await click(1);
+    await move.click();
     // Nothing takes a press while the core is asked.
-    await expect(move).toBeDisabled();
-    await releaseAnswers(page);
+    await expect(move).toHaveAttribute("disabled");
+    // The refusal comes, and the second press comes as its warning is drawn.
+    const atOnce = await move.evaluate(
+      (element, warning) =>
+        new Promise((done) => {
+          const button = element as HTMLButtonElement;
+          const form = button.form!;
+          const drawn = new MutationObserver(() => {
+            if (button.disabled || !form.textContent.includes(warning)) return;
+            drawn.disconnect();
+            button.click();
+            button.focus();
+            done({
+              barred: button.getAttribute("aria-disabled"),
+              focused: document.activeElement === button,
+            });
+          });
+          drawn.observe(form, {
+            attributes: true,
+            childList: true,
+            subtree: true,
+          });
+          (
+            Reflect.get(window, "ADE_LATE_ANSWERS") as { answer: () => void }
+          ).answer();
+        }),
+      "Перенос может повлечь расходы на API",
+    );
+    expect(atOnce).toEqual({ barred: "true", focused: true });
     await expect(refusal).toBeVisible();
-    await expect(warning).toBeVisible();
-    await expect(move).toBeEnabled();
-    await click(2);
-    expect(
-      await page.evaluate(() => Reflect.get(window, "ADE_CLICKS") as unknown),
-    ).toEqual([
-      [words.move, 1],
-      [words.move, 2],
-    ]);
     expect(await asked()).toEqual([relied]);
 
-    await click(1);
+    await expect(move).not.toHaveAttribute("aria-disabled");
+    await move.click();
     await expect(line(words.moved)).toBeVisible({ timeout: 5000 });
-    // Had the double click counted, there would be one more.
+    // Had the second press counted, there would be one more.
     expect(await asked()).toEqual([relied, pressed]);
   });
 

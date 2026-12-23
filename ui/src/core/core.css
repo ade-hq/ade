@@ -1081,6 +1081,14 @@
   font-size: var(--text-lg);
 }
 
+/* Held back while the warning over it is new, it looks as it did while the core was asked. */
+form.role-tab-settings button.primary[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
+  color: var(--text-muted);
+  cursor: not-allowed;
+  filter: none;
+}
+
 .role-tab-settings .role-options-title {
   min-block-size: 0;
   padding: 0;
