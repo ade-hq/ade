@@ -146,6 +146,15 @@ impl Store {
         )
     }
 
+    /// Whether ADE moves a role of this project off a limited account by itself.
+    pub(crate) fn moves_by_itself(&self, project: &str) -> Result<bool, StoreError> {
+        let saved = self.project_account_plan(project)?;
+        if saved.mode == super::account_plan::AccountPlanMode::Managed {
+            return Ok(saved.plan.auto_move);
+        }
+        Ok(self.project_accounts(project)?.auto_move)
+    }
+
     /// The move of a role that has not finished, if any: one per role.
     pub fn running_move(&self, role_key: &str) -> Result<Option<MoveRecord>, StoreError> {
         read_one(

@@ -65,6 +65,16 @@ export function rowOf(query: string): string | undefined {
   return new URLSearchParams(query).get("waiting") || undefined;
 }
 
+/** The tab a notice of a finished turn names (docs/contracts/waiting.md, 4). */
+export function tabOf(
+  query: string,
+): { projectId: string; terminalId: string } | undefined {
+  const params = new URLSearchParams(query);
+  const projectId = params.get("project");
+  const terminalId = params.get("terminal");
+  return projectId && terminalId ? { projectId, terminalId } : undefined;
+}
+
 /**
  * The row in the page's own address. It is taken out at once: a reload or a
  * later link must not open the row again.

@@ -686,6 +686,25 @@ impl Runtime {
         }
     }
 
+    /// The id of the request the owner is asked now.
+    pub(crate) fn open_request(&self) -> Option<&str> {
+        let approval = self.transport.approvals.front()?;
+        (!self.transport.fault).then_some(approval.id.as_str())
+    }
+
+    /// Whether the latest turn is a message the person sent from the composer. Those have an id
+    /// of version 4; a launch prompt gets another, whoever wrote it.
+    pub(crate) fn person_started(&self) -> bool {
+        self.queue
+            .0
+            .iter()
+            .rev()
+            .find(|turn| turn.view.state != State::Queued)
+            .is_some_and(|turn| {
+                !turn.view.mail && turn.from.is_none() && turn.view.id.get_version_num() == 4
+            })
+    }
+
     pub(crate) fn noticed(&self) -> Vec<String> {
         self.queue
             .0

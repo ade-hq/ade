@@ -1,16 +1,38 @@
-//! A question, a proposal or a permission request that now waits for the owner (core IPC §4.9):
-//! each is announced once, in the language of the interface.
+//! What now waits for the owner, and the answer to their own message (core IPC §4.9,
+//! docs/contracts/waiting.md): each is announced once, in the language of the interface.
 
 use std::sync::Arc;
 
 use super::{Notifications, Reason};
-use crate::supervisor::Service;
+use crate::{
+    remote,
+    supervisor::Service,
+    wire::terminals::{WaitReason, Waits},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Asks {
     Question,
     Proposal,
     Permission,
+    HooksQuestion,
+    Limit,
+    MoveBlocked,
+    StartUnconfirmed,
+    /// Asks nothing: the turn the person's message started is over.
+    TurnEnded,
+}
+
+impl From<WaitReason> for Asks {
+    fn from(reason: WaitReason) -> Self {
+        match reason {
+            WaitReason::Permission => Self::Permission,
+            WaitReason::HooksQuestion => Self::HooksQuestion,
+            WaitReason::Limit => Self::Limit,
+            WaitReason::MoveBlocked => Self::MoveBlocked,
+            WaitReason::StartUnconfirmed => Self::StartUnconfirmed,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +67,52 @@ impl Asks {
             }
             (Self::Permission, Language::English) => ("Needs your permission", "Open the request"),
             (Self::Permission, Language::Russian) => ("Нужно ваше разрешение", "Открыть запрос"),
+            (Self::HooksQuestion, Language::English) => {
+                ("Codex asks about adehq's hooks", "Open the request")
+            }
+            (Self::HooksQuestion, Language::Russian) => {
+                ("Codex спрашивает о хуках adehq", "Открыть запрос")
+            }
+            (Self::Limit, Language::English) => (
+                "Stopped at a usage limit and waits for you",
+                "Open in Overview",
+            ),
+            (Self::Limit, Language::Russian) => ("Упёрся в лимит и ждёт вас", "Открыть в «Обзоре»"),
+            (Self::MoveBlocked, Language::English) => (
+                "Stopped at a usage limit: no account to move to",
+                "Open in Overview",
+            ),
+            (Self::MoveBlocked, Language::Russian) => (
+                "Упёрся в лимит: нет аккаунта для переноса",
+                "Открыть в «Обзоре»",
+            ),
+            (Self::StartUnconfirmed, Language::English) => (
+                "Start not confirmed: look in the terminal",
+                "Open in Overview",
+            ),
+            (Self::StartUnconfirmed, Language::Russian) => (
+                "Запуск не подтверждён: посмотрите в терминале",
+                "Открыть в «Обзоре»",
+            ),
+            (Self::TurnEnded, Language::English) => {
+                ("Finished its turn: look at the answer", "Open terminal")
+            }
+            (Self::TurnEnded, Language::Russian) => {
+                ("Закончил ход: посмотрите ответ", "Открыть терминал")
+            }
+        }
+    }
+
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Question => "notifications.owner_question",
+            Self::Proposal => "notifications.owner_proposal",
+            Self::Permission => "notifications.owner_permission",
+            Self::HooksQuestion => "notifications.owner_hooks_question",
+            Self::Limit => "notifications.owner_limit",
+            Self::MoveBlocked => "notifications.owner_move_blocked",
+            Self::StartUnconfirmed => "notifications.owner_start_unconfirmed",
+            Self::TurnEnded => "notifications.turn_ended",
         }
     }
 }
@@ -57,14 +125,47 @@ impl Notifications {
         &self,
         service: &Arc<Service>,
         asks: Asks,
-        (project, agent): (&str, &str),
+        who: (&str, &str),
         row: &str,
     ) {
-        service.trace(match asks {
-            Asks::Question => "notifications.owner_question",
-            Asks::Proposal => "notifications.owner_proposal",
-            Asks::Permission => "notifications.owner_permission",
-        });
+        let link = service.remote.waiting_link(row);
+        self.tell(service, asks, who, link, remote::waiting_address(row));
+    }
+
+    /// A wait of the agent in `terminal`. Its row marks itself only while it shows this wait.
+    pub(super) fn wait_began(
+        &self,
+        service: &Arc<Service>,
+        wait: &Waits,
+        who: (&str, &str),
+        terminal: &str,
+    ) {
+        let link = service.remote.wait_link(terminal, &wait.id);
+        let address = remote::wait_address(terminal, &wait.id);
+        self.tell(service, wait.reason.into(), who, link, address);
+    }
+
+    /// The answer to the person's own message is there; nothing waits, so it opens the tab.
+    pub(super) fn turn_ended(
+        &self,
+        service: &Arc<Service>,
+        who: (&str, &str),
+        (terminal, project): (&str, &str),
+    ) {
+        let link = service.remote.terminal_link(terminal, project);
+        let address = remote::terminal_address(terminal, project);
+        self.tell(service, Asks::TurnEnded, who, link, address);
+    }
+
+    fn tell(
+        &self,
+        service: &Arc<Service>,
+        asks: Asks,
+        (project, agent): (&str, &str),
+        link: Option<String>,
+        address: String,
+    ) {
+        service.trace(asks.stage());
         let language = Language::of(
             service.chosen_language().as_deref(),
             ade_platform::interface_locale().as_deref(),
@@ -74,9 +175,9 @@ impl Notifications {
             service,
             Reason::Input,
             (format!("{project} · {agent}"), text.into()),
-            service.remote.waiting_link(row),
+            link,
             label,
-            Some(row),
+            Some(address),
         );
     }
 }

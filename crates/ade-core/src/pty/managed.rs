@@ -14,6 +14,7 @@ use crate::{
     agents::{
         claude::LaunchPlan,
         managed::{Permission, Queue, conflict, queue_path},
+        waits::Asked,
     },
     ipc::{error, internal},
     supervisor::Service,
@@ -186,6 +187,30 @@ impl Manager {
             );
         }
         Ok(senders)
+    }
+
+    /// The permission request that is open in this generation (docs/contracts/waiting.md).
+    pub(crate) fn asked(&self, terminal: &str, generation: u64) -> Asked {
+        let Some(process) = self
+            .get(terminal)
+            .and_then(|session| session.running())
+            .filter(|process| process.generation == generation)
+        else {
+            return Asked::default();
+        };
+        let request = process
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+            .and_then(|runtime| runtime.open_request().map(str::to_owned));
+        Asked {
+            request,
+            again_at: process
+                .agent
+                .as_ref()
+                .and_then(crate::notifications::Agent::asked_again_at),
+        }
     }
 
     pub(crate) fn dialogue_turn(

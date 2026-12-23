@@ -1,6 +1,9 @@
-//! ADE-44 notification episodes consume reports admitted for the live generation.
+//! What an agent's live generation tells the owner. A role's tab follows the one rule of what
+//! waits (docs/contracts/waiting.md) and says when the person's own turn is over; a tab without a
+//! role has only its client's reports, in ADE-44 notification episodes.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -9,43 +12,34 @@ use std::{
 use ade_platform::{HostOs, LaunchSpec, hook_entry, host_os};
 use serde_json::json;
 
-use super::{Asks, Episode, Message, Reason, Signal};
+use super::{Episode, Message, Reason, Signal, Typed, turns::Turns};
 use crate::{
+    agents::{
+        prompt_text,
+        waits::{self, Asked, Tab},
+    },
+    claude::Generation,
     lan::records,
-    store::TerminalRecord,
-    supervisor::Service,
-    wire::agents::{AccountClient, AdapterReportSource, ReportArgs},
+    store::{Store, TerminalRecord},
+    supervisor::{Service, now, timestamp},
+    wire::{
+        agents::{AccountClient, AdapterReportSource, AdapterState, ReportArgs},
+        control::ControlSet,
+        terminals::{State, WaitReason, Waits},
+    },
 };
 
 const QUIET_AFTER: Duration = Duration::from_secs(300);
+/// How often a role's tab is asked what it waits for.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Client {
-    Claude,
-    Codex,
-}
-
-impl Client {
-    fn from_program(program: &Path) -> Option<Self> {
-        match AccountClient::from_program(program)? {
-            AccountClient::ClaudeCode => Some(Self::Claude),
-            AccountClient::Codex => Some(Self::Codex),
-            _ => None,
-        }
-    }
-
-    fn account_client(self) -> AccountClient {
-        match self {
-            Self::Claude => AccountClient::ClaudeCode,
-            Self::Codex => AccountClient::Codex,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude Code",
-            Self::Codex => "Codex",
-        }
+pub(super) fn client_name(client: AccountClient) -> &'static str {
+    match client {
+        AccountClient::ClaudeCode => "Claude Code",
+        AccountClient::Codex => "Codex",
+        AccountClient::QwenCode => "Qwen Code",
+        AccountClient::Antigravity => "Antigravity CLI",
+        AccountClient::OpenCode2 => "OpenCode 2",
     }
 }
 
@@ -54,7 +48,9 @@ pub(crate) struct Agent {
     project_name: String,
     name: String,
     terminal: String,
+    generation: u64,
     client: AccountClient,
+    role: bool,
     hook: Option<InstalledHook>,
     /// The core holds the permission requests of a managed dialogue and announces each itself.
     dialogue: bool,
@@ -77,6 +73,15 @@ struct Activity {
     episode: Episode,
     head: u64,
     since: Instant,
+    turns: Turns,
+    /// The person typed after the last permission request.
+    answered: bool,
+    asked_again_at: Option<i64>,
+    /// The waits already told: one can go and come back, as a limit does while its tab is read.
+    told: BTreeSet<String>,
+    next_look: Instant,
+    /// OpenCode sends no reports: its last turn's start and end, as the state shows them.
+    seen_turn: (Option<i64>, Option<i64>),
 }
 
 impl Activity {
@@ -98,9 +103,15 @@ impl Agent {
         head: u64,
         (role_tab, dialogue): (bool, bool),
     ) -> Option<Self> {
-        let client = Client::from_program(Path::new(&spec.program))?;
+        let client = AccountClient::from_program(Path::new(&spec.program)).filter(|client| {
+            role_tab || matches!(client, AccountClient::ClaudeCode | AccountClient::Codex)
+        })?;
         let project_id = row.project_id.clone()?;
-        let name = row.title_user.as_deref().unwrap_or(client.name()).into();
+        let name = row
+            .title_user
+            .as_deref()
+            .unwrap_or(client_name(client))
+            .into();
         let terminal = row.id.clone();
         let hook = (!role_tab)
             .then(|| install_hook(service, spec, client))
@@ -113,13 +124,21 @@ impl Agent {
             project_name,
             name,
             terminal,
-            client: client.account_client(),
+            generation: row.generation,
+            client,
+            role: role_tab,
             hook,
             dialogue,
             activity: Mutex::new(Activity {
                 episode: Episode::default(),
                 head,
                 since: Instant::now(),
+                turns: Turns::default(),
+                answered: false,
+                asked_again_at: None,
+                told: BTreeSet::new(),
+                next_look: Instant::now(),
+                seen_turn: (None, None),
             }),
         })
     }
@@ -128,9 +147,19 @@ impl Agent {
         let mut activity = self.activity.lock().expect("agent activity poisoned");
         activity.episode.record(Signal::Active);
         activity.since = Instant::now();
+        activity.answered = true;
     }
 
+    pub(crate) fn asked_again_at(&self) -> Option<i64> {
+        let activity = self.activity.lock().expect("agent activity poisoned");
+        activity.asked_again_at
+    }
+
+    /// The caller holds the tab's lifecycle lock and not the store's.
     pub(crate) fn observe(&self, service: &Arc<Service>, head: u64, time: Instant) {
+        if self.role {
+            return self.look(service, time);
+        }
         let mut activity = self.activity.lock().expect("agent activity poisoned");
         activity.observe_output(head, time);
         if time.saturating_duration_since(activity.since) >= QUIET_AFTER {
@@ -158,12 +187,192 @@ impl Agent {
 
     /// A new permission request waits in the role's managed dialogue (adapters.md 13.6).
     pub(crate) fn permission_asked(&self, service: &Arc<Service>) {
-        service.notifications.owner_asked(
-            service,
-            Asks::Permission,
-            (&self.project_name, &self.name),
-            &self.terminal,
-        );
+        let asked = service.pty.asked(&self.terminal, self.generation);
+        let at = now();
+        let wait = Waits {
+            id: waits::permission_id(self.generation, &asked, at),
+            reason: WaitReason::Permission,
+            since: timestamp(at),
+        };
+        self.tell(service, &wait);
+    }
+
+    fn tell(&self, service: &Arc<Service>, wait: &Waits) {
+        let new = {
+            let mut activity = self.activity.lock().expect("agent activity poisoned");
+            activity.told.insert(wait.id.clone())
+        };
+        if new {
+            service.notifications.wait_began(
+                service,
+                wait,
+                (&self.project_name, &self.name),
+                &self.terminal,
+            );
+        }
+    }
+
+    fn adapter(&self, store: &Store) -> Option<Generation> {
+        store
+            .claude_generation(&self.terminal, self.generation)
+            .ok()
+            .flatten()
+    }
+
+    fn look(&self, service: &Arc<Service>, time: Instant) {
+        {
+            let mut activity = self.activity.lock().expect("agent activity poisoned");
+            if time < activity.next_look {
+                return;
+            }
+            activity.next_look = time + LOOK_EVERY;
+        }
+        let Some(shared) = service.store_handle() else {
+            return;
+        };
+        let asked = Asked {
+            request: None,
+            again_at: self.asked_again_at(),
+        };
+        let (adapter, wait) = {
+            let store = shared.lock().expect("store poisoned");
+            let Some(adapter) = self.adapter(&store) else {
+                return;
+            };
+            let tab = Tab {
+                id: &self.terminal,
+                project: Some(&self.project_id),
+                state: State::Running,
+                generation: self.generation,
+                binding: &adapter.binding,
+                asked,
+            };
+            let Ok(wait) = waits::read(&store, &tab, now()) else {
+                return;
+            };
+            (adapter, wait)
+        };
+        if let Some(wait) = wait
+            // The core holds these itself and tells each as it comes.
+            && !(self.dialogue && wait.reason == WaitReason::Permission)
+        {
+            self.tell(service, &wait);
+        }
+        if self.client == AccountClient::OpenCode2 {
+            self.follow_state(service, &adapter);
+        }
+    }
+
+    fn typed(&self, service: &Service) -> Typed {
+        service
+            .pty
+            .typed(&self.terminal, self.generation)
+            .unwrap_or_default()
+    }
+
+    /// A turn's message or its end, as the client's report has it.
+    fn follow_turn(&self, service: &Arc<Service>, report: &ReportArgs) {
+        use AdapterReportSource::{AntigravityHook, ClaudeHook, CodexNotify, QwenHook};
+        let (begins, codex) = match (report.source, report.event.as_deref()) {
+            (ClaudeHook | QwenHook, Some("UserPromptSubmit"))
+            | (AntigravityHook, Some("PreInvocation")) => (true, false),
+            (ClaudeHook | QwenHook | AntigravityHook, Some("Stop")) => (false, false),
+            (CodexNotify, None) => (false, true),
+            _ => return,
+        };
+        let Some(shared) = service.store_handle() else {
+            return;
+        };
+        let Some(adapter) = self.adapter(&shared.lock().expect("store poisoned")) else {
+            return;
+        };
+        let briefed = adapter.prompt_passed();
+        let typed = self.typed(service);
+        let by = {
+            let mut activity = self.activity.lock().expect("agent activity poisoned");
+            if begins {
+                let message = prompt_text(report);
+                return activity.turns.began(message, briefed, typed, now());
+            }
+            if codex {
+                let field = |name: &str| report.payload.get(name);
+                let messages = field("input-messages").and_then(serde_json::Value::as_array);
+                let started = field("turn-id")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|turn| {
+                        crate::agents::codex_binding::completed_turn_started(&adapter, turn)
+                    });
+                activity.turns.completed(
+                    messages
+                        .into_iter()
+                        .flatten()
+                        .filter_map(serde_json::Value::as_str),
+                    briefed,
+                    typed,
+                    started,
+                )
+            } else if adapter.binding.state == AdapterState::WaitingInput
+                && adapter.binding.last_error.is_none()
+            {
+                activity.turns.ended()
+            } else {
+                // Antigravity stops also while its background work goes on.
+                return;
+            }
+        };
+        self.turn_ended(service, &adapter, typed.dialogue.or(by));
+    }
+
+    fn follow_state(&self, service: &Arc<Service>, adapter: &Generation) {
+        let binding = &adapter.binding;
+        let typed = self.typed(service);
+        let by = {
+            let mut activity = self.activity.lock().expect("agent activity poisoned");
+            if binding.state == AdapterState::Running {
+                activity.seen_turn.0 =
+                    crate::wire::accounts::parse_limit_timestamp(&binding.state_since);
+            }
+            if adapter.last_stop == activity.seen_turn.1 {
+                return;
+            }
+            activity.seen_turn.1 = adapter.last_stop;
+            let started = activity.seen_turn.0;
+            activity
+                .turns
+                .completed([], adapter.prompt_passed(), typed, started)
+        };
+        if binding.state == AdapterState::WaitingInput && binding.last_error.is_none() {
+            self.turn_ended(service, adapter, by);
+        }
+    }
+
+    /// The person talks to a single agent and to the PM of a team, so only these say that the
+    /// answer is there. The PM says nothing where nobody knows who started the turn: most of its
+    /// turns are other agents' mail.
+    fn turn_ended(&self, service: &Arc<Service>, adapter: &Generation, by: Option<bool>) {
+        if by == Some(false) {
+            return;
+        }
+        let Some(shared) = service.store_handle() else {
+            return;
+        };
+        let answers = {
+            let store = shared.lock().expect("store poisoned");
+            let is_pm = || {
+                let role = store.role(&adapter.binding.role_id).ok().flatten();
+                role.and_then(|role| role.control)
+                    .is_some_and(|control| control.set == ControlSet::Pm)
+            };
+            crate::tasks::is_solo(&store, &self.project_id).unwrap_or(false)
+                || by == Some(true) && is_pm()
+        };
+        if answers {
+            service.notifications.turn_ended(
+                service,
+                (&self.project_name, &self.name),
+                (&self.terminal, &self.project_id),
+            );
+        }
     }
 
     pub(crate) fn installed_client(&self) -> Option<AccountClient> {
@@ -173,6 +382,15 @@ impl Agent {
     pub(crate) fn report(&self, service: &Arc<Service>, report: &ReportArgs, head: u64) {
         if report.truncated {
             return;
+        }
+        if self.role {
+            if report.event.as_deref() == Some("PermissionRequest") {
+                let mut activity = self.activity.lock().expect("agent activity poisoned");
+                if std::mem::take(&mut activity.answered) {
+                    activity.asked_again_at = Some(now());
+                }
+            }
+            self.follow_turn(service, report);
         }
         if let Some(signal) = classify(report) {
             let mut activity = self.activity.lock().expect("agent activity poisoned");
@@ -191,14 +409,15 @@ impl Agent {
     }
 
     fn record(&self, service: &Arc<Service>, episode: &mut Episode, signal: Signal) {
-        if let Some(reason) = episode.record(signal)
-            && !(self.dialogue && reason == Reason::Approval)
-        {
+        if let Some(reason) = episode.record(signal) {
             service.platform.trace.emit(
                 &self.terminal,
                 None,
                 ade_platform::Stage::Core("notifications.episode_started"),
             );
+            if self.role {
+                return;
+            }
             service.notifications.dispatch(
                 service,
                 reason,
@@ -236,12 +455,16 @@ pub(crate) fn claude_hooks(
     .collect()
 }
 
-fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Option<InstalledHook> {
+fn install_hook(
+    service: &Service,
+    spec: &mut LaunchSpec,
+    client: AccountClient,
+) -> Option<InstalledHook> {
     let executable = std::env::current_exe().ok()?;
     let executable = executable.to_str()?;
     let mut hook = InstalledHook { settings: None };
     match client {
-        Client::Claude => {
+        AccountClient::ClaudeCode => {
             // Claude already accepts a launch-specific settings file. Keep
             // an explicit caller-provided override and use the timer there.
             if spec
@@ -265,7 +488,7 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
                 .extend(["--settings".into(), settings.as_os_str().into()]);
             hook.settings = Some(settings);
         }
-        Client::Codex => {
+        AccountClient::Codex => {
             if spec.args.iter().any(|arg| {
                 let arg = arg.to_string_lossy();
                 arg.starts_with("notify=") || arg.starts_with("--config=notify=")
@@ -273,6 +496,9 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
                 return None;
             }
             crate::agents::codex::install_notify(spec, service.platform.paths.home(), executable);
+        }
+        AccountClient::QwenCode | AccountClient::Antigravity | AccountClient::OpenCode2 => {
+            return None;
         }
     }
     #[cfg(feature = "test-loopback")]

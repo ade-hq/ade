@@ -10,6 +10,7 @@ import {
   publishTerminal,
   teamId,
   waitingCore,
+  workerTerminal,
 } from "./support/control-core";
 import {
   approvalsWait,
@@ -128,14 +129,16 @@ async function open(
   await page.waitForFunction(() => "ADE_PRESS" in window);
 }
 
-const press = (page: Page, id: string) =>
+const pressAddress = (page: Page, address: string) =>
   page.evaluate(
     (address) =>
       (window as unknown as { ADE_PRESS(address: string): void }).ADE_PRESS(
         address,
       ),
-    `?section=overview&waiting=${id}`,
+    address,
   );
+const press = (page: Page, id: string) =>
+  pressAddress(page, `?section=overview&waiting=${id}`);
 
 test("each press opens its own row, and answers nothing", async ({ page }) => {
   await open(page, everythingWaits(), `/?project=${teamId}`);
@@ -656,3 +659,25 @@ test("the mark goes with its request, not with a list still being read", async (
   await expect(asked).toBeVisible();
   await expect(marks(page)).toHaveCount(0);
 });
+
+for (const width of [390, 1440])
+  test(`the notice of a finished turn opens its tab, and Back returns, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, everythingWaits(), "/?section=overview", undefined, {
+      width,
+    });
+    await expect(row(page, newQuestion)).toBeVisible();
+    const before = { url: page.url(), length: await historyLength(page) };
+    await pressAddress(
+      page,
+      `?project=${teamId}&tab=worktree&terminal=${workerTerminal}`,
+    );
+    await expect(
+      page.locator('.terminal-tab[aria-selected="true"]'),
+    ).toHaveAttribute("data-terminal", workerTerminal);
+    expect(await historyLength(page)).toBe(before.length + 1);
+    await page.goBack();
+    await expect(row(page, newQuestion)).toBeVisible();
+    expect(page.url()).toBe(before.url);
+  });

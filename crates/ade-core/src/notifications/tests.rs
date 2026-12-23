@@ -74,6 +74,51 @@ fn what_the_owner_is_asked_is_announced_in_the_interface_language() {
 }
 
 #[test]
+fn each_wait_and_a_finished_turn_have_words_in_both_languages() {
+    use crate::wire::terminals::WaitReason;
+    use waiting::Language::{English, Russian};
+    for (reason, english, russian) in [
+        (
+            WaitReason::Permission,
+            "Needs your permission",
+            "Нужно ваше разрешение",
+        ),
+        (
+            WaitReason::HooksQuestion,
+            "Codex asks about adehq's hooks",
+            "Codex спрашивает о хуках adehq",
+        ),
+        (
+            WaitReason::Limit,
+            "Stopped at a usage limit and waits for you",
+            "Упёрся в лимит и ждёт вас",
+        ),
+        (
+            WaitReason::MoveBlocked,
+            "Stopped at a usage limit: no account to move to",
+            "Упёрся в лимит: нет аккаунта для переноса",
+        ),
+        (
+            WaitReason::StartUnconfirmed,
+            "Start not confirmed: look in the terminal",
+            "Запуск не подтверждён: посмотрите в терминале",
+        ),
+    ] {
+        let asks = Asks::from(reason);
+        assert_eq!(asks.words(English).0, english);
+        assert_eq!(asks.words(Russian).0, russian);
+    }
+    assert_eq!(
+        Asks::TurnEnded.words(English),
+        ("Finished its turn: look at the answer", "Open terminal")
+    );
+    assert_eq!(
+        Asks::TurnEnded.words(Russian),
+        ("Закончил ход: посмотрите ответ", "Открыть терминал")
+    );
+}
+
+#[test]
 fn a_quiet_episode_rearms_on_output_but_an_explicit_wait_does_not() {
     let mut episode = Episode::default();
     assert_eq!(episode.record(Signal::Quiet), Some(Reason::NoOutput));

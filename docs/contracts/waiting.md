@@ -1,0 +1,59 @@
+# What waits for the person
+
+One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project card and the agent's own page read it from the tab's optional field `waits`, which joins the schema with those screens; until then they read the adapter's state themselves (tasks.md 9.2).
+
+Questions, proposals, approvals of role control, merges and CI are not states of a tab. They keep their own sources (tasks.md 9.2, control.md 10, owner-pages.md).
+
+## 1. The wait
+
+A role's tab has at most one wait: `Waits` `{id, reason, since}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
+
+- `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row marks itself as the notice's only while it shows this id.
+- `since` is when the wait began.
+
+## 2. The reasons
+
+The first that holds is the tab's wait.
+
+| `reason` | Holds when | `id` changes with |
+| --- | --- | --- |
+| `hooks_question` | Codex runs in `waiting_approval` with a `pending` binding: before the binding it can only ask about ADE's hooks (homes.md 3.3) | the state's start |
+| `permission` | any client runs in `waiting_approval` | the request's id in a managed dialogue (adapters.md 13.6); in a raw terminal the state's start, or the first request after the person typed there |
+| `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes | the state's start |
+| `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5) | the block's id |
+| `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
+
+A limit after which work goes on without the person is not a wait:
+
+- Claude Code often resumes at the reset. Its limit waits once it has confirmed idle, or 60 s after a reset that passed without it.
+- While ADE moves the session there is no wait. Where the project has automatic moves on, the limit waits 60 s later, so that ADE's own move is tried first.
+
+## 3. What is not a wait
+
+- A finished turn (`waiting_input`), however long ago it ended. No row, no number.
+- A start that failed: whoever started it gets the error.
+- Codex, Antigravity and OpenCode saying nothing after the start: they report only from the first message on.
+- Claude Code or Qwen Code with its hooks known to be off (`hooks_disabled`, `unsupported_version`): the tab says so itself.
+- A tab without a role. The core has no binding for it. Claude Code and Codex there keep the notices of core-ipc.md 4.9.
+
+## 4. Notices
+
+One for each `id`, for every client, in the language of the interface, over the channels of core-ipc.md 4.9. The core looks at a running tab once a second and remembers what it has told for the life of the generation: a wait that goes and comes back, as a Claude Code limit does when its tab is read, is told once. A press opens the row: `?section=overview&waiting=<terminal>&wait=<id>`.
+
+These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Waiting for your approval", the limit and five minutes without output.
+
+**A finished turn** has a notice of its own, «Закончил ход: посмотрите ответ». A press opens the tab: `?project=<project>&tab=worktree&terminal=<terminal>`. Only the single agent of a project and the PM of a team have it, and only for a turn that the person's own message started. A turn from the launch prompt, from mail, a task or a timer is silent, and so is one that ended with an error.
+
+ADE types no message into a terminal (control.md 7.2). So the core compares what the client says about the turn with what the person typed there:
+
+| Client | What it says | The person's |
+| --- | --- | --- |
+| Claude Code in a managed dialogue | nothing is needed: the core sends every message | a message from the composer |
+| Claude Code, Qwen Code | the message, as the turn begins (`UserPromptSubmit`) | the message is the last line typed, or Enter came in the 5 s before |
+| Antigravity | the same, with each model request (`PreInvocation`) | the same |
+| Codex | the messages, at the end (`agent-turn-complete`); the start, from the session's record | a message is the last line typed, or Enter came in the 5 s before the start |
+| OpenCode | no message; when the turn began | Enter came in the 5 s before |
+
+One Enter explains one turn. No Enter since the last turn means that the person did not start it. Between the two it is unknown: a line that was edited, then waited for the end of a running turn; for Codex also an edited line whose turn the record does not show. The PM is silent then, and a single agent, which nobody else writes to, gives its notice.
+
+The notice comes also while the tab is open in the focused window: the core does not know the window's focus or which tab it shows.

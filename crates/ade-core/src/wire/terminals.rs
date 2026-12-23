@@ -24,6 +24,23 @@ wire_enum!(CloseOutcome {
     SpawnFailed
 });
 
+wire_enum!(WaitReason {
+    Permission,
+    HooksQuestion,
+    Limit,
+    MoveBlocked,
+    StartUnconfirmed
+});
+
+/// What a role's tab waits for the person with (docs/contracts/waiting.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waits {
+    /// Stays while this one wait lasts, and no later wait of the tab has it.
+    pub id: String,
+    pub reason: WaitReason,
+    pub since: Timestamp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Signal {
