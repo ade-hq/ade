@@ -1,7 +1,7 @@
 //! What the owner is told about an agent in a raw terminal (docs/contracts/waiting.md).
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::*;
+use super::{account_plan::SAFE_CLAUDE_MANAGED_SETTINGS, *};
 use crate::{
     agents::waits,
     ipc::object,
@@ -542,7 +542,7 @@ async fn call_beside_frames(client: &mut Client, op: &str, args: Value) -> Value
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_cores_answer_to_the_client_is_no_draft() {
-    let core = Core::start(FakeContainment::Cgroup);
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = core.account(&mut owner).await;
@@ -562,7 +562,7 @@ async fn the_cores_answer_to_the_client_is_no_draft() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_cores_answer_to_the_client_leaves_the_confirmed_end_of_a_turn() {
-    let core = Core::start(FakeContainment::Cgroup);
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = core.account(&mut owner).await;
@@ -584,7 +584,7 @@ async fn the_cores_answer_to_the_client_leaves_the_confirmed_end_of_a_turn() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_interrupt_that_goes_in_as_a_key_clears_the_confirmed_end_of_a_turn() {
-    let core = Core::start(FakeContainment::Cgroup);
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     core.machine
         .set_faults(|faults| faults.interrupt = fake::InterruptModel::AsInput);
     let mut owner = core.owner().await;
