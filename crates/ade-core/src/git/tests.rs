@@ -1101,6 +1101,133 @@ fn records_follow_worktrees_that_take_each_others_paths() {
 }
 
 #[test]
+fn a_replaced_worktree_gets_its_record_while_a_locked_one_is_on_a_missing_disk() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let (locked, healthy) = (f.target("a-locked"), f.target("b-healthy"));
+    f.add(&locked, "locked");
+    f.add(&healthy, "healthy");
+    let rows = || store.lock().unwrap().worktrees(&project.id).unwrap();
+    let id_at = |path: &Path| {
+        rows()
+            .into_iter()
+            .find(|row| row.path == path.to_str().unwrap())
+            .unwrap()
+            .id
+    };
+    f.list(&context, &project);
+    let (away, old) = (id_at(&locked), id_at(&healthy));
+
+    f.git(&f.repo, &["worktree", "lock", locked.to_str().unwrap()]);
+    let disk = f.root.path().join("disk");
+    fs::rename(&locked, &disk).unwrap();
+    add_again(&f, &healthy, "healthy");
+    let listed = read_git_worktrees(&f.runner, &f.repo).unwrap();
+    assert_eq!(listed[1].path, locked.as_os_str().as_encoded_bytes());
+    assert!(listed[1].prunable.is_none());
+    assert_eq!(listed[2].path, healthy.as_os_str().as_encoded_bytes());
+
+    let removed = Mutex::new(Vec::new());
+    let publish = |event: SubscriptionData| {
+        if let SubscriptionData::WorktreeRemoved { worktree_id, .. } = event {
+            // The new row is stored before anyone hears that the old one is gone.
+            assert_ne!(id_at(&healthy), worktree_id);
+            removed.lock().unwrap().push(worktree_id);
+        }
+    };
+    let watched = GitContext {
+        publish: &publish,
+        ..f.context(&store)
+    };
+    let args = || ListArgs {
+        project_id: project.id.clone(),
+        status: None,
+    };
+    list_worktrees(&watched, args()).unwrap_err();
+    let new = id_at(&healthy);
+    assert_ne!(new, old);
+    assert_eq!(*removed.lock().unwrap(), [old]);
+    assert_eq!(id_at(&locked), away);
+    assert_eq!(rows().len(), 3);
+
+    fs::rename(&disk, &locked).unwrap();
+    f.list(&context, &project);
+    assert_eq!((id_at(&locked), id_at(&healthy)), (away, new));
+}
+
+#[test]
+fn a_path_swap_waits_for_a_checkout_that_cannot_be_read() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let (one, two, aside) = (f.target("one"), f.target("two"), f.target("aside"));
+    f.add(&one, "one");
+    f.add(&two, "two");
+    f.list(&context, &project);
+    let places = || {
+        let mut rows: Vec<_> = store
+            .lock()
+            .unwrap()
+            .worktrees(&project.id)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.id, row.path, row.branch))
+            .collect();
+        rows.sort();
+        rows
+    };
+    let before = places();
+    assert_eq!(before.len(), 3);
+    for (from, to) in [(&one, &aside), (&two, &one), (&aside, &two)] {
+        f.git(
+            &f.repo,
+            &[
+                "worktree",
+                "move",
+                from.to_str().unwrap(),
+                to.to_str().unwrap(),
+            ],
+        );
+    }
+
+    for unread in [&two, &one] {
+        let link = unread.join(".git");
+        let content = fs::read(&link).unwrap();
+        fs::write(&link, "unreadable").unwrap();
+        list_worktrees(
+            &context,
+            ListArgs {
+                project_id: project.id.clone(),
+                status: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(places(), before);
+        fs::write(&link, content).unwrap();
+    }
+
+    f.list(&context, &project);
+    let after = places();
+    assert_eq!(after.len(), 3);
+    for ((id, path, branch), (new_id, new_path, new_branch)) in before.iter().zip(&after) {
+        assert_eq!((id, branch), (new_id, new_branch));
+        let expected = if path == one.to_str().unwrap() {
+            &two
+        } else if path == two.to_str().unwrap() {
+            &one
+        } else {
+            &f.repo
+        };
+        assert_eq!(new_path, expected.to_str().unwrap());
+    }
+}
+
+#[test]
 fn worktree_records_survive_a_moved_project_folder_and_a_restored_copy() {
     let Some(f) = Fixture::new() else {
         return;

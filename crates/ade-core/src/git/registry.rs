@@ -549,8 +549,8 @@ pub(super) fn inspect_checkout(
 /// When `git worktree add` made this administrative directory. Git writes `commondir` there once
 /// and removes it with the worktree; `move`, `repair`, `lock` and a change of branch leave it
 /// alone, and a copy that keeps modification times keeps this one. None when it cannot be read.
-fn admin_written(admin_dir: &CanonicalPath) -> Option<Millis> {
-    let written = std::fs::metadata(admin_dir.as_path().join("commondir"))
+fn admin_written(admin_dir: &Path) -> Option<Millis> {
+    let written = std::fs::metadata(admin_dir.join("commondir"))
         .and_then(|file| file.modified())
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
@@ -563,7 +563,7 @@ fn admin_written(admin_dir: &CanonicalPath) -> Option<Millis> {
 pub(super) fn seen_now(admin_dir: Option<&CanonicalPath>) -> Millis {
     let at = now();
     admin_dir
-        .and_then(admin_written)
+        .and_then(|admin_dir| admin_written(admin_dir.as_path()))
         .map_or(at, |written| written.max(at))
 }
 
@@ -581,9 +581,24 @@ pub(super) fn is_recorded(row: &WorktreeRecord, checkout: &CheckoutIdentity) -> 
         // First listed while its folder was away, on a disk that was not mounted for example.
         None => row.canonical_path.as_ref() == Some(&checkout.path),
     };
+    same_name && written_before_seen(row, checkout.admin_dir.as_path())
+}
+
+fn written_before_seen(row: &WorktreeRecord, admin_dir: &Path) -> bool {
     // A failed creation stored by an earlier version has an identity but no `seen_at`.
     let seen = row.seen_at.unwrap_or(row.updated_at);
-    same_name && admin_written(&checkout.admin_dir).is_some_and(|written| written <= seen)
+    admin_written(admin_dir).is_some_and(|written| written <= seen)
+}
+
+/// Whether Git still keeps the recorded worktree at some path, read without its checkout.
+fn git_keeps(project: &ProjectRecord, row: &WorktreeRecord) -> bool {
+    row.admin_dir
+        .as_ref()
+        .and_then(|admin_dir| admin_dir.as_path().file_name())
+        .is_some_and(|name| {
+            let admin_dir = project.common_dir.as_path().join("worktrees").join(name);
+            written_before_seen(row, &admin_dir)
+        })
 }
 
 /// The location of a listed path and, for a sibling, its folder under the project's worktrees.
@@ -683,9 +698,17 @@ struct Entry<'a> {
     main: bool,
     canonical: Option<CanonicalPath>,
     /// Read only where the row's identity is to be judged.
-    checkout: Option<Result<CheckoutIdentity, Error>>,
+    checkout: Option<CheckoutIdentity>,
     row: Option<WorktreeRecord>,
-    moved: bool,
+}
+
+impl Entry<'_> {
+    /// Git lists the row's worktree at another path than the row has.
+    fn moved(&self) -> bool {
+        self.row
+            .as_ref()
+            .is_some_and(|row| row.canonical_path != self.canonical)
+    }
 }
 
 fn reconcile_rows(
@@ -711,6 +734,7 @@ fn reconcile_rows(
         |row: &WorktreeRecord| !frozen(row) && matches!(row.state, State::Ready | State::Missing);
     let mut remaining = rows;
     let mut replaced = Vec::new();
+    let mut unread = None;
     let mut entries = Vec::with_capacity(listed.len());
     for (index, item) in listed.iter().enumerate() {
         let main = index == 0;
@@ -727,14 +751,25 @@ fn reconcile_rows(
                     .position(|row| main && row.location == Location::Main && settled_state(row))
             })
             .map(|position| remaining.remove(position));
-        // A checkout that cannot be inspected fails at its own turn below, after the rows
-        // before it are stored.
-        let checkout = (canonical.is_some()
+        let checkout = if canonical.is_some()
             && item.prunable.is_none()
-            && row.as_ref().is_none_or(settled_state))
-        .then(|| inspect_checkout(context, item));
+            && row.as_ref().is_none_or(settled_state)
+        {
+            match inspect_checkout(context, item) {
+                Ok(checkout) => Some(checkout),
+                // A locked worktree on a disk that is away, for example: Git does not call it
+                // prunable. The other worktrees are still reconciled before this is returned.
+                Err(failure) => {
+                    unread.get_or_insert(failure);
+                    remaining.extend(row);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         if !main
-            && let Some(Ok(checkout)) = &checkout
+            && let Some(checkout) = &checkout
             && row.as_ref().is_some_and(|row| !is_recorded(row, checkout))
         {
             replaced.extend(row.take());
@@ -745,14 +780,13 @@ fn reconcile_rows(
             canonical,
             checkout,
             row,
-            moved: false,
         });
     }
     // `git worktree move`, or a folder moved by hand and repaired: Git lists the recorded
     // checkout at another path.
     for entry in entries.iter_mut().filter(|entry| !entry.main) {
         if entry.row.is_none()
-            && let Some(Ok(checkout)) = &entry.checkout
+            && let Some(checkout) = &entry.checkout
         {
             entry.row = [&mut replaced, &mut remaining]
                 .into_iter()
@@ -766,71 +800,86 @@ fn reconcile_rows(
                 });
         }
     }
-    place_rows(context, project, &mut entries, &replaced)?;
+    if unread.is_some() {
+        // A row whose worktree Git still keeps may belong to the checkout that was not read. It
+        // stays where it is, and so does every row that would have to take its path.
+        let (kept, gone): (Vec<_>, Vec<_>) = replaced
+            .into_iter()
+            .partition(|row| git_keeps(project, row));
+        replaced = gone;
+        let mut held: Vec<_> = kept
+            .into_iter()
+            .filter_map(|row| row.canonical_path)
+            .collect();
+        while let Some(path) = held.pop() {
+            entries.retain(|entry| {
+                let free = entry.canonical.as_ref() != Some(&path);
+                if !free && let Some(row) = &entry.row {
+                    held.extend(row.canonical_path.clone());
+                }
+                free
+            });
+        }
+    }
 
-    for entry in entries {
-        let Entry {
-            item,
-            main,
-            checkout,
-            row,
-            moved,
-            ..
-        } = entry;
-        let checkout = checkout.transpose()?;
-        let Some(mut row) = row else {
-            let tree = new_row(context, project, item, main, checkout)?;
-            apply_row(context, &tree, true)?;
+    // Replaced and moved rows change in one transaction: a replacement never leaves its path
+    // without a row, and a project's canonical paths are unique, while one worktree can take
+    // another's.
+    let (placed, unmoved): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| {
+        entry.moved()
+            || replaced
+                .iter()
+                .any(|row| row.canonical_path == entry.canonical)
+    });
+    let mut parked = Vec::new();
+    let mut rows = Vec::with_capacity(placed.len());
+    for mut entry in placed {
+        let moved = entry.moved();
+        if let Some(row) = entry.row.as_mut().filter(|_| moved) {
+            parked.push(WorktreeRecord {
+                canonical_path: None,
+                ..row.clone()
+            });
+            row.path = String::from_utf8_lossy(&entry.item.path).into_owned();
+            row.canonical_path.clone_from(&entry.canonical);
+            (row.location, row.task) =
+                place(context, project, entry.canonical.as_ref(), entry.main);
+        }
+        rows.push(match entry.row {
+            Some(row) => (
+                refreshed(context, row, entry.item, entry.checkout, settled),
+                false,
+            ),
+            None => {
+                let row = new_row(context, project, entry.item, entry.main, entry.checkout)?;
+                (row, true)
+            }
+        });
+    }
+    if !rows.is_empty() || !replaced.is_empty() {
+        apply_rows(context, &replaced, &parked, &rows)?;
+    }
+    for (row, _) in rows.iter().filter(|(row, _)| row.state == State::Ready) {
+        super::recovery::retry_unlock(context, project, row)?;
+    }
+
+    for entry in unmoved {
+        let Some(row) = entry.row else {
+            let tree = new_row(context, project, entry.item, entry.main, entry.checkout)?;
+            apply_rows(context, &[], &[], &[(tree, true)])?;
             continue;
         };
         if frozen(&row) {
             continue;
         }
-        let previous = row.clone();
-        if item.prunable.is_some() {
-            row.state = State::Missing;
-            row.prunable_reason.clone_from(&item.prunable);
-            row.failure = None;
-        } else if matches!(row.state, State::Ready | State::Missing) {
-            if let Some(checkout) = checkout {
-                if row
-                    .file_id
-                    .as_ref()
-                    .is_some_and(|file_id| *file_id != checkout.file_id)
-                {
-                    context.runner.platform.trace.emit(
-                        "git",
-                        None,
-                        ade_platform::Stage::Core("identity_reverified"),
-                    );
-                }
-                row.file_id = Some(checkout.file_id);
-                row.admin_dir = Some(checkout.admin_dir);
-            }
-            row.state = State::Ready;
-            row.prunable_reason = None;
-            row.head.clone_from(&item.head);
-            row.branch.clone_from(&item.branch);
-            // Step settlement can unlock a checkout after the one Git list
-            // read for this reconciliation.
-            if !(settled.contains(&row.id)
-                && row.locked.is_none()
-                && owns_creation_lock(&row, item.locked.as_ref()))
-            {
-                row.locked.clone_from(&item.locked);
-            }
-        }
-        if moved || row != previous {
-            row.updated_at = now();
-            // A folder that is away was not seen: it may be another worktree by now.
-            if item.prunable.is_none() {
-                row.seen_at = Some(seen_now(row.admin_dir.as_ref()));
-            }
-            apply_row(context, &row, false)?;
-        }
+        let row = refreshed_if_changed(context, row, entry.item, entry.checkout, settled)?;
         if row.state == State::Ready {
             super::recovery::retry_unlock(context, project, &row)?;
         }
+    }
+    // An unlisted row's worktree can be the one that was not read.
+    if let Some(failure) = unread {
+        return Err(failure);
     }
     for row in remaining.iter().filter(|row| !frozen(row)) {
         context
@@ -842,55 +891,102 @@ fn reconcile_rows(
     Ok(())
 }
 
-/// Remove the rows whose checkout was replaced and give moved rows their new paths, in one
-/// transaction: a project's canonical paths are unique, and one worktree can take another's.
-fn place_rows(
+/// Store and publish the row where Git's list or its checkout changed it.
+fn refreshed_if_changed(
     context: &GitContext<'_>,
-    project: &ProjectRecord,
-    entries: &mut [Entry<'_>],
-    replaced: &[WorktreeRecord],
-) -> Result<(), Error> {
-    let mut parked = Vec::new();
-    let mut placed = Vec::new();
-    for entry in entries {
-        let Some(row) = &mut entry.row else { continue };
-        if row.canonical_path == entry.canonical {
-            continue;
-        }
-        entry.moved = true;
-        parked.push(WorktreeRecord {
-            canonical_path: None,
-            ..row.clone()
-        });
-        row.path = String::from_utf8_lossy(&entry.item.path).into_owned();
-        row.canonical_path.clone_from(&entry.canonical);
-        (row.location, row.task) = place(context, project, entry.canonical.as_ref(), entry.main);
-        placed.push(row.clone());
+    row: WorktreeRecord,
+    item: &PorcelainWorktree,
+    checkout: Option<CheckoutIdentity>,
+    settled: &BTreeSet<String>,
+) -> Result<WorktreeRecord, Error> {
+    let next = refreshed(context, row.clone(), item, checkout, settled);
+    let unchanged = WorktreeRecord {
+        updated_at: row.updated_at,
+        seen_at: row.seen_at,
+        ..next.clone()
+    };
+    if unchanged == row {
+        return Ok(row);
     }
-    let changes: Vec<_> = replaced
-        .iter()
-        .map(|row| Change::RemoveWorktree(&row.id))
-        .chain(parked.iter().chain(&placed).map(Change::PutWorktree))
-        .collect();
-    if !changes.is_empty() {
-        context.store()?.apply(&changes).map_err(store_error)?;
-    }
-    for row in replaced {
-        publish_removed(context, row);
-    }
-    Ok(())
+    apply_rows(context, &[], &[], &[(next.clone(), false)])?;
+    Ok(next)
 }
 
-fn apply_row(context: &GitContext<'_>, row: &WorktreeRecord, added: bool) -> Result<(), Error> {
+/// The row as Git's list and its checkout show it now.
+fn refreshed(
+    context: &GitContext<'_>,
+    mut row: WorktreeRecord,
+    item: &PorcelainWorktree,
+    checkout: Option<CheckoutIdentity>,
+    settled: &BTreeSet<String>,
+) -> WorktreeRecord {
+    if item.prunable.is_some() {
+        row.state = State::Missing;
+        row.prunable_reason.clone_from(&item.prunable);
+        row.failure = None;
+    } else if matches!(row.state, State::Ready | State::Missing) {
+        if let Some(checkout) = checkout {
+            if row
+                .file_id
+                .as_ref()
+                .is_some_and(|file_id| *file_id != checkout.file_id)
+            {
+                context.runner.platform.trace.emit(
+                    "git",
+                    None,
+                    ade_platform::Stage::Core("identity_reverified"),
+                );
+            }
+            row.file_id = Some(checkout.file_id);
+            row.admin_dir = Some(checkout.admin_dir);
+        }
+        row.state = State::Ready;
+        row.prunable_reason = None;
+        row.head.clone_from(&item.head);
+        row.branch.clone_from(&item.branch);
+        // Step settlement can unlock a checkout after the one Git list
+        // read for this reconciliation.
+        if !(settled.contains(&row.id)
+            && row.locked.is_none()
+            && owns_creation_lock(&row, item.locked.as_ref()))
+        {
+            row.locked.clone_from(&item.locked);
+        }
+    }
+    row.updated_at = now();
+    // A folder that is away was not seen: it may be another worktree by now.
+    if item.prunable.is_none() {
+        row.seen_at = Some(seen_now(row.admin_dir.as_ref()));
+    }
+    row
+}
+
+/// Commit removed rows, parked rows (their paths freed for others) and stored rows together, then
+/// publish. A stored row's flag says whether it is new.
+fn apply_rows(
+    context: &GitContext<'_>,
+    removed: &[WorktreeRecord],
+    parked: &[WorktreeRecord],
+    rows: &[(WorktreeRecord, bool)],
+) -> Result<(), Error> {
+    let changes: Vec<_> = removed
+        .iter()
+        .map(|row| Change::RemoveWorktree(&row.id))
+        .chain(parked.iter().map(Change::PutWorktree))
+        .chain(rows.iter().map(|(row, _)| Change::PutWorktree(row)))
+        .collect();
     {
         let mut store = context.store()?;
         let since = store.task_max_event().map_err(store_error)?;
-        store
-            .apply(&[Change::PutWorktree(row)])
-            .map_err(store_error)?;
+        store.apply(&changes).map_err(store_error)?;
         crate::tasks::publish_events(&store, since, context.publish);
     }
-    publish_worktree(context, Change::PutWorktree(row), added);
+    for row in removed {
+        publish_removed(context, row);
+    }
+    for (row, added) in rows {
+        publish_worktree(context, Change::PutWorktree(row), *added);
+    }
     Ok(())
 }
 
