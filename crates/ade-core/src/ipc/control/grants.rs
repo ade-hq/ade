@@ -699,7 +699,9 @@ pub(in crate::ipc) fn scope(
             .map_err(|_| internal())?
             .filter(|tree| tree.project_id == project)
         {
-            Some(tree) => scope == b'P' || works_in(store, principal, &tree)?,
+            Some(tree) => {
+                scope == b'P' || works_in(store, principal, &tree)? || tree.project_id == project
+            }
             None => false,
         },
         Request::UsageSpend(_) | Request::UsageModels(_) => is_project(

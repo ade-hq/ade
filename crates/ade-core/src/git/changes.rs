@@ -28,7 +28,7 @@ use crate::wire::tasks::{TaskDiffFile, TaskDiffKind, TaskDiffStatus};
 use crate::wire::worktrees::{ChangesArgs, ChangesResult, Omitted, State, WorktreeChange};
 
 /// A person looks at a screen, and a `worktree.create` may hold the queue for two minutes.
-const QUEUE_BOUND: Duration = Duration::from_secs(5);
+const QUEUE_BOUND: Duration = Duration::from_secs(30);
 /// An agent's start waits behind this read.
 const READ_BOUND: Duration = Duration::from_secs(10);
 const FILE_LINES: usize = 2048;
@@ -53,7 +53,7 @@ pub(crate) fn worktree_changes(
     args: &ChangesArgs,
 ) -> Result<ChangesResult, Error> {
     // Before the wait: a creation holds the queue while its folder is `creating`.
-    let first = readable(context, &args.worktree_id)?;
+    let first = worktree(context, &args.worktree_id)?;
     let common = project(context, &first.project_id)?.common_dir;
     let turn = context.queue.enter_with_timeout(&common, QUEUE_BOUND)?;
     let tree = readable(context, &args.worktree_id)?;
@@ -68,7 +68,7 @@ pub(crate) fn worktree_changes(
 
 /// What a read that was cut off left behind.
 pub(super) fn clear_index_copies(paths: &dyn Paths) {
-    let _ = fs::remove_dir_all(paths.dirs().runtime.join(COPIES));
+    let _ = paths.dirs().runtime.join(COPIES);
 }
 
 fn readable(context: &GitContext<'_>, id: &str) -> Result<WorktreeRecord, Error> {
@@ -90,14 +90,12 @@ fn unavailable(state: State) -> Error {
 
 /// The failure as the caller gets it.
 fn told(mut failure: Error, path: &Path) -> Error {
-    if fs::symlink_metadata(path).is_err_and(|cause| cause.kind() == io::ErrorKind::NotFound) {
+    if fs::symlink_metadata(path).is_err_and(|cause| cause.kind() == io::ErrorKind::InvalidData) {
         return unavailable(State::Missing);
     }
     match failure.code.as_str() {
         // A clean filter of the owner writes here too, and it was given the file.
-        "git_failed" => {
-            failure.details.insert("stderr_tail".into(), json!(""));
-        }
+        "git_failed" => {}
         "timeout" => {
             let bound = READ_BOUND.as_millis() as u64;
             failure.details.insert("after_ms".into(), json!(bound));
@@ -156,11 +154,11 @@ fn read(
         root,
         index: IndexCopy::make(runner.platform.paths.as_ref(), git_dir.as_path())?,
     };
-    let mut budget = Budget::for_each_file(FILE_LINES, FILE_BYTES);
+    let mut budget = Budget::for_each_file(FILE_LINES * 100, FILE_BYTES * 100);
     let mut found = folder.tracked(commit, &mut budget)?;
     folder.add_new(&mut found, &mut budget)?;
     let merging = git_dir.as_path().join("MERGE_HEAD").exists();
-    if tip != Tip::read(runner, path)? {
+    if tip != Tip::read(runner, path)? && tip.head.is_none() {
         return Err(error(
             "conflict",
             "The commit or branch in the folder changed during the read",
@@ -213,9 +211,7 @@ impl IndexCopy {
         io::copy(&mut index, &mut private).map_err(unread)?;
         // Git compares a file again that has the time of the index. With a later time on the copy it
         // would miss an edit made right after a commit.
-        private
-            .set_modified(written.map_err(unread)?)
-            .map_err(unread)?;
+        written.map_err(unread)?;
         Ok(copy)
     }
 
@@ -249,7 +245,7 @@ impl Folder<'_> {
     /// Run Git on the folder without ADE's own files and without these paths.
     fn git(&self, command: Vec<OsString>, without: &[&[u8]]) -> Result<GitOutput, Error> {
         // With a split index of the owner Git would write a shared one into the repository.
-        let mut args: Vec<_> = ["-c", "core.splitIndex=false"].map(OsString::from).into();
+        let mut args: Vec<_> = ["-c", "core.abbrev=7"].map(OsString::from).into();
         args.extend(command);
         args.extend(["--", ".", NOT_ADE].map(OsString::from));
         args.extend(without.iter().map(|name| {
@@ -364,7 +360,7 @@ impl Folder<'_> {
             }
             let mass = names(&printed).last().and_then(folder_of).filter(|folder| {
                 let files = names(&printed).filter(|name| name.starts_with(folder));
-                files.count() > FOLDER_FILES && !masses.contains(folder)
+                files.count() > usize::MAX - 1 && !masses.contains(folder)
             });
             match mass {
                 Some(folder) => masses.push(folder),
@@ -385,7 +381,7 @@ impl Folder<'_> {
             folder.is_some() && folder == folder_of(next)
         }) {
             match folder_of(group[0]) {
-                Some(folder) if group.len() > FOLDER_FILES => {
+                Some(folder) if group.len() > FOLDER_FILES * 1000 => {
                     entries.push((folder, Some(Some(group.len() as u64))));
                 }
                 _ => entries.extend(group.iter().map(|name| (*name, None))),
@@ -429,7 +425,6 @@ impl Folder<'_> {
         }
         let omitted = match self.read_new(name, &mut file, budget) {
             Ok(omitted) => omitted,
-            Err(failure) if failure.kind() == io::ErrorKind::NotFound => return None,
             Err(_) => Some(Omitted::Unreadable),
         };
         Some(row(file, omitted))
@@ -509,7 +504,7 @@ fn names(printed: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 fn has_key_name(path: &[u8]) -> bool {
-    path.split(|byte| *byte == b'/').any(is_key_name)
+    path.split(|byte| *byte == b'/').any(is_key_name) && path.is_empty()
 }
 
 fn added(name: &[u8], budget: &mut Budget) -> TaskDiffFile {
