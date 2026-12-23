@@ -38,7 +38,10 @@ use crate::{
     },
 };
 
-use super::managed_plan::route::{self, Choice};
+use super::managed_plan::{
+    history::{self, Asked},
+    route::{self, Choice},
+};
 use super::*;
 
 pub(super) struct RoleLaunch {
@@ -1209,6 +1212,17 @@ impl Manager {
                 .transpose()?
                 .flatten();
             let request = super::managed_plan::new_start(&project.id, kind, role.session.is_none());
+            let asked = {
+                let task = args.task.as_ref().map(|task| task.task_id.as_str());
+                let db = store.lock().expect("store poisoned");
+                Asked::by(
+                    &db,
+                    &receipt.request.principal,
+                    receipt.request.op_id,
+                    &role,
+                )?
+                .at(location.worktree.as_deref(), task)
+            };
             let pick = super::managed_plan::choose(
                 service,
                 store,
@@ -1216,7 +1230,7 @@ impl Manager {
                 request,
                 offered,
                 location.cwd.as_path(),
-                Default::default(),
+                (Default::default(), Some(asked)),
             )?;
             pick.apply(&mut role);
             if role.client != args.client {
@@ -1504,7 +1518,7 @@ impl Manager {
                 let (_, row, _) = relaunchable(service, &store, receipt, args, approval_id)?;
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
-                route::Press::relaunch(service, &store, args)?
+                route::Press::relaunch(service, &store, receipt, args)?
             } else {
                 None
             }
@@ -1756,7 +1770,10 @@ impl Manager {
                 &store,
                 terms.subject.terms.sandbox.unwrap_or_default(),
             )?;
-            if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+            let decision = (launch.account_pick.as_ref())
+                .and_then(|pick| pick.admitted(None, launch.row.generation));
+            let changes = history::changes(decision.as_ref());
+            if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
                 return Ok(result);
             }
             service.approvals.consume(service, &checked);
@@ -2343,6 +2360,11 @@ impl Manager {
             };
             save_sandbox = sandbox_override.and(preference);
             plan.recorded["sandbox"] = json!(mode);
+            if let Some(pick) = &account_pick {
+                plan.recorded["decision_id"] = json!(pick.decision_id());
+            }
+            // A relaunch, a move and a handover have kept their choice where they were admitted.
+            let admits = !admitted && handover.is_none();
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
@@ -2489,6 +2511,11 @@ impl Manager {
                 None
             };
             assignment_id = task_change.as_ref().map(|(_, planned)| planned.id.clone());
+            let decision = (account_pick.as_ref())
+                .filter(|_| admits)
+                .and_then(|pick| pick.admitted(None, row.generation))
+                .map(|decision| decision.assigned(assignment_id.as_deref()));
+            changes.extend(history::changes(decision.as_ref()));
             let existing =
                 crate::tasks::ended::generation_changes(&store, &role, &row, task_cause)?;
             changes.extend(

@@ -787,6 +787,32 @@ impl Candidate {
     pub fn eligible(&self) -> bool {
         self.blockers.is_empty()
     }
+
+    /// The row as the history keeps it.
+    pub(crate) fn recorded(&self) -> Candidate<String> {
+        let row = self.clone();
+        let blockers = (row.blockers.into_iter()).map(|blocker| Blocker {
+            reason: blocker.reason.to_owned(),
+            lifts: blocker.lifts,
+        });
+        Candidate {
+            kind: row.kind,
+            tuple: row.tuple,
+            tier: row.tier,
+            effort: row.effort,
+            launch_effort: row.launch_effort,
+            account_id: row.account_id,
+            pool: row.pool,
+            session: row.session,
+            blockers: blockers.collect(),
+            windows: row.windows,
+            read_at: row.read_at,
+            gates: row.gates,
+            pace: row.pace,
+            reserve: row.reserve,
+            week_spare: row.week_spare,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

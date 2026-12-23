@@ -536,8 +536,33 @@ a page by project, optionally filtered by task or role, with a stable sequence c
 The local owner and callers with project-scoped task read permission may read it. The
 Models view can show the receipt using the existing project and task references. Denied
 caller permissions stay in the ordinary operation audit. Each authorized evaluation
-persists its selected or refused result before returning it. A refusal creates no worker
-or assignment. If the decision cannot be persisted, the start cannot proceed.
+persists its selected or refused result, by the rules below. A refusal creates no worker
+or assignment. If a selected decision cannot be persisted, the start cannot proceed.
+
+A selected decision is written in the transaction of its earliest durable admission: the spawn
+intent of a first start or a recovery, the receipt of a relaunch or of a replacement that a
+person asked for, or the move or handover record that the core makes by itself. So one decision
+has one record, a repeated operation adds none, and an admission whose record cannot be written
+does not happen. A choice that something changed before its admission is made again, and only
+the admitted one is kept. A replacement that waits for its person goes on with the same decision
+once it is confirmed. A refusal that cannot be written is still returned as that refusal, since
+nothing starts either way.
+
+`op_id` is the operation that asked. A choice of the core has the id of its move, of its
+handover or of its recovery attempt, and the actor `core`. A refused start leaves no receipt, so
+the same operation can be sent again and admitted: the store's column keeps `refused:<op_id>` for
+the refusal, the record itself keeps the plain id, and a lookup by operation finds only the
+admitted decision. A refused first start has no `role_id`, because no role was created.
+
+When nobody waits for the answer, the same refusal can come at every look. It is written again
+only when its code, an account or a reason differs from the role's last decision. A changed time
+alone is not news, and an admitted decision in between ends the comparison.
+
+Only the plan's choices are recorded. Until ADE-557 a launch the plan did not choose has no
+record: an account the person named or had chosen earlier, a session that stays on its own
+account, and every launch in a project without a plan. A reader therefore compares the
+`generation` of a decision's last outcome with the agent's current one and shows nothing when
+they differ, so an older reason never stands for the current agent.
 
 | Record | Required fields |
 | --- | --- |
@@ -545,8 +570,15 @@ or assignment. If the decision cannot be persisted, the start cannot proceed.
 | Evidence | Ordered considered account/client/model/effort tuples with eligibility or reason codes, relevant limits (window, measured percentage, evidence time, reset), ceiling/share verdict, reserve/pace facts used, the end of `full` pace on an account where it was in force, for `claude_week_spare` the other account and both weekly percentages, excluded model makers and journal revision. Use the snapshot's actual ordered rows, never a later reconstruction from current settings. |
 | Outcome event | Decision ID, sequence and time, state (`admitted`, `spawned`, `verified`, `refused`, `failed` or `interrupted`), generation/assignment and reason code when present. Publish from committed state so a reconnect sees the same history. |
 
-Keep task-linked rows as long as the task journal retains them. Apply the terminal retention
-period to settled taskless rows, preserving referenced parents until their last retained
+The last four states settle a decision. `refused` is a gate, a hold or a plan that changed between
+the admission and the spawn; `failed` is a start that broke or an agent that exited before its
+session was verified; `interrupted` is a stop, a cancelled replacement or a core that ended
+before that. The settling event has no `generation` when the decision never got one, because the
+next launch takes that number.
+
+Keep task-linked rows as long as the task journal retains them; tasks are kept while their
+project is registered, so these rows are too. Apply the terminal retention
+period (90 days) to settled taskless rows, preserving referenced parents until their last retained
 child expires. Use ADE IDs and typed metadata. Brief text, raw vendor responses, output,
 executables, filesystem paths, credentials, transcript and vendor session IDs stay out of
 this history. Display names are joined through existing ADE permissions when rendering.

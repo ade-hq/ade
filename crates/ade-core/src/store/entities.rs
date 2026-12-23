@@ -383,6 +383,7 @@ pub(super) fn apply_changes(
             Change::PutGeneration(record) => {
                 super::tasks::end_generation(connection, record)?;
                 put_generation(connection, record)?;
+                super::pick::follow_generation(connection, record)?;
             }
             Change::PutRole(role, at) => {
                 let control = role
@@ -496,8 +497,14 @@ pub(super) fn apply_changes(
                 )?;
             }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
-            Change::PutHandover(record) => super::handovers::put_handover(connection, record)?,
-            Change::PutMove(record) => super::moves::put_move(connection, record)?,
+            Change::PutHandover(record) => {
+                super::handovers::put_handover(connection, record)?;
+                super::pick::follow_handover(connection, record)?;
+            }
+            Change::PutMove(record) => {
+                super::moves::put_move(connection, record)?;
+                super::pick::follow_move(connection, record)?;
+            }
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
             Change::PutRecovery(write) => super::recovery::put(connection, write)?,
             Change::RecoveryLimit {

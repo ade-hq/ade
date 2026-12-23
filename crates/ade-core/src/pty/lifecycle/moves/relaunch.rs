@@ -241,7 +241,10 @@ impl Manager {
                 src.binding.client,
                 Some(target),
             )?;
-            if let Some(result) = launch.receipt.admit(&mut db, &phase, &[])? {
+            let decision =
+                (to.pick.as_ref()).and_then(|pick| pick.admitted(None, src.row.generation + 1));
+            let changes = managed_plan::history::changes(decision.as_ref());
+            if let Some(result) = launch.receipt.admit(&mut db, &phase, &changes)? {
                 return Ok(result);
             }
             service.approvals.consume(service, &checked);

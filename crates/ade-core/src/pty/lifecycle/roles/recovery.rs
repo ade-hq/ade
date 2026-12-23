@@ -772,6 +772,12 @@ impl Manager {
         let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
         excluded.extend(managed_plan::needing_person(service, store, plan)?);
         let (kind, review) = managed_plan::active_route(store, &exact.role)?;
+        let asked = managed_plan::history::Asked::recovery(
+            &store.lock().expect("store poisoned"),
+            duty.map(|(_, receipt)| &receipt.request.principal),
+            op_id,
+            &exact.role,
+        )?;
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -780,7 +786,7 @@ impl Manager {
                 managed_plan::successor(&exact.role, kind, &exact.source, true),
                 review.clone(),
                 exact.location.cwd.as_path(),
-                excluded.clone(),
+                (excluded.clone(), Some(asked.clone())),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
