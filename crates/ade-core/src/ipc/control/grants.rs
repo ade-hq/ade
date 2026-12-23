@@ -48,6 +48,7 @@ const TABLE: &[Row] = &[
             "role.list",
             "terminal.list",
             "worktree.list",
+            "worktree.cleanup.plan",
             "usage.limits",
             "usage.spend",
             "usage.models",
@@ -844,6 +845,7 @@ pub(in crate::ipc) fn scope(
         | Request::RoleList(_)
         | Request::TerminalList(_)
         | Request::WorktreeList(_)
+        | Request::WorktreeCleanupPlan(_)
         | Request::WorktreeCreate(_)
         | Request::UsageLimits(_)
         | Request::TaskList(_)
@@ -1009,6 +1011,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (!crate::wire::tasks::OPS.contains(&op) || features.tasks)
         && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
         && (op != "agent.start with task" || features.tasks)
+        && (!crate::wire::worktrees::CLEANUP_OPS.contains(&op) || features.worktree_cleanup)
 }
 
 pub(in crate::ipc) fn welcome(
@@ -1220,6 +1223,7 @@ pub(in crate::ipc) fn context(
                     | "terminal.read"
                     | "terminal.wait"
                     | "worktree.list"
+                    | "worktree.cleanup.plan"
                     | "usage.limits"
                     | "usage.spend"
                     | "usage.models"

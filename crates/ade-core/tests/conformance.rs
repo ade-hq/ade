@@ -543,6 +543,12 @@ fn response(example: &Example) -> Value {
         "worktrees.schema.json#/$defs/remove_response" => {
             round_trip::<worktrees::RemoveResponse>(example)
         }
+        "worktrees.schema.json#/$defs/pin_response" => {
+            round_trip::<worktrees::PinResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/cleanup_plan_response" => {
+            round_trip::<worktrees::CleanupPlanResponse>(example)
+        }
         "terminals.schema.json#/$defs/list_response" => {
             round_trip::<terminals::ListResponse>(example)
         }

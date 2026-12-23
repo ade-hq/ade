@@ -187,6 +187,8 @@ impl Call {
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
+                | Request::WorktreePin(_)
+                | Request::WorktreeCleanupPlan(_)
                 | Request::EventWait(_)
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
@@ -291,6 +293,8 @@ impl Service {
                 && !features.account_profile_recovery)
             || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
             || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
+            || (crate::wire::worktrees::CLEANUP_OPS.contains(&op.as_str())
+                && !features.worktree_cleanup)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -566,6 +570,9 @@ impl Service {
                 if !call.accounts {
                     crate::wire::accounts::strip_terminal_bindings(&mut result);
                 }
+                if !call.features.worktree_cleanup {
+                    crate::wire::worktrees::strip_pins(&mut result);
+                }
                 if !call.agents
                     && let Some(terminal) =
                         result.get_mut("terminal").and_then(Value::as_object_mut)
@@ -575,7 +582,16 @@ impl Service {
                 Ok(Some(result))
             }
             Ok(Execution::Replied) => Ok(None),
-            Err(error) => Err(error),
+            Err(mut error) => {
+                if !call.features.worktree_cleanup {
+                    crate::wire::worktrees::hide_kept(
+                        &mut error,
+                        ErrorCode::WorktreeKept,
+                        ErrorCode::WorktreeLocked,
+                    );
+                }
+                Err(error)
+            }
         };
         if effects.return_stop && matches!(result, Ok(Some(_))) {
             let (written, response) = tokio::sync::oneshot::channel();
@@ -715,6 +731,7 @@ impl Service {
         let create_project = call.create_project;
         let tasks = call.tasks;
         let window_close = call.features.window_close;
+        let worktree_cleanup = call.features.worktree_cleanup;
         if crate::wire::project_run::OPS.contains(&op) && !call.features.project_run {
             return Err(unsupported(op));
         }
@@ -1052,6 +1069,14 @@ impl Service {
                         );
                     }
                 }
+                if !worktree_cleanup && let Some(snapshot) = &mut snapshot {
+                    for worktree in snapshot.worktrees.iter_mut().flatten() {
+                        worktree.pinned_at = None;
+                    }
+                    for operation in snapshot.operations.iter_mut().flatten() {
+                        crate::wire::worktrees::hide_cleanup(operation);
+                    }
+                }
                 self.subscribe_at_core_cut(connection, id, &call.args, |state| {
                     if let Some(snapshot) = &mut snapshot
                         && call.args.topics.contains(&Topic::Core)
@@ -1107,6 +1132,9 @@ impl Service {
                     call_control,
                     principal.kind == PrincipalKind::Owner,
                 );
+                if !worktree_cleanup {
+                    crate::wire::worktrees::hide_cleanup(&mut operation);
+                }
                 if !tasks && crate::wire::tasks::OPS.contains(&operation.op.as_str()) {
                     return Err(not_found("operation", op_id));
                 }
@@ -1836,6 +1864,12 @@ fn dispatch_module(
             } else {
                 git::list_worktrees(context, call.args.clone())
             })
+        }),
+        Request::WorktreePin(call) => service.with_git_context(store, |context| {
+            git_response(git::pin_worktree(context, &call.args))
+        }),
+        Request::WorktreeCleanupPlan(call) => service.with_git_context(store, |context| {
+            git_response(git::cleanup_plan(context, &call.args))
         }),
         Request::WorktreeCreate(call) => {
             let request = &receipt.ok_or_else(internal)?.request;

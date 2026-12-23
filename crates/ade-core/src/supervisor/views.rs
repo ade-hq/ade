@@ -165,6 +165,7 @@ pub(crate) fn project(
 }
 
 fn worktree(service: &Service, store: &Store, row: WorktreeRecord) -> Result<Worktree, StoreError> {
+    let pinned_at = store.worktree_pin(&row.id)?.map(timestamp);
     let mut holders = Vec::new();
     if let Some(root) = &row.canonical_path {
         for terminal in store.terminals(Some(&row.project_id), false)? {
@@ -230,6 +231,7 @@ fn worktree(service: &Service, store: &Store, row: WorktreeRecord) -> Result<Wor
         failure: row.failure,
         holders,
         status: None,
+        pinned_at: Some(pinned_at),
         created_at: timestamp(row.created_at),
         updated_at: timestamp(row.updated_at),
     })

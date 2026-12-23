@@ -24,6 +24,8 @@ use crate::wire::worktrees::{
 
 use super::*;
 
+mod cleanup;
+
 struct Fixture {
     root: TempDir,
     git: PathBuf,

@@ -473,6 +473,10 @@ pub(super) fn apply_changes(
                     params![project, lines],
                 )?;
             }
+            Change::SetWorktreePin {
+                worktree,
+                pinned_at,
+            } => super::cleanup::set_pin(connection, worktree, *pinned_at)?,
             Change::SetRoleSandbox(id, sandbox, at) => {
                 connection.execute(
                     "UPDATE roles SET sandbox = ?2, sandbox_by = ?3, updated_at = ?4 WHERE id = ?1",

@@ -128,6 +128,7 @@ In the first two cases `--project` is not needed, and one that names another pro
 | `ade worktree list` | `worktree.list` |
 | `ade worktree create <task> [--branch <name> \| --existing-branch <name>] [--base <ref>]` | `worktree.create` (below) |
 | `ade worktree remove <worktree> [--delete-branch] [--accept-ignored <digest>] [--external]` | `worktree.remove` |
+| `ade worktree cleanup [--remove <worktree>…]`, `ade worktree log [--limit <n>]` | `worktree.cleanup.plan`, then with `--remove` one `worktree.remove` per folder; `worktree.cleanup.log` (below) |
 | `ade limits`, `ade spend`, `ade models` | `usage.limits`, `usage.spend`, `usage.models` |
 | `ade project run show`, `ade project run set --label <label> --command <command> [--cwd main\|worktree]`, `ade project run clear` | `project.run.show`, `project.run.set`, `project.run.clear` |
 | `ade session open <name> --project <key> --set <set>` | `control.session.open` |
@@ -140,6 +141,8 @@ In the first two cases `--project` is not needed, and one that names another pro
 `ade worktree create <task>` makes a new branch named as the task, or as `--branch` says, at a base: `branch: {name, mode: "new"}`, `base: {ref}`. The ref is `--base`, else the project's `default_branch`, as the window fills it in; a project without one needs `--base` (exit 2). ADE does not fetch, so the command prints the base's ref and commit, and a team whose local branch lags behind names `--base origin/main`. `--existing-branch <name>` sends `branch: {name, mode: "existing"}` and no base; with `--base` it is a usage error, as core-ipc 4.4.4 refuses the pair.
 
 `ade worktree remove` first runs without a digest. When ignored files would be deleted, the core refuses with `worktree_has_ignored`, and the command prints the groups, the count, the digest and the line to run next, with `--accept-ignored <digest>`. The owner then agrees to those files (5.1), as core-ipc 4.4.5 asks. A worker that deletes its build output before it returns the task saves that question.
+
+`ade worktree cleanup` prints the plan of core-ipc 4.4.9 and removes nothing: the folders nothing keeps, then the rest with one reason each and what to do. With `--remove` and the names, it reads those folders' plan again and sends one `worktree.remove` with `cleanup` for each, in the order given, printing each outcome. A folder that is kept does not stop the others. It exits 0 when every named folder is gone, else with the code of the first refusal (2.5). It has no "all": the caller names what goes. The right is that of `worktree.remove` (4.3), so a caller without a session needs the owner's approval for each folder (`cli_write`). `ade worktree log` prints what was removed in the last 30 days, by whom, and its size.
 
 `ade role stop` sends the generation that `role.list` shows, or the one named with `--generation`, so a stop written for one launch never ends the next. If the return stop is deferred, the response is `adapter_stop_result.outcome: "pending"` and the command exits 5. The command also exits 5 with `survivors: possible`. Exit 0 proves that generation ended and has `survivors: none`.
 
@@ -327,7 +330,7 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `settings.set`, `settings.reset` (except **agent_mode** and other **owner_only** settings) | all | all | all | all | all | all | no |
 | `control.approval.wait`, `operation.get` | own | own | own | own | own | own | own |
 | `project.list` | no | no | no | no | no | no | all |
-| `project.ci`, `role.list`, `terminal.list`, `worktree.list` | P | P | P | P | P | P | all |
+| `project.ci`, `role.list`, `terminal.list`, `worktree.list`, `worktree.cleanup.plan` | P | P | P | P | P | P | all |
 | `usage.limits`, `usage.spend`, `usage.models` | P | P | P | P | P | P | all |
 | `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
 | `pick.history` | P | P | P | P | P | P | no |
@@ -358,7 +361,7 @@ The `window_close` operations are owner-only (core-ipc 4.10). The local owner ca
 
 Everything not in 4.3 stays with the owner's window and phone, among it: `project.register`, `project.remove`, `project.create`, `core.*`, every `account.*` operation, `notifications.*`, `lan.*`, `device.*`, `agent.handover_confirm`, and for tabs `terminal.create`, `terminal.attach`, `terminal.input`, `terminal.resize`, `terminal.signal`, `terminal.close`, `terminal.respawn` and `terminal.rename`. Event for raw input: an agent's keystroke answers a permission dialog in another agent's tab. `events.subscribe` is not in a set, so nothing is pushed to a role's connection and core-ipc 3.2's filter on delivered events has nothing to filter in this version.
 
-New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`, `role.set_profile`, `role.apply_permission_default`. ADE-274 adds `role.recovery.set` (recovery.md): the window and the paired phone save a role's recovery switches and authority, and every role and `ade` caller is refused with `owner_only`.
+New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`, `role.set_profile`, `role.apply_permission_default`. `worktree.pin` and the three cleanup settings (core-ipc 4.4.9) are the owner's too; the paired phone gets `worktree.pin`, `worktree.cleanup.plan` and `worktree.cleanup.log`, and reads the mode from the plan. ADE-274 adds `role.recovery.set` (recovery.md): the window and the paired phone save a role's recovery switches and authority, and every role and `ade` caller is refused with `owner_only`.
 
 A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains exactly these: the ten above, `role.keep`, `role.reap`, `terminal.read` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
 
@@ -380,7 +383,7 @@ session or an `ade` caller is refused with `owner_only`.
 | `overage_account` | `agent.start`, `agent.relaunch`, `task.dispatch` when it resumes a generation (tasks 2.2) | The account is a subscription whose `overage` is `possible` or `unknown`, and the owner has not consented to that for this project (5.4). The project's `allowed` list is an order of preference (accounts 3.4) and counts as no consent. Event: a night of workers runs past the plan into paid usage. |
 | `standing_role` | `agent.start` | The role is new and its set is `pm`, `lead` or `duty`. Event: an agent solves a problem by adding a second lead. |
 | `external_worktree` | `worktree.remove` | `confirm_external` is true. Event: a folder outside ADE's layout, which the owner made by hand, is deleted. |
-| `ignored_files` | `worktree.remove` | `ignored_digest` is given. The owner agrees to the files it stands for, as core-ipc 4.4.5 asks of the window. Event: a worktree that is clean for Git holds the only copy of a local `.env` or of measurement results. |
+| `ignored_files` | `worktree.remove` | `ignored_digest` is given. A removal with `cleanup` never carries one: only the build and dependency folders that core-ipc 4.4.9 recognizes by name and mark go with it, unasked. The owner agrees to the files it stands for, as core-ipc 4.4.5 asks of the window. Event: a worktree that is clean for Git holds the only copy of a local `.env` or of measurement results. |
 | `cli_write` | every "ask" of 4.3 | The caller is outside and has no session. |
 | `cli_session` | `control.session.open` | Always. |
 
@@ -679,9 +682,9 @@ A running Codex, Qwen Code or Antigravity role is therefore kept with `no_source
 
 `dry_run` returns the same without removing. `more` is true when the limit of 20 left roles out. Repeating the call is safe. `role.keep` protects a role until a time or until it is taken back. Event: a worker waits for a long build in a background shell and looks finished. It stops `role.reap` only; `agent.stop` and `role.remove` still work.
 
-`ade role reap --remove-worktree` then calls `worktree.remove` for each reaped role's worktree that no other role holds and prints the refusals; a worktree with unsaved, unmerged or ignored files stays (core-ipc 4.4.5).
+`ade role reap --remove-worktree` then calls `worktree.remove` for each reaped role's worktree that no other role holds and prints the refusals; a worktree with unsaved, unmerged or ignored files stays (core-ipc 4.4.5), and so does one the person pinned (core-ipc 4.4.9).
 
-After a task closes, by `task.close` or `merge.record`, the core runs the automatic column. What it keeps is written to the trace and stays for the next `ade role reap`. Worktrees stay, and a failed stop does not undo the close. There is no timer.
+After a task closes, by `task.close` or `merge.record`, the core runs the automatic column. What it keeps is written to the trace and stays for the next `ade role reap`. Worktrees stay here, and a failed stop does not undo the close. Then the cleanup pass of core-ipc 4.4.9 looks at the project's folders; it removes one only in the automatic mode, which only the owner turns on. Roles have no timer; that pass has a daily one.
 
 ## 9. Wire, store and other contracts
 
@@ -907,7 +910,7 @@ What the cards pass to a real client is marked "not recorded" in adapters 2.1.2 
 | R3 | The owner has never said whether a subscription can spend past its plan, so its `overage` stays `unknown` (accounts 1.4). | Each start asks until the owner says `none` for the account or consents for the project (5.4). |
 | R4 | The owner leaves a draft in a worker's tab. | Mail reaches it through a qualified client transport or stays queued. The draft can still block a stop that requires rest. |
 | R5 | ADE's own window, started by an agent from its tab, is treated as that role (3.3). | It shows `capability_required`. The owner starts it from the desktop. |
-| R6 | Every worktree with build output asks the owner before it is removed (5.1). | The worker deletes its build output before it returns the task. If that is not enough in practice, a list of harmless folders per project is a change of core-ipc 4.4.5 and the owner's decision. |
+| R6 | Every worktree with build output asks the owner before it is removed (5.1). | The worker deletes its build output before it returns the task. A removal by the cleanup list lets build and dependency folders go without a question, recognized by a closed list of names and a mark for each (core-ipc 4.4.9); a plain `ade worktree remove` still asks. |
 
 | # | Open item | Recommendation |
 | --- | --- | --- |

@@ -77,7 +77,7 @@
         "path_outside_root", "path_unsupported", "path_too_long", "not_a_repository",
         "not_main_worktree", "project_key_taken", "project_has_live_terminals", "repository_identity_mismatch",
         "worktree_identity_mismatch", "base_not_found", "base_moved", "branch_exists", "branch_not_found", "branch_checked_out",
-        "invalid_branch_name", "worktree_path_taken", "worktree_is_main", "worktree_locked", "worktree_dirty", "worktree_has_ignored",
+        "invalid_branch_name", "worktree_path_taken", "worktree_is_main", "worktree_locked", "worktree_kept", "worktree_dirty", "worktree_has_ignored",
         "worktree_has_holders", "worktree_has_survivors", "branch_not_merged_or_pushed", "branch_not_merged", "external_needs_confirm",
         "git_failed", "terminal_not_running", "terminal_running", "generation_mismatch", "stream_not_found", "stream_view_only",
         "cwd_invalid", "shell_not_found", "spawn_failed", "input_busy", "pty_io", "pairing_code_invalid", "invalid_pick_policy", "hold_last_room"
@@ -956,6 +956,19 @@
                     "maxLength": 1000
                   }
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "worktree_kept" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": { "reason": { "enum": ["pinned"] } }
               }
             }
           }
@@ -2046,6 +2059,10 @@
         "failure": { "$ref": "#/$defs/Error" },
         "holders": { "type": "array", "items": { "$ref": "#/$defs/Holder" } },
         "status": { "$ref": "#/$defs/WorktreeStatus" },
+        "pinned_at": {
+          "description": "When the person pinned the folder, or null. Only with feature worktree_cleanup (section 4.4.9).",
+          "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }]
+        },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "updated_at": { "$ref": "#/$defs/Timestamp" }
       },

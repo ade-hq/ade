@@ -1,0 +1,834 @@
+//! Which task folders may go, what keeps the others, and the person's pin (§4.4.9).
+
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ade_platform::processes_in;
+use serde_json::{Value, json};
+
+use crate::store::{Change, FolderTasks, ProjectRecord, WorktreeRecord};
+use crate::wire::JsonObject;
+use crate::wire::worktrees::{
+    CleanupFolder, CleanupMode, CleanupPlanArgs, CleanupPlanResult, CleanupProjectMode,
+    EvidenceKind, FolderHold, FolderReason, Holder, Location, Origin, PinArgs, PinResult, State,
+};
+
+use super::create::resolve_ref;
+use super::operation::{CheckoutIdentity, publish_worktree};
+use super::porcelain::CheckoutRead;
+use super::registry::{
+    find_listed, inspect_checkout, kept_record, project, recognised, view, worktree,
+};
+use super::remove::{
+    ancestor, foreign_ignored, foreign_lock, grouped, is_checkout_of, publication_evidence,
+};
+use super::{
+    Error, GitContext, error, now, platform_error, project_holders, read_git_worktrees, store_error,
+};
+
+const PAGE: usize = 20;
+const PAGE_TIME: Duration = Duration::from_secs(10);
+const PROGRAMS: usize = 5;
+
+/// The `finding` of a row whose removal Git began and did not end.
+const PARTLY_REMOVED: &str = "partly_removed";
+
+/// Handle worktree.pin. It does not wait for the repository: a pin set while a removal runs its
+/// checks has to be there for the last of them.
+pub fn pin_worktree(context: &GitContext<'_>, args: &PinArgs) -> Result<PinResult, Error> {
+    let row = worktree(context, &args.worktree_id)?;
+    project(context, &row.project_id)?;
+    if row.location == Location::Main {
+        return Err(error(
+            "worktree_is_main",
+            "The main worktree takes no pin",
+            json!({}),
+        ));
+    }
+    let (pinned_at, changed) = {
+        let mut store = context.store()?;
+        let current = store.worktree_pin(&row.id).map_err(store_error)?;
+        let changed = current.is_some() != args.pinned;
+        let pinned_at = if changed {
+            args.pinned.then(now)
+        } else {
+            current
+        };
+        if changed {
+            store
+                .apply(&[Change::SetWorktreePin {
+                    worktree: &row.id,
+                    pinned_at,
+                }])
+                .map_err(store_error)?;
+        }
+        (pinned_at, changed)
+    };
+    if changed {
+        publish_worktree(context, Change::PutWorktree(&row), false);
+    }
+    let holders = project_holders(context, &row.project_id)?
+        .remove(&row.id)
+        .unwrap_or_default();
+    Ok(PinResult {
+        worktree: view(&row, holders, pinned_at),
+    })
+}
+
+/// Handle worktree.cleanup.plan: judge a page of folders, each in a repository turn of its own,
+/// and write nothing.
+pub fn cleanup_plan(
+    context: &GitContext<'_>,
+    args: &CleanupPlanArgs,
+) -> Result<CleanupPlanResult, Error> {
+    let mut project = project(context, &args.project_id)?;
+    let mut rows = context
+        .store()?
+        .worktrees(&project.id)
+        .map_err(store_error)?;
+    if let Some(wanted) = &args.worktree_ids {
+        if let Some(id) = wanted
+            .iter()
+            .find(|id| !rows.iter().any(|row| row.id == **id))
+        {
+            return Err(error(
+                "not_found",
+                "Worktree was not found",
+                json!({"kind": "worktree", "id": id}),
+            ));
+        }
+        rows.retain(|row| wanted.contains(&row.id));
+    }
+    // The ids are the order: a cursor stays good when its folder goes between two pages.
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    if let Some(after) = &args.after {
+        rows.retain(|row| row.id > *after);
+    }
+
+    let started = Instant::now();
+    let automatic_available = processes_in(&project.canonical_path).is_some();
+    let mut folders = Vec::new();
+    let mut next = None;
+    for (index, row) in rows.iter().enumerate() {
+        if index != 0 && (index == PAGE || started.elapsed() >= PAGE_TIME) {
+            next = Some(rows[index - 1].id.clone());
+            break;
+        }
+        let turn = context.queue.enter(&project.common_dir)?;
+        if index == 0 {
+            project = recognised(context, &turn, &project.id)?;
+        }
+        let row = context.store()?.worktree(&row.id).map_err(store_error)?;
+        // It went while this page waited for its turn.
+        if let Some(row) = row {
+            folders.push(judge(context, &project, &row));
+        }
+    }
+    let last_pass = context
+        .store()?
+        .cleanup_pass(&project.id)
+        .map_err(store_error)?;
+    Ok(CleanupPlanResult {
+        mode: CleanupMode::Suggest,
+        project_mode: CleanupProjectMode::Inherit,
+        days: 3,
+        automatic_available,
+        default_branch: project.default_branch,
+        folders,
+        next,
+        last_pass,
+    })
+}
+
+/// The one reason that ends the walk.
+struct Kept {
+    reason: FolderReason,
+    holds: FolderHold,
+    details: JsonObject,
+}
+
+fn kept(reason: FolderReason, holds: FolderHold, details: Value) -> Kept {
+    Kept {
+        reason,
+        holds,
+        details: details.as_object().cloned().unwrap_or_default(),
+    }
+}
+
+fn keeps_all(reason: FolderReason, details: Value) -> Kept {
+    kept(reason, FolderHold::All, details)
+}
+
+fn keeps_from_pass(reason: FolderReason, details: Value) -> Kept {
+    kept(reason, FolderHold::Automatic, details)
+}
+
+/// The fact this row asks for cannot be read, so nothing after it is asked.
+fn unread(row: FolderReason) -> Kept {
+    keeps_all(FolderReason::NotChecked, json!({"what": row}))
+}
+
+/// What the removal that was cut off had recorded before Git started.
+struct CutOff {
+    branch: Option<String>,
+    head: Option<String>,
+    build_folders: BTreeSet<Vec<u8>>,
+}
+
+fn cut_off(row: &WorktreeRecord) -> Option<CutOff> {
+    let details = &row.failure.as_ref()?.details;
+    if row.state != State::Failed || details.get("finding")? != PARTLY_REMOVED {
+        return None;
+    }
+    let text = |key| details.get(key).and_then(Value::as_str);
+    Some(CutOff {
+        branch: text("branch").map(str::to_owned),
+        head: text("head").map(str::to_owned),
+        build_folders: details
+            .get("build_folders")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|path| path.trim_end_matches('/').as_bytes().to_vec())
+            .collect(),
+    })
+}
+
+fn judge(context: &GitContext<'_>, project: &ProjectRecord, row: &WorktreeRecord) -> CleanupFolder {
+    let tasks = context
+        .store()
+        .and_then(|store| store.folder_tasks(&row.id).map_err(store_error));
+    let cut_off = cut_off(row);
+    let mut walk = Walk {
+        context,
+        project,
+        row,
+        tasks: tasks.as_ref().ok(),
+        cut_off: cut_off.as_ref(),
+        branch: row.branch.clone(),
+        head: row.head.clone(),
+    };
+    let kept = walk.go().err();
+    CleanupFolder {
+        worktree_id: row.id.clone(),
+        branch: walk.branch,
+        head: walk.head,
+        task_ids: tasks.map(|tasks| tasks.named).unwrap_or_default(),
+        reason: kept.as_ref().map(|kept| kept.reason),
+        holds: kept.as_ref().map(|kept| kept.holds),
+        details: kept.map(|kept| kept.details).unwrap_or_default(),
+        partly_removed: cut_off.is_some(),
+    }
+}
+
+struct Walk<'a> {
+    context: &'a GitContext<'a>,
+    project: &'a ProjectRecord,
+    row: &'a WorktreeRecord,
+    tasks: Option<&'a FolderTasks>,
+    cut_off: Option<&'a CutOff>,
+    /// As the row has them, and as Git has them once it was asked.
+    branch: Option<String>,
+    head: Option<String>,
+}
+
+impl<'a> Walk<'a> {
+    /// The rows of the table from the top. The first that applies is the error.
+    fn go(&mut self) -> Result<(), Kept> {
+        self.registry_rows()?;
+        let programs_unknown = self.outside_program()?;
+        let tasks = self.busy_later()?;
+        let (checkout, record) = self.checkout()?;
+        let read = CheckoutRead {
+            runner: self.context.runner,
+            path: checkout.path.as_path(),
+            record: record.as_deref(),
+        };
+
+        let index = read.index().map_err(|_| unread(FolderReason::Submodules))?;
+        if index.iter().any(|(submodule, _)| *submodule) {
+            return Err(keeps_all(FolderReason::Submodules, json!({})));
+        }
+        let status = read
+            .status(&["--untracked-files=all", "--ignored=traditional"])
+            .map_err(|_| unread(FolderReason::Uncommitted))?;
+        // Tracked files that are only gone are the work of Git's own removal.
+        let modified = status.modified - self.cut_off.map_or(0, |_| status.absent);
+        if modified != 0 || status.untracked != 0 {
+            return Err(keeps_all(
+                FolderReason::Uncommitted,
+                json!({"modified": modified, "untracked": status.untracked}),
+            ));
+        }
+
+        let published = self
+            .published(tasks, &checkout, &read)
+            .map_err(|_| unread(FolderReason::ChangedSinceClose))?;
+        if !published.merged && !published.pushed {
+            return Err(match &published.recorded {
+                Some(recorded) => keeps_all(
+                    FolderReason::ChangedSinceClose,
+                    json!({"recorded": recorded}),
+                ),
+                None => keeps_all(
+                    FolderReason::NotInMain,
+                    json!({"merge_recorded": published.merge_recorded}),
+                ),
+            });
+        }
+
+        let mut tracked: Vec<_> = index.iter().map(|(_, path)| path.as_slice()).collect();
+        tracked.sort_unstable();
+        let ignored: Vec<_> = foreign_ignored(&status).collect();
+        // The same entries again, with a folder in place of its files where a pattern names it.
+        let whole = if ignored.is_empty() {
+            Vec::new()
+        } else {
+            read.status(&["--untracked-files=all", "--ignored=matching"])
+                .map_err(|_| unread(FolderReason::IgnoredFiles))?
+                .ignored
+        };
+        let asked = Ignored {
+            root: checkout.path.as_path(),
+            tracked: &tracked,
+            ignored: &ignored,
+            whole: &whole,
+            build_folders: self.cut_off.map(|cut_off| &cut_off.build_folders),
+        }
+        .that_keep();
+        if !asked.is_empty() {
+            let files = grouped(&asked);
+            return Err(keeps_all(
+                FolderReason::IgnoredFiles,
+                json!({"groups": files.groups, "count": files.count}),
+            ));
+        }
+
+        if programs_unknown {
+            return Err(keeps_from_pass(
+                FolderReason::NotChecked,
+                json!({"what": FolderReason::OutsideProgram}),
+            ));
+        }
+        // The removal was already decided, for this very branch and commit.
+        if self
+            .cut_off
+            .is_some_and(|cut_off| cut_off.branch == self.branch && cut_off.head == self.head)
+        {
+            return Ok(());
+        }
+        if self.row.origin == Origin::Discovered {
+            return Err(keeps_from_pass(FolderReason::NotByAde, json!({})));
+        }
+        if tasks.named.is_empty() {
+            return Err(keeps_from_pass(FolderReason::NoClosedTask, json!({})));
+        }
+        if let Some(recorded) = &published.recorded {
+            return Err(keeps_from_pass(
+                FolderReason::ChangedSinceClose,
+                json!({"recorded": recorded}),
+            ));
+        }
+        if !published.merged {
+            return Err(keeps_from_pass(
+                FolderReason::PushedOnly,
+                json!({"merge_recorded": published.merge_recorded}),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Rows 1 to 7: the registry alone answers them.
+    fn registry_rows(&self) -> Result<(), Kept> {
+        let row = self.row;
+        if row.location == Location::Main {
+            return Err(keeps_all(FolderReason::MainFolder, json!({})));
+        }
+        let pinned = self
+            .context
+            .store()
+            .and_then(|store| store.worktree_pin(&row.id).map_err(store_error))
+            .map_err(|_| unread(FolderReason::Pinned))?;
+        if pinned.is_some() {
+            return Err(keeps_all(FolderReason::Pinned, json!({})));
+        }
+        if row.location == Location::External {
+            return Err(keeps_all(FolderReason::External, json!({})));
+        }
+        if matches!(row.state, State::Creating | State::Removing) {
+            return Err(keeps_all(FolderReason::Busy, json!({})));
+        }
+        if row.state == State::Missing {
+            return Err(keeps_all(
+                FolderReason::Missing,
+                json!({"prunable": row.prunable_reason}),
+            ));
+        }
+        let holders = super::holders::collect_holders(self.context, std::slice::from_ref(row))
+            .map_err(|_| unread(FolderReason::InUse))?
+            .remove(&row.id)
+            .unwrap_or_default();
+        let terminals: Vec<_> = holders
+            .iter()
+            .filter_map(|holder| match holder {
+                Holder::Terminal { terminal_id, .. } => Some(terminal_id),
+                _ => None,
+            })
+            .collect();
+        if !terminals.is_empty() {
+            return Err(keeps_all(
+                FolderReason::InUse,
+                json!({"terminal_ids": terminals}),
+            ));
+        }
+        if !holders.is_empty() {
+            return Err(keeps_all(FolderReason::MayBeInUse, json!({})));
+        }
+        Ok(())
+    }
+
+    /// Row 8. No holder is left at this point, so nothing explains a process that is found: a dev
+    /// server from the person's own terminal, or an agent that changed into another task's folder.
+    /// The answer is whether this system cannot tell.
+    fn outside_program(&self) -> Result<bool, Kept> {
+        // A path the core cannot act on has no processes to ask about, and no Git to ask later.
+        let path = self
+            .row
+            .canonical_path
+            .as_ref()
+            .filter(|_| self.row.path_issue.is_none())
+            .ok_or_else(|| unread(FolderReason::OutsideProgram))?;
+        let Some(found) = processes_in(path) else {
+            return Ok(true);
+        };
+        if found.is_empty() {
+            return Ok(false);
+        }
+        let names: BTreeSet<_> = found.into_iter().map(|process| process.name).collect();
+        let programs: Vec<_> = names.into_iter().take(PROGRAMS).collect();
+        Err(keeps_all(
+            FolderReason::OutsideProgram,
+            json!({"programs": programs}),
+        ))
+    }
+
+    /// Rows 9 to 11: somebody comes back to the folder.
+    fn busy_later(&self) -> Result<&'a FolderTasks, Kept> {
+        let row = self.row;
+        let resumes = self
+            .context
+            .store()
+            .and_then(|store| {
+                store
+                    .folder_will_resume(&self.project.id, &row.id)
+                    .map_err(store_error)
+            })
+            .map_err(|_| unread(FolderReason::WillResume))?;
+        if resumes {
+            return Err(keeps_all(FolderReason::WillResume, json!({})));
+        }
+        let tasks = self.tasks.ok_or_else(|| unread(FolderReason::TaskOpen))?;
+        if !tasks.open.is_empty() {
+            return Err(keeps_all(
+                FolderReason::TaskOpen,
+                json!({"task_ids": tasks.open}),
+            ));
+        }
+        let binding = self
+            .context
+            .store()
+            .and_then(|store| store.run_binding(&self.project.id).map_err(store_error))
+            .map_err(|_| unread(FolderReason::RunFolder))?;
+        if binding.is_some_and(|binding| binding.worktree() == Some(row.id.as_str())) {
+            return Err(keeps_all(FolderReason::RunFolder, json!({})));
+        }
+        Ok(tasks)
+    }
+
+    /// Row 12 is the first that asks Git, so Git's list, the folder's identity and the row are
+    /// compared here. The path returned beside the identity is Git's own record, for a folder that
+    /// a cut-off removal left without its `.git` file.
+    fn checkout(&mut self) -> Result<(CheckoutIdentity, Option<PathBuf>), Kept> {
+        let (context, row) = (self.context, self.row);
+        let unread = |_: Error| unread(FolderReason::Locked);
+        let differs = || self::unread(FolderReason::Locked);
+        let listed = read_git_worktrees(context.runner, self.project.canonical_path.as_path())
+            .map_err(unread)?;
+        let item = find_listed(context, row, &listed)
+            .map_err(unread)?
+            .ok_or_else(differs)?;
+        let record = self
+            .cut_off
+            .and(row.canonical_path.as_ref())
+            .filter(|path| {
+                std::fs::symlink_metadata(path.as_path().join(".git"))
+                    .is_err_and(|failure| failure.kind() == std::io::ErrorKind::NotFound)
+            })
+            .map(|path| (path, kept_record(self.project, row)));
+        let paths = context.runner.platform.paths.as_ref();
+        let (checkout, record) = match record {
+            Some((path, record)) => {
+                let record = record.ok_or_else(differs)?;
+                let checkout = CheckoutIdentity {
+                    path: path.clone(),
+                    file_id: paths
+                        .file_id(path.as_path())
+                        .map_err(platform_error)
+                        .map_err(unread)?,
+                    admin_dir: paths
+                        .canonicalize(&record)
+                        .map_err(platform_error)
+                        .map_err(unread)?,
+                    branch: item.branch.clone(),
+                    head: item.head.clone(),
+                };
+                (checkout, Some(record))
+            }
+            None => (inspect_checkout(context, item).map_err(unread)?, None),
+        };
+        // A failed row keeps the branch and commit of its failure; reconciliation leaves it alone.
+        if !is_checkout_of(row, &checkout)
+            || (row.state == State::Ready && (item.branch != row.branch || item.head != row.head))
+        {
+            return Err(differs());
+        }
+        self.branch.clone_from(&item.branch);
+        self.head.clone_from(&item.head);
+        if let Some(lock) = foreign_lock(row, item.locked.as_ref()) {
+            return Err(keeps_all(
+                FolderReason::Locked,
+                json!({"lock_reason": lock.reason}),
+            ));
+        }
+        Ok((checkout, record))
+    }
+
+    /// Where else the folder's commit is, and what the merge receipts say of it.
+    fn published(
+        &self,
+        tasks: &FolderTasks,
+        checkout: &CheckoutIdentity,
+        read: &CheckoutRead<'_>,
+    ) -> Result<Published, Error> {
+        if self.head.is_some() && self.project.default_branch.is_none() {
+            return Err(error(
+                "conflict",
+                "The project has no default branch",
+                json!({}),
+            ));
+        }
+        let evidence = match publication_evidence(self.context, self.project, checkout, read) {
+            Ok(evidence) => Some(evidence.kind),
+            Err(failure) if failure.code == "branch_not_merged_or_pushed" => None,
+            Err(failure) => return Err(failure),
+        };
+        let mut published = Published {
+            merged: matches!(evidence, Some(EvidenceKind::Merged | EvidenceKind::Unborn)),
+            pushed: evidence == Some(EvidenceKind::Pushed),
+            merge_recorded: false,
+            recorded: tasks
+                .last_closed
+                .as_ref()
+                .and_then(|last| tasks.merges.iter().find(|merge| merge.task_id == *last))
+                .filter(|merge| Some(&merge.head) != self.head.as_ref())
+                .map(|merge| json!({"task_id": merge.task_id, "head": merge.head})),
+        };
+        if published.merged {
+            return Ok(published);
+        }
+        for merge in &tasks.merges {
+            if Some(&merge.head) != self.head.as_ref() {
+                continue;
+            }
+            if !self.in_main(merge.commit.as_deref())? {
+                published.merge_recorded = true;
+            } else if merge.squash {
+                published.merged = true;
+            }
+        }
+        Ok(published)
+    }
+
+    /// Whether the local default branch has the commit. One merged on a server and not fetched yet
+    /// is not here at all.
+    fn in_main(&self, commit: Option<&str>) -> Result<bool, Error> {
+        let runner = self.context.runner;
+        let cwd = self.project.canonical_path.as_path();
+        let (Some(commit), Some(default)) = (commit, &self.project.default_branch) else {
+            return Ok(false);
+        };
+        let Some(commit) = resolve_ref(runner, cwd, &format!("{commit}^{{commit}}"))? else {
+            return Ok(false);
+        };
+        let Some(tip) = resolve_ref(runner, cwd, &format!("refs/heads/{default}"))? else {
+            return Ok(false);
+        };
+        ancestor(runner, cwd, &commit, &tip)
+    }
+}
+
+struct Published {
+    merged: bool,
+    pushed: bool,
+    /// A receipt names this very commit, and the merge is not in the local default branch yet.
+    merge_recorded: bool,
+    /// The receipt of the last closed task, where it names another commit.
+    recorded: Option<Value>,
+}
+
+/// What proves that an ignored folder is build output or dependencies.
+enum Mark {
+    /// One of these files beside it. Git must track it: an ignored one is somebody's own.
+    Beside(&'static [&'static str]),
+    /// This file in it.
+    Inside(&'static str),
+    CacheTag,
+    /// Python source beside it, and only compiled files in it.
+    Bytecode,
+}
+
+struct Build {
+    names: &'static [&'static str],
+    mark: Mark,
+    /// Env and key names inside keep it. Packages and caches carry sample ones of their own.
+    keys_keep: bool,
+}
+
+const BUILDS: &[Build] = &[
+    Build {
+        names: &["node_modules"],
+        mark: Mark::Beside(&["package.json"]),
+        keys_keep: false,
+    },
+    Build {
+        names: &["target", ".pytest_cache", ".mypy_cache", ".ruff_cache"],
+        mark: Mark::CacheTag,
+        keys_keep: false,
+    },
+    Build {
+        names: &[".venv", "venv"],
+        mark: Mark::Inside("pyvenv.cfg"),
+        keys_keep: false,
+    },
+    Build {
+        names: &["__pycache__"],
+        mark: Mark::Bytecode,
+        keys_keep: false,
+    },
+    Build {
+        names: &["dist", "build"],
+        mark: Mark::Beside(&[
+            "package.json",
+            "pyproject.toml",
+            "setup.py",
+            "build.gradle",
+            "build.gradle.kts",
+        ]),
+        keys_keep: true,
+    },
+    Build {
+        names: &[".next", ".nuxt", ".svelte-kit", ".turbo"],
+        mark: Mark::Beside(&["package.json"]),
+        keys_keep: true,
+    },
+    Build {
+        names: &[".gradle"],
+        mark: Mark::Beside(&[
+            "build.gradle",
+            "build.gradle.kts",
+            "settings.gradle",
+            "settings.gradle.kts",
+        ]),
+        keys_keep: true,
+    },
+];
+
+const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
+fn build(name: &[u8]) -> Option<&'static Build> {
+    BUILDS
+        .iter()
+        .find(|build| build.names.iter().any(|known| known.as_bytes() == name))
+}
+
+/// Paths are Git's: relative to the checkout, with `/`.
+struct Ignored<'a> {
+    root: &'a Path,
+    /// Sorted.
+    tracked: &'a [&'a [u8]],
+    ignored: &'a [&'a [u8]],
+    /// With a slash at the end: the folders that Git ignores themselves, not only files in them.
+    whole: &'a [Vec<u8>],
+    /// What the last check of a cut-off removal let go: Git may have deleted the mark first.
+    build_folders: Option<&'a BTreeSet<Vec<u8>>>,
+}
+
+impl<'a> Ignored<'a> {
+    /// The entries that may not go with the folder unasked.
+    fn that_keep(&self) -> Vec<&'a [u8]> {
+        let mut known = std::collections::HashMap::<&[u8], Option<&Build>>::new();
+        self.ignored
+            .iter()
+            .copied()
+            .filter(|path| {
+                let path: &'a [u8] = path;
+                // Git ends only a repository of its own with a slash here.
+                if path.ends_with(b"/") {
+                    return true;
+                }
+                let going = path
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, byte)| **byte == b'/')
+                    .find_map(|(end, _)| {
+                        let dir = &path[..end];
+                        known
+                            .entry(dir)
+                            .or_insert_with(|| self.goes(dir))
+                            .map(|build| (build, &path[end + 1..]))
+                    });
+                match going {
+                    Some((build, inside)) => {
+                        build.keys_keep && inside.split(|byte| *byte == b'/').any(is_key_name)
+                    }
+                    None => !self.is_named_link(path),
+                }
+            })
+            .collect()
+    }
+
+    /// The table's row by which this folder goes, if one does.
+    fn goes(&self, dir: &[u8]) -> Option<&'static Build> {
+        let (parent, name) = split(dir);
+        let build = build(name)?;
+        if self.tracked_below(dir).next().is_some()
+            || !(self.is_ignored(dir) || self.ignores_itself(dir))
+        {
+            return None;
+        }
+        let marked = self
+            .build_folders
+            .is_some_and(|folders| folders.contains(dir));
+        let goes = match build.mark {
+            Mark::Beside(files) => {
+                marked
+                    || files.iter().any(|file| {
+                        self.tracked
+                            .binary_search(&[parent, file.as_bytes()].concat().as_slice())
+                            .is_ok()
+                    })
+            }
+            Mark::Inside(file) => marked || self.file_in(dir, file).is_some(),
+            Mark::CacheTag => marked || self.has_cache_tag(dir),
+            Mark::Bytecode => {
+                self.ignored
+                    .iter()
+                    .filter_map(|path| below(path, dir))
+                    .all(|inside| inside.ends_with(b".pyc") && !inside.contains(&b'/'))
+                    && (marked
+                        || self
+                            .tracked_in(parent.to_vec())
+                            .any(|path| path.ends_with(b".py") && !path.contains(&b'/')))
+            }
+        };
+        goes.then_some(build)
+    }
+
+    /// A `*.log` pattern ignores the files in `build`, and not `build`.
+    fn is_ignored(&self, dir: &[u8]) -> bool {
+        self.whole.iter().any(|folder| {
+            folder
+                .strip_suffix(b"/")
+                .is_some_and(|name| name == dir || dir.starts_with(folder))
+        })
+    }
+
+    /// `python -m venv` writes such a file into the folder it makes. A `.gitignore` that lists only
+    /// itself and `*.log` hides a person's log, and Git's output looks the same.
+    fn ignores_itself(&self, dir: &[u8]) -> bool {
+        let mut text = String::new();
+        self.file_in(dir, ".gitignore")
+            .is_some_and(|mut file| file.read_to_string(&mut text).is_ok())
+            && text.lines().any(|line| line == "*")
+    }
+
+    fn tracked_below(&self, dir: &[u8]) -> impl Iterator<Item = &'a [u8]> {
+        self.tracked_in([dir, b"/"].concat())
+    }
+
+    /// Tracked paths under a prefix that is empty or ends with a slash, without the prefix.
+    fn tracked_in(&self, prefix: Vec<u8>) -> impl Iterator<Item = &'a [u8]> {
+        let from = self
+            .tracked
+            .partition_point(|path| *path < prefix.as_slice());
+        self.tracked[from..]
+            .iter()
+            .map_while(move |path| path.strip_prefix(prefix.as_slice()))
+    }
+
+    fn on_disk(&self, path: &[u8]) -> Option<PathBuf> {
+        Some(self.root.join(std::str::from_utf8(path).ok()?))
+    }
+
+    /// A link holds nothing itself, so its name is enough. It is never followed.
+    fn is_named_link(&self, path: &[u8]) -> bool {
+        build(split(path).1).is_some()
+            && self
+                .on_disk(path)
+                .and_then(|path| std::fs::symlink_metadata(path).ok())
+                .is_some_and(|found| found.is_symlink())
+    }
+
+    /// A file inside a folder, opened: one that cannot be read is no mark.
+    fn file_in(&self, dir: &[u8], name: &str) -> Option<std::fs::File> {
+        let path = self.on_disk(dir)?.join(name);
+        std::fs::symlink_metadata(&path)
+            .is_ok_and(|found| found.is_file())
+            .then(|| std::fs::File::open(path).ok())
+            .flatten()
+    }
+
+    fn has_cache_tag(&self, dir: &[u8]) -> bool {
+        let mut signature = [0; CACHE_TAG.len()];
+        self.file_in(dir, "CACHEDIR.TAG")
+            .is_some_and(|mut file| file.read_exact(&mut signature).is_ok())
+            && signature == *CACHE_TAG
+    }
+}
+
+/// The parent with its slash, empty at the top, and the last name.
+fn split(path: &[u8]) -> (&[u8], &[u8]) {
+    let name = path
+        .iter()
+        .rposition(|byte| *byte == b'/')
+        .map_or(0, |slash| slash + 1);
+    path.split_at(name)
+}
+
+fn below<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
+    path.strip_prefix(dir)?.strip_prefix(b"/")
+}
+
+/// Names that usually hold a secret: a build copies `.env` into `dist`.
+fn is_key_name(name: &[u8]) -> bool {
+    const SAMPLES: [&[u8]; 3] = [b".env.example", b".env.sample", b".env.template"];
+    const ENDINGS: [&[u8]; 6] = [b".pem", b".key", b".p12", b".pfx", b".jks", b".keystore"];
+    const BEGINNINGS: [&[u8]; 6] = [
+        b".env.",
+        b"id_rsa",
+        b"id_ed25519",
+        b"id_ecdsa",
+        b"credentials",
+        b"secrets",
+    ];
+    let name = name.to_ascii_lowercase();
+    !SAMPLES.contains(&name.as_slice())
+        && (name == b".env"
+            || ENDINGS.iter().any(|ending| name.ends_with(ending))
+            || BEGINNINGS
+                .iter()
+                .any(|beginning| name.starts_with(beginning)))
+}

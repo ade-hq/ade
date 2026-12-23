@@ -623,7 +623,7 @@ ADE-9b judges a tree its running instance still holds by `ProcessTree::unit()` a
 
 #### 1.5.4 Facts about one process
 
-Four free functions beside the traits read a process the caller did not start through this crate: the Codex process check (homes.md 3.3) uses them, and a check that walks from a socket peer up to a role's root process can.
+Five free functions beside the traits read a process the caller did not start through this crate: the Codex process check (homes.md 3.3) uses the first four, and a check that walks from a socket peer up to a role's root process can. The folder cleanup (core-ipc 4.4.9) uses the last.
 
 ```rust
 /// Parent and start time of the same process. `start` is in the unit of `ProcessIdentity::started` (1.3).
@@ -635,12 +635,16 @@ pub fn process_runs(pid: u32, start: u64) -> bool;
 pub fn process_program(pid: u32) -> Option<PathBuf>;
 /// The direct children, in ascending order.
 pub fn process_children(pid: u32) -> Vec<u32>;
+/// This user's processes whose working directory is `dir` or below it. `None`: this system cannot tell.
+pub fn processes_in(dir: &CanonicalPath) -> Option<Vec<ProcessIn>>;
+pub struct ProcessIn { pub pid: u32, pub name: String }
 ```
 
 - Linux reads `/proc/<pid>`. macOS calls `proc_pidinfo(PROC_PIDTBSDINFO)`, `proc_pidpath` and `proc_listchildpids`. On both, the parent and the start time come from one read. Windows takes them in two reads while it holds the process open, so that its id cannot be reused meanwhile: it uses `GetProcessTimes`, `QueryFullProcessImageNameW` and the parent ids of a `CreateToolhelp32Snapshot`; the program is the path `std::fs::canonicalize` gives, with its `\\?\` prefix.
 - `None` means that nothing was learned: the process is gone, or it belongs to another user and the OS does not show it. A caller treats that as "not confirmed". There is no error to handle and no panic.
 - On Linux and macOS an ended process that its parent has not reaped keeps its facts and has no program. On Windows an ended process has neither, even while someone holds a handle to it.
 - A Windows process keeps its parent's id after the parent has ended, and the id can be reused. `process_children` leaves out a process that started before the parent asked about; a caller that walks up compares the start times itself (homes.md 3.3).
+- `processes_in` reads the link `/proc/<pid>/cwd` of each process of the user on Linux. A process that hides its link, as a key agent does, is left out. It returns `None` on macOS and Windows until a card adds them there, and a caller never reads `None` as "nobody".
 - Each call is one look. A caller that joins the facts of two calls reads the start time again after the second one and compares.
 
 ### 1.6 Signals: from the wire to the OS (decision 5)
