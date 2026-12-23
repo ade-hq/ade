@@ -16,7 +16,7 @@ param(
     # Internal: as SYSTEM, signs the standard account in; the file with what that needs.
     [string] $SignIn,
     # Internal: a request of start-drive.mjs.
-    [ValidateSet('', 'frame', 'click', 'down', 'tree')] [string] $Do = '',
+    [ValidateSet('', 'frame', 'click', 'type', 'press', 'tree')] [string] $Do = '',
     [string] $Name,
     [int] $X,
     [int] $Y
@@ -29,6 +29,8 @@ $ErrorActionPreference = 'Stop'
 $Account = 'adeuser'
 $Shared = "$($env:PUBLIC ?? "$env:SystemDrive\Users\Public")\ade-start-check"
 $Port = 9333
+# What the core did to its terminals, as the core itself counts it: no content (platform.md 1.7).
+$Trace = "$Shared\core-trace.jsonl"
 
 # ---- as the standard account ----
 
@@ -77,26 +79,22 @@ function Invoke-UserStep([string] $step) {
             "the installer ended with exit code $($process.ExitCode)"
             if ($process.ExitCode -ne 0) { throw 'the installer failed' }
         }
-        { $_ -in 'start-link', 'start-file', 'start-file-no-port' } {
+        { $_ -in 'start-link', 'start-link-log' } {
             $installed = "$env:LOCALAPPDATA\adehq\ade-desktop.exe"
             $stamp = { '{0:HH:mm:ss.fff}' -f [DateTime]::UtcNow }
-            # The only thing here a person does not have: a port through which the driver presses
-            # ADE's buttons. WebView2 reads it from the environment.
-            if ($step -ne 'start-file-no-port') {
-                $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+            # What a person does not have: a port through which the driver presses ADE's buttons, and
+            # the counts of the core. WebView2 reads its arguments from the environment.
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+            if ($step -eq 'start-link-log') {
+                $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS += " --enable-logging --v=0 --log-file=$Shared\webview.log"
             }
-            if ($step -eq 'start-link') {
-                $links = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'adehq.lnk')
-                if ($links.Count -ne 1) { throw "the Start menu holds $($links.Count) entries of adehq" }
-                $target = (New-Object -ComObject WScript.Shell).CreateShortcut($links[0].FullName).TargetPath
-                if ($target -ne $installed) { throw "the Start menu entry leads to $target" }
-                "$(& $stamp) the Start menu entry leads to $target"
-                Start-Process $links[0].FullName
-            }
-            else {
-                # A program without a console writes its last words to a file, if it is given one.
-                Start-Process $installed -RedirectStandardError "$Shared\$step.words.txt" -RedirectStandardOutput "$Shared\$step.said.txt"
-            }
+            $env:ADE_PLATFORM_TRACE = $Trace
+            $links = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'adehq.lnk')
+            if ($links.Count -ne 1) { throw "the Start menu holds $($links.Count) entries of adehq" }
+            $target = (New-Object -ComObject WScript.Shell).CreateShortcut($links[0].FullName).TargetPath
+            if ($target -ne $installed) { throw "the Start menu entry leads to $target" }
+            "$(& $stamp) the Start menu entry leads to $target"
+            Start-Process $links[0].FullName
             $deadline = [DateTime]::UtcNow.AddSeconds(60)
             while (-not ($window = Get-Process ade-desktop -ErrorAction Ignore | Select-Object -First 1)) {
                 if ([DateTime]::UtcNow -gt $deadline) { throw 'ade-desktop.exe was not seen' }
@@ -109,14 +107,11 @@ function Invoke-UserStep([string] $step) {
             # The account's profile stays loaded while this process lives.
             $window.WaitForExit()
             '{0} ade-desktop.exe ended with exit code {1} (0x{1:X8}) after {2:N1} s' -f (& $stamp), $window.ExitCode, ($window.ExitTime - $began).TotalSeconds
-            foreach ($file in 'words', 'said') {
-                Get-Content "$Shared\$step.$file.txt" -ErrorAction Ignore | ForEach-Object { "it wrote: $_" }
-            }
         }
         # ADE's folders are closed to the runner's account, an administrator too.
         'look' {
             $desktop = "$env:LOCALAPPDATA\ADE\logs\desktop.log"
-            if (Test-Path $desktop) { 'desktop.log:'; Get-Content $desktop -Tail 60 -Encoding utf8 }
+            if (Test-Path $desktop) { 'desktop.log:'; Get-Content $desktop -Tail 8 -Encoding utf8 }
             else { "there is no $desktop" }
             foreach ($log in @(Get-ChildItem "$env:LOCALAPPDATA\ADE" -Recurse -Filter '*.log' -ErrorAction Ignore | Where-Object Name -ne 'desktop.log')) {
                 "$($log.Name), $($log.Length) bytes:"
@@ -136,6 +131,7 @@ function Invoke-UserStep([string] $step) {
             "the process of the message ended with exit code $($process.ExitCode)"
         }
         'core' {
+            $env:ADE_PLATFORM_TRACE = $Trace
             Start-Process "$env:LOCALAPPDATA\adehq\ade-core.exe" -ArgumentList '--service' -WorkingDirectory $env:TEMP -WindowStyle Hidden
             'the installed core was started by the check'
         }
@@ -320,10 +316,16 @@ public static class AdeDesk {
         SetCursorPos(at.X, at.Y);
         mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }
-    // The Down arrow of the keyboard, for whichever window is in front; its process is the answer.
-    public static int Down() {
+    [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint how);
+    // Keys of the Windows keyboard, for whichever window is in front; its process is the answer.
+    public static int Keys(byte[] keys, bool arrow) {
         uint owner; GetWindowThreadProcessId(GetForegroundWindow(), out owner);
-        keybd_event(0x28, 0x50, 1, UIntPtr.Zero); System.Threading.Thread.Sleep(60); keybd_event(0x28, 0x50, 3, UIntPtr.Zero);
+        foreach (var key in keys) {
+            var scan = (byte)MapVirtualKeyW(key, 0);
+            uint extended = arrow ? 1u : 0u;
+            keybd_event(key, scan, extended, UIntPtr.Zero); System.Threading.Thread.Sleep(40);
+            keybd_event(key, scan, extended | 2, UIntPtr.Zero); System.Threading.Thread.Sleep(40);
+        }
         return (int)owner;
     }
 
@@ -332,6 +334,39 @@ public static class AdeDesk {
     public static void AllowDesktop(SecurityIdentifier account) {
         Allow(GetProcessWindowStation(), 0xF037F, account);
         Allow(GetThreadDesktop(GetCurrentThreadId()), 0xF01FF, account);
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Name { public ushort Length, Room; public IntPtr Text; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Attributes { public int Size; public IntPtr Root, Name; public uint Flags; public IntPtr Security, Quality; }
+    [DllImport("ntdll.dll")] static extern int NtOpenDirectoryObject(out IntPtr handle, uint access, ref Attributes attributes);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool GetKernelObjectSecurity(IntPtr handle, uint what, byte[] descriptor, uint size, out uint needed);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetKernelObjectSecurity(IntPtr handle, uint what, byte[] descriptor);
+    // The folder where a program of this session makes its named objects (the "Local" ones). The
+    // answer is who had which rights to it before.
+    public static string AllowNames(int session, SecurityIdentifier account) {
+        var path = "\\Sessions\\" + session + "\\BaseNamedObjects";
+        var name = new Name { Length = (ushort)(path.Length * 2), Room = (ushort)(path.Length * 2 + 2), Text = Marshal.StringToHGlobalUni(path) };
+        var place = Marshal.AllocHGlobal(Marshal.SizeOf<Name>());
+        Marshal.StructureToPtr(name, place, false);
+        var attributes = new Attributes { Size = Marshal.SizeOf<Attributes>(), Name = place, Flags = 0x40 };
+        IntPtr folder;
+        var status = NtOpenDirectoryObject(out folder, 0x60000, ref attributes);
+        if (status != 0) throw new InvalidOperationException("opening " + path + ": 0x" + status.ToString("X8"));
+        uint size;
+        GetKernelObjectSecurity(folder, 4, null, 0, out size);
+        var bytes = new byte[size];
+        if (size == 0 || !GetKernelObjectSecurity(folder, 4, bytes, size, out size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var descriptor = new RawSecurityDescriptor(bytes, 0);
+        var before = descriptor.GetSddlForm(AccessControlSections.Access);
+        if (descriptor.DiscretionaryAcl == null) return before;
+        descriptor.DiscretionaryAcl.InsertAce(descriptor.DiscretionaryAcl.Count,
+            new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, 0x2000F, account, false, null));
+        bytes = new byte[descriptor.BinaryLength];
+        descriptor.GetBinaryForm(bytes, 0);
+        if (!SetKernelObjectSecurity(folder, 4, bytes)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return before;
     }
     static void Allow(IntPtr handle, int rights, SecurityIdentifier account) {
         uint dacl = 4, size;
@@ -397,7 +432,20 @@ if ($Do) {
         [AdeDesk]::Raise($ade.MainWindowHandle)
         [AdeDesk]::Click($ade.MainWindowHandle, $X, $Y)
     }
-    else { "Down pressed, the window in front belongs to $((Get-Process -Id ([AdeDesk]::Down())).ProcessName)" }
+    else {
+        $keys = switch -CaseSensitive ($Do -eq 'type' ? 'letters' : $Name) {
+            'letters' {
+                if ($Name -cnotmatch '^[a-z]+$') { throw 'only small letters are typed' }
+                , [byte[]][char[]]$Name.ToUpperInvariant()
+            }
+            'Enter' { , [byte[]]0x0D }
+            'Up' { , [byte[]]0x26 }
+            'Down' { , [byte[]]0x28 }
+            default { throw "no key $Name" }
+        }
+        $front = [AdeDesk]::Keys($keys, $Name -cin 'Up', 'Down')
+        "$Name on the Windows keyboard, the window in front belongs to $((Get-Process -Id $front).ProcessName)"
+    }
     exit 0
 }
 
@@ -559,19 +607,30 @@ function Test-Start([string] $how, [string] $step, [bool] $signedIn) {
     $lives
 }
 
-# Run 2 lost the window and kept no reason. Each start below differs from the one before in one
-# thing, and the first whose window stays goes on to the later points.
+# The web view's own words about its end.
+function Show-WebView {
+    $lines = @(Get-Content "$Shared\webview.log" -Encoding utf8 -ErrorAction Ignore | Where-Object { $_ -match 'ERROR|FATAL|Singleton' })
+    if (-not $lines) { Say "  [webview.log] no error in it, there is a file: $(Test-Path "$Shared\webview.log")" }
+    $lines | Select-Object -First 12 | ForEach-Object { Say "  [webview.log] $($_.Substring(0, [Math]::Min(400, $_.Length)))" }
+    Remove-Item "$Shared\webview.log" -Force -ErrorAction Ignore
+}
+
+# Run 3: in the session made here WebView2 ended with 0x800700AA, the desktop open or not. The
+# second start differs from the first in one thing; the first whose window stays goes on.
 function Start-Ade([string] $password) {
     Start-SignedIn $password
-    $sid = (Get-Content "$Shared\signin.sid" -Raw).Trim()
-    foreach ($rights in 'account', 'sign-in') {
-        if ($rights -eq 'sign-in') { [AdeDesk]::AllowDesktop([Security.Principal.SecurityIdentifier]::new($sid)) }
-        $how = "signed in, the desktop open to the SID of the $rights"
-        if (Test-Start $how 'start-link' $true) { return }
-        # The program's own last words, then the same without the debugging port.
-        if (Test-Start $how 'start-file' $true) { Say '  the Start menu entry fails where the program itself does not'; return }
-        if (Test-Start $how 'start-file-no-port' $true) { Say '  only the debugging port ends the window'; Stop-Ade }
+    $sid = [Security.Principal.SecurityIdentifier]::new((Get-Content "$Shared\signin.sid" -Raw).Trim())
+    [AdeDesk]::AllowDesktop($sid)
+    $lives = Test-Start 'signed in' 'start-link-log' $true
+    Show-WebView
+    if ($lives) { return }
+    try {
+        Say "  the session's named objects before: $([AdeDesk]::AllowNames((Get-Process -Id $PID).SessionId, $sid))"
+        $lives = Test-Start "signed in, the session's named objects open to the sign-in" 'start-link-log' $true
+        Show-WebView
+        if ($lives) { return }
     }
+    catch { Say "  that start was not made: $($_.Exception.Message)" }
     if (-not (Test-Start 'as another user, as in run 1' 'start-link' $false)) { throw 'POINT 2 failed: no start keeps the window' }
 }
 
@@ -616,6 +675,8 @@ $failed = $false
 try {
     Say "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption), build $([Environment]::OSVersion.Version)"
     Say "the installer's SHA-256: $((Get-FileHash $Setup).Hash.ToLowerInvariant())"
+    $edge = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    Say "WebView2: $((Get-ItemProperty $edge -ErrorAction Ignore)?.pv ?? 'its version was not found')"
     Say "the runner's session is $((Get-Process -Id $PID).SessionId)"
     & powershell.exe -NoProfile -Command 'Set-DisplayResolution -Width 1920 -Height 1080 -Force' 2>&1 | Out-Null
     & powershell.exe -NoProfile -Command 'Add-Type -AssemblyName System.Windows.Forms; "screen: " + [Windows.Forms.Screen]::PrimaryScreen.Bounds' |
@@ -659,6 +720,7 @@ try {
 
     $env:ADE_START_CHECK = $PSCommandPath
     $env:ADE_DEBUG_PORT = "$Port"
+    $env:ADE_CORE_TRACE = $Trace
     & node "$PSScriptRoot\start-drive.mjs" 2>&1 | ForEach-Object { Say "$_" }
     $code = $LASTEXITCODE
     if ($code -eq 3) {

@@ -2,7 +2,7 @@
 // debugging port and reports points 2 to 6 of the check. Frames, the keyboard and the list of
 // processes come from start-check.ps1, which starts this file.
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "@playwright/test";
 
@@ -63,21 +63,133 @@ const words = (selector) =>
     selector,
   );
 
-/** The window is connected to its core. */
+/** The window is connected to its core. Until then, each thing it says to a person. */
 async function live() {
+  let said = "";
   try {
-    await until("the window did not reach its core", 90, () =>
-      page.evaluate(
+    await until("the window did not reach its core", 90, async () => {
+      const now = await words("[data-core]");
+      if (now !== said) say(`  the window says: ${now.slice(0, 400) || "nothing about its core"}`);
+      said = now;
+      return page.evaluate(
         () =>
           document.getElementById("projects")?.getClientRects().length > 0 &&
           !document.querySelector("[data-core]"),
-      ),
-    );
+      );
+    });
   } catch (error) {
     throw new Error(
       `${error.message}; it says: ${(await words("body")).slice(0, 1500)}`,
     );
   }
+}
+
+/** Runs in the page and only watches: the keys it gets, the terminal bytes it sends. */
+function watch() {
+  const about = (element) => {
+    if (!element) return "nothing";
+    const name = `${element.tagName.toLowerCase()}${[...element.classList].map((one) => `.${one}`).join("")}`;
+    return element.closest?.(".xterm") ? `${name} in the terminal` : name;
+  };
+  const seen = { keys: [], sent: [] };
+  window.adeProbe = {
+    take() {
+      const taken = {
+        focus: about(document.activeElement),
+        front: document.hasFocus(),
+        keys: seen.keys.splice(0),
+        sent: seen.sent.splice(0),
+      };
+      return taken;
+    },
+    at: (x, y) => about(document.elementFromPoint(x, y)),
+  };
+  window.addEventListener(
+    "keydown",
+    (event) => seen.keys.push(`${event.key} on ${about(event.target)}`),
+    true,
+  );
+  const send = window.fetch;
+  window.fetch = function (address, options) {
+    try {
+      const body = options?.body;
+      if (String(address).includes("core_send") && ArrayBuffer.isView(body)) {
+        // One byte for the kind, then a frame of JSON (ui/src/ipc/carriers.ts).
+        const frame = JSON.parse(new TextDecoder().decode(body.subarray(1)));
+        if (frame.op === "terminal.input")
+          seen.sent.push(
+            [...atob(frame.args.data)]
+              .map((one) => one.charCodeAt(0).toString(16).padStart(2, "0"))
+              .join(" "),
+          );
+      }
+    } catch {
+      seen.sent.push("a frame the check could not read");
+    }
+    return send.apply(this, arguments);
+  };
+}
+
+/** What the core wrote into its terminals after the given line of its own trace. */
+function written(from = 0) {
+  let lines;
+  try {
+    lines = readFileSync(process.env.ADE_CORE_TRACE, "utf8").trim().split("\n");
+  } catch (error) {
+    return { lines: 0, text: `no trace of the core (${error.code})` };
+  }
+  const fresh = lines.slice(from).flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+  const writes = fresh.filter(({ stage }) => stage === "input_written");
+  const own = fresh.filter(({ stage }) => stage === "reply_written").length;
+  const wrong = fresh.filter(({ stage }) => /^input_(waited|unsettled)$/.test(stage));
+  return {
+    lines: lines.length,
+    text:
+      `${writes.length} writes, ${writes.reduce((sum, { bytes }) => sum + bytes, 0)} bytes` +
+      `${own ? `, ${own} of the writes are the core's own replies` : ""}${wrong.length ? `, ${wrong.length} waited or did not settle` : ""}`,
+  };
+}
+
+/** One key or word: who had the focus, what the page got and sent, what the core wrote. */
+async function press(what, send, arrived, seconds = 10) {
+  const before = await page.evaluate(() => window.adeProbe.take());
+  const { lines } = written();
+  say(`  ${what}: the focus is on ${before.focus}, the page is in front: ${before.front}`);
+  const answer = await send();
+  if (answer) say(`    ${answer}`);
+  const now = await until("", seconds, async () => {
+    const view = await screen();
+    return view && arrived(view.text) ? view : null;
+  }).catch(() => null);
+  // The trace reaches its file within 100 ms.
+  await sleep(300);
+  const { keys, sent } = await page.evaluate(() => window.adeProbe.take());
+  say(`    the page got: ${keys.join("; ") || "no key"}`);
+  say(`    the page sent to the terminal: ${sent.join(" | ") || "nothing"}`);
+  say(`    the core wrote to the terminal: ${written(lines).text}`);
+  say(`    the terminal ${now ? "shows it" : `does not show it within ${seconds} s`}`);
+  const errors = await words('[role="alert"]');
+  if (errors) say(`    ADE's messages: ${errors.slice(0, 400)}`);
+  return now;
+}
+
+const typed = (word) => async () => desk("type", "-Name", word);
+const pressed = (name) => async () => desk("press", "-Name", name);
+
+/** A press of the mouse at a place of the terminal, and what is there. */
+async function pressAt(name, { x, y }) {
+  const there = await page.evaluate(([x, y]) => window.adeProbe.at(x, y), [x, y]);
+  const scale = await page.evaluate(() => devicePixelRatio);
+  desk("click", "-X", `${Math.round(x * scale)}`, "-Y", `${Math.round(y * scale)}`);
+  await sleep(1500);
+  const { focus } = await page.evaluate(() => window.adeProbe.take());
+  say(`  a press on ${name} at ${Math.round(x)},${Math.round(y)}, on ${there}: the focus is then on ${focus}`);
 }
 
 /** Follows an address inside ADE, as its own links do, with a new load. */
@@ -115,11 +227,13 @@ const screen = () =>
         : ".xterm-accessibility-tree > *",
     );
     const box = view.getBoundingClientRect();
+    const grid = view.querySelector(".xterm-screen").getBoundingClientRect();
     return {
       renderer: view.dataset.renderer,
       attached: view.dataset.attachment === "attached",
-      x: Math.round((box.right - 40) * devicePixelRatio),
-      y: Math.round((Math.min(box.bottom, innerHeight) - 14) * devicePixelRatio),
+      // Where run 3 pressed, and the empty end of the first row.
+      edge: { x: box.right - 40, y: Math.min(box.bottom, innerHeight) - 14 },
+      text_end: { x: grid.right - 60, y: grid.top + 9 },
       text: [...rows]
         .map((row) => row.textContent.replaceAll("\u00a0", " ").trimEnd())
         .join("\n")
@@ -164,7 +278,58 @@ async function settled(expected) {
   }
 }
 
-async function agent({ key, button, tab, first }) {
+/** A terminal with nothing of ours in it: a word, Enter, then the arrows. */
+async function shell() {
+  await page.locator("button.terminal-new:visible").first().click();
+  const start = await until("the shell showed no prompt", 90, async () => {
+    const now = await screen();
+    return now?.attached && />\s*$/.test(now.text) ? now : null;
+  }).catch(async (error) => {
+    show("the terminal at the end of the wait", (await screen())?.text ?? "");
+    throw error;
+  });
+  await sleep(1500);
+  show("the shell", start.text);
+  const word = "whoami";
+  const times = (text) => text.split(word).length - 1;
+  // First as a person finds it, then with less and less of what can be in the way.
+  const ways = [
+    ["the Windows keyboard, nothing pressed before", async () => {}, desk],
+    ["the Windows keyboard after a press on the text", async () => pressAt("the terminal's text", (await screen()).text_end), desk],
+    ["keys inside the page", async () => {}, null],
+  ];
+  const byPage = { Enter: "Enter", Up: "ArrowUp", Down: "ArrowDown" };
+  let way = null;
+  for (const [name, prepare, keyboard] of ways) {
+    await prepare();
+    const had = times((await screen()).text);
+    const send = keyboard ? typed(word) : () => page.keyboard.type(word, { delay: 40 });
+    if (await press(`'${word}' by ${name}`, send, (text) => times(text) > had)) {
+      way = { name, keyboard };
+      break;
+    }
+  }
+  frame("05-shell-1-typed");
+  if (!way) throw new Error("no typed letter reached the shell in any way; the last arrival is above");
+  const send = (name) => (way.keyboard ? pressed(name) : () => page.keyboard.press(byPage[name]));
+  const failed = [];
+  const step = async (name, number, arrived) => {
+    const now = await press(name, send(name), arrived);
+    frame(`05-shell-${number}-${name.toLowerCase()}`);
+    if (!now) failed.push(name);
+    await sleep(700);
+  };
+  // The answer is a row that ends with the account; the prompt goes on after it.
+  await step("Enter", 2, (text) => /\\adeuser$/m.test(text));
+  const had = times((await screen()).text);
+  await step("Up", 3, (text) => times(text) === had + 1);
+  await step("Down", 4, (text) => times(text) === had);
+  show("the shell at the end", (await screen()).text);
+  if (failed.length) throw new Error(`letters arrive by ${way.name}, but not: ${failed.join(", ")}`);
+  return `letters, Enter, Up and Down arrive by ${way.name}, frames 05-shell-1 to 05-shell-4`;
+}
+
+async function agent({ key, button, tab, first, edgeFirst }) {
   const before = tree();
   table(`${tab}: before the start`, before);
   let start;
@@ -193,41 +358,40 @@ async function agent({ key, button, tab, first }) {
   });
   if (started)
     await point(`5 ${key}`, async () => {
-      // An empty corner of the terminal. What the press itself changes is not the key's work.
-      desk("click", "-X", `${start.x}`, "-Y", `${start.y}`);
-      await sleep(2000);
-      start = await screen();
-      if (choice(start.text) === start.text)
-        say("  no row has a list's mark, so the whole text is compared");
-      say(`  ${desk("down")}`);
-      const changed = (seconds) =>
-        until("the choice did not move", seconds, async () => {
-          const now = await screen();
-          return choice(now.text) !== choice(start.text) ? now : null;
-        });
-      let how = "the Down key of the Windows keyboard";
       try {
-        await changed(15);
-      } catch {
-        say("  the Windows keyboard changed nothing; the page's own key next");
-        how = "only a key event inside the page, not the Windows keyboard,";
-        await page.keyboard.press("ArrowDown");
-        await changed(15);
+        const moved = (text) => choice(text) !== choice(start.text);
+        if (edgeFirst) {
+          await pressAt("the edge, as in run 3", start.edge);
+          start = await screen();
+          if (await press("Down after it", pressed("Down"), moved, 8))
+            return `the Down key moved the choice, frame 05-${key}-keys.png`;
+        }
+        await pressAt("the terminal's text", start.text_end);
+        // What the press itself changes is not the key's work.
+        start = await screen();
+        if (choice(start.text) === start.text)
+          say("  no row has a list's mark, so the whole text is compared");
+        let how = "the Down key of the Windows keyboard";
+        let now = await press("Down", pressed("Down"), moved, 15);
+        if (!now) {
+          how = "only a key event inside the page, not the Windows keyboard,";
+          now = await press("Down inside the page", () => page.keyboard.press("ArrowDown"), moved, 15);
+        }
+        if (!now) throw new Error("the choice did not move");
+        const old = start.text.split("\n");
+        show(
+          "rows that changed",
+          now.text
+            .split("\n")
+            .flatMap((line, row) =>
+              line === old[row] ? [] : [`was: ${old[row] ?? ""}`, `now: ${line}`],
+            )
+            .join("\n"),
+        );
+        return `${how} moved the choice, frame 05-${key}-keys.png`;
+      } finally {
+        frame(`05-${key}-keys`);
       }
-      await sleep(1500);
-      const now = await screen();
-      const old = start.text.split("\n");
-      const lines = now.text.split("\n");
-      show(
-        "rows that changed",
-        lines
-          .flatMap((line, row) =>
-            line === old[row] ? [] : [`was: ${old[row] ?? ""}`, `now: ${line}`],
-          )
-          .join("\n"),
-      );
-      frame(`05-${key}-keys`);
-      return `${how} moved the choice, frame 05-${key}-keys.png`;
     });
 
   const running = tree();
@@ -301,6 +465,7 @@ const connected = await point(byCheck ? "2 core, not started by ADE" : "2 core",
 });
 
 if (connected) {
+  await page.addInitScript(watch);
   // «Terminal screen reader», a setting of ADE: it keeps the terminal's text beside a canvas.
   await page.evaluate(() =>
     localStorage.setItem("ade.ui.terminal-screen-reader.v1", "true"),
@@ -353,8 +518,15 @@ if (connected) {
     return "the repository is a project of ADE, its Terminals tab is open";
   });
   if (opened) {
+    await point("5 shell", shell);
+    await point("shell closed", async () => {
+      await page.getByRole("button", { name: "Close terminal", exact: true }).click();
+      await until("its tab is still there", 30, async () => !(await screen()));
+      return "the clients start without it";
+    });
     await agent({
       key: "claude",
+      edgeFirst: true,
       button: "Start Claude",
       tab: "Claude Code",
       first: /text style|theme|log ?in|trust/i,

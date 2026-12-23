@@ -38,6 +38,10 @@ jobs:
         evidence/03-versions.png
         evidence/04-claude.png
         evidence/04-codex.png
+        evidence/05-shell-1-typed.png
+        evidence/05-shell-2-enter.png
+        evidence/05-shell-3-up.png
+        evidence/05-shell-4-down.png
         evidence/05-claude-keys.png
         evidence/05-codex-keys.png
         evidence/06-claude-stopped.png
@@ -45,10 +49,6 @@ jobs:
         evidence/98-message-1.png
         evidence/98-message-2.png
         evidence/98-message-3.png
-        evidence/98-message-4.png
-        evidence/98-message-5.png
-        evidence/98-message-6.png
-        evidence/98-message-7.png
         evidence/98-message-8.png
         evidence/99-failure.png
     steps:
