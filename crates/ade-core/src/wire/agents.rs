@@ -596,6 +596,12 @@ pub struct StartArgs {
     pub cwd: Option<AdapterCwd>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<Uuid7>,
+    /// Start by the project's plan and forget the account the person chose (accounts.md 3.4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_plan: bool,
+    /// The account the form showed: another one starts nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect_account_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -626,6 +632,11 @@ pub struct RelaunchArgs {
     pub client: Option<AccountClient>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<Uuid7>,
+    /// As in `agent.start`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_plan: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect_account_id: Option<Uuid7>,
     #[serde(
         default,
         deserialize_with = "present_nullable",

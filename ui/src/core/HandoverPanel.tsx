@@ -30,6 +30,16 @@ import type {
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
+import {
+  accountName,
+  createLaunchPreview,
+  launchLine,
+  planItem,
+  refusedBeforePress,
+  shownAccount,
+  shownArgs,
+} from "./launch-account";
 import {
   OWNER_NOTE_MAX,
   WAIT_MS,
@@ -56,6 +66,8 @@ export type HandoverSubmit = {
   args: Omit<Args<"agent.relaunch">, "role_id" | "expect_generation">;
   /** A new session with the pack, rather than the session continued. */
   pack: boolean;
+  /** The chosen account cannot start: shown at once, and nothing is sent. */
+  refusal?: unknown;
   /** «Остановить и применить сейчас» on a working agent: ask first. */
   interrupts: boolean;
 };
@@ -186,9 +198,35 @@ export function HandoverPanel(props: {
   const [client, setClient] = createSignal<Common_AccountClient>(current());
   const sameClient = () => client() === current();
   /** The account chosen; empty leaves the choice to the role and the order. */
-  const [account, setAccount] = createSignal(
+  const [listed, setListed] = createSignal(
     props.sandbox ? "" : (props.currentAccount() ?? ""),
   );
+  // ADE-485: in a project with a plan the core names the account until the
+  // person picks one here, and only a pick is sent. Empty is «По плану».
+  const planMode = usePlanMode({
+    actions: () => (props.sandbox ? null : props.controls.accounts()),
+    projectId: props.controls.projectId,
+  });
+  const planned = () => planMode() === "managed";
+  const [picked, setPicked] = createSignal<string>();
+  const pickAccount = (id: string) => {
+    setListed(id);
+    setPicked(id);
+  };
+  const account = () =>
+    planned()
+      ? picked() ||
+        shownAccount(launch.preview(), picked() === "") ||
+        (sameClient() ? (props.currentAccount() ?? "") : "")
+      : listed();
+  /**
+   * The account the estimate is asked for. It says whether the session can go on, and the plan's
+   * account follows from that, so for the same client it is the session's own one until a pick.
+   */
+  const estimated = () =>
+    planned() && !picked() && sameClient()
+      ? (props.currentAccount() ?? "")
+      : account();
   // The header names the model of OpenCode's session, which can differ from the person's choice.
   const chosen = () =>
     current() === "open_code2"
@@ -209,7 +247,8 @@ export function HandoverPanel(props: {
     if (next === client()) return;
     setClient(next);
     const back = next === current();
-    setAccount(back ? (props.currentAccount() ?? "") : "");
+    setListed(back ? (props.currentAccount() ?? "") : "");
+    setPicked(undefined);
     setModel(back ? (chosen().model ?? "") : "");
     setEffort(back ? (chosen().effort ?? "") : "");
     setShowing(false);
@@ -262,7 +301,7 @@ export function HandoverPanel(props: {
     () => ({
       actions: props.sandbox ? null : props.controls.accounts(),
       chosen: client(),
-      own: sameClient(),
+      own: sameClient() || planned(),
     }),
     ({ actions, chosen, own }) => {
       setDefaultAccount(null);
@@ -287,7 +326,7 @@ export function HandoverPanel(props: {
   );
   const accountOptions = (): DropdownOption<string>[] => {
     const now = Date.now();
-    const listed = accounts().map((each) => ({
+    const rows = accounts().map((each) => ({
       value: each.id,
       label: each.label,
       hint: recovering(each.id)
@@ -298,23 +337,32 @@ export function HandoverPanel(props: {
       disabled: Boolean(recovering(each.id)),
     }));
     const previous = attemptedProfiles().get(account());
-    if (previous && !listed.some((option) => option.value === account())) {
-      listed.unshift({
+    if (previous && !rows.some((option) => option.value === account())) {
+      rows.unshift({
         value: account(),
         label: previous.label,
         hint: text.profile.attention,
         disabled: true,
       });
     }
+    if (planned())
+      return [
+        { value: "", label: planItem(launch.preview(), nameOf) },
+        ...rows,
+      ];
     const keepsOwn =
       sameClient() &&
-      listed.some((option) => option.value === props.currentAccount());
+      rows.some((option) => option.value === props.currentAccount());
     return keepsOwn
-      ? listed
-      : [
-          { value: "", label: text.defaultAccount(defaultAccount()) },
-          ...listed,
-        ];
+      ? rows
+      : [{ value: "", label: text.defaultAccount(defaultAccount()) }, ...rows];
+  };
+  const nameOf = (id: string) => accountName(props.controls.accounts(), id);
+  /** The list shows the plan's item until the person's own choice counts. */
+  const shownOption = () => {
+    if (!planned()) return account();
+    const choice = launch.preview()?.choice;
+    return picked() ?? (choice?.applies ? choice.account_id : "");
   };
 
   const readOptions = createModelOptions(props.controls.accounts, () =>
@@ -385,10 +433,10 @@ export function HandoverPanel(props: {
         !recovering(row.id),
     );
   };
-  const freshRegistration = () => freshRegistrations().has(account());
+  const freshRegistration = () => freshRegistrations().has(estimated());
   const selectRegistration = (id: string) => {
     if (!accounts().some((row) => row.id === id)) return;
-    setAccount(id);
+    pickAccount(id);
     onSettled(() => document.getElementById(ids.account)?.focus());
   };
 
@@ -398,7 +446,7 @@ export function HandoverPanel(props: {
     (): Common_AdapterHandoverTarget => ({
       session: "new",
       client: client(),
-      ...(account() ? { account_id: account() } : {}),
+      ...(estimated() ? { account_id: estimated() } : {}),
       ...(!props.sandbox && model() ? { model: model() } : {}),
       ...(!props.sandbox && effort() ? { effort: effort() } : {}),
     }),
@@ -471,7 +519,7 @@ export function HandoverPanel(props: {
     if (answer) return answer.resume.available;
     return (
       sameClient() &&
-      (!account() || account() === props.currentAccount()) &&
+      (!estimated() || estimated() === props.currentAccount()) &&
       !props.resumeReason()
     );
   };
@@ -487,6 +535,42 @@ export function HandoverPanel(props: {
   const chosenContext = (): "resume" | "new" =>
     context() === "new" || !resumeAvailable() ? "new" : "resume";
   const fresh = () => chosenContext() === "new";
+  // The account a press would start on, asked for the client, the model and
+  // the context that the press sends.
+  const launch = createLaunchPreview({
+    actions: props.controls.accounts,
+    args: () => {
+      if (!planned()) return undefined;
+      const named = model().trim();
+      return {
+        project_id: props.controls.projectId(),
+        role_id: agent().role_id,
+        session: chosenContext(),
+        ...(fresh() ? { client: client() } : {}),
+        ...(named ? { model: named } : {}),
+        ...(effort() ? { effort: effort() } : {}),
+      };
+    },
+    version: () => [
+      props.controls.accounts()?.list(),
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+      props.terminal.generation,
+    ],
+  });
+  /** Why the field shows no account of the person's, or one that cannot start. */
+  const choiceLine = press.hold(() => {
+    const choice = launch.preview()?.choice;
+    return picked() === undefined &&
+      choice &&
+      (!choice.applies || choice.reason)
+      ? launchLine(
+          launch.preview(),
+          chosenContext(),
+          props.currentAccount(),
+          nameOf,
+        )
+      : undefined;
+  });
   const accountMoves = () =>
     sameClient() &&
     Boolean(account()) &&
@@ -564,6 +648,9 @@ export function HandoverPanel(props: {
     const state = previewed().state;
     if (state === "loading") return text.estimating;
     if (state === "failed") return text.estimateFailed;
+    // The account is named before the press.
+    if (planMode() === "loading" || (!picked() && launch.loading()))
+      return text.estimating;
     return undefined;
   };
   const send = () => {
@@ -578,11 +665,21 @@ export function HandoverPanel(props: {
           effort: effort() || null,
         };
     const owner = ownerNote().trim();
+    const next = launch.preview()?.next?.account_id;
+    const planAccount = picked()
+      ? { account_id: picked() }
+      : picked() === "" && planned()
+        ? { by_plan: true, ...(next ? { expect_account_id: next } : {}) }
+        : shownArgs(launch.preview());
     const args: HandoverSubmit["args"] = fresh()
       ? {
           session: "new",
-          ...(sameClient() ? {} : { client: client() }),
-          ...(account() ? { account_id: account() } : {}),
+          ...(sameClient() && !planned() ? {} : { client: client() }),
+          ...(planMode() !== "none"
+            ? planAccount
+            : account()
+              ? { account_id: account() }
+              : {}),
           ...choice,
           ...wait,
           handover: {
@@ -593,7 +690,11 @@ export function HandoverPanel(props: {
         }
       : {
           session: "resume",
-          ...(accountMoves() ? { account_id: account() } : {}),
+          ...(planMode() !== "none"
+            ? planAccount
+            : accountMoves()
+              ? { account_id: account() }
+              : {}),
           ...choice,
           ...wait,
         };
@@ -601,6 +702,10 @@ export function HandoverPanel(props: {
       args,
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
+      refusal:
+        picked() === undefined
+          ? refusedBeforePress(launch.preview(), agent().role_id)
+          : undefined,
     });
   };
 
@@ -718,10 +823,13 @@ export function HandoverPanel(props: {
                 id={ids.account}
                 class="handover-account"
                 label={text.account}
-                value={account()}
+                value={shownOption()}
                 options={accountOptions()}
-                onChange={setAccount}
+                onChange={pickAccount}
               />
+              <Show when={choiceLine()}>
+                {(line) => <small class="handover-why">{line()}</small>}
+              </Show>
             </div>
           </Show>
           <Show when={!props.sandbox}>

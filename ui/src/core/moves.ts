@@ -101,10 +101,11 @@ export const originBars = (
 
 const text = strings.terminal.role;
 
-export const moveSkipText = (reason: string, until?: string) =>
-  reason === "account_held" && until
-    ? text.moveSkippedHeld(until)
-    : (text.moveSkipped[reason] ?? text.autoMoveSkipped[reason]);
+export function moveSkipText(reason: string, until?: string) {
+  if (until && reason === "account_held") return text.moveSkippedHeld(until);
+  if (until && reason === "slowed") return text.moveSkippedSlowed(until);
+  return text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
+}
 
 const heldSkips = (terminal: Common_Terminal) =>
   terminal.account_move_blocked?.skipped.filter(

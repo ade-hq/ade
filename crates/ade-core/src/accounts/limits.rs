@@ -11,6 +11,7 @@ use serde_json::{Number, Value};
 use super::{Result, claude_usage, codex, get, store_error};
 use crate::{
     ipc::internal,
+    pick::{Purpose, Room},
     store::{AccountRecord, Store, StoreError},
     supervisor::{Service, now, timestamp},
     wire::accounts::{
@@ -31,7 +32,7 @@ pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneW
 }
 
 pub(crate) struct Policy {
-    pub(crate) room_percent: u8,
+    pub(crate) room_percent: Room,
     pub(crate) fresh_ms: i64,
     pub(crate) min_interval_ms: i64,
     probes: Mutex<HashMap<String, Weak<Mutex<()>>>>,
@@ -41,7 +42,7 @@ pub(crate) struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            room_percent: 90,
+            room_percent: Room::default(),
             fresh_ms: 300_000,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
@@ -74,7 +75,7 @@ impl Policy {
         {
             LimitVerdict::Unknown
         } else if windows.iter().any(|window| {
-            window.reached || used(window).is_some_and(|used| used > f64::from(self.room_percent))
+            window.reached || used(window).is_some_and(|used| self.full(Purpose::Move, used))
         }) {
             LimitVerdict::Full
         } else if complete
@@ -92,9 +93,57 @@ impl Policy {
             windows,
             codex_credits: None,
             codex_reset_grants: None,
+            incomplete: false,
         };
+        // Without any window there is nothing to add to: such a reading is unknown as it is.
+        reading.incomplete = !complete && !reading.windows.is_empty();
         self.refresh_verdict(&mut reading, at, false);
         reading
+    }
+
+    fn full(&self, purpose: Purpose, used: f64) -> bool {
+        self.room_percent.full(purpose, used)
+    }
+
+    /// Whether a window takes no start, nor its own session back.
+    pub(crate) fn closed(&self, window: &AccountLimitWindow) -> bool {
+        window.reached || used(window).is_some_and(|used| self.full(Purpose::Start, used))
+    }
+
+    /// When every window that takes no start has reset, if all of them say when.
+    pub(crate) fn closed_until(&self, reading: &AccountLimitReading) -> Option<i64> {
+        let closed = reading.windows.iter().filter(|window| self.closed(window));
+        let resets = closed.map(|window| parse_limit_timestamp(window.resets_at.as_deref()?));
+        resets.collect::<Option<Vec<_>>>()?.into_iter().max()
+    }
+
+    /// The verdict by the start bound (accounts.md 4.2). The stored one goes by the move bound,
+    /// so this compares the windows. `full` needs one window; `room` needs every one of them.
+    pub(crate) fn start_verdict(
+        &self,
+        reading: Option<&AccountLimitReading>,
+        at: i64,
+    ) -> LimitVerdict {
+        let Some(reading) = reading
+            .filter(|reading| reading.verdict_at(at, Some(self.fresh_ms)) != LimitVerdict::Unknown)
+        else {
+            return LimitVerdict::Unknown;
+        };
+        if reading.windows.iter().any(|window| self.closed(window)) {
+            return LimitVerdict::Full;
+        }
+        // The move bound can call a reading `full` before it looks at the rest of it.
+        let open = |window: &AccountLimitWindow| {
+            used(window).is_some()
+                && window.resets_at.as_deref().is_none_or(|reset| {
+                    parse_limit_timestamp(reset).is_some_and(|reset| reset >= at)
+                })
+        };
+        if !reading.incomplete && !reading.windows.is_empty() && reading.windows.iter().all(open) {
+            LimitVerdict::Room
+        } else {
+            LimitVerdict::Unknown
+        }
     }
 
     pub(super) fn refresh_verdict(

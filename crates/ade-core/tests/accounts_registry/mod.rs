@@ -1015,7 +1015,7 @@ fn selection_fixture() -> SelectionFixture {
     )
     .unwrap();
     db.execute(
-        "INSERT INTO role_accounts VALUES (?1, 'claude_code', ?2)",
+        "INSERT INTO role_accounts (role_id, client, account_id) VALUES (?1, 'claude_code', ?2)",
         params![role_id, account_id(&role)],
     )
     .unwrap();
@@ -1197,7 +1197,7 @@ fn removal_rejects_a_live_binding_and_clears_project_and_role_preferences() {
     )
     .unwrap();
     db.execute(
-        "INSERT INTO role_accounts VALUES (?1, 'claude_code', ?2)",
+        "INSERT INTO role_accounts (role_id, client, account_id) VALUES (?1, 'claude_code', ?2)",
         params![role, id],
     )
     .unwrap();

@@ -361,7 +361,8 @@ impl<'a, 'c> Run<'a, 'c> {
         };
         let mut changes = vec![Change::PutCreation(&record)];
         if let Some((role, binding)) = &changes_for_choice {
-            changes.push(Change::PutRoleAccount { role, binding });
+            // The person names another account for a role that could not start.
+            changes.push(Change::ChooseRoleAccount { role, binding });
         }
         if continuing {
             // Test build only: a cancel can commit between the plan and this admission.
@@ -1022,7 +1023,11 @@ impl<'a, 'c> Run<'a, 'c> {
                 changes.push(Change::PutRoleIntroduction { role: &id, text });
             }
             if let Some(binding) = &binding {
-                changes.push(Change::PutRoleAccount { role: &id, binding });
+                changes.push(if wanted.account_id.is_some() {
+                    Change::ChooseRoleAccount { role: &id, binding }
+                } else {
+                    Change::PutRoleAccount { role: &id, binding }
+                });
             }
             self.persist(step, &changes)?;
             let written = lock(self.store)
@@ -1095,6 +1100,8 @@ impl<'a, 'c> Run<'a, 'c> {
                 resume_from_session: None,
                 cwd: Some(AdapterCwd::Project),
                 account_id,
+                by_plan: false,
+                expect_account_id: None,
                 model: wanted.model.clone(),
                 effort: wanted.effort.clone(),
                 prompt: wanted.prompt.clone(),
@@ -1105,10 +1112,15 @@ impl<'a, 'c> Run<'a, 'c> {
             let request =
                 child_request(&self.request, "agent.start", child, &start).map_err(broken)?;
             self.persist(step, &[])?;
-            let started =
-                self.service
-                    .pty
-                    .start_role(self.service, self.store, &Receipt { request }, &start);
+            // The plan of the creation names an account for every start; only the wizard's own
+            // field is the person's choice.
+            let started = self.service.pty.start_role(
+                self.service,
+                self.store,
+                &Receipt { request },
+                &start,
+                wanted.account_id.is_some(),
+            );
             if let Err(failure) = started {
                 return Err(Self::failed(step, plain(failure)));
             }

@@ -40,6 +40,7 @@ pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
 pub(crate) use claude::PreparedLaunch;
 pub use creations::{CreationRecord, Journal, Substep};
+pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
 pub(crate) use operations::{TERMINAL_LIFETIME, USAGE_LIFETIME};
@@ -388,10 +389,19 @@ pub enum Change<'a> {
         terminal: &'a str,
         role: &'a str,
     },
+    /// The role's saved account by a writer that is not the person. In a project with a plan it
+    /// leaves the person's choice alone (accounts.md 3.4).
     PutRoleAccount {
         role: &'a str,
         binding: &'a crate::wire::accounts::AccountBinding,
     },
+    /// The account the person named for the role: the only one that counts as their choice.
+    ChooseRoleAccount {
+        role: &'a str,
+        binding: &'a crate::wire::accounts::AccountBinding,
+    },
+    /// The person went back to the project's plan.
+    ClearRoleAccounts(&'a str),
     RemoveRole {
         role: &'a str,
         by: Option<&'a crate::wire::tasks::TaskHolder>,

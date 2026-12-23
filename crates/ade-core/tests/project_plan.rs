@@ -1151,7 +1151,7 @@ fn removing_a_role_that_never_started_removes_it_with_its_account_row() {
         }
         connection
             .execute(
-                "INSERT INTO role_accounts VALUES (?1, 'claude_code', ?2)",
+                "INSERT INTO role_accounts (role_id, client, account_id) VALUES (?1, 'claude_code', ?2)",
                 rusqlite::params![role_id, account_id],
             )
             .unwrap();
