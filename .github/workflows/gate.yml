@@ -717,7 +717,8 @@ jobs:
           NATIVE_OS: ${{ matrix.name }}
         run: |
           if [[ $NATIVE_OS != macOS ]]; then
-            bun run test
+            # Probe of ADE-543: the cases of the cleanup alone.
+            time cargo test --locked -p ade-core --lib --features sandbox git::tests::cleanup
             exit
           fi
           # Probe of ADE-543: the Git cases alone.
