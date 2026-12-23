@@ -152,6 +152,43 @@ async fn a_team_role_keeps_dialogue_over_a_restart_until_it_is_switched_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_on_the_client_it_names_keeps_the_mode_it_names() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let Some(core) = with_dialogue(core).await else {
+        return;
+    };
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let codex = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    codex.catalogue(&["gpt-6.2-sol"]);
+    codex.reading(&core, 20, now() + 3_600_000);
+    let accounts = [(&codex, None), (&pair.first, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+
+    for (key, managed) in [("dialogue", true), ("terminal", false)] {
+        let started = start_codex(&mut owner, &pair.project, &codex, key).await;
+        launches.recv_timeout(BOUND).expect("Codex started");
+        let named = json!({"client": "claude_code", "managed": managed});
+        let next = restart(&mut owner, &started, named).await;
+        assert_account(&next, &pair.first);
+        assert_eq!(writes_in_dialogue(&next), managed, "{next}");
+    }
+    assert_home(&last_launch(&core), &pair.first);
+    assert_no_launch(&core);
+
+    // A client that has no dialogue is refused before the agent stops.
+    let started = start_codex(&mut owner, &pair.project, &codex, "refused").await;
+    launches.recv_timeout(BOUND).expect("Codex started");
+    let mut args = stop(&started);
+    args["session"] = json!("new");
+    args["client"] = json!("codex");
+    args["managed"] = json!(true);
+    assert_client_refused(&owner.mutation("agent.relaunch", args, Uuid::now_v7()).await);
+    assert!(terminal_generation(&core, &started["terminal"], 1).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_starts_a_worker_in_dialogue_and_cannot_change_the_mode_later() {
     let Some(core) = dialogue_core().await else {
         return;

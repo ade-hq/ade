@@ -1,6 +1,6 @@
 // ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). The menu and the
 // replace form name it before the press, the press sends what they named, and a refusal about it
-// offers the plan or another account. The fake core keeps every relaunch it was asked for.
+// offers the plan or another account. The fake core keeps every request that changes something.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
@@ -104,9 +104,9 @@ type Setup = FixtureBuild & {
   roles: Common_AdapterRole[];
   terminal: Common_Terminal;
   previews: Previews;
-  /** Answers the first relaunch; the later ones wait for good. */
-  refusal?: Refusal;
-  /** The previews after that refusal, when it changes them. */
+  /** Answer the first relaunches, one each; the later ones wait for good. */
+  refusals?: Refusal[];
+  /** The previews after the first refusal, when it changes them. */
   after?: Previews;
   /** `hold`: the previews wait for `ADE_NAME_ACCOUNTS`; `refuse`: there are none. */
   naming?: "hold" | "refuse";
@@ -145,9 +145,10 @@ function bridge(setup: Setup) {
     projects_root: "/projects",
   };
   let previews = setup.previews;
-  let refusal = setup.refusal;
-  const relaunches: Args<"agent.relaunch">[] = [];
-  let named = false;
+  let naming = setup.naming;
+  const refusals = [...(setup.refusals ?? [])];
+  /** Every request that changes a role or anything else, in order. */
+  const changes: { op: string; args: unknown }[] = [];
   const held: (() => void)[] = [];
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -163,7 +164,10 @@ function bridge(setup: Setup) {
   }
 
   function answer(frame: Extract<ClientFrame, { t: "req" }>) {
-    const { id, op } = frame;
+    const { id, op, args } = frame;
+    // A change carries its operation id; a role's saved settings go without one.
+    if (frame.op_id || /^role\.(set|recovery\.set)/.test(op))
+      changes.push({ op, args });
     const result = (value: object) =>
       send({ t: "res", id, ev: 1, ok: true, result: value });
     switch (op) {
@@ -202,9 +206,9 @@ function bridge(setup: Setup) {
           limits: [],
         });
       case "account.plan.preview": {
-        const args = frame.args as { session?: "new" | "resume" };
-        const name = () => result(previews[args.session ?? "new"]);
-        if (setup.naming === "refuse")
+        const { session } = args as { session?: "new" | "resume" };
+        const name = () => result(previews[session ?? "new"]);
+        if (naming === "refuse")
           return send({
             t: "res",
             id,
@@ -218,7 +222,7 @@ function bridge(setup: Setup) {
               details: {},
             },
           });
-        if (setup.naming === "hold" && !named) {
+        if (naming === "hold") {
           held.push(name);
           return;
         }
@@ -243,8 +247,10 @@ function bridge(setup: Setup) {
           confirm_default: false,
           parts: [],
         });
+      case "agent.start":
+        return;
       case "agent.relaunch": {
-        relaunches.push(frame.args as Args<"agent.relaunch">);
+        const refusal = refusals.shift();
         if (!refusal) return;
         send({
           t: "res",
@@ -258,7 +264,6 @@ function bridge(setup: Setup) {
             admitted: false,
           },
         });
-        refusal = undefined;
         previews = setup.after ?? previews;
         return;
       }
@@ -269,10 +274,10 @@ function bridge(setup: Setup) {
 
   Object.assign(window, {
     isTauri: true,
-    ADE_RELAUNCHES: () => relaunches,
-    ADE_NAME_ACCOUNTS: () => {
-      named = true;
-      for (const name of held.splice(0)) name();
+    ADE_CHANGES: () => changes,
+    ADE_NAME_ACCOUNTS: (next: Setup["naming"]) => {
+      naming = next;
+      if (!next) for (const name of held.splice(0)) name();
     },
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
@@ -322,7 +327,8 @@ async function open(
   page: Page,
   language: Language,
   width: number,
-  scene: Pick<Setup, "previews" | "refusal" | "after" | "naming">,
+  scene: Pick<Setup, "previews" | "refusals" | "after" | "naming">,
+  tab = "terminals",
 ) {
   const source = terminals[0]!;
   const agent = source.agent!;
@@ -358,10 +364,14 @@ async function open(
     ...scene,
   });
   await page.goto(
-    `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
+    `/?project=${teamProject.id}&tab=${tab}${tab === "terminals" ? `&terminal=${workerTerminal}` : ""}`,
   );
   const words = catalogs[language];
   const role = words.terminal.role;
+  const changes = () =>
+    page.evaluate(() =>
+      (window as unknown as { ADE_CHANGES: () => unknown[] }).ADE_CHANGES(),
+    ) as Promise<{ op: string; args: unknown }[]>;
   return {
     words: words.core.launchAccount,
     role,
@@ -379,12 +389,49 @@ async function open(
         .getByRole("button", { name: role.confirmYes(label), exact: true })
         .click();
     },
-    relaunches: () =>
-      page.evaluate(() =>
-        (
-          window as unknown as { ADE_RELAUNCHES: () => unknown[] }
-        ).ADE_RELAUNCHES(),
-      ) as Promise<Relaunch[]>,
+    changes,
+    /** The operations asked for so far, whatever they change. */
+    changed: async () => (await changes()).map(({ op }) => op),
+    relaunches: async () =>
+      (await changes())
+        .filter(({ op }) => op === "agent.relaunch")
+        .map(({ args }) => args as Relaunch),
+    /** How the core answers about accounts from now on; without a mode it names them. */
+    nameAccounts: (next?: Setup["naming"]) =>
+      page.evaluate(
+        (mode) =>
+          (
+            window as unknown as {
+              ADE_NAME_ACCOUNTS: (mode: string | undefined) => void;
+            }
+          ).ADE_NAME_ACCOUNTS(mode),
+        next,
+      ),
+    /** The replace form with the model changed and nothing else. */
+    async replaceModel(model: string) {
+      await page
+        .getByRole("group", { name: role.more, exact: true })
+        .getByRole("button", { name: words.handover.menu, exact: true })
+        .click();
+      await page
+        .getByRole("combobox", { name: words.modelPicker.model, exact: true })
+        .click();
+      await page.getByRole("option", { name: words.modelPicker.other }).click();
+      await page
+        .getByRole("textbox", { name: words.modelPicker.custom, exact: true })
+        .fill(model);
+    },
+    async submitReplacement() {
+      await page
+        .getByRole("button", { name: words.handover.submit, exact: true })
+        .click();
+      await page
+        .getByRole("button", {
+          name: role.confirmYes(words.handover.submit),
+          exact: true,
+        })
+        .click();
+    },
   };
 }
 
@@ -405,6 +452,17 @@ const refusedChoice: Refusal = {
     resets_at: until,
   },
 };
+
+function accountChanged(from: Common_Account, to: Common_Account): Refusal {
+  return {
+    code: "conflict",
+    details: {
+      reason: "account_changed",
+      expected_account_id: from.id,
+      account_id: to.id,
+    },
+  };
+}
 
 const sizes: [Language, number][] = [
   ["ru", 390],
@@ -446,7 +504,7 @@ for (const [language, width] of sizes) {
   }, info) => {
     const view = await open(page, language, width, {
       previews: byChoice,
-      refusal: refusedChoice,
+      refusals: [refusedChoice],
     });
     await view.openMenu();
     await expect(
@@ -466,6 +524,8 @@ for (const [language, width] of sizes) {
     ).toBeVisible();
     await refusal.scrollIntoViewIfNeeded();
     await shot(page, { path: frame(info, "refused", language, width) });
+    // The refused press and nothing else, until the person chooses.
+    expect(await view.changed()).toEqual(["agent.relaunch"]);
     await byPlanButton.click();
     await expect.poll(view.relaunches).toHaveLength(2);
     const [first, second] = await view.relaunches();
@@ -486,7 +546,7 @@ for (const [language, width] of sizes) {
   }, info) => {
     const view = await open(page, language, width, {
       previews: noRoom,
-      refusal: refusedChoice,
+      refusals: [refusedChoice],
     });
     await view.openMenu();
     await view.press(view.role.newSession);
@@ -494,6 +554,7 @@ for (const [language, width] of sizes) {
     await expect(refusal.getByText(view.words.planNoRoom)).toBeVisible();
     await refusal.scrollIntoViewIfNeeded();
     await shot(page, { path: frame(info, "no-room", language, width) });
+    expect(await view.changed()).toEqual(["agent.relaunch"]);
     await refusal
       .getByRole("button", { name: view.words.chooseAnother })
       .click();
@@ -510,14 +571,7 @@ for (const [language, width] of sizes) {
   }, info) => {
     const view = await open(page, language, width, {
       previews: { ...byPlan, new: preview(own, "start") },
-      refusal: {
-        code: "conflict",
-        details: {
-          reason: "account_changed",
-          expected_account_id: own.id,
-          account_id: planned.id,
-        },
-      },
+      refusals: [accountChanged(own, planned)],
       after: byPlan,
     });
     await view.openMenu();
@@ -531,6 +585,7 @@ for (const [language, width] of sizes) {
     );
     await notice.scrollIntoViewIfNeeded();
     await shot(page, { path: frame(info, "changed", language, width) });
+    expect(await view.changed()).toEqual(["agent.relaunch"]);
     await view.openMenu();
     await expect(
       view.menu.getByText(view.words.newByPlan(planned.label)),
@@ -582,7 +637,7 @@ for (const session of ["new", "resume"] as const) {
       name: view.words.startByPlan(target.label),
     });
     await expect(byPlanButton).toBeVisible();
-    expect(await view.relaunches()).toEqual([]);
+    expect(await view.changed()).toEqual([]);
     await byPlanButton.click();
     await expect.poll(view.relaunches).toHaveLength(1);
     expect((await view.relaunches())[0]).toMatchObject({
@@ -592,6 +647,44 @@ for (const session of ["new", "resume"] as const) {
     });
   });
 }
+
+test("A start by the plan whose account changed offers the new one", async ({
+  page,
+}) => {
+  const view = await open(page, "ru", 1440, {
+    previews: byChoice,
+    refusals: [refusedChoice, accountChanged(planned, own)],
+  });
+  await view.openMenu();
+  await view.press(view.role.newSession);
+  const refusal = page.locator(".launch-refusal");
+  await refusal
+    .getByRole("button", { name: view.words.startByPlan(planned.label) })
+    .click();
+  await expect(refusal).toContainText(
+    view.words.changed(planned.label, own.label),
+  );
+  await expect(
+    refusal.getByRole("button", { name: view.words.chooseAnother }),
+  ).toBeVisible();
+  const again = refusal.getByRole("button", {
+    name: view.words.startByPlan(own.label),
+  });
+  await expect(again).toBeEnabled();
+  expect(await view.changed()).toEqual(["agent.relaunch", "agent.relaunch"]);
+  await again.click();
+  await expect.poll(view.relaunches).toHaveLength(3);
+  const [, second, third] = await view.relaunches();
+  expect(second).toMatchObject({
+    by_plan: true,
+    expect_account_id: planned.id,
+  });
+  expect(third).toMatchObject({
+    session: "new",
+    by_plan: true,
+    expect_account_id: own.id,
+  });
+});
 
 test("The menu starts nothing until the core names the account", async ({
   page,
@@ -610,15 +703,38 @@ test("The menu starts nothing until the core names the account", async ({
   await expect(
     view.menu.getByText(catalogs.ru.accounts.plan.checking),
   ).toHaveCount(2);
-  await page.evaluate(() =>
-    (
-      window as unknown as { ADE_NAME_ACCOUNTS: () => void }
-    ).ADE_NAME_ACCOUNTS(),
-  );
+  await view.nameAccounts();
   await expect(
     view.menu.getByText(view.words.newByPlan(planned.label)),
   ).toBeVisible();
   await expect(same).toBeEnabled();
+  await view.press(view.role.newSession);
+  await expect.poll(view.relaunches).toHaveLength(1);
+  expect((await view.relaunches())[0]).toMatchObject({
+    expect_account_id: planned.id,
+  });
+});
+
+test("A lookup after a failed one is waited for", async ({ page }) => {
+  const view = await open(page, "ru", 1440, {
+    previews: byPlan,
+    naming: "refuse",
+  });
+  const item = view.menu.getByRole("button", { name: view.role.newSession });
+  await view.openMenu();
+  await expect(item).toBeEnabled();
+  await view.openMenu();
+  await expect(view.menu).toBeHidden();
+
+  // The menu asks again when it opens, and the answer is on its way.
+  await view.nameAccounts("hold");
+  await view.openMenu();
+  await expect(item).toBeDisabled();
+  expect(await view.changed()).toEqual([]);
+  await view.nameAccounts();
+  await expect(
+    view.menu.getByText(view.words.newByPlan(planned.label)),
+  ).toBeVisible();
   await view.press(view.role.newSession);
   await expect.poll(view.relaunches).toHaveLength(1);
   expect((await view.relaunches())[0]).toMatchObject({
@@ -647,8 +763,8 @@ test("The replace form sends an account only when the person picked one", async 
 }) => {
   const view = await open(page, "ru", 1440, {
     previews: byChoice,
-    // Each press is refused once, so the form's next one can be read as well.
-    refusal: refusedChoice,
+    // The first press is refused, so the form's next one can be read as well.
+    refusals: [refusedChoice],
   });
   await view.openMenu();
   await view.menu
@@ -719,4 +835,69 @@ test("The replace form sends the account the person picked", async ({
   expect(sent).toMatchObject({ account_id: chosen.id });
   expect(sent).not.toHaveProperty("by_plan");
   expect(sent).not.toHaveProperty("expect_account_id");
+});
+
+test("A replacement of the model alone starts a new session on the plan's account", async ({
+  page,
+}) => {
+  const view = await open(page, "ru", 1440, { previews: byPlan });
+  await view.openMenu();
+  await view.replaceModel("gpt-6.2-sol");
+  await page
+    .getByRole("radio", { name: view.handover.fresh, exact: true })
+    .click();
+  // The agent works on another account than the one the plan gives now.
+  await expect(
+    page.getByRole("combobox", { name: view.handover.account, exact: true }),
+  ).toContainText(view.words.byPlan(planned.label));
+  await view.submitReplacement();
+  await expect.poll(view.relaunches).toHaveLength(1);
+  const [sent] = await view.relaunches();
+  expect(sent).toMatchObject({
+    session: "new",
+    model: "gpt-6.2-sol",
+    expect_account_id: planned.id,
+    handover: { note: "request" },
+  });
+  expect(sent).not.toHaveProperty("account_id");
+  expect(sent).not.toHaveProperty("by_plan");
+});
+
+test("The role form names the account of a first start and sends it", async ({
+  page,
+}) => {
+  const view = await open(
+    page,
+    "ru",
+    1440,
+    { previews: byPlan, naming: "hold" },
+    "agents",
+  );
+  const { roleForm, roster } = catalogs.ru.team;
+  await page.getByRole("button", { name: roster.add, exact: true }).click();
+  const form = page.getByRole("form", { name: roleForm.title });
+  await form
+    .getByRole("radio", { name: roleForm.areas.design, exact: true })
+    .check();
+  const start = form.getByRole("button", {
+    name: roster.live.startShort,
+    exact: true,
+  });
+  await expect(start).toBeDisabled();
+  await view.nameAccounts();
+  await expect(
+    form.getByRole("combobox", {
+      name: catalogs.ru.terminal.single.account,
+      exact: true,
+    }),
+  ).toContainText(view.words.byPlan(planned.label));
+  await start.click();
+  await expect.poll(view.changed).toEqual(["agent.start"]);
+  const [sent] = await view.changes();
+  expect(sent!.args).toMatchObject({
+    role: { title: roleForm.areas.design },
+    expect_account_id: planned.id,
+  });
+  expect(sent!.args).not.toHaveProperty("account_id");
+  expect(sent!.args).not.toHaveProperty("by_plan");
 });

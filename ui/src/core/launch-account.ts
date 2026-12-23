@@ -46,6 +46,10 @@ export function createLaunchPreview(input: {
     }),
     ({ actions, key }) => {
       if (!actions || !key) return;
+      // An earlier lookup of this press failed, and this one may name the account after all.
+      setAnswer((held) =>
+        held?.key === key && !held.preview ? undefined : held,
+      );
       let active = true;
       actions.previewPlan(JSON.parse(key) as Asked).then(
         (preview) => {

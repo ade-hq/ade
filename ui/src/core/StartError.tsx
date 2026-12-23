@@ -5,6 +5,7 @@ import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
 import {
   accountName,
+  changedAccount,
   createLaunchPreview,
   details,
   launchErrorText,
@@ -26,16 +27,25 @@ function LaunchRefusal(props: {
   byPlan: (plan: ByPlan) => void;
 }) {
   const name = (id: string) => accountName(props.controls.accounts(), id);
-  const role = () => {
+  /** The person had gone back to the plan, and it gives another account by now. */
+  const moved = () =>
+    props.attempted?.args.by_plan ? changedAccount(props.error) : undefined;
+  const refusedRole = () => {
     const { chosen_by, role_id } = details(props.error);
     return chosen_by === "person" && typeof role_id === "string"
       ? role_id
       : undefined;
   };
+  const role = () => {
+    const attempted = props.attempted;
+    return moved() && attempted?.op === "agent.relaunch"
+      ? attempted.args.role_id
+      : refusedRole();
+  };
   const planned = createLaunchPreview({
     actions: props.controls.accounts,
     args: () => {
-      const role_id = role();
+      const role_id = refusedRole();
       const attempted = props.attempted;
       if (!role_id || !attempted) return undefined;
       const project_id = props.controls.projectId();
@@ -53,53 +63,55 @@ function LaunchRefusal(props: {
     },
     version: () => props.controls.accounts()?.list(),
   });
-  const next = () => planned.preview()?.next?.account_id;
-  const hasTab = () =>
-    props.controls.terminals().some((tab) => tab.agent?.role_id === role());
+  const next = () => moved() ?? planned.preview()?.next?.account_id;
+  /** The role, when it has a tab whose header opens the list of accounts. */
+  const tabRole = () => {
+    const id = role();
+    return id &&
+      props.controls.terminals().some((tab) => tab.agent?.role_id === id)
+      ? id
+      : undefined;
+  };
   return (
     <div class="core-error launch-refusal" role="alert">
       <p>{props.line}</p>
-      <Show when={role()}>
-        {(roleId) => (
+      <Show
+        when={next()}
+        fallback={
+          <Show when={planned.preview()}>
+            <p>{text.planNoRoom}</p>
+          </Show>
+        }
+      >
+        {(account) => (
           <>
-            <Show
-              when={next()}
-              fallback={
-                <Show when={planned.preview()}>
-                  <p>{text.planNoRoom}</p>
-                </Show>
+            <button
+              type="button"
+              class="primary"
+              disabled={props.controls.busy()}
+              onClick={() =>
+                props.byPlan({
+                  by_plan: true,
+                  expect_account_id: account(),
+                })
               }
             >
-              {(account) => (
-                <>
-                  <button
-                    type="button"
-                    class="primary"
-                    disabled={props.controls.busy()}
-                    onClick={() =>
-                      props.byPlan({
-                        by_plan: true,
-                        expect_account_id: account(),
-                      })
-                    }
-                  >
-                    {text.startByPlan(name(account()))}
-                  </button>
-                  <p class="muted">{text.startByPlanNote}</p>
-                </>
-              )}
-            </Show>
-            <Show when={hasTab()}>
-              <button
-                type="button"
-                class="quiet"
-                disabled={props.controls.busy()}
-                onClick={() => props.controls.askAccount(roleId())}
-              >
-                {text.chooseAnother}
-              </button>
-            </Show>
+              {text.startByPlan(name(account()))}
+            </button>
+            <p class="muted">{text.startByPlanNote}</p>
           </>
+        )}
+      </Show>
+      <Show when={tabRole()}>
+        {(id) => (
+          <button
+            type="button"
+            class="quiet"
+            disabled={props.controls.busy()}
+            onClick={() => props.controls.askAccount(id())}
+          >
+            {text.chooseAnother}
+          </button>
         )}
       </Show>
     </div>

@@ -427,6 +427,37 @@ async fn the_same_session_goes_on_by_the_plan_when_its_account_has_no_room() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_session_after_a_finished_move_goes_by_the_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    check_gates(&core, &pair.project);
+    let moved = last_launch(&core);
+    assert_resume(&moved, &pair.second, &role.launch);
+    let current = json!({"id":role.terminal()["id"], "generation":2});
+    let mut peer = verified_claude(&core, &current, &moved, true).await;
+    wait("the move to settle", || {
+        (move_states(&core, role.terminal()) == ["done"]).then_some(())
+    })
+    .await;
+    idle(&core, &mut peer, &current, &moved).await;
+    assert_eq!(person_choice(&core, &role.started), None);
+
+    let shown = role.preview(&core, &pair.project, "new").await;
+    assert_eq!(shown["next"]["account_id"], pair.second.id, "{shown}");
+    assert!(shown["choice"].is_null(), "{shown}");
+    let new = json!({"expect_account_id":pair.second.id});
+    let response = role.relaunch(&mut owner, 2, new).await;
+    assert_account(ok(&response), &pair.second);
+    let launch = last_launch(&core);
+    assert_home(&launch, &pair.second);
+    assert_ne!(launch.session, moved.session);
+    assert_eq!(person_choice(&core, &role.started), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_session_after_an_interrupted_move_goes_by_the_plan() {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
@@ -469,6 +500,171 @@ async fn a_replacement_of_the_model_alone_keeps_the_model_and_lets_the_plan_pick
     let launch = last_launch(&core);
     assert_home(&launch, &pair.second);
     assert_model(&launch, "claude-sonnet-5-5");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_of_the_model_alone_starts_that_model_on_the_plans_account() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    // Nothing moves on its own here: the press does it.
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    assert_model(&role.launch, "claude-sonnet-5-5");
+    pair.first.reading(&core, 100, now() + HOUR);
+    let args = role.args(
+        1,
+        json!({"model":"claude-opus-5-5", "expect_account_id":pair.second.id,
+            "handover":{"note":"skip", "confirm":false}}),
+    );
+    let pressed =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let launch = last_launch(&core);
+    assert_home(&launch, &pair.second);
+    assert_model(&launch, "claude-opus-5-5");
+    assert_ne!(launch.session, role.launch.session);
+    let current = json!({"id":role.terminal()["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &launch, false).await;
+    assert_account(ok(&pressed.await.unwrap()), &pair.second);
+    let finished = wait("the handover", || finished_handover(&core, &role.started)).await;
+    assert_eq!(finished.0, "fresh_session");
+    assert_eq!(person_choice(&core, &role.started), None);
+}
+
+/// What a start or a relaunch says when the plan gives no account: the code, and the reasons of
+/// each account.
+fn no_account(response: &Value, accounts: &[&Account]) -> Vec<Value> {
+    let error = &response["error"];
+    assert_eq!(error["code"], "no_account", "{response}");
+    let candidates = error["details"]["candidates"].as_array().unwrap();
+    accounts
+        .iter()
+        .map(|account| {
+            let reasons = candidates
+                .iter()
+                .find(|candidate| candidate["account_id"] == account.id)
+                .map(|candidate| candidate["reasons"].clone());
+            reasons.unwrap_or_else(|| panic!("the account is weighed: {response}"))
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paid_usage_gives_a_relaunch_the_answer_of_a_first_start() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (first, second) = (&pair.first, &pair.second);
+    let accounts = [(first, None), (second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let role = Working::start(&core, &mut owner, &pair.project, None, first).await;
+    first.reading(&core, 100, now() + HOUR);
+
+    // The second account can go on past its limit for money: the plan starts nothing there.
+    let paid = json!({"account_id":second.id, "overage":"possible"});
+    ok(&owner.req("account.update", paid).await);
+    let started = start(&mut owner, &pair.project, "paid").await;
+    let relaunched = role.relaunch(&mut owner, 1, json!({})).await;
+    let said = no_account(&started, &[first, second]);
+    assert!(said[1].as_array().unwrap().contains(&json!("metered")));
+    assert_eq!(no_account(&relaunched, &[first, second]), said);
+    role.assert_untouched(&core, 1);
+
+    // Once the owner rules that out, both start there.
+    let free = json!({"account_id":second.id, "overage":"none"});
+    ok(&owner.req("account.update", free).await);
+    let started = start(&mut owner, &pair.project, "free").await;
+    assert_account(ok(&started), second);
+    assert_home(&last_launch(&core), second);
+    let relaunched = role.relaunch(&mut owner, 1, json!({})).await;
+    assert_account(ok(&relaunched), second);
+    assert_home(&last_launch(&core), second);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_request_on_another_account_leaves_the_persons_choice() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (first, second) = (&pair.first, &pair.second);
+    let (_, process) = core
+        .launch(&mut owner, &pair.project, &first.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let role = Working::start(&core, &mut owner, &pair.project, Some(second), second).await;
+    let chosen = Some(second.id.clone());
+    assert_eq!(person_choice(&core, &role.started), chosen);
+
+    let named = json!({"account_id":first.id});
+    let response = role.relaunch(&mut pm, 1, named).await;
+    assert_account(ok(&response), first);
+    assert_home(&last_launch(&core), first);
+    assert_eq!(person_choice(&core, &role.started), chosen);
+
+    // The next press of the person goes back to their account.
+    let response = role.relaunch(&mut owner, 2, json!({})).await;
+    assert_account(ok(&response), second);
+    assert_home(&last_launch(&core), second);
+}
+
+/// A role on the account its person chose, which has no room left when the core comes back.
+async fn restarted_without_room(auto_move: bool) -> (Core, Pair, Value, Launch) {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], auto_move);
+    let first = &pair.first;
+    let role = Working::start(&core, &mut owner, &pair.project, Some(first), first).await;
+    let Working {
+        started,
+        launch,
+        peer,
+    } = role;
+    assert_eq!(person_choice(&core, &started), Some(first.id.clone()));
+    reboot_policy(&mut owner, &started).await;
+    first.reading(&core, 100, now() + HOUR);
+    drop((peer, owner));
+    core.restart();
+    (core, pair, started, launch)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_with_moves_off_waits_for_the_chosen_account() {
+    let (core, pair, started, _) = restarted_without_room(false).await;
+    let mut owner = core.owner().await;
+    let until = Instant::now() + BOUND;
+    loop {
+        let args = json!({"project_id":pair.project});
+        let response = owner.req("role.list", args).await;
+        let role = &ok(&response)["roles"][0];
+        if role["recovery"]["waiting"] == "limit" {
+            break;
+        }
+        assert!(Instant::now() < until, "waiting for the limit: {role}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_no_launch(&core);
+    assert_eq!(person_choice(&core, &started), Some(pair.first.id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_with_moves_on_goes_by_the_plan_and_keeps_the_choice() {
+    let (core, pair, started, source) = restarted_without_room(true).await;
+    let successor = last_launch(&core);
+    assert_resume(&successor, &pair.second, &source);
+    let current = json!({"id":started["terminal"]["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &successor, true).await;
+    let mut owner = core.owner().await;
+    wait_recovery(&mut owner, &pair.project, &started, "recovered").await;
+    assert_no_launch(&core);
+    assert_eq!(person_choice(&core, &started), Some(pair.first.id));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

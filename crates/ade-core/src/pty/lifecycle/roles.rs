@@ -1391,6 +1391,7 @@ impl Manager {
             }
         };
         let named = args.account_id.is_some();
+        let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let route = press.map(|press| press.route(service, store)).transpose()?;
         let routed;
@@ -1507,8 +1508,9 @@ impl Manager {
         }
         let mut mode = args.managed;
         if route.is_some() {
-            // As on a first start: the route may give another client, which has its own mode.
-            if switched {
+            // As on a first start: the route may give a client that the request did not name, which
+            // has its own mode. One it named keeps the mode it asked for.
+            if switched && !named_client {
                 if mode == Some(true) {
                     super::super::managed::check_launch_client(role.client, false)?;
                 }
