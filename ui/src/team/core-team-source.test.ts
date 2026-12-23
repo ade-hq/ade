@@ -464,6 +464,72 @@ describe("the core-backed team source", () => {
     expect(last(changes, "ALPHA-1")?.holderEnded).toBeNull();
   });
 
+  test("the row says why the holder stopped, also when no journal row told it (ADE-522)", async () => {
+    const core = new FakeCore();
+    const task = summary("t1", "ALPHA-1", {
+      step: "worker",
+      status: "waiting",
+      holder: {
+        holder: { kind: "role", role_id: "w1" },
+        assignment_id: "assignment-t1",
+        purpose: "work",
+      },
+    });
+    const stopped = (
+      why: Partial<
+        NonNullable<Common_TaskDetail["assignments"][number]["worker_ended"]>
+      >,
+    ) => {
+      const record = work(task, "2026-12-13T00:05:00.000Z");
+      const open = record.assignments[0]!;
+      return {
+        ...record,
+        assignments: [
+          { ...open, worker_ended: { ...open.worker_ended!, ...why } },
+        ],
+      };
+    };
+    core.tasks = [task];
+    core.details.set("t1", work(task, null));
+    const { changes } = await follow(core);
+    const why = () => last(changes, "ALPHA-1")?.holderStop;
+    const published = async (event: Common_TaskEvent | null) => {
+      core.updated(task, event);
+      await tick();
+      await tick();
+    };
+
+    // A recovery failed: the core writes the stop again and no journal row.
+    core.details.set("t1", stopped({ reason: "exited" }));
+    await published(null);
+    expect(last(changes, "ALPHA-1")?.holderEnded).toBeTruthy();
+    expect(why()).toMatchObject({ reason: "exited" });
+
+    // What is learned later about the same stop reaches the row too.
+    const until = "2026-12-13T05:00:00.000Z";
+    core.details.set("t1", stopped({ reason: "at_limit" }));
+    await published(null);
+    expect(why()).not.toHaveProperty("until");
+    core.details.set("t1", stopped({ reason: "at_limit", until }));
+    await published(null);
+    expect(why()).toMatchObject({ reason: "at_limit", until });
+
+    // A journal row carries the reason itself, a newer core's too.
+    const reads = core.reads("t1");
+    const newer = { reason: "moved_to_the_moon", evidence: "turn_report", at };
+    await published({
+      n: 1,
+      task_id: "t1",
+      project_id: projectId,
+      kind: "worker_ended",
+      by: { kind: "core" },
+      at,
+      data: { assignment_id: "assignment-t1", worker_ended: newer },
+    } as unknown as Common_TaskEvent);
+    expect(why()).toEqual(newer);
+    expect(core.reads("t1")).toBe(reads);
+  });
+
   test("board activity preserves a stopped worker until its execution resumes", async () => {
     const core = new FakeCore();
     const assignmentId = "assignment-t1";

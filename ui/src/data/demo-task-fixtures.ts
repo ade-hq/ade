@@ -545,6 +545,7 @@ export const granitTasks: Task[] = [
     branch: "granit/f-92-cursor-pagination",
     updatedMinutes: 26,
     holderEnded: "11:34",
+    holderStop: { reason: "turn_ended", evidence: "turn_report" },
     offers: "commit",
     handoffs: path("F-92", "worker", { worker: "w3" }),
     messages: [

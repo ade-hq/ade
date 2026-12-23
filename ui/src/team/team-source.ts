@@ -4,6 +4,7 @@
 // (`core-team-source.ts`), which maps the task journal onto these types.
 import { createContext } from "solid-js";
 import { createDemoTeamSource } from "./demo-team-source";
+import type { HolderStop } from "./stop";
 import type { TaskJournalActions } from "./task-actions";
 import type {
   Common_Sprint,
@@ -406,10 +407,12 @@ export interface Task {
   /** The key of the task this one is stacked on. */
   stackedOn?: string | null;
   /**
-   * The holder ended its turn without returning the task (tasks.md 2.4):
-   * local time, `HH:MM`.
+   * The holder stopped and did not return the task (tasks.md 2.4): local
+   * time, `HH:MM`.
    */
   holderEnded?: string | null;
+  /** Why it stopped, when the core has said so. */
+  holderStop?: HolderStop | null;
   /** The review round now and the limit, for the board's row. */
   rounds?: { used: number; max: number } | null;
   /** The record's parts beyond the board's row are read when it opens. */

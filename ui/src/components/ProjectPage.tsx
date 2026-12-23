@@ -558,6 +558,7 @@ export function ProjectPage(props: {
                 controls={terminalControls()}
                 open={terminalsOpen()}
                 sandbox={props.project.sandbox}
+                taskOf={(roleId) => roleTask(team.settled(), roleId)}
                 single={single()}
                 agentEntry={() => (
                   <Show

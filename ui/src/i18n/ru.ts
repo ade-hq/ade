@@ -2456,8 +2456,35 @@ export const ru: typeof en = {
     /** A time the core recorded: «14:05» today, «12 дек., 14:05» before. */
     at: (iso: string) => moment(iso),
     ago,
-    /** tasks.md 2.4: the holder stopped and did not return the task. */
-    workerEnded: "закончил ход, но не вернул задачу",
+    /** tasks.md 9.2: why the holder of a task stopped. */
+    stop: {
+      turnEnded: "ход закончен, задача не сдана",
+      silent: (minutes: number) =>
+        `не подаёт признаков работы уже ${numbers.format(minutes)} мин`,
+      exited: "агент завершился, задача не сдана",
+      exitedGoesOn: `агент завершился, ${appName} запустит его снова`,
+      needsAnswer: "ждёт вашего ответа",
+      needsApproval: "ждёт вашего разрешения",
+      limit: "лимит исчерпан",
+      limitUntil: (time: string) => `лимит исчерпан до ${time}`,
+      limitGoesOn: (time: string) =>
+        `лимит исчерпан, продолжит сам после ${time}`,
+      limitReset: "лимит сброшен, но агент не продолжил",
+      noAccount: "лимит исчерпан, другого аккаунта нет",
+      noAccountUntil: (time: string) => `нет свободного аккаунта до ${time}`,
+      resumedIdle: "сессия возобновлена, но агент не продолжил",
+      startUnconfirmed: "запуск не подтверждён",
+      signedOut: "нужно снова войти в аккаунт",
+      turnFailed: "ответ прервался из-за ошибки",
+      refused: "модель отказалась отвечать из-за содержания запроса",
+      refusedReview:
+        "ревью не закончено: модель отказалась отвечать из-за содержания",
+      /** Under a refusal on the task; `role` gave out the work. */
+      refusedNote: (role: string | null) =>
+        `${appName} не повторяет такой запрос.${role ? ` Что делать дальше, решает ${role}.` : ""}`,
+      /** A reason that this window does not know. */
+      unknown: "агент остановился",
+    },
     /** The project page's «ПМ» and «Команда» cards, filled from the team. */
     cards: {
       loading: "Загружаем…",

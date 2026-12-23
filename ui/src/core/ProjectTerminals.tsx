@@ -67,6 +67,7 @@ import {
   accountLimitLabel,
   roleStateLabel,
 } from "./RoleTabHeader";
+import type { RoleTask } from "./CoreRoster";
 import type { AttemptedLaunch } from "./launch-account";
 import { StartError } from "./StartError";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
@@ -884,6 +885,8 @@ export function ProjectTerminals(props: {
   ) => JSX.Element;
   /** The tab whose «Запустить» starts the project's agent, for the empty line. */
   agentTab: string;
+  /** The task a role holds, from the task journal; none without it. */
+  taskOf?: (roleId: string) => RoleTask | null;
 }) {
   const heading = createUniqueId();
   const panelId = createUniqueId();
@@ -1361,6 +1364,7 @@ export function ProjectTerminals(props: {
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
             onScreen={managed() ? undefined : showScreen}
+            task={props.taskOf?.(activeAtMount.agent!.role_id)}
           />
         );
       }}

@@ -31,6 +31,13 @@ import {
 } from "./parts";
 import type { TeamSession } from "./session";
 import {
+  createStopClock,
+  silent,
+  stopWords,
+  stoppedOf,
+  type Stopped,
+} from "./stop";
+import {
   AttemptList,
   CloseBody,
   MergeBody,
@@ -338,13 +345,49 @@ function partLines(session: TeamSession, task: Task) {
   };
 }
 
+/** Why the task's holder stopped, and what a refusal means for the work. */
+function StopNote(props: {
+  session: TeamSession;
+  task: Task;
+  stopped: Stopped;
+}) {
+  const why = () => props.stopped.why;
+  const now = createStopClock(why);
+  /** The role that gave out the work; the person needs no name. */
+  const decides = () => {
+    const from = [...props.task.handoffs]
+      .reverse()
+      .find(
+        (handoff) =>
+          handoff.to === props.task.holder &&
+          (handoff.kind === "assign" || handoff.kind === "replace"),
+      )?.from;
+    return from && from !== "owner" ? props.session.partyName(from) : null;
+  };
+  return (
+    <>
+      <p class="task-ended" role="status">
+        <Badge tone="warn" wraps>
+          {stopWords(why(), now(), props.task.step === "review")}
+        </Badge>
+        <Show when={!silent(why())}>
+          <span class="muted">{props.stopped.at}</span>
+        </Show>
+      </p>
+      <Show when={why()?.reason === "refused"}>
+        <p class="muted">{text.stop.refusedNote(decides())}</p>
+      </Show>
+    </>
+  );
+}
+
 type PartName =
   "close" | "path" | "request" | "messages" | "review" | "checks" | "merge";
 
 /** The first part that needs the owner's look, open on a phone. */
 function firstAttention(session: TeamSession, task: Task): PartName {
   if (task.close) return "close";
-  if (task.holderEnded || holderProblem(session, task)) return "path";
+  if (holderProblem(session, task, Date.now())) return "path";
   if (asksOwner(task)) return "messages";
   const log = task.reviewLog ?? legacyLog(task) ?? undefined;
   if (lastVerdict(task.reviewLog) === "changes" || openBlocking(log) > 0)
@@ -410,12 +453,13 @@ function TaskParts(props: {
             task={props.task}
             label={detail.path}
           />
-          <Show when={props.task.holderEnded}>
-            {(at) => (
-              <p class="task-ended" role="status">
-                <Badge tone="warn">{text.workerEnded}</Badge>
-                <span class="muted">{at()}</span>
-              </p>
+          <Show when={stoppedOf(props.task)}>
+            {(stopped) => (
+              <StopNote
+                session={props.session}
+                task={props.task}
+                stopped={stopped()}
+              />
             )}
           </Show>
           <For
@@ -606,7 +650,8 @@ function TaskBody(props: {
   onOpenTask: (taskId: string, opener: string) => void;
 }) {
   const titleId = createUniqueId();
-  const problem = () => holderProblem(props.session, props.task);
+  const now = createStopClock(() => props.task.holderStop);
+  const problem = () => holderProblem(props.session, props.task, now());
   // Publishing task detail can replace the task object without reopening it.
   // A search can also open the same message again with a fresh request.
   const opening = createMemo(
@@ -665,7 +710,11 @@ function TaskBody(props: {
                 </Badge>
               }
             >
-              {(label) => <Badge tone="danger">{label()}</Badge>}
+              {(label) => (
+                <Badge tone="danger" wraps>
+                  {label()}
+                </Badge>
+              )}
             </Show>
           </div>
         </Show>
