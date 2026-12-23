@@ -2,6 +2,8 @@
 //! Each adapter reads its own client's fields and codes; nothing here knows a client's words.
 //! What no client said stays unknown and is never read as finished.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// How the last turn ended.
@@ -92,8 +94,13 @@ pub(crate) struct Turn {
     /// prompt, a tool or a request comes after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) end: Option<TurnEnd>,
+    /// What the last report of an end named, and nothing of an earlier one.
     #[serde(default)]
     named: Named,
+    /// When each task was first named, by the client's id. Only for `since`: a failed or cut turn
+    /// brings no list, and the next list can name the same task again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    first_named: BTreeMap<String, i64>,
 }
 
 impl Turn {
@@ -101,8 +108,7 @@ impl Turn {
         *self == Self::default()
     }
 
-    /// The agent is at work again. What it named stays, so that a command that goes on through
-    /// several turns keeps the time it was first named.
+    /// The agent is at work again.
     pub(crate) fn began(&mut self) {
         self.end = None;
     }
@@ -110,6 +116,7 @@ impl Turn {
     /// A new request to the model, from a client that does not name its work again at every end.
     pub(crate) fn forget_named(&mut self) {
         self.named = Named::default();
+        self.first_named.clear();
     }
 
     pub(crate) fn ended(
@@ -120,14 +127,16 @@ impl Turn {
         mut named: Named,
     ) {
         for task in &mut named.tasks {
-            let earlier = self
-                .named
+            if let Some(since) = task.id.as_ref().and_then(|id| self.first_named.get(id)) {
+                task.since = *since;
+            }
+        }
+        if named.whole || !named.tasks.is_empty() {
+            self.first_named = named
                 .tasks
                 .iter()
-                .find(|earlier| task.id.is_some() && earlier.id == task.id);
-            if let Some(earlier) = earlier {
-                task.since = earlier.since;
-            }
+                .filter_map(|task| Some((task.id.clone()?, task.since)))
+                .collect();
         }
         self.named = named;
         self.end_as(at, outcome, code);

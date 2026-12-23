@@ -25,8 +25,8 @@ use crate::{
 
 /// The end of the session's record that holds the refusal of the turn that just failed.
 const TAIL: u64 = 256 * 1024;
-/// How long after a failed turn its record is asked for a refusal. The hook and the record are
-/// written apart, and the lead hears of a failed turn only after this time.
+/// How long after a failed turn the running core asks its record for a refusal. The hook and the
+/// record are written apart, and the lead hears of a failed turn only after this time.
 const REFUSAL_BOUND_MS: i64 = 60_000;
 
 impl Generation {
@@ -55,24 +55,31 @@ impl Generation {
     }
 
     /// The last chance to read the turn's end, as the generation ends: the client can have written
-    /// it to its record after the core's last look.
-    pub(crate) fn read_turn_end(&mut self, at: i64) {
+    /// it to its record after the core's last look. That can be long ago when the core was not
+    /// running, so no time bounds this one read.
+    pub(crate) fn read_turn_end(&mut self) {
         if self.profile.current() {
             codex_binding::read_turn(self);
-            self.find_refusal(at);
+            self.read_refusal();
+        }
+    }
+
+    /// The looks of a running core, soon after the turn failed.
+    pub(crate) fn find_refusal(&mut self, at: i64) {
+        let end = self.turn.end.as_ref();
+        if end.is_some_and(|end| at.saturating_sub(end.at) <= REFUSAL_BOUND_MS) {
+            self.read_refusal();
         }
     }
 
     /// `StopFailure` gives a refusal for content the same error as any bad request. Only the
     /// session's record tells it, by an entry dated since the turn's prompt.
-    pub(crate) fn find_refusal(&mut self, at: i64) {
+    fn read_refusal(&mut self) {
         let Some(prompt) = self.last_prompt_submit else {
             return;
         };
         let open = self.turn.end.as_ref().is_some_and(|end| {
-            end.outcome == TurnOutcome::Failed
-                && end.code.as_deref() != Some("rate_limit")
-                && at.saturating_sub(end.at) <= REFUSAL_BOUND_MS
+            end.outcome == TurnOutcome::Failed && end.code.as_deref() != Some("rate_limit")
         });
         if self.binding.client != AccountClient::ClaudeCode || !open {
             return;
