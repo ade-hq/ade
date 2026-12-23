@@ -30,14 +30,18 @@ import { isClosed, type Task } from "./team-source";
 
 const text = strings.team.board;
 
-/**
- * What was typed in a form its page took away, by task id, "" for a new one.
- * The session outlives the page.
- */
-const unsaved = new WeakMap<
-  TeamSession,
-  Map<string, { initial: BoardDraft; draft: BoardDraft }>
->();
+/** What was typed in a form its page took away. */
+interface Unsaved {
+  initial: BoardDraft;
+  draft: BoardDraft;
+  /** A person's name not added yet. */
+  person: string;
+  /** Whether the owner chose the sprint, or it came with the form. */
+  sprintChosen: boolean;
+}
+
+/** By task id, "" for a new one. The session outlives the page. */
+const unsaved = new WeakMap<TeamSession, Map<string, Unsaved>>();
 
 function unsavedOf(session: TeamSession) {
   let forms = unsaved.get(session);
@@ -70,12 +74,16 @@ export function BoardTaskForm(props: {
   const [pullRequest, setPullRequest] = createSignal(start.pullRequest);
   const sprints = props.session.sprints;
   const sprintText = strings.team.sprint;
-  const [sprint, setSprint] = createSignal(start.sprint);
+  let sprintChosen = left?.sprintChosen ?? false;
+  const [sprint, setSprint] = createSignal(
+    // A new task goes to the sprint it is opened in now.
+    (!original && !sprintChosen && props.sprintId) || start.sprint,
+  );
   const completedSprint = () => completedSprintForDoneTask(sprints, props.task);
   const [assignees, setAssignees] = createSignal<Assignee[]>([
     ...start.assignees,
   ]);
-  const [person, setPerson] = createSignal("");
+  const [person, setPerson] = createSignal(left?.person ?? "");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   let finished = false;
@@ -95,10 +103,13 @@ export function BoardTaskForm(props: {
       sprint: sprint(),
       assignees: assignees(),
     };
-    const typed = (["title", "body", "labels", "pullRequest"] as const).some(
-      (field) => draft[field] !== initial[field],
-    );
-    if (typed) forms.set(formKey, { initial, draft });
+    const typed =
+      person().trim() ||
+      (["title", "body", "labels", "pullRequest"] as const).some(
+        (field) => draft[field] !== initial[field],
+      );
+    if (typed)
+      forms.set(formKey, { initial, draft, person: person(), sprintChosen });
     else forms.delete(formKey);
   });
   const ids = {
@@ -279,7 +290,10 @@ export function BoardTaskForm(props: {
                   class="sprint-options"
                   value={sprint()}
                   disabled={busy()}
-                  onChange={setSprint}
+                  onChange={(id) => {
+                    sprintChosen = true;
+                    setSprint(id);
+                  }}
                   options={[
                     { value: "", label: sprintText.unassigned },
                     ...sprintOptions(sprints?.assignable() ?? []),

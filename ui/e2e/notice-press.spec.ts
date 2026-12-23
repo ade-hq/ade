@@ -15,16 +15,68 @@ import {
   newQuestion,
   oldQuestion,
 } from "./support/waiting-core";
+import type { Common_Sprint } from "../src/ipc/wire.generated";
 
 const row = (page: Page, id: string) => page.locator(`[data-waiting="${id}"]`);
 const opener = (page: Page, id: string) =>
   row(page, id).getByRole("button").first();
+
+/** The shared core has no sprints: its refusal of the list becomes this list. */
+const addSprints = (page: Page, sprints: Common_Sprint[]) =>
+  page.addInitScript((sprints) => {
+    type Deliver = (message: unknown) => void;
+    const bridge = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          transformCallback(callback: Deliver): number;
+          invoke(command: string, args: unknown): Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    const { transformCallback, invoke } = bridge;
+    const asked = new Set<number>();
+    const read = (bytes: Uint8Array) =>
+      JSON.parse(new TextDecoder().decode(bytes.subarray(1))) as {
+        t: string;
+        id: number;
+        ev: number;
+        op?: string;
+      };
+    bridge.transformCallback = (callback) =>
+      transformCallback((sent) => {
+        const { index, message } = sent as { index: number; message: unknown };
+        if (!(message instanceof Uint8Array) || message[0] !== 0)
+          return callback(sent);
+        const { t, id, ev } = read(message);
+        if (t !== "res" || !asked.delete(id)) return callback(sent);
+        const body = new TextEncoder().encode(
+          JSON.stringify({
+            t,
+            id,
+            ev,
+            ok: true,
+            result: { sprints, next_before: null },
+          }),
+        );
+        const answer = new Uint8Array(body.length + 1);
+        answer.set(body, 1);
+        callback({ index, message: answer });
+      });
+    bridge.invoke = (command, args) => {
+      if (command === "core_send") {
+        const { id, op } = read(args as Uint8Array);
+        if (op === "sprint.list") asked.add(id);
+      }
+      return invoke(command, args);
+    };
+  }, sprints);
 
 /** Opens the window at `url` and keeps the channel it listens on. */
 async function open(
   page: Page,
   setup: ReturnType<typeof everythingWaits>,
   url: string,
+  sprints?: Common_Sprint[],
 ) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await addControlCore(page, {
@@ -61,6 +113,7 @@ async function open(
       return Promise.resolve(null);
     };
   });
+  if (sprints) await addSprints(page, sprints);
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
   );
@@ -180,6 +233,71 @@ test("a task being written is there again after a press", async ({ page }) => {
   await expect(title).toHaveValue("");
 });
 
+test("a person's name not added yet is there again after a press", async ({
+  page,
+}) => {
+  await open(page, everythingWaits(), `/?project=${teamId}&tab=tasks`);
+  const create = page.getByRole("button", { name: "Новая задача" });
+  const person = page.getByRole("textbox", { name: "Имя", exact: true });
+  await create.click();
+  // Nothing else is typed: the name alone keeps the form.
+  await person.fill("Бухгалтер");
+  await press(page, newQuestion);
+  await expect(opener(page, newQuestion)).toBeFocused();
+  await page.goBack();
+  await create.click();
+  await expect(person).toHaveValue("Бухгалтер");
+});
+
+test("a kept task takes the sprint it is opened in, unless one was chosen", async ({
+  page,
+}) => {
+  const sprint = (id: string, name: string): Common_Sprint => ({
+    id,
+    project_id: teamId,
+    state: "planned",
+    name,
+    start_date: "2026-12-24",
+    end_date: "2027-01-05",
+    goal: "",
+  });
+  await open(page, everythingWaits(), `/?project=${teamId}&tab=tasks`, [
+    sprint("01a254bc-f780-7008-8008-000000000001", "Возвраты"),
+    sprint("01a254bc-f780-7008-8008-000000000002", "Квитанции"),
+  ]);
+  const create = page.getByRole("button", { name: "Новая задача" });
+  const title = page.getByRole("textbox", { name: "Название" });
+  // The board's list of sprints, and the form's own field.
+  const picker = page.getByRole("combobox", { name: "Спринт", exact: true });
+  const choose = async (name: string) => {
+    await picker.click();
+    await page.getByRole("option", { name, exact: true }).click();
+    await expect(picker).toContainText(name);
+  };
+  const leave = async () => {
+    await press(page, newQuestion);
+    await expect(opener(page, newQuestion)).toBeFocused();
+    await page.goBack();
+    await expect(create).toBeVisible();
+  };
+  await choose("Возвраты");
+  await create.click();
+  await expect(picker).toContainText("Возвраты");
+  await title.fill("Проверить текст квитанции");
+  await leave();
+  await choose("Квитанции");
+  await create.click();
+  await expect(title).toHaveValue("Проверить текст квитанции");
+  await expect(picker).toContainText("Квитанции");
+  // Now the owner's own choice, which the board's sprint does not replace.
+  await choose("Возвраты");
+  await leave();
+  await choose("Квитанции");
+  await create.click();
+  await expect(title).toHaveValue("Проверить текст квитанции");
+  await expect(picker).toContainText("Возвраты");
+});
+
 test("an approval past the first five is on the page and open", async ({
   page,
 }) => {
@@ -195,17 +313,18 @@ test("an approval past the first five is on the page and open", async ({
 test("the list stays as it is when the row is already answered", async ({
   page,
 }) => {
-  await open(page, everythingWaits(), "/?section=overview");
-  await expect(opener(page, newQuestion)).toBeVisible();
+  // From a project's page, where a press that is ignored opens no list.
+  await open(page, everythingWaits(), `/?project=${teamId}`);
+  const count = page.locator(".workspace > .sections .section-count");
+  await expect(count).toContainText("9");
   await waitingCore(page, "answer", newQuestion);
-  // Eight of the fixture's nine rows are left.
-  const rows = page.locator("[data-waiting]");
-  await expect(rows).toHaveCount(8);
+  await expect(count).toContainText("8");
   await press(page, newQuestion);
-  // A second press is taken after the first, so by then nothing is on its way.
-  await press(page, oldQuestion);
-  await expect(opener(page, oldQuestion)).toBeFocused();
+  // Eight of the fixture's nine rows are left, and none of them is opened.
+  const rows = page.locator(".waiting-page [data-waiting]");
   await expect(rows).toHaveCount(8);
+  await expect(row(page, newQuestion)).toHaveCount(0);
+  await expect(rows.locator('[aria-expanded="true"]')).toHaveCount(0);
   await expect(page.locator('.waiting-page [role="alert"]')).toHaveCount(0);
 });
 
@@ -227,4 +346,30 @@ test("a row that comes after the owner has gone on takes no focus", async ({
     "true",
   );
   await expect(opener(page, newQuestion)).not.toBeFocused();
+});
+
+test("a window started on a late row leaves the focus to the owner's typing", async ({
+  page,
+}) => {
+  const setup = everythingWaits();
+  setup.waiting.failing = [`mail.list:${teamId}`];
+  await open(page, setup, `/?section=overview&waiting=${newQuestion}`);
+  const questions = page.locator('.waiting-kind[data-kind="questions"]');
+  const retry = questions.getByRole("button", {
+    name: "Повторить",
+    exact: true,
+  });
+  await expect(retry).toBeVisible();
+  await opener(page, oldQuestion).click();
+  const reply = row(page, oldQuestion).getByRole("textbox");
+  await reply.pressSequentially("Печать");
+  await waitingCore(page, "recover");
+  // Without a pointer: the owner is still in the field as the row comes.
+  await retry.dispatchEvent("click");
+  await expect(opener(page, newQuestion)).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(reply).toBeFocused();
+  await expect(reply).toHaveValue("Печать");
 });

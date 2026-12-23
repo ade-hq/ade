@@ -271,6 +271,20 @@ export function createWaiting(source: ProjectsSource) {
   const answers = new Map<string, string>();
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first);
+  /**
+   * The owner's next press or key lets the row go: it comes late, or never
+   * when it is answered, and a later request can carry the same id.
+   */
+  const untilInput = (id: string) => {
+    const forget = () => {
+      window.removeEventListener("pointerdown", forget, true);
+      window.removeEventListener("keydown", forget, true);
+      setNamed((now) => (now === id ? undefined : now));
+    };
+    window.addEventListener("pointerdown", forget, true);
+    window.addEventListener("keydown", forget, true);
+  };
+  if (first) untilInput(first);
   const [opened, setOpened] = createSignal<ReadonlySet<string>>(
     new Set(first ? [first] : []),
   );
@@ -367,15 +381,7 @@ export function createWaiting(source: ProjectsSource) {
       if (!id) return;
       setOpen(id, true);
       setNamed(id);
-      // A row answered before the press never comes. A later request can
-      // carry the same id, and must not take the focus from the owner then.
-      const forget = () => {
-        window.removeEventListener("pointerdown", forget, true);
-        window.removeEventListener("keydown", forget, true);
-        setNamed((now) => (now === id ? undefined : now));
-      };
-      window.addEventListener("pointerdown", forget, true);
-      window.addEventListener("keydown", forget, true);
+      untilInput(id);
     },
     drafts,
     answers,

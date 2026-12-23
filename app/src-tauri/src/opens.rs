@@ -37,14 +37,14 @@ impl Opens {
 
 #[tauri::command]
 pub fn window_watch_opens(state: State<'_, Opens>, channel: Channel<String>) {
-    let address = {
-        let mut page = state.page();
-        page.channel = Some(channel);
-        page.waiting.take()
-    };
-    if let Some(address) = address {
-        state.give(address);
+    // Sent under the lock, so that a press coming now stays the last one.
+    let mut page = state.page();
+    if let Some(address) = page.waiting.take()
+        && channel.send(address.clone()).is_err()
+    {
+        page.waiting = Some(address);
     }
+    page.channel = Some(channel);
 }
 
 /// Takes the addresses meant for ADE's window from now on. `true` when this process was started on
