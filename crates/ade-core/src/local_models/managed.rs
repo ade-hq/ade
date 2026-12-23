@@ -78,7 +78,7 @@ pub(super) fn llama_pin() -> Option<PackagePin> {
 }
 
 const SLOT: &str = "ollama";
-const VERSION: &str = "0.40.22";
+const VERSION: &str = "0.0.0-none";
 // Space for filesystem allocation and package metadata above the measured tar stream.
 const INSTALL_MARGIN: u64 = 128 * 1024 * 1024;
 
