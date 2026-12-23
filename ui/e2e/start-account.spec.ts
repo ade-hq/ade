@@ -761,7 +761,7 @@ test("A first start whose account changed did not start an agent", async ({
     .getByRole("button", { name: roster.live.startShort, exact: true })
     .click();
   // Another role's agent works in this project, and the words are about this one.
-  await expect(form.locator(".launch-refusal")).toContainText(
+  await expect(page.locator(".launch-refusal")).toContainText(
     view.words.changed(planned.label, own.label),
   );
   expect(await view.changed()).toEqual(["agent.start"]);
