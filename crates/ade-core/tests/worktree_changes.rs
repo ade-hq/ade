@@ -391,6 +391,15 @@ fn entries(dir: &Path) -> Vec<(PathBuf, SystemTime, Vec<u8>)> {
     found
 }
 
+/// The paths that are not the same in both. The content of a repository would flood the log.
+fn changed<T: PartialEq>(before: &[T], after: &[T], path: fn(&T) -> &Path) -> Vec<PathBuf> {
+    let gone = before.iter().filter(|entry| !after.contains(entry));
+    let new = after.iter().filter(|entry| !before.contains(entry));
+    gone.chain(new)
+        .map(|entry| path(entry).to_owned())
+        .collect()
+}
+
 #[test]
 fn the_files_git_knows_are_compared_with_the_last_commit() {
     let one = "one\n";
@@ -811,14 +820,18 @@ fn reading_changes_nothing_in_the_folder_and_in_git() {
     ];
     let before = entries(&core.repo);
     core.shows(&expected);
-    assert_eq!(entries(&core.repo), before);
+    let after = entries(&core.repo);
+    let touched = changed(&before, &after, |(path, ..)| path);
+    assert_eq!(touched, [] as [PathBuf; 0]);
     core.no_copy_is_left();
 
     // The agent's own Git is at work.
     core.write(".git/index.lock", "");
     let before = entries(&core.repo);
     core.shows(&expected);
-    assert_eq!(entries(&core.repo), before);
+    let after = entries(&core.repo);
+    let touched = changed(&before, &after, |(path, ..)| path);
+    assert_eq!(touched, [] as [PathBuf; 0]);
 }
 
 /// The owner keeps the index in two files, and Git writes the big one anew when it has to.
@@ -841,7 +854,8 @@ fn reading_writes_no_shared_index_into_the_repository() {
     touch(&core.repo.join("b.txt"), hour_ago);
     let before = names(&core);
     core.shows(&["modified a.txt\n@@ -1 +1 @@\n-one\n+two"]);
-    assert_eq!(names(&core), before);
+    let touched = changed(&before, &names(&core), |(path, _)| path);
+    assert_eq!(touched, [] as [PathBuf; 0]);
 }
 
 #[test]
