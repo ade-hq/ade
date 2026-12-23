@@ -14,6 +14,7 @@ import type {
   Common_OwnSkillsItem,
   Common_OwnSkillsVersion,
 } from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type Language = "ru" | "en";
@@ -611,17 +612,6 @@ async function open(
     reading,
   });
   await page.goto("/?section=settings&settings=accounts");
-  // The desktop rail open, as people run adehq.
-  if (width === 1024)
-    await page.addStyleTag({
-      content: `
-      .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-      .sections { grid-row: 2; grid-column: 1; display: flex; }
-      .shell { grid-row: 2; grid-column: 2; }
-      .topbar-menu { display: none; }
-    `,
-    });
-  if (width > 390) await expect(page.locator(".sections")).toBeVisible();
   return page.getByRole("region", {
     name: catalogs[language].accounts.own.title,
     exact: true,
@@ -668,11 +658,12 @@ for (const language of ["ru", "en"] as const) {
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBe(width);
+        await expectColumns(page);
       };
       /** The whole block in one picture: the window is made as tall as it needs. */
       const capture = async (name: string) => {
         await settle();
-        if (width !== 390 && width !== 1440) return;
+        if (width === 1200) return;
         const tall = await block.evaluate((element) =>
           Math.ceil(element.getBoundingClientRect().height),
         );

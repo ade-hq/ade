@@ -33,3 +33,24 @@ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1 "$claude" --session-id "$session" \
 The resumed invocation uses `--resume` in place of `--session-id`. On the same isolated setup, Claude Code 2.1.345 emitted zero `session_state_changed` frames without a session-state opt-in. With the documented variable above, it emitted six on the new launch and two on resume, with three correlated results in each run. [Claude Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript#sdksessionstatechangedmessage)
 
 `managed-transcript.jsonl` keeps the corresponding user record type, message UUID, and session ID. The runtime tests replay the stream and hook records and use the transcript to reconcile a delivery that was interrupted before its receipt reached ADE.
+
+## `recorded-overload.jsonl` (ADE-505)
+
+What Claude Code 2.1.357 (the npm package, Linux x64) records when its provider fails. The recorder ran it on a hosted runner in a network namespace with only loopback, in an empty home, with a made-up sign-in, against a stand-in server. The first turn ("Say hello") was answered. From the second one ("Go on") every request failed until the client gave up by itself, with its own number of retries.
+
+`recording` names the case: `terminal` or `dialogue`, then what failed (`529` with `overloaded_error`, `500` with `api_error`, or `refused`, a closed port), then the sign-in (`key` is `ANTHROPIC_API_KEY`, `token` is `CLAUDE_CODE_OAUTH_TOKEN`, which the client treats as a subscription), then the model alias. All ran at `--effort high`. `kind` says where the value came from:
+
+- `status_line`: `model`, `effort` and `prompt_id` of the status line's input, each time one of them changed.
+- `hook`: the input of `UserPromptSubmit`, `Stop` and `StopFailure`.
+- `transcript`: the `user` and `assistant` lines of the session file. A dialogue also writes a `system` line with the subtype `api_error` for each retry, and the first and last of them are kept; a terminal writes none. The other lines are left out, since they hold the system prompt and the client's bookkeeping.
+- `stream` (dialogue only): `assistant` and `result` frames, `init` with its model, sign-in source and version, and the first and last `api_retry` of the failed turn.
+
+The values are as written, except for the temporary folder (`/work`), the stand-in's port (`8080`) and the session ids, which the recorder chose. `req_recording` is the stand-in's.
+
+| Case | Requests in the failed turn | Time from the first to the last |
+| --- | --- | --- |
+| `529`, `500` | 11 | 175 to 185 s |
+| `529-key-opus` | 3, "Repeated 529 Overloaded errors" | 1.6 s |
+| `refused` | 10 retries in the dialogue; the closed port saw none | about 3 minutes |
+
+Not recorded: the "Opus is experiencing high load" text, which no case brought about, an overload that arrives inside a stream that has begun, one that only a subagent meets, and a real provider.

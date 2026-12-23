@@ -51,7 +51,10 @@ import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
-import type { RoleProfileValues } from "./role-permission";
+import {
+  newRoleProfile as newRoleValues,
+  type RoleProfileValues,
+} from "./role-permission";
 import { Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
@@ -62,6 +65,7 @@ import {
   TerminalDialogueButton,
   UnreadMail,
   accountLimitLabel,
+  roleStateLabel,
 } from "./RoleTabHeader";
 import type { AttemptedLaunch } from "./launch-account";
 import { StartError } from "./StartError";
@@ -245,6 +249,11 @@ export function createProjectTerminals(
   // the plan, and the role whose person then asked for another account.
   const [attemptedLaunch, setAttemptedLaunch] = createSignal<AttemptedLaunch>();
   const [accountAsked, setAccountAsked] = createSignal<string>();
+  // ADE-529: the refusal of a restart after a limit, shown where it was pressed.
+  const [goOnRefused, setGoOnRefused] = createSignal<{
+    roleId: string;
+    error: unknown;
+  }>();
   // ADE-506: only the starts a person makes here set it. Recovery, a move, a
   // handover, another agent and another window start agents without it.
   const [startedAgent, setStartedAgent] = createSignal<StartedAgent>();
@@ -422,7 +431,17 @@ export function createProjectTerminals(
   }
 
   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
-  const operationError = () => (managedRefusal() ? null : action.error());
+  /** The same error object: any later operation's end takes its place. */
+  const goOnRefusal = (roleId?: string) => {
+    const refused = goOnRefused();
+    return refused &&
+      action.error() === refused.error &&
+      (roleId === undefined || refused.roleId === roleId)
+      ? refused.error
+      : undefined;
+  };
+  const operationError = () =>
+    managedRefusal() || goOnRefusal() ? null : action.error();
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
@@ -461,7 +480,13 @@ export function createProjectTerminals(
       .run(async (track) => {
         const operation = prepareOperation(op, args);
         track(operation.opId);
-        const result = await operation.attempt(connected);
+        const result = await operation
+          .attempt(connected)
+          .catch((error: unknown) => {
+            if ("go_on" in args && args.go_on && "role_id" in args)
+              setGoOnRefused({ roleId: args.role_id, error });
+            throw error;
+          });
         if ("terminal" in result) {
           const { id, generation } = result.terminal;
           if (op === "agent.start" || op === "agent.relaunch")
@@ -527,6 +552,8 @@ export function createProjectTerminals(
       heldHandovers().get(roleId),
       liveRoles()?.find((role) => role.id === roleId)?.handover,
     );
+  const newRoleProfile = (client: Common_AccountClient) =>
+    newRoleValues(client, core.newRolesPermission());
   // Without the roles topic, `role.list` is read when a role tab changes and
   // each second while a handover is unfinished.
   const [handoverTick, setHandoverTick] = createSignal(0);
@@ -692,6 +719,8 @@ export function createProjectTerminals(
     accounts,
     action,
     operationError,
+    /** Why the role's restart after its limit was refused: its header says so. */
+    goOnRefusal: (roleId: string) => goOnRefusal(roleId),
     activity,
     attemptedAgent,
     attemptedLaunch,
@@ -758,14 +787,24 @@ export function createProjectTerminals(
     },
     /** The owner turned off that adehq answers the clients' trust questions. */
     folderTrustOff: () => core.skipFolderTrust() === false,
-    /** Both saved values of the role, as a form that starts it opens. */
-    savedProfile(key: string): RoleProfileValues {
-      const profile = (liveRoles() ?? listedRoles()).find(
+    /** The app-wide permission of new roles; undefined on an older core. */
+    newRolesPermission: () => core.newRolesPermission(),
+    newRoleProfile,
+    /**
+     * Both saved values of the role, as a form that starts it opens. A start on
+     * `client` that creates the role opens on what the core will give it.
+     */
+    savedProfile(
+      key: string,
+      client?: Common_AccountClient,
+    ): RoleProfileValues {
+      const role = (liveRoles() ?? listedRoles()).find(
         (role) => role.key === key || role.id === key,
-      )?.profile;
+      );
+      if (!role && client) return newRoleProfile(client);
       return {
-        language: profile?.answer_language ?? null,
-        permission: profile?.permission ?? "default",
+        language: role?.profile?.answer_language ?? null,
+        permission: role?.profile?.permission ?? "default",
       };
     },
     setProfile(roleId: string, patch: Common_RoleProfileInput) {
@@ -1588,10 +1627,7 @@ export function ProjectTerminals(props: {
                 aria-pressed={item.id === terminal()?.id ? "true" : "false"}
                 onClick={() => props.controls.setChosen(item.id)}
               >
-                {item.title} ·{" "}
-                {item.state === "lost"
-                  ? text.role.lost
-                  : text.role.state[item.agent?.state ?? "unknown"]}
+                {item.title} · {roleStateLabel(item)}
               </button>
             )}
           </For>

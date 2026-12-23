@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -277,6 +278,31 @@ pub(crate) fn process_children(pid: u32) -> Vec<u32> {
     children.sort_unstable();
     children.dedup();
     children
+}
+
+/// A link that cannot be read is left out: the process ended meanwhile, or it hides its state as a
+/// key agent does.
+pub(crate) fn processes_in(dir: &Path) -> Option<Vec<crate::ProcessIn>> {
+    // SAFETY: getuid has no preconditions.
+    let own = unsafe { libc::getuid() };
+    let mut found: Vec<_> = fs::read_dir("/proc")
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let home = entry.path();
+            (entry.metadata().ok()?.uid() == own
+                && fs::read_link(home.join("cwd")).ok()?.starts_with(dir))
+            .then_some(())?;
+            let name = fs::read(home.join("comm")).ok()?;
+            Some(crate::ProcessIn {
+                pid,
+                name: String::from_utf8_lossy(&name).trim_end().to_owned(),
+            })
+        })
+        .collect();
+    found.sort_unstable_by_key(|process| process.pid);
+    Some(found)
 }
 
 fn gone(error: &io::Error) -> bool {

@@ -299,6 +299,9 @@ pub(super) fn write_progress(
     if updated == 0 {
         return Err(StoreError::OperationNotRunning(op_id));
     }
+    if let Some(Completion::Failed(error)) = completion {
+        super::pick::follow_operation(connection, op_id, error, now)?;
+    }
     Ok(())
 }
 

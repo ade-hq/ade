@@ -1,6 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { Args } from "../src/ipc/wire";
 import type { Terminals_PastSession } from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
@@ -496,24 +497,11 @@ async function viewport(page: Page, width: number) {
 
 async function capture(page: Page, info: TestInfo, name: string) {
   const width = page.viewportSize()!.width;
-  if (width === 1024) {
-    // Match the two-rail layout used by the terminal entry-point captures.
-    await page.addStyleTag({
-      content: `
-      .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-      .sections { grid-row: 2; grid-column: 1; display: flex; }
-      .shell { grid-row: 2; grid-column: 2; }
-      .topbar-menu { display: none; }
-    `,
-    });
-  }
-  if (width > 390) {
-    await expect(page.locator(".workspace > .sections")).toBeVisible();
-    await expect(page.locator(".shell > .rail")).toBeVisible();
-  }
+  if (width > 390) await expect(page.locator(".shell > .rail")).toBeVisible();
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
+  await expectColumns(page);
   const form = page.locator(".single-agent-start:visible");
   await form.scrollIntoViewIfNeeded();
   const centers = await form

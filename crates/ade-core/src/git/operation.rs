@@ -498,7 +498,12 @@ pub(super) fn publish_worktree(context: &GitContext<'_>, change: Change<'_>, add
                 .ok()
                 .and_then(|mut map| map.remove(&row.id))
                 .unwrap_or_default();
-            publish_row(context, view(row, holders), added);
+            let pinned_at = context
+                .store()
+                .ok()
+                .and_then(|store| store.worktree_pin(&row.id).ok())
+                .flatten();
+            publish_row(context, view(row, holders, pinned_at), added);
         }
         Change::RemoveWorktree(id) => {
             // Deletion events are published by the caller, which still has the row's scope.

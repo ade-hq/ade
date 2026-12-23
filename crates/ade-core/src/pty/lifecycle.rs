@@ -113,7 +113,7 @@ struct Spawn {
     role: Option<LaunchPlan>,
     sandbox: SandboxMode,
     save_sandbox: Option<crate::wire::agents::SandboxPreference>,
-    save_profile: Option<crate::wire::agents::RoleProfile>,
+    save_profile: Option<crate::wire::agents::RoleProfileInput>,
     trust_project: Option<CanonicalPath>,
     assignment_id: Option<String>,
     sign_in_account: Option<String>,
@@ -1047,8 +1047,8 @@ impl Manager {
                             .role_id;
                         changes.push(Change::SetRoleSandbox(id, preference, row.updated_at));
                     }
-                    if let Some(profile) = save_profile {
-                        role.profile = profile.kept();
+                    // Over what is saved now: the owner can change it while the client starts.
+                    if let Some(profile) = role.patch_profile(save_profile) {
                         role.updated_at = crate::supervisor::timestamp(row.updated_at);
                         let id = &role_plan
                             .as_ref()

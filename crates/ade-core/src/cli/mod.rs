@@ -282,6 +282,15 @@ impl Failure {
                 (6, "Run the same command after the owner decides.")
             }
             "not_found" => (1, "Check the key or id and the selected project."),
+            // The core does not fetch, and `checked` cannot show a remote that was never fetched.
+            "branch_not_merged_or_pushed" => (
+                1,
+                "If the project has a remote, run git fetch --all and repeat the command: the commit may be merged or pushed already. Otherwise merge it into the main branch, or push it with git push -u REMOTE BRANCH. Once it is pushed, the folder can go without --delete-branch; deleting the branch too needs its commits in the main branch.",
+            ),
+            "branch_not_merged" => (
+                1,
+                "Run git fetch --all and repeat the command: the branch may be merged already. Otherwise leave out --delete-branch, and the folder goes while the branch stays. Deleting the branch needs its commits in the main branch.",
+            ),
             _ => (1, "Check the reported error before trying again."),
         };
         Self { exit, error, hint }
@@ -334,6 +343,9 @@ impl Failure {
                     }
                 }
             }
+            for (reference, commit) in compared(&self.error.details) {
+                eprintln!("  not in {reference} at {commit}");
+            }
             if let Some(id) = self
                 .error
                 .details
@@ -345,6 +357,16 @@ impl Failure {
             eprintln!("{}", self.hint);
         }
     }
+}
+
+/// The refs a refused removal looked for the commit in (`checked`), each with its own commit.
+fn compared(details: &JsonObject) -> impl Iterator<Item = (&str, &str)> {
+    details
+        .get("checked")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| Some((item["ref"].as_str()?, item["commit"].as_str()?)))
 }
 
 #[cfg(test)]

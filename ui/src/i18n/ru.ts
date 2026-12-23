@@ -170,7 +170,8 @@ export const ru: typeof en = {
     saveFailed: "Не удалось сохранить выбор.",
     stopping: (count: number) =>
       `Останавливаем ${numbers.format(count)} ${count % 10 === 1 && count % 100 !== 11 ? "агента" : "агентов"}…`,
-    couldNotStop: "Эти агенты не остановились вовремя.",
+    couldNotStop: "Эти агенты не остановлены.",
+    unsentText: "Возможно, неотправленный текст в терминале",
     interruptSent: "Отправлена команда прервать работу",
     stopFailed: "Не удалось остановить ядро.",
     restoring: "Восстанавливаем остановленных агентов…",
@@ -263,6 +264,20 @@ export const ru: typeof en = {
     launcher:
       "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у клиента».",
     willBe: (permission: string) => `Права: ${permission}`,
+    chipAsClient: "Права как у клиента",
+    newRoles: {
+      apply: "Применить к существующим ролям",
+      count: (roles: number, permission: string) =>
+        `Права изменятся на «${permission}» у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      nextStart: "Вступит в силу при следующем запуске каждой роли.",
+      confirm: "Применить",
+      notNow: "Не сейчас",
+      changed: (roles: number) =>
+        `Права изменены у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      none: "Ролей, которым нужно изменить права, нет.",
+      skipped: (roles: number) =>
+        `Роли на OpenCode остались как были: ${numbers.format(roles)}.`,
+    },
   },
   worktreeSandbox: {
     label: "Песочница рабочей копии",
@@ -735,6 +750,8 @@ export const ru: typeof en = {
       noneFree: (until: string) =>
         `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
     },
+    /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+    waitOver: "Агент уже не ждёт, перезапуск не нужен.",
     unusableFix: {
       install: "Как установить клиент",
       missing: (path: string) => `Папки нет по пути ${path}`,
@@ -1296,13 +1313,17 @@ export const ru: typeof en = {
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
       limitLine: (account: string | null, reset: string | null) =>
-        `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+      /** The role's state while its limit has reset and it stands (ADE-529). */
+      limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
-        `Лимит аккаунта${account ? ` ${account}` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
       goOn: "Перезапустить и продолжить",
       goOnWarning:
         "Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.",
+      unsentHoldsMove:
+        "Возможно, в терминале неотправленный текст. Аккаунт сменится сам, когда вы его отправите.",
       limitStartRefused:
         "Запустить на этом аккаунте сейчас не получится: смените аккаунт.",
       closeOptions: "Закрыть параметры",
@@ -1383,6 +1404,8 @@ export const ru: typeof en = {
       moveHoldEnded: (role: string) =>
         `${role}: пауза аккаунта закончилась, запустите агента снова`,
       moveTo: "Аккаунт",
+      moveUnsentLoss:
+        "Если в терминале остался неотправленный текст, он пропадёт.",
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
       moveApply: "Перенести",
       moveClient: "Antigravity поддерживает один аккаунт.",

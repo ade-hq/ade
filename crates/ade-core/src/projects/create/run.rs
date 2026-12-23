@@ -978,7 +978,7 @@ impl<'a, 'c> Run<'a, 'c> {
             let role = AdapterRole {
                 sandbox: None,
                 sandbox_by: None,
-                profile: None,
+                profile: self.service.new_role_profile(wanted.client, None),
                 id: id.clone(),
                 project_id: project_id.clone(),
                 key: wanted.key.clone(),

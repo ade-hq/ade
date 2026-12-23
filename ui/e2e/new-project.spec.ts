@@ -27,6 +27,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import { introductions as english } from "../src/i18n/introductions/en";
 import { introductions as russian } from "../src/i18n/introductions/ru";
@@ -2709,23 +2710,13 @@ for (const language of ["ru", "en"] as const) {
         language,
         width,
       );
-      // The desktop frames have the sections open, as at 1200 px and wider.
-      if (width === 1024)
-        await page.addStyleTag({
-          content: `
-          .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-          .sections { grid-row: 2; grid-column: 1; display: flex; }
-          .shell { grid-row: 2; grid-column: 2; }
-          .topbar-menu { display: none; }
-        `,
-        });
-      if (width > 390) await expect(page.locator(".sections")).toBeVisible();
       const frame = async (view: string, name: string) => {
         await page.evaluate(async () => {
           await document.fonts.ready;
           document.scrollingElement?.scrollTo(0, 0);
         });
         expect(await horizontalOverflow(page), `${view} ${name}`).toEqual([]);
+        await expectColumns(page);
         await shot(page, {
           path: info.outputPath(
             `ade-442-${view}-${name}-${language}-${width}.png`,

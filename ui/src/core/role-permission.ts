@@ -32,6 +32,17 @@ export function permissionName(permission: Common_RolePermission): string {
   return permission === "full" ? text.full : text.asClient;
 }
 
+/** What the core gives a role it creates on `client` when the request names nothing. */
+export function newRoleProfile(
+  client: Common_AccountClient,
+  setting: Common_RolePermission = "default",
+): RoleProfileValues {
+  return {
+    language: null,
+    permission: takesPermission(client) ? setting : "default",
+  };
+}
+
 /** What the row shows for `client`, by the rule of `shownLanguage`. */
 export function shownPermission(
   client: Common_AccountClient,
@@ -84,7 +95,7 @@ const runs = ({ state }: Pick<Common_Terminal, "state">) =>
   state === "running" || state === "starting";
 
 /**
- * Whether the header marks full access. A running agent has what ADE recorded
+ * Whether the agent has full access. A running one has what ADE recorded
  * with its launch, whatever was saved since; a stopped one what its next launch
  * will take. The record leaves the permission out when the launch passed none,
  * and a launch from before the permission could pass none, so it is never
@@ -97,6 +108,22 @@ export function marksFullAccess(
 ): boolean {
   if (!takesPermission(agent.client)) return false;
   return (runs(terminal) ? agent.profile?.permission : saved) === "full";
+}
+
+/**
+ * The header's chip: only a role that differs from the setting for new roles has
+ * one, so an owner who gave every role full access sees none.
+ */
+export function permissionMark(
+  terminal: Pick<Common_Terminal, "state">,
+  agent: Pick<Common_AdapterBinding, "client" | "profile">,
+  saved: Common_RolePermission,
+  setting: Common_RolePermission = "default",
+): string | undefined {
+  if (!takesPermission(agent.client)) return undefined;
+  const full = marksFullAccess(terminal, agent, saved);
+  if (full === (setting === "full")) return undefined;
+  return full ? text.full : text.chipAsClient;
 }
 
 /** The role's menu: a Qwen Code that runs with full access and may still ask. */

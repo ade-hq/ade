@@ -6,7 +6,7 @@ use super::{
         Account, AccountClient, AccountInstall, AccountMove, AccountMoveBlocked,
         AccountProjectSettings,
     },
-    agents::{AdapterRole, DialogueUpdated},
+    agents::{AdapterRole, DialogueUpdated, RolePermission},
     common::{CoreInfo, Cursor, EnvInfo, Exit, GitInfo, Operation, Seq, StoreInfo, Uuid7},
     envelope::EventTag,
     projects::{Project, ProjectCreation},
@@ -28,6 +28,9 @@ pub struct CoreData {
     pub projects_root: Option<CanonicalPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_folder_trust: Option<bool>,
+    /// What a new role's client may do without asking (control.md 4.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_roles_permission: Option<RolePermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
