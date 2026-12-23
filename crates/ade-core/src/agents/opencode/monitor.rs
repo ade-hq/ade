@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     choice::Model,
-    server::{Attached, Endpoint, Lease},
+    server::{Attached, Endpoint},
 };
 
 const MAX_EVENT_BYTES: usize = 256 * 1024;
@@ -85,7 +85,6 @@ pub(crate) struct Monitor {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     drain: tokio::sync::mpsc::UnboundedSender<mpsc::SyncSender<()>>,
     first: tokio::sync::mpsc::UnboundedSender<String>,
-    _lease: Lease,
     pub endpoint: Endpoint,
 }
 
@@ -100,7 +99,6 @@ impl Drop for Monitor {
 impl Monitor {
     pub(crate) fn start(attached: Attached) -> io::Result<Self> {
         let Attached {
-            lease,
             endpoint,
             session,
             model,
@@ -125,7 +123,6 @@ impl Monitor {
             stop: Some(stop),
             drain,
             first,
-            _lease: lease,
             endpoint,
         };
         std::thread::Builder::new()
@@ -166,12 +163,26 @@ impl Monitor {
     }
 
     pub(crate) fn reconcile_at_exit(&self) {
+        if self.stop.is_none() {
+            return;
+        }
         let (result, receive) = mpsc::sync_channel(1);
         if self.drain.send(result).is_err() || receive.recv_timeout(DRAIN_BOUND).is_err() {
             self.snapshot
                 .lock()
                 .expect("OpenCode reports poisoned")
                 .incomplete = true;
+        }
+    }
+
+    /// Stop reading before the server is told to end: what its end does to the stream says nothing
+    /// about the session. What was read so far stays to be applied.
+    pub(crate) fn detach(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+            let read =
+                std::mem::take(&mut *self.snapshot.lock().expect("OpenCode reports poisoned"));
+            self.snapshot = Arc::new(Mutex::new(read));
         }
     }
 
@@ -1067,6 +1078,43 @@ mod tests {
             );
             server.abort();
         }
+    }
+
+    /// The stream breaks off when the generation ends its server, and the reader takes that for an
+    /// unknown state and usage it could not read.
+    #[test]
+    fn the_end_of_the_server_does_not_change_what_was_read_before_it() {
+        let root = tempfile::tempdir().unwrap();
+        let read = Arc::new(Mutex::new(Snapshot {
+            state: Some(AdapterState::WaitingInput),
+            confirmed: true,
+            ..Snapshot::default()
+        }));
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        let (drain, _) = tokio::sync::mpsc::unbounded_channel();
+        let (first, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut monitor = Monitor {
+            session: "ses_fixture".into(),
+            snapshot: read.clone(),
+            stop: Some(stop),
+            drain,
+            first,
+            endpoint: Endpoint::fixture("http://127.0.0.1:9", root.path().to_owned()),
+        };
+        monitor.detach();
+        assert!(stopped.try_recv().is_ok());
+        {
+            let mut late = read.lock().unwrap();
+            late.state = Some(AdapterState::Unknown);
+            late.incomplete = true;
+        }
+        // An end that is tried again finds no server to ask.
+        monitor.reconcile_at_exit();
+        let mut role = generation(root.path());
+        monitor.apply(&mut role, |_| Ok(())).unwrap();
+        assert_eq!(role.binding.session.id.as_deref(), Some("ses_fixture"));
+        assert_eq!(role.binding.state, AdapterState::WaitingInput);
+        assert!(!role.usage_incomplete);
     }
 
     #[test]

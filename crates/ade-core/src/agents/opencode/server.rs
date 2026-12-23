@@ -5,11 +5,11 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::Ipv4Addr,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
-use ade_platform::{LaunchSpec, PipedStdio, Platform, ProcessTree, Signal};
+use ade_platform::{LaunchSpec, PipedStdio, Platform, ProcessTree, RecordedTree, Signal};
 use reqwest::{Client, Method, RequestBuilder, Response, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,17 +38,66 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_LIST: usize = 16 * 1024 * 1024;
 const MAX_READY: u64 = 4096;
 
+/// The private server of one launch. It writes the session, so the launch has not ended while this
+/// process can still run.
 pub(crate) struct Lease {
     stdin: Option<Box<dyn Write + Send>>,
-    tree: Box<dyn ProcessTree>,
+    tree: Arc<dyn ProcessTree>,
+    ended: bool,
+    /// Its processes as they were before it was told to end.
+    record: Option<RecordedTree>,
+}
+
+/// A private server that was told to end and is not proved gone.
+pub(crate) struct Left {
+    pub tree: Arc<dyn ProcessTree>,
+    pub record: Option<RecordedTree>,
+}
+
+impl Lease {
+    pub(crate) fn new(stdin: Option<Box<dyn Write + Send>>, tree: Box<dyn ProcessTree>) -> Self {
+        Self {
+            stdin,
+            tree: Arc::from(tree),
+            ended: false,
+            record: None,
+        }
+    }
+
+    /// End the server and wait for it, bounded. `None` only when its processes are proved gone. A
+    /// second call looks again and ends nothing.
+    pub(crate) fn end(&mut self) -> Option<Left> {
+        let unit = if self.ended {
+            self.tree.unit()
+        } else {
+            self.ended = true;
+            self.record = self.tree.record().ok();
+            // The pinned server interprets EOF as the end of its lease.
+            drop(self.stdin.take());
+            let _ = self.tree.wait(Duration::from_millis(350));
+            self.tree
+                .stop(Signal::Terminate, Duration::ZERO)
+                .map(|stop| stop.unit)
+        };
+        if unit.is_ok_and(|unit| unit.proves_empty()) {
+            return None;
+        }
+        Some(Left {
+            tree: self.tree.clone(),
+            record: self.record.clone(),
+        })
+    }
+
+    pub(crate) fn tree(&self) -> Arc<dyn ProcessTree> {
+        self.tree.clone()
+    }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        // The pinned server interprets EOF as the end of its lease.
-        drop(self.stdin.take());
-        let _ = self.tree.wait(Duration::from_millis(350));
-        let _ = self.tree.stop(Signal::Terminate, Duration::ZERO);
+        if !self.ended {
+            self.end();
+        }
     }
 }
 
@@ -64,7 +113,6 @@ pub(crate) struct Endpoint {
 }
 
 pub(crate) struct Attached {
-    pub lease: Lease,
     pub endpoint: Endpoint,
     pub session: String,
     /// The model the session was given.
@@ -151,21 +199,27 @@ fn loopback_url(raw: &str) -> io::Result<Url> {
     }
 }
 
-fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)> {
+/// `server` takes the lease as soon as the process runs, so a start that fails later leaves it with
+/// the launch that has to end it.
+fn start(
+    platform: &Platform,
+    spec: &LaunchSpec,
+    server: &mut Option<Lease>,
+) -> io::Result<Endpoint> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
     let password = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes);
-    let mut server = spec.clone();
-    server.tag.push_str(":opencode-server");
-    server.args = ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
+    let mut serve = spec.clone();
+    serve.tag.push_str(":opencode-server");
+    serve.args = ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
         .into_iter()
         .map(Into::into)
         .collect();
-    server.env.set(PASSWORD, &password);
+    serve.env.set(PASSWORD, &password);
     let mut child = platform
         .processes
         .spawn_piped(
-            &server,
+            &serve,
             PipedStdio {
                 stdin: true,
                 stdout: true,
@@ -173,11 +227,11 @@ fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)
             },
         )
         .map_err(|_| unavailable())?;
-    let lease = Lease {
-        stdin: child.stdin.take(),
-        tree: child.tree,
-    };
-    if lease.stdin.is_none() {
+    if server
+        .insert(Lease::new(child.stdin.take(), child.tree))
+        .stdin
+        .is_none()
+    {
         return Err(unavailable());
     }
     let stdout = child.stdout.take().ok_or_else(unavailable)?;
@@ -211,17 +265,14 @@ fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)
         .map(PathBuf::from)
         .ok_or_else(unavailable)?
         .canonicalize()?;
-    Ok((
-        lease,
-        Endpoint {
-            url,
-            password,
-            http,
-            cwd,
-            scoped_tmp: Some(scoped_tmp),
-            picked: false,
-        },
-    ))
+    Ok(Endpoint {
+        url,
+        password,
+        http,
+        cwd,
+        scoped_tmp: Some(scoped_tmp),
+        picked: false,
+    })
 }
 
 fn local_client() -> io::Result<Client> {
@@ -285,11 +336,13 @@ pub(crate) fn settle(plan: &mut LaunchPlan, running: Option<&Endpoint>) -> Resul
 }
 
 /// Start the launch's own server, and give it the model before a client or a message can reach
-/// it. ADE's settings file is on disk already, without a model.
+/// it. ADE's settings file is on disk already, without a model. `server` holds the process from
+/// its start, also when this fails.
 pub(crate) fn attach(
     platform: &Platform,
     spec: &mut LaunchSpec,
     plan: &LaunchPlan,
+    server: &mut Option<Lease>,
 ) -> Result<Attached, Refusal> {
     let version = version(plan)?;
     let resume = plan.generation.binding.session.id.as_deref();
@@ -305,9 +358,9 @@ pub(crate) fn attach(
         .and_then(Value::as_object)
         .cloned()
         .ok_or_else(unavailable)?;
-    let (lease, mut endpoint) = start(platform, spec)?;
+    let mut endpoint = start(platform, spec, server)?;
     endpoint.picked = pick.is_some();
-    let pid = lease.tree.identity().pid;
+    let pid = server.as_ref().ok_or_else(unavailable)?.tree.identity().pid;
     let (session, model) = runtime()?.block_on(async {
         endpoint.owned(version, pid).await?;
         let choice = endpoint.choose(pick).await?;
@@ -329,7 +382,6 @@ pub(crate) fn attach(
     ]);
     spec.env.set(PASSWORD, &endpoint.password);
     Ok(Attached {
-        lease,
         endpoint,
         session,
         model,
@@ -745,6 +797,12 @@ mod tests {
     };
 
     use super::*;
+
+    fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)> {
+        let mut server = None;
+        let endpoint = super::start(platform, spec, &mut server)?;
+        Ok((server.unwrap(), endpoint))
+    }
 
     #[test]
     fn sidecar_lease_owns_readiness_and_signals_eof_per_account() {
