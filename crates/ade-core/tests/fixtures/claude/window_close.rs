@@ -75,11 +75,13 @@ fn set_binding(fixture: &Fixture, role: &Value, field: &str, value: Value) {
 }
 
 fn hook(fixture: &mut Fixture, role: &Value, event: &str) {
+    hook_with(fixture, role, event, json!({"error":"rate_limit"}));
+}
+
+fn hook_with(fixture: &mut Fixture, role: &Value, event: &str, mut payload: Value) {
     let terminal = &role["terminal"];
-    let payload = json!({
-        "session_id":terminal["agent"]["session"]["id"],
-        "hook_event_name":event,"error":"rate_limit",
-    });
+    payload["session_id"] = terminal["agent"]["session"]["id"].clone();
+    payload["hook_event_name"] = json!(event);
     fixture.core.write(&mut *fixture.connection, &json!({
         "t":"ntf","op":"adapter.report","args":{
             "terminal_id":terminal["id"],"generation":terminal["generation"],"source":"claude_hook",
@@ -517,6 +519,18 @@ fn a_window_close_leaves_a_begun_line_and_stops_the_role_once_it_is_sent() {
     // Begun while the agent answered, and still there after its turn.
     ok(person.type_text(&fixture, 1, "And the "));
     hook(&mut fixture, &role, "Stop");
+    // A background command ends, its turn passes, and a quiet minute follows.
+    let notice = "<task-notification>\n<status>completed</status>\n</task-notification>";
+    let notice = json!({"prompt":notice});
+    hook_with(&mut fixture, &role, "UserPromptSubmit", notice);
+    hook(&mut fixture, &role, "Stop");
+    // Claude's idle report counts five seconds after the last input.
+    std::thread::sleep(Duration::from_millis(5_100));
+    let idle = json!({"notification_type":"idle_prompt"});
+    hook_with(&mut fixture, &role, "Notification", idle);
+    let quiet = fixture.listed()[0].clone();
+    assert!(!quiet["agent"]["idle_confirmed_at"].is_null(), "{quiet}");
+    assert_eq!(quiet["unsent_line"], true);
     let result = prepare(&mut fixture, Uuid::now_v7());
     assert_eq!(result["stopped"], json!([]));
     assert_eq!(result["failures"].as_array().unwrap().len(), 1, "{result}");

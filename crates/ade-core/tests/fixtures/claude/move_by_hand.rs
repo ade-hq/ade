@@ -1808,6 +1808,22 @@ fn no_automatic_move_takes_a_begun_line_along() {
     assert_eq!(standing["generation"], 1);
     assert_eq!(standing["state"], "running");
     assert_eq!(standing["unsent_line"], true);
+
+    // The line alone held it: once that is sent, the same role moves at its next limit.
+    ok(person.type_text(&fixture, 1, "tests\r"));
+    let own = json!({"session_id":session,"prompt":"And the tests"});
+    fixture.mv_report(&tab, 1, Some("UserPromptSubmit"), own);
+    poll("the line's turn", || {
+        (fixture.mv_tab(&tab)["agent"]["state"] == "running").then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(5_100));
+    fixture.mv_at_limit(&first);
+    poll("the automatic move", || {
+        fixture.mv_row(
+            "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+            [],
+        )
+    });
 }
 
 #[test]
