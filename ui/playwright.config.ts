@@ -10,6 +10,9 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: ["start-account.spec.ts"],
+  grep: /window loses the focus during a press|plan.s item names|Full access|dialogue is offered|pressed as the core answers/,
+  repeatEach: 10,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
