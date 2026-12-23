@@ -176,7 +176,7 @@ errors, nor what the terminal shows.
 | --- | --- |
 | account | the one the generation runs on. It says where the refusal was seen and does not narrow the block |
 | model | the one that the client's record names for the failed turn. Without a name there is no entry: a person can change the model inside a session, and the launch's model would then block the wrong one |
-| effort | the effort of that turn, absent when the client does not say it |
+| effort | Codex only: the effort of that turn. Claude Code's overload counts for the whole model and Qwen Code does not say the effort, so their entries have none |
 | `at` | when that turn ended, by the client's record or report |
 
 The block ends 30 minutes after `at`. The end is computed and not stored. No client's record says
@@ -187,12 +187,19 @@ an hour one start is a cheap way to find out. It is a constant for every client,
 A second refusal within that time moves the end to 30 minutes after the second one. The time does
 not grow with the number of refusals, since a longer one would keep a model out after it has
 recovered. A turn that succeeds meanwhile does not end the block: an overloaded model answers some
-requests and refuses others. When a generation meets the same model again at another effort while
-its entry is in force, the entry keeps the lower of the two.
+requests and refuses others. When a Codex generation meets the same model again at another effort
+while its entry is in force, the entry keeps the lower of the two.
 
-**What is blocked.** The client's model at that effort and above, on every account and in every
-project of this computer. Without a known effort all of its efforts are blocked. Another client that
-offers the same model is not blocked, because it can reach it by another route.
+**What is blocked.** The client's model, on every account and in every project of this computer. The
+efforts depend on the client:
+
+| Client | Blocked efforts | Why |
+| --- | --- | --- |
+| Claude Code | all | its documentation counts capacity per model, so a lower effort of the same model meets the same refusal |
+| Codex | the effort that was refused and those above it | the higher efforts run out of capacity first, so a lower one is worth a start. An entry without an effort blocks all |
+| Qwen Code | all | its record does not say the effort |
+
+Another client that offers the same model is not blocked, because it can reach it by another route.
 
 **Where it is kept.** In the stored state of the generation whose turn failed, beside the end of its
 turn, in a list of its own. The next prompt takes back the end of the turn and leaves this list. The
@@ -207,7 +214,7 @@ session goes on.
 
 | Choice | While the model is blocked |
 | --- | --- |
-| a start that ADE routes: a worker, a reviewer, a role without a session to resume | the tuple has the blocker `capacity_block` with its end. The next option of the usual order is taken: the same model at a lower effort where the kind lists it, or another model |
+| a start that ADE routes: a worker, a reviewer, a role without a session to resume | the tuple has the blocker `capacity_block` with its end. The next option of the usual order is taken: another model or, with Codex only, the same model at a lower effort where the kind lists it |
 | an exact `override` | refused with the same blocker, as by any other gate |
 | a start for which the caller names the client and model | not refused. The form tells a person about the overload before the press |
 | a restart, a resume by hand, a window's restore | goes on with its model |
@@ -245,16 +252,16 @@ does not count, and a wait for the end is computed again at each tick and is nev
 minutes. Event: a computer with two systems starts with its clock some hours ahead and then corrects
 it. A clock that jumps ahead ends the block early, which costs one failed turn at most.
 
-**Words.** The PM decides them. No line says when the overload will be over, because nobody knows;
+**Words.** No line says when the overload will be over, because nobody knows;
 it names the next try.
 
 | Place | Russian | English |
 | --- | --- | --- |
-| start refused, no other option | «Агент не запущен: модель {модель} сейчас перегружена у поставщика. Попробуйте снова {время}.» | “The agent did not start: the provider's model {model} is overloaded right now. Try again {time}.” |
+| start refused, no other option | «Агент не запущен: модель {модель} сейчас перегружена у поставщика, другой подходящей нет. Попробуйте снова {время}.» | “The agent did not start: the provider's model {model} is overloaded right now, and no other suitable model is free. Try again {time}.” |
 | the form, the person chose this model | «Модель {модель} сейчас перегружена у поставщика: первый ответ может не прийти.» | “The provider's model {model} is overloaded right now: the first answer may not come.” |
 | started on another model | «Агент работает на {модель}: модель {другая} была перегружена у поставщика.» | “The agent runs on {model}: the provider's model {other} was overloaded.” |
 | skipped account of a role that waits | «Модель на этом аккаунте сейчас перегружена у поставщика. adehq попробует снова {время}.» | “The provider's model for this account is overloaded right now. adehq will try again {time}.” |
-| recovery waits | «пока у поставщика освободится модель», then the existing «следующая проверка {время}» | “for the provider's model to have capacity”, then the existing “next check {time}” |
+| recovery waits | «пока модель у поставщика освободится», then the existing «следующая проверка {время}» | “for the provider's model to have capacity”, then the existing “next check {time}” |
 | reason of a candidate in the plan | «Модель сейчас перегружена у поставщика» | “The provider's model is overloaded right now” |
 
 Limits shows nothing of it, since the account's limit is not the cause. "Started on another model"
@@ -481,7 +488,7 @@ use one of the override reason codes below. Owner explicit launches are recorded
 | `new` | Choose an eligible tuple for a new role generation. |
 | `override` | Replace an unlaunched or refused pick for the same role or task with an exact tuple and a ledger reason code. Available to the owner and the caller entitled to dispatch the original request. A listed tuple uses ordinary policy. An unlisted tuple or owner ceiling exception requires a matching `exception_id` from `pick.exception.record`. Evaluate current gates, including primary-before-overflow. A refusal starts nothing and leaves its parent eligible for re-evaluation. A successful override is recorded as `hand` and supersedes its parent in the admission transaction. |
 | `continue` | Require an open task/role and an effective prior decision. Follow an admitted owner override within that same attempt. Keep client/model/effort and prefer the same account while eligible. If its session binding can be proved, use the existing relaunch/resume or task dispatch path. An eligible account change uses that adapter's verified move contract. Otherwise a fresh worker needs a handover and must be admitted by the ordinary task holder rules. |
-| `retry` | Require a prior attempt and a typed failure from the lead or verified core evidence. Keep the root, original kind, needs and review purpose. `model` seeks strictly stronger tier, then effort at equal tier, and returns `no_stronger_option` when the applicable table and its fallback are exhausted. `review` and `env` prefer the old eligible choice/binding. `brief` prefers that choice with a fresh session. `limit` first tries the same tuple on another eligible account, excludes the stopped account for that task until verified recovery of that window, then uses normal order. `capacity` applies a 30-minute block to the failed client/model at that effort and above ([An overloaded model](#an-overloaded-model)). `billing` requires an eligible non-metered account and a fresh session. A provider safety refusal is recorded as a stop requiring a lead decision. |
+| `retry` | Require a prior attempt and a typed failure from the lead or verified core evidence. Keep the root, original kind, needs and review purpose. `model` seeks strictly stronger tier, then effort at equal tier, and returns `no_stronger_option` when the applicable table and its fallback are exhausted. `review` and `env` prefer the old eligible choice/binding. `brief` prefers that choice with a fresh session. `limit` first tries the same tuple on another eligible account, excludes the stopped account for that task until verified recovery of that window, then uses normal order. `capacity` applies a 30-minute block to the failed client/model, for Codex at that effort and above, for the others at every effort ([An overloaded model](#an-overloaded-model)). `billing` requires an eligible non-metered account and a fresh session. A provider safety refusal is recorded as a stop requiring a lead decision. |
 
 Override reasons are `owner_preference`, `operator_preference` or `corrected_input`.
 The old router's `content-filter` retry selected another model. ADE v1 records
