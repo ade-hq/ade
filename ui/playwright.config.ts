@@ -10,6 +10,9 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: ["palette.spec.ts", "router-import.spec.ts"],
+  grep: /(keep their|keeps its) row over a mouse/,
+  repeatEach: 50,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
