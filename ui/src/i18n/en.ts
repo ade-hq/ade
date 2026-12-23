@@ -4018,7 +4018,7 @@ export const en = {
       disk: "Free disk space",
       average: "One-minute load average",
       sampling: "Collecting system load.",
-      unsupported: "System load is currently available on Linux.",
+      unsupported: "System load is currently available on Linux and macOS.",
       unavailable: "Could not read system load.",
       pendingCpu: "Measuring",
       project: "(project)",
