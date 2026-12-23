@@ -207,6 +207,38 @@ fn a_command_keeps_the_time_it_was_first_named_and_a_cut_report_says_nothing() {
 }
 
 #[test]
+fn a_turn_without_lists_keeps_when_a_task_was_first_named_and_not_the_task() {
+    let root = tempfile::tempdir().unwrap();
+    let named = |ids: &[&str]| {
+        let tasks: Vec<_> = ids.iter().map(|id| shell(id, "npm test")).collect();
+        json!({"background_tasks": tasks, "session_crons": []})
+    };
+    for (event, payload, cut) in [
+        ("StopFailure", json!({"error": "server_error"}), false),
+        ("Interrupt", json!({"source": "user"}), false),
+        ("Stop", json!({}), true),
+    ] {
+        let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+        agent.report("Stop", named(&["b1"]), AT + 1);
+        agent.report("UserPromptSubmit", json!({"prompt": "And?"}), AT + 2);
+        agent.send(event, payload, AT + 3, cut);
+        assert!(agent.outcome().is_some(), "{event}");
+        assert_eq!(agent.state.turn.own_work(), OwnWork::Unknown, "{event}");
+        assert!(agent.state.turn.asks_processes(), "{event}");
+
+        agent.report("UserPromptSubmit", json!({"prompt": "And?"}), AT + 4);
+        agent.report("Stop", named(&["b1"]), AT + 5);
+        assert_eq!(agent.state.turn.named.tasks[0].since, AT + 1, "{event}");
+
+        // A list without it ends it.
+        agent.report("Stop", named(&[]), AT + 6);
+        assert_eq!(agent.state.turn.own_work(), OwnWork::Nothing);
+        agent.report("Stop", named(&["b1"]), AT + 7);
+        assert_eq!(agent.state.turn.named.tasks[0].since, AT + 7, "{event}");
+    }
+}
+
+#[test]
 fn a_tool_or_a_request_after_the_end_takes_it_back() {
     let root = tempfile::tempdir().unwrap();
     for client in [AccountClient::ClaudeCode, AccountClient::QwenCode] {
@@ -301,6 +333,24 @@ fn a_claude_refusal_is_told_by_the_record_since_the_prompt() {
     agent.report("Stop", json!({}), AT + 30);
     agent.state.find_refusal(AT + 40);
     assert_eq!(agent.outcome(), Some((TurnOutcome::Done, None)));
+}
+
+/// The core was not running, or the client wrote late: only the live looks stop after a minute.
+#[test]
+fn a_refusal_is_read_as_the_generation_ends_however_late_that_is() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    agent.report("UserPromptSubmit", json!({"prompt": "Review it"}), AT + 10);
+    agent.report("StopFailure", json!({"error": "invalid_request"}), AT + 30);
+    let refused = json!({"type": "system", "subtype": "model_refusal_no_fallback",
+        "timestamp": timestamp(AT + 20), "apiRefusalCategory": "cyber"});
+    write_record(root.path(), &[refused]);
+    agent.state.find_refusal(AT + 30 + 60_001);
+    let bad_request = Some((TurnOutcome::Failed, Some("invalid_request")));
+    assert_eq!(agent.outcome(), bad_request);
+    agent.state.read_turn_end();
+    assert_eq!(agent.outcome(), Some((TurnOutcome::Refused, Some("cyber"))));
+    assert_eq!(agent.state.turn.end.as_ref().unwrap().at, AT + 30);
 }
 
 #[test]
@@ -525,7 +575,7 @@ fn a_state_of_an_older_core_reads_as_unknown_and_a_stored_end_reads_the_same_aga
     let stop = json!({"background_tasks": [shell("b1", "npm test")], "session_crons": []});
     agent.report("Stop", stop, AT + 1);
     // The core stops: the generation ends with what its last turn said.
-    agent.state.read_turn_end(AT + 2);
+    agent.state.read_turn_end();
     agent.state.end(AT + 2);
     let mut stored = serde_json::to_value(&agent.state).unwrap();
     let again: Generation = serde_json::from_value(stored.clone()).unwrap();

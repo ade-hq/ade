@@ -1501,7 +1501,7 @@ impl Manager {
             captured = handovers::capture(service, &store, &row, &adapter)?;
             if adapter.profile.current() {
                 limited = crate::store::held_limit(&adapter);
-                adapter.read_turn_end(at);
+                adapter.read_turn_end();
             }
             adapter.end(at);
             store
