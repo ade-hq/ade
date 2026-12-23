@@ -92,6 +92,7 @@ requests! {
     RoleSetControl(Call<control::SetControlArgs>) => "role.set_control", "control", "role_set_control_request";
     AdapterCompactionContext(Call<control::CompactionContextArgs>) => "adapter.compaction_context", "control", "adapter_compaction_context_request";
     AdapterPromptContext(Call<agents::PromptContextArgs>) => "adapter.prompt_context", "agents", "adapter_prompt_context_request";
+    AdapterStopContext(Call<agents::PromptContextArgs>) => "adapter.stop_context", "agents", "adapter_stop_context_request";
     RoleKeep(Call<control::KeepArgs>) => "role.keep", "control", "role_keep_request";
     RoleReap(Call<control::ReapArgs>) => "role.reap", "control", "role_reap_request";
     ProjectSetAgentMode(Call<control::SetAgentModeArgs>) => "project.set_agent_mode", "control", "project_set_agent_mode_request";

@@ -6,6 +6,7 @@ mod holds;
 mod introduction;
 mod keep_model;
 mod new_roles;
+mod open_wait;
 mod past_sessions;
 mod paused;
 mod permission;

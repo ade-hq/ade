@@ -14,6 +14,7 @@ use super::{
 pub const FEATURE: &str = "agents";
 pub const REPORT_OP: &str = "adapter.report";
 pub const PROMPT_CONTEXT_OP: &str = "adapter.prompt_context";
+pub const STOP_CONTEXT_OP: &str = "adapter.stop_context";
 pub(crate) const OPS: &[&str] = &[
     "agent.start",
     "agent.relaunch",
@@ -34,6 +35,7 @@ pub(crate) const OPS: &[&str] = &[
 ];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
+/// Which session a hook asks for. `adapter.stop_context` has the same arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PromptContextArgs {
@@ -45,6 +47,13 @@ pub struct PromptContextArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptContextResult {
     pub phone: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopContextResult {
+    /// What the agent goes on with in the same turn. Absent: the turn ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 wire_enum!(AccountClient {

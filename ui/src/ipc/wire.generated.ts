@@ -709,6 +709,17 @@ export type Wire = {
       };
       idempotent: false;
     };
+    "adapter.stop_context": {
+      args: {
+        terminal_id: Common_Uuid7;
+        generation: number;
+        session_id: string;
+      };
+      result: {
+        text?: string;
+      };
+      idempotent: false;
+    };
     "account.plan.get": {
       args: Common_account_plan_get_args;
       result: Common_account_plan_result;
@@ -1774,6 +1785,7 @@ export type Common_Terminal = {
   unsent_line?: boolean;
   unread_mail?: boolean;
   unread_mail_count?: number;
+  deaf?: true;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {

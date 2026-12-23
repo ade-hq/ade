@@ -41,7 +41,7 @@ import {
   unverifiedLaunch,
   useRoleControl,
 } from "./RoleControl";
-import { roleStateLabel, UnreadMail } from "./RoleTabHeader";
+import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -164,6 +164,7 @@ function RoleRow(props: {
             shown={props.terminal.unread_mail}
             count={props.terminal.unread_mail_count}
           />
+          <DeafMark shown={props.terminal.deaf} />
           <HookStatusChip
             terminal={props.terminal}
             launchNoticeShown={

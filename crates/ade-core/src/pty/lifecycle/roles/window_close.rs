@@ -258,6 +258,7 @@ impl Manager {
         wait_ms: u32,
         interrupt: Option<&CloseInterrupt>,
     ) -> Result<Option<MutexGuard<'a, ()>>> {
+        let _pending = session.pending_stop();
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
             self.check_stopping()?;

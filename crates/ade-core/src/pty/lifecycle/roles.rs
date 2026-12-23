@@ -2691,6 +2691,7 @@ impl Manager {
         wait_ms: u32,
         recheck: impl Fn(&Store) -> Result<()>,
     ) -> Result<MutexGuard<'a, ()>> {
+        let _pending = session.pending_stop();
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
             self.check_stopping()?;
@@ -3079,6 +3080,11 @@ fn plan_start(
         }
         check_transcript(&home, session)?;
     }
+    let kept_wait = options
+        .prompt
+        .filter(|_| crate::agents::open_wait::keeps(&role, managed))
+        .map(continuation::with_open_wait);
+    let prompt = kept_wait.as_deref().or(options.prompt);
     let forwarder = crate::agents::own_program::forwarder(service)?;
     let mut codex_hook_data = None;
     if scenario.is_none() && role.client == AccountClient::Codex {
@@ -3117,7 +3123,7 @@ fn plan_start(
         resume: options.resume,
         model: role.model.as_deref(),
         effort: role.effort.as_deref(),
-        prompt: options.prompt,
+        prompt,
         title: &role.title,
         forwarder: &forwarder,
         generation_dir: &generation_directory(service, &row),
@@ -3157,7 +3163,7 @@ fn plan_start(
             project.canonical_path.as_path(),
             &mut plan,
             location.checkout_root && service.skip_folder_trust(),
-            options.prompt,
+            prompt,
         )?;
     }
     if let Some(data) = codex_hook_data {

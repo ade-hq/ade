@@ -196,12 +196,12 @@ Work in this folder. When you are done, commit.
 Then run: ade task return <KEY> --ready --head <commit> --summary "<what changed>" --report <file>
 If you cannot go on, run: ade task return <KEY> --blocked --summary "<what you need decided>"
 [If you need an answer and can go on after it: ade mail send --question --task <KEY> --text-file <file>, then ade event wait. Do not use your own question dialog: nobody may be at your screen.]
-[Keep one wait open: run "ade event wait" in the background, exactly this command.]
-[When it ends, read what it brought.]
-[Start it again before you end your turn.]
 [When the return succeeds, finish this turn.]
 Your messages: ade mail inbox. To write to whoever gave you the task: ade mail send --text-file <file>
 [<the prompt given with the start, such as a handoff brief>]
+[Keep one wait open: run "ade event wait" in the background, exactly this command.]
+[When it ends, read what it brought.]
+[Start it again before you end your turn.]
 ```
 
 For `review` the lines after the note are:
@@ -217,7 +217,7 @@ When the verdict is accepted, finish this turn.
 
 The line about a question is left out when the owner gave the task, since `dispatcher` then has no mailbox (3.1) and `blocked` is the way. Event: a worker opens its client's question dialog at night; its lead knows the answer and cannot press a key there (control 7.2).
 
-The line about a question is ADE-523, the three lines about the wait are ADE-530; neither is built yet. The three lines go to a role with the set `pm` or `lead` that runs Claude Code in a terminal (3.3). They stand at the end of its first message, whatever that is: this prompt, the prompt given with a start without a task, the role's stored first prompt (core-ipc 13.4), or the first message after a handover (handover 2.2). A start without any message gets none, since they would begin a turn; the request at the end of its first turn takes their place (3.3). The line that sends a role on after a restart has the same three sentences (recovery.md, The text).
+The line about a question is ADE-523 and not built yet. The three lines about the wait go to a role with the set `pm` or `lead` that runs Claude Code in a terminal (3.3). They stand at the end of its first message, whatever that is: this prompt, the prompt given with a start without a task, the role's stored first prompt (core-ipc 13.4), or the first message after a handover (handover 2.2). A start without any message gets none, since they would begin a turn; the request at the end of its first turn takes their place (3.3). The line that sends a role on after a restart repeats these instructions in its own words and language (recovery.md, The text).
 
 For a role continuing in its current generation, the notice of `task.dispatch` carries the same instructions by mail. For a worker or reviewer on the return and resume path, those instructions are the brief of its next generation (2.2). The command names are those of 9.1.
 
@@ -545,7 +545,7 @@ The role shows «не слышит сообщения» (9.2) when it really sta
 
 Recorded with the same version and a stand-in for the model: a role that was asked started the wait, and the next `Stop` named it; one that ignored the request ended its turn with the second `Stop`; no new `UserPromptSubmit` came in between; a draft in the line survived the wake and the request, and Enter then sent exactly it. `decision: "block"` works too, but the agent sees it as an error of a hook.
 
-The wait of such a role has no deadline (4.2). Not built yet: ADE-530.
+The wait of such a role has no deadline (4.2).
 
 Event: a lead reads a hand-in, answers its worker and ends its turn. Nobody can wake it any more, and the next hand-in waits for the PM.
 
@@ -681,7 +681,7 @@ The operation waits at most 60 s, as `terminal.wait` does, on the same asynchron
 - One main wait, the one with `mail` or `task`, is open per role generation or session. A second one ends the first with `replaced`, and nothing is lost, since unread stays unread. Event: after a compaction the agent starts its wait again while the old command still runs in the background, and both would report.
 - A wait with only `ci` or `delivered` is a side wait. Up to eight are open beside the main one. It takes no mail and replaces nothing, so `ade mail send --wait` leaves the lead's main wait armed.
 - When the deadline passes without an event, the command prints `deadline` first and exits with 0, the one exception control 2.5 makes. An agent's client reports a background command with any other code as failed, and a quiet hour is no failure.
-- A standing role's wait has no deadline, because each empty end costs a turn that reads the whole conversation again: eight to ten in a night. The client sets no limit in a terminal: Claude Code [documents](https://code.claude.com/docs/en/tools-reference#time-limit-for-background-commands) none for background commands of a local session, and with 2.1.357 a command there outlived the `timeout` it was given (recorded). A run without a person at it (`-p`, which a dialogue uses too) ends such a command after 30 minutes, two hours at most; a dialogue needs no wait (3.3). Versions 2.1.285 to 2.1.287 have that limit in a terminal too, so there the lead starts its wait again every 30 minutes. Not built yet: ADE-530.
+- A standing role's wait has no deadline, because each empty end costs a turn that reads the whole conversation again: eight to ten in a night. The client sets no limit in a terminal: Claude Code [documents](https://code.claude.com/docs/en/tools-reference#time-limit-for-background-commands) none for background commands of a local session, and with 2.1.357 a command there outlived the `timeout` it was given (recorded). A run without a person at it (`-p`, which a dialogue uses too) ends such a command after 30 minutes, two hours at most; a dialogue needs no wait (3.3). Versions 2.1.285 to 2.1.287 have that limit in a terminal too, so there the lead starts its wait again every 30 minutes.
 - In the core a wait holds no store lock, no request guard and no repository queue. At an ordered stop (core-ipc 1.5) it is answered with `shutting_down` at once, and the command waits for the next core.
 - A CI result that the same answer carries in `met` is not delivered a second time as a notice.
 
@@ -1762,7 +1762,7 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 | The section Overview, «Сейчас в проектах» | under what waits, one row for each project with agents: how many stand and who has stood the longest, with the reason; how many work and the first of them that has a task, with the task; what is left of the limit nearest its stop. The projects without agents are one line that opens in place. A project's agents are its role tabs and the sessions started by hand; a role whose process ended counts while it holds an open task. An agent stands with a wait of waiting.md, at a limit without one, or with a lost tab. Of one agent nothing is counted. Without a connection there are no rows, since the tabs the window keeps may be old | the terminals with their `waits`; `TaskSummary.holder` from the `task.list` of the row above, read again when a task's holder, title or state changes; `usage.limits` |
 | A closed task | the close record (2.6). What is in `missing` reads «не записано», and typed values are marked. | `TaskDetail.close` |
 | «Обзор», the row for the team | as today, with real numbers, at most eight open tasks | `task.list` |
-| «Агенты», a role | its task beside the set and the starter of control 10, and after `worker_ended` or with a `worker_warning` the words for its reason (below), with the time. The role tab's header has the same line, unless it already shows the tab's own wait. A lead or PM without an open wait shows «не слышит сообщения» in both places (3.3). The task shows it under «Путь задачи» | `TaskSummary.holder`, `worker_ended`, `worker_warning`; `deaf` on the terminal |
+| «Агенты», a role | its task beside the set and the starter of control 10, and after `worker_ended` or with a `worker_warning` the words for its reason (below), with the time. The role tab's header has the same line, unless it already shows the tab's own wait. A lead or PM without an open wait shows «не слышит сообщения» in both places (3.3), and the tab says under it what to do, except while the agent is at its limit: a message then only meets the limit again. The task shows it under «Путь задачи» | `TaskSummary.holder`, `worker_ended`, `worker_warning`; `deaf` on the terminal |
 | Project «Настройки», new part «Слияние» | the policy as plain choices: who reviews, how many rounds, which checks, the target branch | `task.policy.get`, `task.policy.set` |
 | «Модели» | 8.2 in place of «Рейтинга пока нет» | `usage.models` |
 
@@ -1791,6 +1791,7 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | `repeating` | «повторяет одно и то же действие» | "keeps repeating the same action" |
 | `refusals` | «снова просит то, что ему не разрешено» | "keeps asking for what it is not allowed to do" |
 | `deaf` | «не слышит сообщения» | "does not hear messages" |
+| `deaf`, under the mark in the role's own tab, not in the state `at_limit` | «Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа adehq напомнит ей слушать.» | "The role is not waiting for team messages. Write to it in the terminal: after its answer adehq reminds it to listen." |
 | a raised question, under who asks | «{role}: нет ответа уже {n} мин»; with both «{role} и {pm}: нет ответа» | "No answer from {role} for {n} min"; "No answer from {role} or {pm}" |
 | a role that does not read (row; notice) | «{role} не читает сообщения о своих задачах: {n}»; «Не читает сообщения о задачах: напишите этой роли» | "{role} does not read messages about its tasks: {n}"; "Does not read messages about its tasks: write to it" |
 | outcomes | «влита», «отменена», «заменена задачей {key}», «исход неизвестен» | "merged", "abandoned", "replaced by {key}", "outcome unknown" |
@@ -1827,7 +1828,7 @@ Control's cards (CT-1 to CT-9) can land before or after these. The tests give th
 | S3-T7 | «Модели»: `task_usage` in the usage batch, credit, sample and rating (8.1, 8.2), the `Usage…` types, the view with its rating and its counts, and the amendment of usage 4.3 to 4.5. | 600-900 | S3-T2, S3-T9; S4-L1 and S4-L3 | `crates/ade-core/src/store/claude.rs` and `store/usage.rs`, `crates/ade-core/src/usage/`, `ui/src/` (the view) | A hand count over a seeded store: tokens before the first assignment count for none, those after a return for the returned task, a second task's for the second; the sums per assignment add up to the role's buckets from its first assignment on; a replayed batch adds nothing. Credit at 89% and 90%, by launch models without usage, `mixed` after a replaced author of another model, and `unattributed`. The rating at 9 and 10 tasks and at 79% and 80% coverage. A reopened task counts by its last close. A verification by the lead does not change `passed_first_review`. Without the feature `usage.models` answers byte for byte as before. |
 | S3-T8 | Commands: every row of 9.1 in the `ade` program, `--task` and `--for` on `ade role start`, the repeated wait with its new connection after a restart. | 700-1,000 | S3-T2, S3-T3, S3-T9; CT-2 and CT-3, CT-5 for `role start`, CT-4 for sessions | `crates/ade-core/src/cli/{tasks,mail,events,reviews,merge}.rs` (new), `cli/roles.rs` | Against a real core process: each command's operation, its output with and without `--json`, and its exit code for done, refused, not allowed, unconfirmed and no core; `event wait` prints `deadline` and exits 0. `<KEY>` left out by a worker means its task, and by a lead is a usage error. A report over 256 KiB, a findings file that is no JSON and a missing file are usage errors, and nothing is sent. A wait of 20 s survives a restart of the core in between and reports a return that happened during it. |
 
-The cards of ADE-492, for 2.3, 2.4, 3.2, 3.3 and 3.6. None is built on `main` yet.
+The cards of ADE-492, for 2.3, 2.4, 3.2, 3.3 and 3.6. ADE-521, ADE-527 and ADE-530 are built.
 
 | # | Card | Needs |
 | --- | --- | --- |

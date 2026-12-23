@@ -34,6 +34,7 @@ use crate::{
 mod account_plan;
 mod introduction;
 mod matrix;
+mod open_wait;
 mod owner_pages;
 mod project_run;
 mod prompt_context;
