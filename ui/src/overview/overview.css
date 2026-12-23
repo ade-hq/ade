@@ -1698,6 +1698,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  /* A long folder name is cut in its field; it does not widen the panel. */
+  min-inline-size: 0;
 }
 
 .facts {
@@ -1914,6 +1916,10 @@
 
   .facts dd {
     margin-block-end: var(--space-2);
+  }
+
+  .tab-actions > .dropdown {
+    flex: 1 1 100%;
   }
 
   .wt-entry {

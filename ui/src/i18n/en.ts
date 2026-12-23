@@ -146,7 +146,7 @@ export const en = {
     detectFailed: "Could not find installed editors.",
     saveFailed: "Could not save the editor.",
     openFailed: "Could not open the folder. Check Settings → General → Editor.",
-    folder: "Folder to open",
+    folder: "Folder",
     projectFolder: "Project folder",
   },
   windowClose: {

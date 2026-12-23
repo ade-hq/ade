@@ -34,13 +34,14 @@ export type TaskDiff = Revision & {
   truncated: boolean;
 };
 
-type Operation =
+export type Operation =
   | "task.list"
   | "task.get"
   | "merge.check"
   | "task.diff"
   | "mail.send"
-  | "role.list";
+  | "role.list"
+  | "worktree.changes";
 
 type LineMail = Args<"mail.send"> & {
   task_id: string;
@@ -403,10 +404,15 @@ export function stillAnchored(anchor: Anchor, view: Comparison) {
 export const lineLimit = 4096;
 const pageSize = 80;
 
-export function pagesOf(diff: TaskDiff) {
-  type Part = { file: ChangeFile; lines: ChangeLine[] };
-  const pages: Part[][] = [];
-  let page: Part[] = [];
+/** The files, or parts of long ones, that one page shows. */
+export type FilePage<File extends ChangeFile> = {
+  file: File;
+  lines: ChangeLine[];
+}[];
+
+export function pagesOf<File extends ChangeFile>(diff: { files: File[] }) {
+  const pages: FilePage<File>[] = [];
+  let page: FilePage<File> = [];
   let room = 0;
   for (const file of diff.files) {
     let offset = 0;

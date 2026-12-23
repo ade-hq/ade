@@ -367,7 +367,7 @@ test("picking a Code worktree leaves the header pointed at the project folder", 
   await expect(header).toHaveAttribute("title", teamProject.path);
   await tabs.getByRole("tab", { name: "Code", exact: true }).click();
   const code = page.getByRole("tabpanel", { name: "Code", exact: true });
-  await code.getByRole("combobox", { name: "Folder to open" }).click();
+  await code.getByRole("combobox", { name: "Folder" }).click();
   await code.getByRole("option", { name: /editor-follow-up/ }).click();
   const codeButton = code.getByRole("button", {
     name: "Open in IDE · editor-follow-up",
