@@ -64,6 +64,11 @@
   color: var(--ok);
 }
 
+/* A path has no spaces to wrap at. */
+.setup-check-path {
+  overflow-wrap: anywhere;
+}
+
 .setup-check-row a {
   display: inline-flex;
   align-items: center;

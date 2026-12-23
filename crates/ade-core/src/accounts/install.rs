@@ -271,8 +271,8 @@ fn strings(items: &[&str]) -> Vec<String> {
 }
 
 /// Whether this build can run an install here: Linux only for now (2.7). The macOS and Windows
-/// platform layers have no shell (`Shells::base_environment`, `resolve_program`) and no piped
-/// spawn (`ProcessSupervisor::spawn_piped`) yet, so the offer is not shown there.
+/// platform layers have no shell (`Shells::base_environment`) and no piped spawn
+/// (`ProcessSupervisor::spawn_piped`) yet, so the offer is not shown there.
 pub(super) fn offered() -> bool {
     InstallPlatform::current() == InstallPlatform::Linux
 }

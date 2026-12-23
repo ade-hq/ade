@@ -1,15 +1,17 @@
 import { isTauri } from "@tauri-apps/api/core";
 import type { JSX } from "@solidjs/web";
-import { Show, createSignal, createUniqueId, onCleanup } from "solid-js";
+import { For, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
 import type { CoreActions } from "../data/projects-source";
 import type { CoreClient } from "../ipc/client";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { language } from "../strings";
+import { clientNames } from "../terminal/agents";
 import { setupCopy } from "./setup-checks-copy";
 import {
   canRefreshSetup,
   setupPlatform,
   setupReads,
+  type FoundProgram,
   type SetupGitResult,
   type SetupResult,
 } from "./setup-checks";
@@ -59,6 +61,7 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
     client: CoreClient;
     refresh: boolean;
     results: Results;
+    programs: FoundProgram[];
   }>();
   let generation = 0;
   onCleanup(() => {
@@ -70,7 +73,7 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
     if (!connected || (refresh ? !refreshOffered() || refreshing() : pending()))
       return;
     const mine = ++generation;
-    setRun({ client: connected, refresh, results: checking });
+    setRun({ client: connected, refresh, results: checking, programs: [] });
     const current = () => mine === generation && client() === connected;
     const reads = setupReads(connected, platform(), desktop, refresh, current);
 
@@ -91,6 +94,10 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
     publish("git", reads.git);
     publish("clients", reads.clients);
     publish("accounts", reads.accounts);
+    void reads.programs.then((programs) => {
+      if (current())
+        setRun((previous) => (previous ? { ...previous, programs } : previous));
+    });
   }
 
   const liveRun = () => {
@@ -117,6 +124,12 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
   const needsWindowsHelp = (result: Result) =>
     platform() === "windows" &&
     (result === "unavailable" || (result === "unknown" && liveRun()?.refresh));
+  // On Windows PATH can hold several copies of a client, so the picked one is
+  // named. One that cannot start is named wherever the core reports it.
+  const programs = () =>
+    (liveRun()?.programs ?? []).filter(
+      ({ starts }) => !starts || platform() === "windows",
+    );
   const accountsHref = () => settingsHref("accounts");
 
   return (
@@ -185,7 +198,25 @@ export function SetupChecks(props: { core: CoreActions; onSkip: () => void }) {
               </Show>
             </CheckRow>
             <CheckRow label={copy().clients} result={state().clients}>
-              <Show when={state().clients === "missing"}>
+              <For each={programs()}>
+                {(program) => (
+                  <>
+                    <p class="muted">
+                      {clientNames[program.client]}:{" "}
+                      <code class="setup-check-path">{program.path}</code>
+                    </p>
+                    <Show when={!program.starts}>
+                      <p class="muted">{copy().clientCannotStart}</p>
+                    </Show>
+                  </>
+                )}
+              </For>
+              <Show
+                when={
+                  state().clients === "missing" &&
+                  programs().every(({ starts }) => starts)
+                }
+              >
                 <p class="muted">{copy().clientHelp[platform()]}</p>
               </Show>
               <Show when={needsWindowsHelp(state().clients)}>

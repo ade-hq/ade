@@ -4,7 +4,8 @@
 //!
 //! Two launch shapes bind: the native executable itself (N is the PTY's root process R), and the
 //! npm launcher `bin/codex.js`, which replaces itself with the native executable X (`execve`, N is
-//! R) or spawns X as R's only child (N is that child, as always on Windows). Anything else records
+//! R) or spawns X as R's only child (N is that child, as always on Windows). npm's `codex.cmd`
+//! counts as that launcher, because ADE starts Node on its script. Anything else records
 //! no N: the binding stays `pending` with the reason `launch_shape`.
 
 use std::{
@@ -15,6 +16,8 @@ use std::{
 
 use ade_platform::{HostOs, ProcessFacts, host_os};
 use serde::{Deserialize, Serialize};
+
+use crate::{clients::start, wire::agents::AccountClient};
 
 /// A process by id and start time (`ade_platform::ProcessFacts::start`), so a reused id never
 /// matches.
@@ -66,18 +69,11 @@ fn package_for(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-const PACKAGE_LIMIT: u64 = 64 * 1024;
-
 fn package_name(dir: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(dir.join("package.json"))
-        .ok()?
-        .take(PACKAGE_LIMIT)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    value.get("name")?.as_str().map(str::to_owned)
+    start::manifest(dir)?
+        .get("name")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// Resolves X for the program `account.detect` resolved on PATH (3.3 steps 1 and 2).
@@ -94,10 +90,7 @@ pub(crate) fn alternative_launcher(
     platform: &ade_platform::Platform,
     env: &ade_platform::Environment,
 ) -> Option<PathBuf> {
-    let program = platform
-        .shells
-        .resolve_program(OsStr::new("codex"), env)
-        .ok()?;
+    let program = start::find(platform, AccountClient::Codex, env).ok()?;
     if shape(&program) != Shape::Unresolved {
         return None;
     }
@@ -122,7 +115,13 @@ pub(crate) fn alternative_launcher(
 
 pub fn shape_for(program: &Path, platform: Option<(&str, &str)>) -> Shape {
     use std::io::Read;
-    let Ok(real) = std::fs::canonicalize(program) else {
+    // npm's command file on Windows leads to the launcher that Node runs.
+    let program = if start::is_command_file(program) {
+        start::script(AccountClient::Codex, program)
+    } else {
+        Some(program.to_owned())
+    };
+    let Some(real) = program.and_then(|program| std::fs::canonicalize(program).ok()) else {
         return Shape::Unresolved;
     };
     let mut head = [0_u8; 2];

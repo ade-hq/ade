@@ -496,7 +496,7 @@ The platform package and target triple the launcher picks, by the architecture o
 
 The core takes the row of its own architecture. When the launcher's Node runs with another one, such as an Intel Node under Rosetta, X cannot be resolved and step 3 applies.
 
-On Windows npm also writes the command file `codex.cmd`, which starts Node on `codex.js`. As the program it puts `cmd.exe` between ADE and Node, so it is not one of the two shapes and step 3 applies. A role launch does not get that far today: its `-c` arguments hold quotes, which platform.md 1.5 refuses for a `.cmd` program.
+On Windows npm also writes the command file `codex.cmd`. ADE keeps it as the program and starts Node on the package's `codex.js` in its place (accounts.md 2.1), so R is Node, the shape is the npm launcher's, and X is resolved from that `codex.js`. A `codex.cmd` without npm's package beside it, such as pnpm's, is not one of the two shapes and step 3 applies.
 
 Recording the native process N. The core polls every 50 ms for at most 5 s after the spawn:
 

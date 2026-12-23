@@ -123,6 +123,11 @@ pub trait Shells: Send + Sync {
     fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError>;
     /// Searches PATH (and PATHEXT on Windows) in `env`. Returns an absolute path.
     fn resolve_program(&self, name: &OsStr, env: &Environment) -> Result<PathBuf, PlatformError>;
+    /// Every program the search meets, the one `resolve_program` returns first. Windows, where a
+    /// command file can hide a program further along PATH. Elsewhere only that one.
+    fn find_programs(&self, name: &OsStr, env: &Environment) -> Vec<PathBuf> {
+        self.resolve_program(name, env).into_iter().collect()
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -16,6 +16,7 @@ interface Copy {
   state: Record<SetupGitResult | "checking", string>;
   gitHelp: Record<SetupPlatform, string>;
   clientHelp: Record<SetupPlatform, string>;
+  clientCannotStart: string;
   restartCore: string;
   accountsHelp: string;
   accountsLink: string;
@@ -64,6 +65,8 @@ export const setupCopy: Record<Language, Copy> = {
       other:
         "Install a supported client on the computer running adehq and verify it starts from a terminal.",
     },
+    clientCannotStart:
+      "The program is there but cannot start: Node.js is missing, its npm package is incomplete, or a package manager other than npm installed it. Check node --version in PowerShell, then install the client again with npm or the vendor’s installer.",
     restartCore: "Restart the adehq core if you changed PATH or installed Git.",
     accountsHelp: "Add an account for the client you want to use.",
     accountsLink: "Open Accounts",
@@ -112,6 +115,8 @@ export const setupCopy: Record<Language, Copy> = {
       other:
         "Установите поддерживаемый клиент на компьютере с adehq и проверьте, что он запускается из терминала.",
     },
+    clientCannotStart:
+      "Программа есть, но не запускается: нет Node.js, её пакет npm неполный или её поставил другой менеджер пакетов, не npm. Проверьте node --version в PowerShell и установите клиент заново через npm или установщиком поставщика.",
     restartCore:
       "Перезапустите ядро adehq, если изменили PATH или установили Git.",
     accountsHelp: "Добавьте аккаунт для клиента, которым хотите пользоваться.",

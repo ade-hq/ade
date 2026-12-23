@@ -65,6 +65,26 @@ export function clientResult(
   return clients.length > 0 ? "unavailable" : "unknown";
 }
 
+/** A client's program on the core's computer. */
+export interface FoundProgram {
+  client: Common_AccountClientInfo["client"];
+  path: string;
+  /** False for a program that is there and cannot start (accounts.md 2.1). */
+  starts: boolean;
+}
+
+/** The program ADE picked for each client, and those it found but cannot start. */
+export function foundPrograms(
+  clients: readonly Pick<
+    Common_AccountClientInfo,
+    "client" | "installed" | "program"
+  >[],
+): FoundProgram[] {
+  return clients.flatMap(({ client, installed, program }) =>
+    program ? [{ client, path: program, starts: installed }] : [],
+  );
+}
+
 function readFailure(error: unknown): SetupResult {
   return error instanceof CoreError &&
     (error.code === "permission_denied" ||
@@ -159,17 +179,20 @@ export function setupReads(
     }
   }
 
+  let programs: FoundProgram[] = [];
+  const clients = accountRead("account.detect", async () => {
+    if (refresh) {
+      if ((await refresh) === "unknown" || !current()) return "unknown";
+    }
+    const detected = await client.request("account.detect", { rescan: true });
+    programs = foundPrograms(detected.clients);
+    return clientResult(detected.clients);
+  });
+
   return {
     git: git(),
-    clients: accountRead("account.detect", async () => {
-      if (refresh) {
-        if ((await refresh) === "unknown" || !current()) return "unknown";
-      }
-      const { clients } = await client.request("account.detect", {
-        rescan: true,
-      });
-      return clientResult(clients);
-    }),
+    clients,
+    programs: clients.then(() => programs),
     accounts: accountRead("account.list", async () => {
       const { accounts } = await client.request("account.list", {});
       return accounts.length ? "ready" : "missing";
