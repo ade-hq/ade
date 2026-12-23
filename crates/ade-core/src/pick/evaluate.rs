@@ -28,7 +28,10 @@ use crate::{
     },
 };
 
-use super::policy::{ActivePolicy, Effort, Kind, OverflowRule, PickOption, Revision, Risk};
+use super::{
+    policy::{ActivePolicy, Effort, Kind, OverflowRule, PickOption, Revision, Risk},
+    room::{Purpose, Room},
+};
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -36,6 +39,13 @@ const BURST_SPAN_MS: i64 = 20 * MINUTE_MS;
 const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
 const PACE_SPAN_MS: i64 = 6 * HOUR_MS;
 const HIGH_RISK_PERCENT: u8 = 90;
+/// A Claude week used this far lets another subscription go first, while that one is below the
+/// second value.
+const WEEK_NEARLY_USED: f64 = 90.0;
+const WEEK_SPARE: f64 = 50.0;
+/// Below this use a week's projection counts only with a stop this soon after the last sample.
+const WEEK_BARELY_USED: f64 = 10.0;
+const BARELY_USED_REACH_MS: i64 = 48 * HOUR_MS;
 
 /// What a task needs, and what a launch profile offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -172,6 +182,8 @@ pub struct Request {
     pub needs: BTreeSet<Need>,
     pub image_attachments: bool,
     pub intent: Intent,
+    /// Which bound of room applies.
+    pub purpose: Purpose,
     pub limit_stops: Vec<LimitStop>,
 }
 
@@ -241,10 +253,12 @@ pub struct PlanAccount {
 }
 
 impl PlanAccount {
-    /// Subscription room in at least one model group. An unknown or stale reading supplies none.
-    pub(crate) fn has_subscription_room(&self, at: i64, fresh_ms: i64, room: u8) -> bool {
+    /// Subscription room for a start in at least one model group. An unknown, incomplete or stale
+    /// reading supplies none.
+    pub(crate) fn has_subscription_room(&self, at: i64, fresh_ms: i64, room: Room) -> bool {
         if !self.reading.as_ref().is_some_and(|reading| {
             reading.verdict != LimitVerdict::Unknown
+                && !reading.incomplete
                 && reading
                     .age_ms(at)
                     .is_some_and(|age| (0..=fresh_ms).contains(&age))
@@ -252,15 +266,16 @@ impl PlanAccount {
         {
             return false;
         }
-        let ceiling = room.min(self.ceiling.unwrap_or(100));
+        let ceiling = f64::from(self.ceiling.unwrap_or(100));
         let available = |model| {
             let windows = self.windows(model);
             !windows.is_empty()
                 && windows.iter().all(|window| {
                     !window.reached
                         && reset(window).is_none_or(|reset| reset > at)
-                        && gate::percent(window)
-                            .is_some_and(|used| used < 100.0 && used <= f64::from(ceiling))
+                        && gate::percent(window).is_some_and(|used| {
+                            used < 100.0 && used <= ceiling && !room.full(Purpose::Start, used)
+                        })
                 })
         };
         available("gemini-") || self.client == AccountClient::Antigravity && available("claude-")
@@ -340,7 +355,7 @@ pub struct Snapshot {
     pub profiles: Vec<Profile>,
     pub capacity_blocks: Vec<CapacityBlock>,
     pub review: Option<Review>,
-    pub room_percent: u8,
+    pub room_percent: Room,
     pub fresh_ms: i64,
 }
 
@@ -388,7 +403,7 @@ pub struct Inputs {
     pub project_id: String,
     pub at: i64,
     /// `limit_room_percent` and `limit_fresh_ms` of the core's configuration.
-    pub room_percent: u8,
+    pub room_percent: Room,
     pub fresh_ms: i64,
     pub profiles: Vec<Profile>,
     /// Accounts whose launch here (environment, home and worktree settings) the adapter found to
@@ -659,6 +674,68 @@ pub struct Reserve {
     pub next_reset_at: i64,
 }
 
+/// Another Claude subscription of the pool goes first: this one's week is nearly used up.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct WeekSpare {
+    pub used_percent: f64,
+    pub other_account_id: String,
+    pub other_used_percent: f64,
+}
+
+/// What slows an account down near its limits (pick.md, "The pace of an account"), and the
+/// Claude reserve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlowReason {
+    NoRoom,
+    ReserveReached,
+    NewWorkerRoom,
+    HighRiskMargin,
+    ClaudeWeekSpare,
+    WeeklyPace,
+    ClaudeReserve,
+}
+
+impl SlowReason {
+    /// The ones that keep an account out, by the code of their blocker.
+    const BLOCKERS: [Self; 4] = [
+        Self::NoRoom,
+        Self::ReserveReached,
+        Self::NewWorkerRoom,
+        Self::HighRiskMargin,
+    ];
+
+    const fn code(self) -> &'static str {
+        match self {
+            Self::NoRoom => "no_room",
+            Self::ReserveReached => "reserve_reached",
+            Self::NewWorkerRoom => "new_worker_room",
+            Self::HighRiskMargin => "high_risk_margin",
+            Self::ClaudeWeekSpare => "claude_week_spare",
+            Self::WeeklyPace => "weekly_pace",
+            Self::ClaudeReserve => "claude_reserve",
+        }
+    }
+
+    /// Whether a blocker only slows down: without it the account could take the work.
+    pub(crate) fn blocks(reason: &str) -> bool {
+        Self::BLOCKERS.iter().any(|slow| slow.code() == reason)
+    }
+}
+
+/// The candidate that would have been chosen if nothing slowed down.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SlowedFrom {
+    pub account_id: String,
+    pub reason: SlowReason,
+    pub window: String,
+    pub used_percent: Option<f64>,
+    /// When the reason goes away, if that is known.
+    pub until: Option<i64>,
+}
+
 /// A vendor window as it was read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -702,6 +779,8 @@ pub struct Candidate<R = &'static str> {
     /// stop before their weekly reset.
     pub pace: Vec<Pace>,
     pub reserve: Option<Reserve>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week_spare: Option<WeekSpare>,
 }
 
 impl Candidate {
@@ -747,6 +826,8 @@ pub struct Decision {
     pub exception_id: Option<String>,
     /// In the order they were considered.
     pub candidates: Vec<Candidate>,
+    /// Present when slowing down changed the result.
+    pub slowed_from: Option<SlowedFrom>,
 }
 
 /// Pick a tuple and an account, or say what stands in the way.
@@ -773,14 +854,14 @@ pub(crate) fn evaluate_with_account_check(
         review: review.zip(authors.as_ref()),
         account_check,
     };
-    let (outcome, candidates) = match pick.rows() {
+    let (outcome, candidates, slowed_from) = match pick.rows() {
         Ok(rows) => {
-            let candidates = pick.rank(&rows);
-            (outcome(&candidates), candidates)
+            let (candidates, slowed_from) = pick.rank(&rows);
+            (outcome(&candidates), candidates, slowed_from)
         }
         Err(code) => {
             let retry_at = None;
-            (Outcome::Refused { code, retry_at }, Vec::new())
+            (Outcome::Refused { code, retry_at }, Vec::new(), None)
         }
     };
     let mut excluded: BTreeSet<_> = BTreeSet::new();
@@ -802,6 +883,7 @@ pub(crate) fn evaluate_with_account_check(
         excluded_makers: excluded.into_iter().collect(),
         exception_id: pick.exception().map(|exception| exception.id.clone()),
         candidates,
+        slowed_from,
     }
 }
 
@@ -816,6 +898,39 @@ struct Row {
 }
 
 type Placed<'a> = (usize, &'a PlanAccount, Candidate);
+
+/// The order of preference, field by field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    resumed: Reverse<bool>,
+    pool: Pool,
+    /// The same account, then the same tuple.
+    same: Reverse<(bool, bool)>,
+    same_tier: bool,
+    reserve: bool,
+    pace: bool,
+    order: usize,
+    week_spare: bool,
+    position: usize,
+}
+
+impl Rank {
+    /// The order if nothing slowed down.
+    const fn unslowed(self) -> Self {
+        Self {
+            reserve: false,
+            pace: false,
+            week_spare: false,
+            ..self
+        }
+    }
+}
+
+/// A share of a window that the account keeps back.
+struct Margin {
+    reason: SlowReason,
+    full: Box<dyn Fn(f64) -> bool>,
+}
 
 struct Pick<'a> {
     policy: &'a ActivePolicy,
@@ -986,6 +1101,7 @@ impl Pick<'_> {
                 gates: Vec::new(),
                 pace: Vec::new(),
                 reserve: None,
+                week_spare: None,
             },
             while_lasts: option.while_lasts,
             usable,
@@ -1074,7 +1190,7 @@ impl Pick<'_> {
     }
 
     /// Every row on every account, in the order they are preferred.
-    fn rank(&self, rows: &[Row]) -> Vec<Candidate> {
+    fn rank(&self, rows: &[Row]) -> (Vec<Candidate>, Option<SlowedFrom>) {
         let reserve = self.claude_reserve();
         let pools = [Pool::Primary, Pool::Overflow].map(|pool| (pool, self.pool(pool)));
         let (mut ranked, mut unplaced) = (Vec::new(), Vec::new());
@@ -1094,20 +1210,30 @@ impl Pick<'_> {
                     })
                     .collect();
                 let pace = self.weekly_pace(row, &group);
+                let spare = self.week_spare(&group);
                 for (position, account, mut item) in group {
                     item.pace.clone_from(&pace);
                     item.reserve = reserve.clone().filter(|_| claude);
+                    item.week_spare = spare.as_ref().and_then(|(id, used)| {
+                        let own = claude_week(account, self.snapshot.at)?;
+                        (own >= WEEK_NEARLY_USED).then(|| WeekSpare {
+                            used_percent: own,
+                            other_account_id: id.clone(),
+                            other_used_percent: *used,
+                        })
+                    });
                     let [resumed, same_account, same_tuple] = self.preferred(&item, account);
-                    let key = (
-                        Reverse(resumed),
-                        *pool,
-                        Reverse((same_account, same_tuple)),
-                        row.same_tier,
-                        item.reserve.is_some(),
-                        !item.pace.is_empty(),
+                    let key = Rank {
+                        resumed: Reverse(resumed),
+                        pool: *pool,
+                        same: Reverse((same_account, same_tuple)),
+                        same_tier: row.same_tier,
+                        reserve: item.reserve.is_some(),
+                        pace: !item.pace.is_empty(),
                         order,
+                        week_spare: item.week_spare.is_some(),
                         position,
-                    );
+                    };
                     ranked.push((key, item));
                 }
             }
@@ -1117,20 +1243,115 @@ impl Pick<'_> {
                 unplaced.push(item);
             }
         }
+        let unslowed = self.unslowed(&ranked);
         // Overflow waits for the whole primary pool, whatever tuple was asked for. Only the same
         // verified session goes on where it runs.
         let primary =
             (ranked.iter()).any(|(_, item)| item.pool == Some(Pool::Primary) && item.eligible());
         for (key, item) in &mut ranked {
-            let waits = primary && item.pool == Some(Pool::Overflow) && key.0 == Reverse(false);
+            let waits =
+                primary && item.pool == Some(Pool::Overflow) && key.resumed == Reverse(false);
             let reasons = waits.then_some("primary_available").into_iter();
             let reasons = reasons.chain(self.not_requested(item));
             item.blockers.extend(reasons.map(Blocker::never));
         }
         ranked.sort_by_key(|(key, _)| *key);
-        (ranked.into_iter().map(|(_, item)| item))
+        let slowed_from = unslowed.and_then(|key| self.slowed_from(&ranked, key));
+        let candidates = (ranked.into_iter().map(|(_, item)| item))
             .chain(unplaced)
-            .collect()
+            .collect();
+        (candidates, slowed_from)
+    }
+
+    /// The candidate that would be chosen if nothing slowed down, by the same rules otherwise.
+    fn unslowed(&self, ranked: &[(Rank, Candidate)]) -> Option<Rank> {
+        let could = |item: &Candidate| {
+            (item.blockers.iter()).all(|blocker| SlowReason::blocks(blocker.reason))
+        };
+        let primary = (ranked.iter()).any(|(key, item)| key.pool == Pool::Primary && could(item));
+        (ranked.iter())
+            .filter(|(key, item)| {
+                let waits = primary && key.pool == Pool::Overflow && !key.resumed.0;
+                could(item) && !waits && self.not_requested(item).is_none()
+            })
+            .map(|(key, _)| *key)
+            .min_by_key(|key| key.unslowed())
+    }
+
+    /// Why that candidate was not chosen. `None` when it was.
+    fn slowed_from(&self, ranked: &[(Rank, Candidate)], wanted: Rank) -> Option<SlowedFrom> {
+        let chosen = ranked.iter().find(|(_, item)| item.eligible());
+        if chosen.is_some_and(|(key, _)| *key == wanted) {
+            return None;
+        }
+        let (_, item) = ranked.iter().find(|(key, _)| *key == wanted)?;
+        let account_id = item.account_id.clone()?;
+        let slowed = |reason, window: &WindowUse, until| SlowedFrom {
+            account_id: account_id.clone(),
+            reason,
+            window: window.name.clone(),
+            used_percent: window.used_percent,
+            until,
+        };
+        let named = |name: &str| item.windows.iter().find(|window| window.name == name);
+        // The margin that ends last says when a start is possible again.
+        let mut last: Option<SlowedFrom> = None;
+        for margin in self.margins(&account_id, item.session == SessionUse::New) {
+            for window in item.windows.iter().filter(|window| {
+                window.used_percent.is_some_and(|used| (margin.full)(used))
+                    && window
+                        .resets_at
+                        .is_none_or(|reset| reset > self.snapshot.at)
+            }) {
+                let end = |until: Option<i64>| until.unwrap_or(i64::MAX);
+                if (last.as_ref()).is_none_or(|last| end(window.resets_at) > end(last.until)) {
+                    last = Some(slowed(margin.reason, window, window.resets_at));
+                }
+            }
+        }
+        if last.is_some() {
+            return last;
+        }
+        // Nothing keeps it out, so the order put another candidate before it.
+        let (chosen, _) = chosen?;
+        if let Some(reserve) = item.reserve.as_ref().filter(|_| !chosen.reserve) {
+            let until = Some(reserve.next_reset_at);
+            return Some(slowed(
+                SlowReason::ClaudeReserve,
+                named(&reserve.pace.window)?,
+                until,
+            ));
+        }
+        if !chosen.pace
+            && let Some(pace) = item.pace.iter().find(|pace| pace.account_id == account_id)
+        {
+            let window = named(&pace.window)?;
+            return Some(slowed(SlowReason::WeeklyPace, window, window.resets_at));
+        }
+        item.week_spare.as_ref()?;
+        let window = named(CLAUDE_WEEK)?;
+        Some(slowed(
+            SlowReason::ClaudeWeekSpare,
+            window,
+            window.resets_at,
+        ))
+    }
+
+    /// A Claude subscription of this pool that can take the tuple and has used less than half of
+    /// its week. New workers alone look for one, and only a nearly used week gives way to it.
+    fn week_spare(&self, group: &[Placed<'_>]) -> Option<(String, f64)> {
+        if !matches!(
+            self.request.intent,
+            Intent::New {
+                unbound_worker: true
+            }
+        ) {
+            return None;
+        }
+        group.iter().find_map(|(_, account, item)| {
+            let used = claude_week(account, self.snapshot.at)?;
+            (item.eligible() && used < WEEK_SPARE).then(|| (account.id.clone(), used))
+        })
     }
 
     /// An override and a continuation are exact. The other rows only show the primary pool's room.
@@ -1276,7 +1497,8 @@ impl Pick<'_> {
             .and_then(|reading| parse_limit_timestamp(&reading.read_at))
             .is_some_and(|read| read > stop.at);
         let room = |window: &&AccountLimitWindow| {
-            gate::percent(window).is_some_and(|used| used <= f64::from(self.snapshot.room_percent))
+            gate::percent(window)
+                .is_some_and(|used| !self.snapshot.room_percent.full(Purpose::Move, used))
                 && reset(window).is_none_or(|reset| reset > self.snapshot.at)
         };
         if read_after && !windows.is_empty() && windows.iter().all(room) {
@@ -1287,6 +1509,37 @@ impl Pick<'_> {
                 .map(|window| reset(window).filter(|reset| *reset > self.snapshot.at)),
         );
         Some(Blocker::at("stopped_at_limit", lifts))
+    }
+
+    /// What the account keeps back near its limits, for this request.
+    fn margins(&self, account: &str, new_session: bool) -> Vec<Margin> {
+        let (room, purpose) = (self.snapshot.room_percent, self.request.purpose);
+        let mut margins = vec![Margin {
+            reason: SlowReason::NoRoom,
+            full: Box::new(move |used| room.full(purpose, used)),
+        }];
+        let rule = self.policy.account_rule(account);
+        let stop = 100.0 - f64::from(rule.reserve_pct);
+        if rule.reserve_pct > 0 {
+            margins.push(Margin {
+                reason: SlowReason::ReserveReached,
+                full: Box::new(move |used| used >= stop),
+            });
+        }
+        let start = stop - f64::from(rule.new_worker_room_pct);
+        if new_session && rule.new_worker_room_pct > 0 {
+            margins.push(Margin {
+                reason: SlowReason::NewWorkerRoom,
+                full: Box::new(move |used| used > start),
+            });
+        }
+        if self.risk == Risk::High {
+            margins.push(Margin {
+                reason: SlowReason::HighRiskMargin,
+                full: Box::new(|used| used >= f64::from(HIGH_RISK_PERCENT)),
+            });
+        }
+        margins
     }
 
     /// Plan gates, the room verdict, the configured reserve and the high-risk margin over the
@@ -1315,29 +1568,26 @@ impl Pick<'_> {
             // The launch gate's rule, over the windows of the model's group.
             blockers.extend(over("vendor_limit_reached", &|used| used >= 100.0));
         }
-        let room = f64::from(self.snapshot.room_percent);
-        blockers.extend(over("no_room", &|used| used > room));
+        let margins = self.margins(&account.id, new_session);
+        let (room, margins) = margins.split_at(1);
+        let room = room
+            .iter()
+            .filter_map(|margin| over(margin.reason.code(), &margin.full))
+            .collect::<Vec<_>>();
+        let full = !room.is_empty();
+        blockers.extend(room);
         let qualified = !windows.is_empty()
             && known.len() == windows.len()
-            && (self.snapshot.fresh(account))
-                .is_some_and(|reading| reading.verdict != LimitVerdict::Unknown);
+            && (self.snapshot.fresh(account)).is_some_and(|reading| {
+                // A window that was left out may be the full one. The stored verdict hides
+                // that where another window is above the move bound.
+                reading.verdict != LimitVerdict::Unknown && (full || !reading.incomplete)
+            });
         if !qualified {
             blockers.push(Blocker::at("limits_unknown", None));
         }
-        let rule = self.policy.account_rule(&account.id);
-        let stop = 100.0 - f64::from(rule.reserve_pct);
-        if rule.reserve_pct > 0 {
-            blockers.extend(over("reserve_reached", &|used| used >= stop));
-        }
-        let start = stop - f64::from(rule.new_worker_room_pct);
-        if new_session && rule.new_worker_room_pct > 0 {
-            blockers.extend(over("new_worker_room", &|used| used > start));
-        }
-        if self.risk == Risk::High {
-            blockers.extend(over("high_risk_margin", &|used| {
-                used >= f64::from(HIGH_RISK_PERCENT)
-            }));
-        }
+        let margins = margins.iter();
+        blockers.extend(margins.filter_map(|margin| over(margin.reason.code(), &margin.full)));
         blockers
     }
 
@@ -1368,7 +1618,8 @@ impl Pick<'_> {
             .filter(|gate| gate.kind == LimitGateKind::OverflowMaximum)
             .filter(|gate| gate.gate.window.as_deref() == Some(window))
             .map(|gate| gate.limit_percent);
-        let stops = [Some(self.snapshot.room_percent), account.ceiling, margin];
+        let room = self.snapshot.room_percent.percent(self.request.purpose);
+        let stops = [Some(room), account.ceiling, margin];
         f64::from(
             stops
                 .into_iter()
@@ -1416,12 +1667,17 @@ impl Pick<'_> {
                 weekly(account.windows(&item.tuple.model))
                     .filter_map(|window| {
                         let samples = forecast::cycle(&account.history, reading, window);
-                        let now = samples.last()?.0;
+                        let &(now, used) = samples.last()?;
                         // The newest sample that is six hours old, and not much older.
                         let first = samples.iter().rposition(|(at, _)| {
                             (PACE_SPAN_MS..=PACE_SPAN_MS + forecast::MAX_GAP).contains(&(now - at))
                         })?;
+                        // A burst at the start of a week says little about its other days.
                         self.projected(account, &item.gates, window, &samples[first..])
+                            .filter(|pace| {
+                                used >= WEEK_BARELY_USED
+                                    || pace.stops_at <= now.saturating_add(BARELY_USED_REACH_MS)
+                            })
                     })
                     .min_by_key(|pace| pace.stops_at)
             })
@@ -1557,6 +1813,19 @@ fn gate_blocker(item: &AccountPlanGate) -> Option<Blocker> {
             Blocker::at(reason, reset.and_then(parse_limit_timestamp))
         },
     )
+}
+
+/// The general weekly window of Claude Code. A week of single models is not it.
+const CLAUDE_WEEK: &str = "seven_day";
+
+/// The use of a Claude subscription's current week.
+fn claude_week(account: &PlanAccount, at: i64) -> Option<f64> {
+    if account.client != AccountClient::ClaudeCode {
+        return None;
+    }
+    let windows = &account.reading.as_ref()?.windows;
+    let window = windows.iter().find(|window| window.name == CLAUDE_WEEK)?;
+    gate::percent(window).filter(|_| reset(window).is_none_or(|reset| reset > at))
 }
 
 fn weekly(windows: Vec<&AccountLimitWindow>) -> impl Iterator<Item = &AccountLimitWindow> {

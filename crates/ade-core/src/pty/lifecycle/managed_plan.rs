@@ -39,6 +39,16 @@ fn held_until(blockers: &[pick::Blocker]) -> Option<String> {
     })
 }
 
+/// When an account that only slows down can take the work again.
+fn slowed_end(blockers: &[pick::Blocker]) -> Option<String> {
+    let ends = blockers.iter().map(|blocker| match blocker.lifts {
+        pick::Lifts::At(until) if pick::SlowReason::blocks(blocker.reason) => Some(until),
+        _ => None,
+    });
+    let ends = ends.collect::<Option<Vec<_>>>()?;
+    ends.into_iter().max().map(crate::supervisor::timestamp)
+}
+
 pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
     let saved = store.project_account_plan(project).map_err(store_failure)?;
     Ok(
@@ -318,10 +328,12 @@ pub(super) fn new_start(project_id: &str, kind: Kind, unbound: bool) -> pick::Re
         intent: pick::Intent::New {
             unbound_worker: unbound && kind != Kind::Standing,
         },
+        purpose: pick::Purpose::Start,
         limit_stops: Vec::new(),
     }
 }
 
+/// Another account for a role's work: a move, a failback or a recovery.
 pub(super) fn successor(
     role: &AdapterRole,
     kind: Kind,
@@ -364,6 +376,7 @@ pub(super) fn successor(
         needs,
         image_attachments: false,
         intent,
+        purpose: pick::Purpose::Move,
         limit_stops: Vec::new(),
     }
 }
@@ -485,6 +498,14 @@ pub(super) fn move_skips(
             });
             continue;
         }
+        if let Some(until) = slowed_until(items, id) {
+            skipped.push(AccountMoveSkip {
+                account_id: id.into(),
+                reason: MoveSkipReason::Slowed,
+                until,
+            });
+            continue;
+        }
         let first = item["reasons"]
             .as_array()
             .and_then(|reasons| reasons.iter().find(|reason| *reason != HELD))
@@ -514,6 +535,27 @@ pub(super) fn move_skips(
             until: None,
         });
     }
+}
+
+/// Whether some model has only the account's slowdown in its way (accounts.md 5.3), and the first
+/// time it lifts, absent while one of them has no known time.
+fn slowed_until(items: &[serde_json::Value], account: &str) -> Option<Option<String>> {
+    let slowed = |item: &&serde_json::Value| {
+        item["account_id"] == account
+            && item["reasons"].as_array().is_some_and(|reasons| {
+                !reasons.is_empty()
+                    && (reasons.iter())
+                        .all(|reason| reason.as_str().is_some_and(pick::SlowReason::blocks))
+            })
+    };
+    let ends: Vec<_> = items
+        .iter()
+        .filter(slowed)
+        .map(|item| item["until"].as_str())
+        .collect();
+    let ends = (!ends.is_empty()).then_some(ends)?;
+    let known = ends.into_iter().collect::<Option<Vec<_>>>();
+    Some(known.and_then(|known| known.into_iter().min().map(str::to_owned)))
 }
 
 /// The skip of an account that is itself on hold now.
@@ -811,7 +853,10 @@ fn prepare(
                 billing_verified.insert(row.account.id.clone());
                 if scan.refresh
                     && client.definition().capabilities.limit_probe.is_some()
-                    && service.recovery_verdict(&row) == LimitVerdict::Unknown
+                    && match request.purpose {
+                        pick::Purpose::Start => service.start_verdict(&row),
+                        pick::Purpose::Move => service.recovery_verdict(&row),
+                    } == LimitVerdict::Unknown
                     && std::time::Instant::now() < refresh_until
                 {
                     let _ = service.read_account_limits(&row.account.id);
@@ -915,14 +960,14 @@ fn no_room(decision: &Decision) -> super::Failure {
                 "effort": item.effort,
                 "reasons": item.blockers.iter().map(|blocker| blocker.reason).collect::<Vec<_>>(),
             });
-            if let Some(until) = held_until(&item.blockers) {
+            if let Some(until) = held_until(&item.blockers).or_else(|| slowed_end(&item.blockers)) {
                 row["until"] = json!(until);
             }
             row
         })
         .collect();
     let held = reasons.iter().any(|row| row["reasons"] == json!([HELD]));
-    error(
+    let mut failure = error(
         ErrorCode::NoAccount,
         if held {
             "The project account plan has no eligible launch while an account is on hold"
@@ -931,7 +976,18 @@ fn no_room(decision: &Decision) -> super::Failure {
         },
         true,
         json!({"reason": code, "retry_at": retry_at.map(crate::supervisor::timestamp), "candidates": reasons}),
-    )
+    );
+    if let Some(slowed) = &decision.slowed_from {
+        let slowed = json!({
+            "account_id": slowed.account_id,
+            "reason": slowed.reason,
+            "window": slowed.window,
+            "used_percent": slowed.used_percent,
+            "until": slowed.until.map(crate::supervisor::timestamp),
+        });
+        failure.details.insert("slowed_from".into(), slowed);
+    }
+    failure
 }
 
 /// Read-only routing for a saved plan or an editor draft. No vendor probes or
@@ -1008,10 +1064,12 @@ pub(crate) fn preview(
     let active_id = active.as_ref().map(|row| row.account_id.as_str());
     let (request, review) = if let Some(role) = &role {
         let (kind, review) = active_route(db, role)?;
-        (
-            successor(role, kind, active_id.unwrap_or_default(), active.is_some()),
-            review,
-        )
+        let mut request = successor(role, kind, active_id.unwrap_or_default(), active.is_some());
+        if active.is_none() {
+            // Nothing runs, so this is what the next start would take.
+            request.purpose = pick::Purpose::Start;
+        }
+        (request, review)
     } else {
         (new_start(project_id, Kind::Implementation, true), None)
     };
@@ -1233,6 +1291,7 @@ pub(super) fn start_hint(
             unbound_worker: role.as_ref().is_none_or(|r| r.session.is_none())
                 && kind != Kind::Standing,
         },
+        purpose: pick::Purpose::Start,
         limit_stops: Vec::new(),
     };
     let (policy, criteria) = prepare(

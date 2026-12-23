@@ -181,6 +181,7 @@ impl Store {
             failure.map(|_| AccountLimitReading {
                 codex_credits: None,
                 codex_reset_grants: None,
+                incomplete: false,
                 source: LimitSource::ClaudeUsageCommand,
                 read_at: timestamp(at),
                 verdict: LimitVerdict::Unknown,

@@ -20,6 +20,9 @@ use crate::{
     },
 };
 
+/// The evaluator's reason for an account without room.
+const NO_ROOM: &str = "no_room";
+
 /// What a launch does to the person's choice (accounts.md 3.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::pty::lifecycle) enum Choice {
@@ -462,7 +465,39 @@ impl Press {
         {
             return Err(unusable(id, "metered"));
         }
-        self.own_account(service, db, source, preview)
+        self.own_account(service, db, source, preview)?;
+        self.own_room(service, db, source, preview)
+    }
+
+    /// Room on the session's own account by the start bound. A reading that stays unknown sends
+    /// the session nowhere: the start gates have already looked at it.
+    fn own_room(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        source: &Source,
+        preview: bool,
+    ) -> Result<()> {
+        let id = source.account_id.as_str();
+        let read = || {
+            let account =
+                (db.lock().expect("store poisoned").account(id)).map_err(store_failure)?;
+            account.ok_or_else(changed)
+        };
+        let mut row = read()?;
+        if !preview && service.start_verdict(&row) == LimitVerdict::Unknown {
+            let _ = service.read_account_limits(id);
+            row = read()?;
+        }
+        if service.start_verdict(&row) != LimitVerdict::Full {
+            return Ok(());
+        }
+        let reading = row.account.limits.as_ref();
+        let until = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+        let mut refusal = unusable(id, NO_ROOM);
+        let until = until.map(crate::supervisor::timestamp);
+        refusal.details.insert("until".into(), json!(until));
+        Err(refusal)
     }
 
     /// Whether ADE can take the session to that account: the same client, and homes whose history
@@ -498,6 +533,7 @@ impl Press {
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
         let mut excluded = BTreeSet::new();
+        let mut own = None;
         if let Some(source) = &self.source {
             match self.own_account_by_plan(service, db, source, preview) {
                 Ok(()) => {
@@ -517,6 +553,8 @@ impl Press {
                     if !carried {
                         return Err(cause);
                     }
+                    own = Some(cause)
+                        .filter(|cause| cause.details.get("reason") == Some(&json!(NO_ROOM)));
                 }
                 Err(cause) => return Err(cause),
             }
@@ -553,7 +591,12 @@ impl Press {
                 },
             ) {
                 Ok(pick) => pick,
-                Err(cause) => return Err(forbidden.unwrap_or(cause)),
+                Err(mut cause) => {
+                    if let Some(own) = &own {
+                        with_own_account(&mut cause, own);
+                    }
+                    return Err(forbidden.unwrap_or(cause));
+                }
             };
             let id = pick.selected.account_id.clone();
             if let Some(source) = &self.source {
@@ -612,6 +655,38 @@ impl Press {
     }
 }
 
+/// No other account can take the session. Its own one has no room either, and the refusal says so:
+/// the plan's choice left it out before it could name the reason.
+fn with_own_account(cause: &mut super::super::Failure, own: &super::super::Failure) {
+    if cause.code != ErrorCode::NoAccount {
+        return;
+    }
+    let account = own.details.get("account_id").cloned().unwrap_or_default();
+    let until = own.details.get("until").cloned().unwrap_or_default();
+    let items = (cause.details.get_mut("candidates")).and_then(serde_json::Value::as_array_mut);
+    let mut others = false;
+    for item in items.into_iter().flatten() {
+        if item["account_id"] != account {
+            others |= item["account_id"].is_string();
+        } else if item["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|reason| reason == EXCLUDED))
+        {
+            item["reasons"] = json!([NO_ROOM]);
+            item["until"] = until.clone();
+        }
+    }
+    // The first of the two times, and none where one is unknown: it could come sooner.
+    let first = match (cause.details.get("retry_at"), &until) {
+        (Some(serde_json::Value::String(other)), serde_json::Value::String(own)) => {
+            json!(other.min(own))
+        }
+        (_, own) if !others => own.clone(),
+        _ => serde_json::Value::Null,
+    };
+    cause.details.insert("retry_at".into(), first);
+}
+
 /// A request for one model, whether or not the project's table lists it: the plan picks only the
 /// account. The owner's limits on models and effort still count.
 fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: Option<&str>) -> pick::Request {
@@ -634,6 +709,11 @@ fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: Option<&str>
             account_id: source.unwrap_or_default().into(),
             session_verified: source.is_some(),
         }),
+        // The session's own account is not a candidate here, so with a session it is a move.
+        purpose: match source {
+            Some(_) => pick::Purpose::Move,
+            None => pick::Purpose::Start,
+        },
         ..request
     }
 }

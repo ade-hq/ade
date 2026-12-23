@@ -94,6 +94,7 @@ fn reading(client: AccountClient, at: i64, weekly: f64, five_hour: f64) -> Accou
         codex_credits: None,
         codex_reset_grants: None,
         source: LimitSource::CodexAppServer,
+        incomplete: false,
         read_at: timestamp(at),
         verdict: if weekly.max(five_hour) > 90.0 {
             LimitVerdict::Full
@@ -213,7 +214,7 @@ impl Setup {
                 profiles: profiles(),
                 capacity_blocks: Vec::new(),
                 review: None,
-                room_percent: 90,
+                room_percent: Room(Some(90)),
                 fresh_ms: 300_000,
             },
             request: Request {
@@ -225,6 +226,7 @@ impl Setup {
                 intent: Intent::New {
                     unbound_worker: true,
                 },
+                purpose: Purpose::Start,
                 limit_stops: Vec::new(),
             },
         }
@@ -1433,7 +1435,7 @@ fn inputs() -> Inputs {
     Inputs {
         project_id: PROJECT.into(),
         at: NOW,
-        room_percent: 90,
+        room_percent: Room(Some(90)),
         fresh_ms: 300_000,
         profiles: profiles(),
         billing_verified: [CLAUDE_1, CODEX_1, CODEX_2, AGY_1]
@@ -1742,7 +1744,7 @@ fn a_snapshot_reads_billing_starts_and_model_groups() {
             .unwrap()
     });
     let mut roomy = inputs();
-    roomy.room_percent = 100;
+    roomy.room_percent = Room(Some(100));
     let decision = decide(&fixture, Kind::Implementation, roomy);
     assert_eq!(
         blockers(&decision, NEON_XHIGH, AGY_1),
@@ -2082,7 +2084,7 @@ fn a_projection_ends_where_new_starts_end() {
     const DEMOTED: &str = NEON;
     check(rows! {
         "the high-risk margin, 67 hours away", Implementation, |s| {
-            pace(s, 35.5); s.snapshot.room_percent = 100; s.request.risk = Some(Risk::High);
+            pace(s, 35.5); s.snapshot.room_percent = Room(Some(100)); s.request.risk = Some(Risk::High);
         } => DEMOTED;
         "the room limit, 67 hours away", Implementation, |s| pace(s, 35.5) => DEMOTED;
         "the plan's weekly overflow maximum, 40 hours away", Implementation, |s| {

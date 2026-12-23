@@ -234,6 +234,7 @@ wire_enum!(MoveSkipReason {
     BillingRouteUnknown,
     CodexTrustPending,
     AccountHeld,
+    Slowed,
     Unavailable
 });
 
@@ -386,6 +387,10 @@ pub struct AccountLimitReading {
     pub codex_credits: Option<CodexCredits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_reset_grants: Option<CodexResetGrants>,
+    /// The source reported a window that is not here or could not be read whole. The verdict does
+    /// not show it: one window above the move bound already makes that `full`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

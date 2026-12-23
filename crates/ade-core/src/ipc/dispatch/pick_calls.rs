@@ -865,6 +865,7 @@ mod tests {
                 source: LimitSource::CodexAppServer,
                 verdict: LimitVerdict::Room,
                 read_at: timestamp(at),
+                incomplete: false,
                 windows: vec![AccountLimitWindow {
                     model: None,
                     name: "weekly".into(),
@@ -879,7 +880,7 @@ mod tests {
         };
         let mut snapshot = Snapshot {
             at,
-            room_percent: 90,
+            room_percent: pick::Room(Some(90)),
             fresh_ms: 300_000,
             plan_revision: 1,
             profiles: Vec::new(),

@@ -92,6 +92,7 @@ pub(crate) fn read(data: Value, at: i64) -> Option<AccountLimitReading> {
     Some(AccountLimitReading {
         codex_credits: None,
         codex_reset_grants: None,
+        incomplete: false,
         source: LimitSource::OpenCode2Console,
         read_at: timestamp(at),
         // The API describes one Console workspace. It cannot guarantee the
