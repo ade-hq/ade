@@ -1,0 +1,119 @@
+/* The Engines block of Local models (local-engines.md 7, ADE-24): one
+   interface for phone and desktop; rows wrap rather than scroll sideways. */
+
+.engines h3,
+.engines h4 {
+  margin: 0;
+}
+
+.engines-rows {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.engines-row {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
+.engines-row:first-child {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+
+.engines-row p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.engines-backend {
+  font-weight: normal;
+  color: var(--text-muted);
+}
+
+.engines-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.engines-facts li {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.engines-facts [data-gpu="verified"],
+.engines-facts [data-cpu-fallback="yes"] {
+  color: var(--ok);
+}
+
+.engines-facts [data-gpu="verification_pending"] {
+  color: var(--warn);
+}
+
+.engines-refusal {
+  color: var(--text-muted);
+}
+
+.engines-row [role="alert"] {
+  color: var(--danger);
+}
+
+.engines-placements {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+
+.engines-row progress {
+  inline-size: 100%;
+}
+
+.engines-row select,
+.engines-row button {
+  min-block-size: var(--touch-target);
+}
+
+.engines-devices {
+  margin-block-start: var(--space-3);
+}
+
+.engines-devices ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.engines-devices li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.engines-simple {
+  margin-block-end: var(--space-3);
+}
+
+@media (min-width: 44rem) {
+  .engines-placements {
+    flex-wrap: nowrap;
+  }
+
+  .engines-placements span {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+}

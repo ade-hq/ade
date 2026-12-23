@@ -23,6 +23,8 @@ import type {
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
+import { installRunning } from "./engine-rows";
+import { Engines, SimpleEngines } from "./Engines";
 import { formatDecimalSize, formatVramSize } from "./local-model-size";
 import { LlamaModelActions, ManagedLlama } from "./ManagedLlama";
 import { installing, managedFailure, ManagedOllama } from "./ManagedOllama";
@@ -448,9 +450,21 @@ export function LocalModelsPage(props: { title: string }) {
       managedFailure(llamaRuntime()),
     );
   });
+  // ADE-24: a row that installs or changes state keeps the snapshot fresh.
+  const enginesWorking = createMemo(() =>
+    Boolean(
+      view()?.engines?.some(
+        (row) =>
+          row.install === "installing" ||
+          installRunning(row.progress) ||
+          row.transition,
+      ),
+    ),
+  );
   const polling = createMemo(
     () =>
       working() ||
+      enginesWorking() ||
       managed()?.process.state === "running" ||
       llama()?.runtime.process.state === "running",
   );
@@ -725,6 +739,18 @@ export function LocalModelsPage(props: { title: string }) {
           }
         />
       </Show>
+      <Show when={view()?.engines}>
+        {(rows) => (
+          <Engines
+            rows={rows()}
+            devices={view()?.devices}
+            models={view()?.reviewed_catalogue ?? []}
+            pending={pending()}
+            act={(action) => void act(action)}
+            size={decimalSize}
+          />
+        )}
+      </Show>
       <details
         class="card local-models-engines"
         open={enginesNeedAttention() || enginesExpanded()}
@@ -741,6 +767,15 @@ export function LocalModelsPage(props: { title: string }) {
         </summary>
         <div class="local-models-engine-content">
           <section aria-labelledby="local-models-runtime">
+            <Show when={view()?.engines}>
+              {(rows) => (
+                <SimpleEngines
+                  rows={rows()}
+                  devices={view()?.devices}
+                  size={decimalSize}
+                />
+              )}
+            </Show>
             <Show when={llama()}>
               {(engine) => (
                 <ManagedLlama
