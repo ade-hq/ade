@@ -2,7 +2,7 @@
 // holds for a person, and the overview lists both while only the owner can move
 // them. The file sorts first, so a run that stops at its time limit still has
 // its frames.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { shot } from "./support/core-build";
 import { addControlCore } from "./support/control-core";
 import {
@@ -18,6 +18,7 @@ const words = {
     stalledRow: "проверка не началась, ни автор, ни ПМ не запущены",
     heldRow: "прогон ждёт вашего одобрения",
     stalled: "Проверка gate не началась.",
+    running: "Проверки идут.",
     held: "GitHub ждёт вашего одобрения, чтобы запустить deploy.",
     link: "Открыть на GitHub",
   },
@@ -27,6 +28,7 @@ const words = {
       "a check has not started, neither the author nor the PM is running",
     heldRow: "a run waits for your approval",
     stalled: "The check gate has not started.",
+    running: "Checks are running.",
     held: "GitHub holds deploy until you approve it",
     link: "Open on GitHub",
   },
@@ -40,10 +42,14 @@ for (const width of [390, 1440])
     const at = `${language}-${String(width)}`;
 
     test(`CI that waits for the owner, ${at}`, async ({ page }, info) => {
-      const frame = async (state: string) => {
+      const frame = async (state: string, part?: Locator) => {
         await page.evaluate(async () => {
           await document.fonts.ready;
         });
+        // Side by side the pane scrolls on its own, and a frame holds what it shows.
+        await part?.evaluate((element) =>
+          element.scrollIntoView({ block: "start" }),
+        );
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBeLessThanOrEqual(width);
@@ -92,7 +98,12 @@ for (const width of [390, 1440])
           "href",
           `https://github.com/example/payments/actions/runs/${String(run)}`,
         );
-        await frame(state);
+        const checks = page.locator('[data-part="task-checks"]');
+        // A stalled check and "running" would contradict each other.
+        if (state === "stall")
+          await expect(checks).not.toContainText(text.running);
+        await frame(state, checks);
+        await expect(standing).toBeInViewport({ ratio: 1 });
         await page.goto("/?section=overview");
       }
     });
