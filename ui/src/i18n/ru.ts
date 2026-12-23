@@ -1221,7 +1221,7 @@ export const ru: typeof en = {
       moveInterrupted: "Перенос прерван.",
       moveFailed:
         "Перенос не удался, агент остановлен. Запустите его кнопкой «Продолжить».",
-      idle: "Простаивает",
+      idle: "Свободен",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Ждёт первого сообщения",
       /** ADE-413: сначала последствие, потом причина, потом что сделать. */
@@ -1261,7 +1261,7 @@ export const ru: typeof en = {
         running: "Работает",
         waiting_input: "Свободен",
         waiting_approval: "Ждёт подтверждения",
-        at_limit: "Достигнут лимит",
+        at_limit: "Лимит исчерпан",
         ended: "Остановлен",
         unknown: "Состояние неизвестно",
       },
@@ -1917,7 +1917,7 @@ export const ru: typeof en = {
       starting: "Запускается",
       running: "Работает",
       waiting_approval: "Ждёт подтверждения",
-      at_limit: "Достигнут лимит",
+      at_limit: "Лимит исчерпан",
       ended: "Завершён",
       exited: "Завершён",
       lost: "Связь потеряна",
