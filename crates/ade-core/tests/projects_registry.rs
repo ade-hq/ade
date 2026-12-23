@@ -780,6 +780,49 @@ fn a_restored_copy_or_another_disk_keeps_the_project_and_its_later_move() {
 }
 
 #[test]
+fn a_project_with_only_its_git_directory_restored_keeps_its_record_when_it_moves() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let main = f.path("restored");
+    let git_dir = main.join(".git");
+    f.init(&main);
+    f.commit(&main);
+    let original = f.register(&main).project;
+    let stored = || {
+        let store = f.store.lock().unwrap();
+        let project = store.project(&original.id).unwrap().unwrap();
+        (project, store.worktrees(&original.id).unwrap().remove(0))
+    };
+    let (project, tree) = stored();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let backup = f.scratch.path().join("backup.git");
+    fs::rename(&git_dir, &backup).unwrap();
+    f.tool(
+        f.scratch.path(),
+        "/usr/bin/cp",
+        [OsStr::new("-a"), backup.as_os_str(), git_dir.as_os_str()],
+    );
+    let common_id = f.platform.paths.file_id(&git_dir).unwrap();
+    assert_ne!(project.common_dir_file_id, common_id);
+    reconcile(&f, &original.id).unwrap();
+    let (restored, seen) = stored();
+    assert_eq!(restored.common_dir_file_id, common_id);
+    assert!(seen.seen_at > tree.seen_at);
+    // The folder, the branch and the commit are the same: nothing else renews `seen_at`.
+    assert_eq!(
+        (seen.file_id, seen.branch, seen.head),
+        (tree.file_id, tree.branch, tree.head)
+    );
+
+    let moved = f.path("restored-moved");
+    fs::rename(&main, &moved).unwrap();
+    let relocated = f.register(&moved);
+    assert_eq!(relocated.outcome, RegisterOutcome::Relocated);
+    assert_eq!(relocated.project.id, original.id);
+}
+
+#[test]
 fn a_new_repository_at_a_removed_projects_path_gets_its_own_main_worktree() {
     let Some(f) = Fixture::new() else {
         return;
