@@ -1189,9 +1189,33 @@ async function run() {
   }
 }
 
+// ADE-452: two questions to the owner once the window shows the notices. The second waits for
+// the first one's notice, so the notices come in the order of the questions.
+async function notices() {
+  const { project, roles } = JSON.parse(await readFile(state, "utf8"));
+  const client = await connect();
+  try {
+    await asked("notices-service");
+    await client.request("notifications.configure", { desktop: true, telegram: false });
+    const rows = [];
+    for (const text of ["Какой срок возврата указать?", "Нужна ли печать накладных?"]) {
+      if (rows.length > 0) await asked("notices-first");
+      const question = await file("notice-question.md", `${text}\n`);
+      const { message } = await ade(client, project, roles.pm, [
+        "mail", "send", "--to", "owner", "--question", "--text-file", question,
+      ]);
+      rows.push(message.id);
+    }
+    await done("notices-rows", JSON.stringify(rows));
+  } finally {
+    client.close();
+  }
+}
+
 try {
   if (action === "setup") await setup();
   else if (action === "run") await run();
+  else if (action === "notices") await notices();
   else throw new Error(`unknown action ${action}`);
 } catch (error) {
   console.error(`task path driver: ${error?.message ?? error}`);
@@ -1262,6 +1286,52 @@ overview_window() {
   stop_weston
 }
 
+# ADE-452: a window on the runner's user bus, where it stands in for the desktop's notification
+# service too. The task core sends its notices there and hands the presses back. The first run is
+# open when a notice is pressed; the second is started on a row, as the core starts ADE.
+notices_window() {
+  local mode=$1 script="$work/notices.js" socket="ade-e2e-notices-$1"
+  shift
+  {
+    printf 'globalThis.ADE_E2E_NOTICES = "%s";\n' "$mode"
+    cat "$ADE_E2E_SCRIPT"
+  } >"$script"
+  local display=(xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24"
+    env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11)
+  if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; then
+    start_weston 1440 900 "$socket" || {
+      echo "Weston did not start for the notices" >&2
+      status=1
+      return
+    }
+    display=(env -u DISPLAY "${russian[@]}" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh"
+      WAYLAND_DISPLAY="$socket" GDK_BACKEND=wayland)
+  fi
+  window "$out/notices-$mode.log" "${display[@]}" ADE_E2E_SCRIPT="$script" \
+    ADE_E2E_ROOT="$tasks_root" ADE_E2E_INSTANCE="$tasks_instance" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$user_runtime/bus" "$desktop" "$@"
+  stop_weston
+}
+
+notice_presses() {
+  local row
+  node "$tasks_driver" notices "$tasks_root/port.json" "$out/tasks" "$out/lan" "$tasks_state" \
+    >"$out/tasks-driver-notices.log" 2>&1 &
+  tasks_driver_pid=$!
+  notices_window press
+  ((status == 0)) || kill "$tasks_driver_pid" 2>/dev/null || true
+  if ! wait "$tasks_driver_pid"; then
+    echo "The notices driver failed" >&2
+    tail -n 20 "$out/tasks-driver-notices.log" >&2
+    status=1
+  fi
+  tasks_driver_pid=
+  ((status == 0)) || return 0
+  row=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))[0]' \
+    "$out/lan/notices-rows")
+  notices_window start --open "?section=overview&waiting=$row"
+}
+
 tasks_script="$work/tasks.js"
 {
   printf '%s\n' 'globalThis.ADE_E2E_TASKS = true;'
@@ -1301,6 +1371,7 @@ else
       tasks_window 390 844
     fi
     if ((tasks_failed == 0)); then overview_window; fi
+    if ((status == 0)); then notice_presses; fi
   fi
 fi
 # ADE-205 uses its own runtime-only user unit. The windows enable once,
