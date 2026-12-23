@@ -850,7 +850,9 @@ test("too large a copy is refused in words", async ({ page }) => {
   await expect(notice(page)).toHaveCount(0);
 });
 
-for (const width of [390, 1024, 1200, 1440])
+// A long notice must not cover the scrollbar: at 800 px it is as wide as the
+// terminal, at 1024 px it ends before the scrollbar.
+for (const width of [390, 800, 1024, 1200, 1440])
   for (const locale of ["ru", "en"] as const)
     test(`the copy offer at ${width}px in ${locale}`, async ({
       page,
@@ -916,11 +918,13 @@ for (const width of [390, 1024, 1200, 1440])
         });
         const scrollbar = screen.locator(".scrollbar.vertical");
         await expect(scrollbar).toHaveClass(/\bvisible\b/);
-        // The Russian notice reaches the scrollbar at every width; the English
-        // one is too short for that at 1440 px.
+        // The Russian notice reaches the scrollbar at every width but 1024 px;
+        // the English one is too short for that at 1440 px.
         if (locale === "ru") {
           const track = (await scrollbar.boundingBox())!;
-          expect(over.x + over.width).toBeGreaterThan(track.x + track.width);
+          const end = over.x + over.width;
+          if (width === 1024) expect(end).toBeLessThan(track.x);
+          else expect(end).toBeGreaterThan(track.x + track.width);
         }
         // The scrollbar runs under the notice's right end, not over it.
         expect(
