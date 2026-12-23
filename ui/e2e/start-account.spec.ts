@@ -1659,6 +1659,8 @@ async function openPlanForm(
     account: list(words.terminal.single.account),
     model: list(words.modelPicker.model),
     effort: list(words.modelPicker.effort),
+    /** Of what time the model list is, under the model. */
+    listTime: form.locator(".model-catalog-footer"),
     line: (client: string, model: string) =>
       form.getByText(words.core.launchAccount.planPick(client, model), {
         exact: true,
@@ -1705,6 +1707,7 @@ for (const kind of ["new role", "project agent"] as const) {
       await expect(line).toBeVisible();
       await expect(model).toBeDisabled();
       await expect(effort).toBeDisabled();
+      await expect(form.listTime).toHaveCount(0);
       await expect(model).toHaveText(byDefault);
       if (language === "ru") {
         await line.scrollIntoViewIfNeeded();
@@ -1718,6 +1721,7 @@ for (const kind of ["new role", "project agent"] as const) {
       await expect(form.client).toContainText("Claude Code");
       await expect(model).toBeEnabled();
       await expect(effort).toBeEnabled();
+      await expect(form.listTime).toBeVisible();
       await form.pick(model, "Claude Haiku 5.5");
       await form.start.click();
       await expect.poll(view.changed).toHaveLength(1);
