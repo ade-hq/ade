@@ -1182,7 +1182,9 @@ input:where([type="checkbox"], [type="radio"]):where(:not([role="switch"])) {
   border: 1px solid color-mix(in srgb, var(--text-muted) 70%, var(--surface));
   border-radius: 0.25rem;
   background: var(--canvas);
-  vertical-align: middle;
+  /* In a line of text: middle would reach under it, and make it higher by a
+     fraction of a pixel. */
+  vertical-align: -0.3125rem;
   cursor: pointer;
 }
 
