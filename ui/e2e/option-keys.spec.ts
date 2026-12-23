@@ -104,7 +104,7 @@ test("Option as Meta is offered in Settings and the palette on macOS", async ({
   page,
 }, info) => {
   await onMac(page);
-  await page.goto("./?section=settings");
+  await page.goto("./?section=settings&settings=general");
   const option = page.getByRole("switch", { name: switchName });
   for (const width of [390, 1024, 1200, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
