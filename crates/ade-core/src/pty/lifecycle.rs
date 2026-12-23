@@ -992,6 +992,7 @@ impl Manager {
             return_stop: Mutex::default(),
             launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
+            turn_processes: Default::default(),
             sign_in_account,
         });
         row.state = State::Running;
@@ -1499,6 +1500,7 @@ impl Manager {
             captured = handovers::capture(service, &store, &row, &adapter)?;
             if adapter.profile.current() {
                 limited = crate::store::held_limit(&adapter);
+                adapter.read_turn_end();
             }
             adapter.end(at);
             store
@@ -2078,6 +2080,9 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         Ok(None) => {}
                         Err(_) => service.trace("adapter.update_failed"),
                     }
+                    if process.look_at_processes(&store, &session.id).is_err() {
+                        service.trace("adapter.update_failed");
+                    }
                     next_adapter = time + Duration::from_millis(250);
                 }
                 let poll_exit = true;
@@ -2182,6 +2187,7 @@ fn update_adapter(
     if adapter.profile.current() {
         clear_codex_trust(service, &mut adapter);
         crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+        adapter.find_refusal(now());
     }
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
