@@ -23,7 +23,6 @@ fn pin() -> Option<NpmPackage<'static>> {
         (HostOs::Linux, "aarch64") => "@anthropic-ai/claude-code-linux-arm64",
         // Mac-3: qualified for macOS on both architectures.
         (HostOs::Macos, "x86_64") => "@anthropic-ai/claude-code-darwin-x64",
-        (HostOs::Macos, "aarch64") => "@anthropic-ai/claude-code-darwin-arm64",
         _ => return None,
     };
     Some(NpmPackage {
