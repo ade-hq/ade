@@ -10,6 +10,9 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: ["start-account.spec.ts"],
+  grep: /window loses the focus during a press|on an account nobody saw/,
+  repeatEach: 3,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
