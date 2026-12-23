@@ -1,4 +1,4 @@
-// ADE-486: who works in a folder now, who worked in it last, and its tasks.
+// ADE-486: who is in a folder now, who worked in it last, and its tasks.
 //
 // `Worktree.holders` is as old as the record's last Git change: the core
 // publishes no worktree event when a terminal starts or ends. So the live
@@ -7,6 +7,10 @@
 // end the core could not confirm. A task's assignments name no folder and a
 // reviewer may work in another one, so who worked here last is read from the
 // ended terminals (`terminal.list` with `include_closed`).
+//
+// A terminal whose folder was deleted has no `worktree_id` any more, so it
+// counts for no folder.
+import type { Worktree } from "../data/projects-source";
 import type { Common_Holder, Common_Terminal } from "../ipc/wire.generated";
 import { isClosed, type Task } from "../team/team-source";
 
@@ -21,6 +25,7 @@ export interface FolderNow {
 
 export interface FolderLast {
   roleId: string;
+  title: string;
   /** When its last run here ended. */
   at: string;
   /** Its terminal while the tab is still there; null once it was closed. */
@@ -30,77 +35,113 @@ export interface FolderLast {
 const live = (terminal: Common_Terminal) =>
   terminal.state === "running" || terminal.state === "starting";
 
+/** A stopped agent is not in the folder, even with its tab still open. */
+const here = (terminal: Common_Terminal) =>
+  live(terminal) && terminal.agent?.state !== "ended";
+
+/** Terminals by the folder they run or ran in. */
+export function byFolder(
+  terminals: readonly Common_Terminal[],
+): ReadonlyMap<string, readonly Common_Terminal[]> {
+  const folders = new Map<string, Common_Terminal[]>();
+  for (const terminal of terminals) {
+    if (!terminal.worktree_id) continue;
+    const found = folders.get(terminal.worktree_id);
+    if (found) found.push(terminal);
+    else folders.set(terminal.worktree_id, [terminal]);
+  }
+  return folders;
+}
+
 /** Null while there is no connection: nobody can say who is here now. */
 export function folderNow(
-  worktreeId: string,
   connected: boolean,
+  /** The project's own terminals in the folder. */
   terminals: readonly Common_Terminal[],
   holders: readonly Common_Holder[],
-  /** Any terminal the window knows, of another space too. */
-  terminal: (id: string) => Common_Terminal | undefined,
+  /** A terminal of another space the window knows. */
+  other: (id: string) => Common_Terminal | undefined,
 ): FolderNow | null {
   if (!connected) return null;
-  const here = terminals.filter(
-    (item) => item.worktree_id === worktreeId && live(item),
-  );
-  const own = new Set(terminals.map((item) => item.id));
+  const present = terminals.filter(here);
   return {
     terminals: [
-      ...here.filter((item) => item.agent),
-      ...here.filter((item) => !item.agent),
+      ...present.filter((item) => item.agent),
+      ...present.filter((item) => !item.agent),
     ],
     elsewhere: holders.flatMap((holder) => {
-      if (holder.kind !== "terminal" || own.has(holder.terminal_id)) return [];
-      const found = terminal(holder.terminal_id);
-      return found && live(found) ? [found] : [];
+      const found =
+        holder.kind === "terminal" ? other(holder.terminal_id) : undefined;
+      return found && here(found) ? [found] : [];
     }),
     unconfirmed:
       holders.some((holder) => holder.kind !== "terminal") ||
-      terminals.some(
-        (item) =>
-          item.worktree_id === worktreeId && item.survivors === "possible",
-      ),
+      terminals.some((item) => item.survivors === "possible"),
   };
+}
+
+function endedAt(terminal: Common_Terminal): string | undefined {
+  if (terminal.exit) return terminal.exit.at;
+  return terminal.agent?.state === "ended"
+    ? terminal.agent.state_since
+    : undefined;
 }
 
 /**
  * The role whose run in the folder ended last, null when none is known.
- * `ended` is the listing with closed terminals, which the core keeps for 90
- * days; `terminals` are the open ones, newer than that listing.
+ * `closed` are the terminals without a tab, which the core keeps for 90 days.
  */
 export function folderLast(
-  worktreeId: string,
   terminals: readonly Common_Terminal[],
-  ended: readonly Common_Terminal[],
+  closed: readonly Common_Terminal[],
 ): FolderLast | null {
-  const open = new Set(terminals.map((item) => item.id));
   let last: FolderLast | null = null;
-  for (const item of [
-    ...terminals,
-    ...ended.filter((each) => !open.has(each.id)),
-  ]) {
-    if (item.worktree_id !== worktreeId || live(item)) continue;
-    if (!item.agent || !item.exit) continue;
-    if (last && Date.parse(item.exit.at) <= Date.parse(last.at)) continue;
+  const take = (item: Common_Terminal, open: boolean) => {
+    const at = endedAt(item);
+    if (!item.agent || !at || here(item)) return;
+    if (last && Date.parse(at) <= Date.parse(last.at)) return;
     last = {
       roleId: item.agent.role_id,
-      at: item.exit.at,
-      terminalId: open.has(item.id) ? item.id : null,
+      title: item.title,
+      at,
+      terminalId: open ? item.id : null,
     };
-  }
+  };
+  for (const item of terminals) take(item, true);
+  for (const item of closed) take(item, false);
   return last;
 }
 
-/** The folder's tasks: open ones first, then the latest changed. */
+/** Each folder's tasks: open ones first, then the latest changed. */
 export function folderTasks(
-  worktreeId: string,
   tasks: readonly Task[],
-): readonly Task[] {
-  return tasks
-    .filter((task) => task.worktreeId === worktreeId)
-    .sort(
+): ReadonlyMap<string, readonly Task[]> {
+  const folders = new Map<string, Task[]>();
+  for (const task of tasks) {
+    if (!task.worktreeId) continue;
+    const found = folders.get(task.worktreeId);
+    if (found) found.push(task);
+    else folders.set(task.worktreeId, [task]);
+  }
+  for (const found of folders.values())
+    found.sort(
       (a, b) =>
         Number(isClosed(a)) - Number(isClosed(b)) ||
         a.updatedMinutes - b.updatedMinutes,
     );
+  return folders;
+}
+
+/**
+ * The folder of a task: it, "deleted" or "none"; null before the folders are
+ * known. Deleting a folder clears the task's link to it and leaves the
+ * branch, which the core only ever writes together with a folder.
+ */
+export function taskFolder(
+  task: Pick<Task, "worktreeId" | "branch">,
+  worktrees: readonly Worktree[] | null,
+): Worktree | "deleted" | "none" | null {
+  if (!task.worktreeId) return task.branch ? "deleted" : "none";
+  if (!worktrees) return null;
+  return worktrees.find((item) => item.id === task.worktreeId) ?? "deleted";
 }

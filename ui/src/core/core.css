@@ -330,6 +330,79 @@
   border-block-end: 1px solid var(--border);
 }
 
+/* ADE-486: under a folder's path, who is in it or was there last, and its
+   tasks: a label and its values, the values under it on a phone. */
+.core-worktree:focus {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.wt-people {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.wt-people p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.wt-line {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: var(--space-4);
+}
+
+.wt-label {
+  color: var(--text-muted);
+}
+
+.wt-values {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wt-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-3);
+  min-inline-size: 0;
+}
+
+.wt-text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.wt-value .team-link {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+
+.wt-value .wt-more {
+  padding-inline: 0;
+  border: 0;
+  color: var(--accent-text);
+}
+
+.wt-unconfirmed {
+  color: var(--warn-text, var(--text));
+}
+
+@container (max-width: 36rem) {
+  .wt-line {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* ADE-73: the new worktree form opens from one button; the terminals have
    «Новый терминал» with a «⋯» for a client's CLI, their tabs, and the
    terminal under them as tall as the window allows. */

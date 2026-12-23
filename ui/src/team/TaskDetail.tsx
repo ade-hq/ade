@@ -15,7 +15,7 @@ import { strings } from "../strings";
 import { BoardTaskDetails } from "./BoardTaskDetails";
 import { TaskDispatch, TaskMergeApproval } from "./TaskActions";
 import type { TaskInspectionSlot } from "./task-actions";
-import { PartyLink } from "./PartyLink";
+import { PartyLink, TaskFolder } from "./PartyLink";
 import {
   Badge,
   PathSteps,
@@ -685,6 +685,9 @@ function TaskBody(props: {
                 </dd>
               </div>
             )}
+          </Show>
+          <Show when={props.task.recordId}>
+            <TaskFolder task={props.task} />
           </Show>
           <Show when={props.task.stackedOn}>
             {(below) => (

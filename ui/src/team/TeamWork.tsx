@@ -30,7 +30,7 @@ import { Roster } from "./Roster";
 import type { TeamSession } from "./session";
 import { NewBoardTask } from "./BoardTaskForm";
 import { TaskBoard, type BoardFilters, type BoardLimits } from "./TaskBoard";
-import { RoleTerminalContext, type RoleTerminal } from "./PartyLink";
+import { TaskPlacesContext, type TaskPlaces } from "./PartyLink";
 import { TaskDetail } from "./TaskDetail";
 import type { TaskInspectionSlot } from "./task-actions";
 import type { MessageAsk } from "./TaskParts";
@@ -176,7 +176,7 @@ function TabArea(props: {
   projectId: string;
   /** The tab is on screen. */
   open: boolean;
-  roleTerminal?: RoleTerminal;
+  places: TaskPlaces;
 }) {
   const view = createMemo(() => props.nav.top(props.tab).view);
   const [filters, setFilters] = createSignal<BoardFilters>({
@@ -274,7 +274,7 @@ function TabArea(props: {
     <Switch>
       <Match when={taskId()} keyed>
         {(id) => (
-          <RoleTerminalContext value={(roleId) => props.roleTerminal?.(roleId)}>
+          <TaskPlacesContext value={props.places}>
             <TaskDetail
               session={props.session}
               taskId={id}
@@ -287,7 +287,7 @@ function TabArea(props: {
               onOpenAgent={openAgent}
               onOpenTask={openTask}
             />
-          </RoleTerminalContext>
+          </TaskPlacesContext>
         )}
       </Match>
       <Match when={agentId()}>
@@ -383,8 +383,8 @@ export function TeamPanels(props: {
   /** Wrap the Roles view in the project's Agents sections. */
   agentsLayout?: (roles: () => JSX.Element) => JSX.Element;
   rolesOpen?: boolean;
-  /** With a core: the way from a role's name in a task to its terminal. */
-  roleTerminal?: RoleTerminal;
+  /** The way from a task to its roles' terminals and to its folder. */
+  places: TaskPlaces;
 }) {
   const [stacks, setStacks] = createSignal<Stacks>({
     tasks: [{ view: roots.tasks, opener: null, from: null }],
@@ -532,7 +532,7 @@ export function TeamPanels(props: {
                       session={session}
                       nav={nav}
                       projectId={props.projectId}
-                      roleTerminal={props.roleTerminal}
+                      places={props.places}
                       open={
                         props.active &&
                         props.selected === tab &&
