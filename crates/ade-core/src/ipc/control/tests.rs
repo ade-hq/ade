@@ -24,6 +24,7 @@ use crate::{
     supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
     wire::{
         agents::AdapterAgentMode,
+        common::CoreState,
         projects::{ProjectOrigin, ProjectState},
     },
 };
@@ -40,6 +41,8 @@ mod waits;
 mod worktree_cleanup;
 
 const BOUND: Duration = Duration::from_secs(10);
+/// More than a start has; a core that repeats a step must not fill the log.
+const START_STEPS: usize = 30;
 const FEATURES: &[&str] = &[
     "agents",
     "accounts",
@@ -269,7 +272,7 @@ impl Core {
                 .unwrap()
                 .contains(&json!("create_project"))
         );
-        tokio::time::timeout(BOUND, async {
+        let ready = tokio::time::timeout(BOUND, async {
             loop {
                 let status = owner.req("core.status", json!({})).await;
                 if status["result"]["core"]["state"] == "ready" {
@@ -278,9 +281,44 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await
-        .unwrap();
+        .await;
+        if ready.is_err() {
+            panic!(
+                "the core was not ready in {BOUND:?}: {}",
+                self.start_steps()
+            );
+        }
         owner
+    }
+
+    /// The core's state and what its last start came through, each step with its time since the
+    /// platform was built. Only states and the core's own markers: no path and no value of the
+    /// environment, because the log of a run is public.
+    fn start_steps(&self) -> String {
+        let state = self.service.upgrade().map_or_else(
+            || String::from("the service is gone"),
+            |service| {
+                let status = service.status_data();
+                format!(
+                    "core {:?}, store {:?}",
+                    status.core.state, status.store.state
+                )
+            },
+        );
+        let trace = self.trace.0.lock().unwrap();
+        let start = trace
+            .iter()
+            .rposition(|event| event.stage == Stage::Core("endpoint.serving"))
+            .unwrap_or(0);
+        let steps: Vec<_> = trace[start..]
+            .iter()
+            .filter_map(|event| match event.stage {
+                Stage::Core(step) => Some(format!("{step} at {} ms", event.at.as_millis())),
+                _ => None,
+            })
+            .take(START_STEPS)
+            .collect();
+        format!("{state}; {}", steps.join(", "))
     }
 
     async fn hello(&self, pid: u32, auth: Option<Value>, features: &[&str]) -> (Client, Value) {
@@ -502,6 +540,68 @@ fn report(launch: &Value, session: &str, transcript: &std::path::Path) -> Value 
         "terminal_id":launch["terminal"]["id"], "generation":launch["terminal"]["generation"],
         "source":"claude_hook", "event":"SessionStart", "payload":payload, "truncated":false, "payload_bytes":payload.to_string().len()
     }})
+}
+
+/// Event: the core starts again while the last connection of the one before it is still closing,
+/// and the store is free a second later. This records what the core does today, not what it
+/// should do: it never opens the store by itself, and only its next start does. A core that waits
+/// for the store turns the second half of this case round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn today_a_core_started_on_a_held_store_stays_degraded_once_the_store_is_free() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    let store = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ade.sqlite3");
+    assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+    core.thread.take().unwrap().join().unwrap().unwrap();
+    let held = Connection::open(&store).unwrap();
+    held.busy_timeout(BOUND).unwrap();
+    // In WAL mode only the exclusive locking mode keeps readers out too, as a closing
+    // connection does.
+    held.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .unwrap();
+
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, None);
+    core.service = service;
+    core.thread = Some(thread);
+    tokio::time::timeout(BOUND, async {
+        while core.service().status_data().core.state == CoreState::Starting {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let steps = core.start_steps();
+    assert!(
+        steps.starts_with("core Degraded, store Unavailable; endpoint.serving at "),
+        "{steps}"
+    );
+    assert!(steps.contains(", store.locked at "), "{steps}");
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(held);
+    // The store is free: another connection can write.
+    Connection::open(&store)
+        .unwrap()
+        .execute_batch("BEGIN IMMEDIATE; COMMIT;")
+        .unwrap();
+    let until = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < until {
+        let service = core.service();
+        assert_eq!(service.status_data().core.state, CoreState::Degraded);
+        assert!(service.store_handle().is_none());
+        drop(service);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    core.restart();
+    core.owner().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
