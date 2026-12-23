@@ -309,6 +309,19 @@ function Test-Installer([bool] $window) {
     }
 }
 
+# Why the other account's run ended, in every case: a child that dies before its first line leaves
+# only its exit code. 0xC0000142 means that Windows refused it the window station or the desktop.
+function Show-Child([Diagnostics.Process] $child, [string] $folder) {
+    foreach ($file in 'lines', 'output', 'errors') {
+        $text = @(Get-Content "$folder\$file.txt" -Tail 60 -Encoding utf8 -ErrorAction Ignore)
+        if (-not $text) { Say "     ($file.txt is empty)" }
+        foreach ($line in $text) { Say ($file -eq 'lines' ? "     $line" : "     ${file}: $line") }
+    }
+    $code = $child.HasExited ? ('{0} (0x{0:X8})' -f $child.ExitCode) : 'none, it still runs'
+    Say "     exit code $code"
+    $code
+}
+
 # As a standard account, on a machine where ADE never was: its folder in Task Scheduler is made here.
 function Test-StandardAccount {
     $account = 'Имя ADE'
@@ -329,13 +342,25 @@ function Test-StandardAccount {
         }
         Step 'the run as the standard account' 1500 {
             $credential = [pscredential]::new($account, (ConvertTo-SecureString $password -AsPlainText -Force))
+            # CreateProcessWithLogonW leaves this to its caller, and Start-Process does not do it.
+            $sidOfAccount = ([Security.Principal.NTAccount]"$env:COMPUTERNAME\$account").Translate([Security.Principal.SecurityIdentifier])
+            [AdeCheck]::AllowDesktop($sidOfAccount)
+            Set-Content "$shared\input.txt" '' -NoNewline
+            # -UseNewEnvironment gives the account its own variables; without it the runner's come
+            # along, with a TEMP that the account cannot open.
             $shell = Start-Process (Get-Process -Id $PID).Path -Credential $credential -LoadUserProfile -PassThru `
+                -UseNewEnvironment -RedirectStandardInput "$shared\input.txt" `
+                -RedirectStandardOutput "$shared\output.txt" -RedirectStandardError "$shared\errors.txt" `
                 -WorkingDirectory $shared -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
             '-File', "$shared\check.ps1", '-Setup', "$shared\setup.exe", '-Log', $lines
             $ended = $shell.WaitForExit((Get-Left))
-            Get-Content $lines -Encoding utf8 | ForEach-Object { Say "     $_" }
-            if (-not $ended) { $shell.Kill($true); throw 'it did not end in time' }
-            Assert ((Get-Content $lines -Tail 1 -Encoding utf8) -eq 'done') 'see the lines above'
+            if (-not $ended) {
+                $shell.Kill($true)
+                $null = $shell.WaitForExit(10000)
+            }
+            $code = Show-Child $shell $shared
+            Assert $ended 'it did not end in time'
+            Assert ((Get-Content $lines -Tail 1 -Encoding utf8) -eq 'done') "exit code $code, and the lines above"
         }
     }
     finally {
@@ -346,28 +371,61 @@ function Test-StandardAccount {
 
 Add-Type @'
 using System;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 public static class AdeCheck {
     [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
     [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr process);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr GetProcessWindowStation();
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr GetThreadDesktop(uint thread);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool GetUserObjectSecurity(IntPtr handle, ref uint what, byte[] descriptor, uint size, out uint needed);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool SetUserObjectSecurity(IntPtr handle, ref uint what, byte[] descriptor);
+
+    // Full access for one account to the window station and the desktop this process is on.
+    public static void AllowDesktop(SecurityIdentifier account) {
+        Allow(GetProcessWindowStation(), 0xF037F, account, "window station");
+        Allow(GetThreadDesktop(GetCurrentThreadId()), 0xF01FF, account, "desktop");
+    }
+
+    static void Allow(IntPtr handle, int rights, SecurityIdentifier account, string name) {
+        uint dacl = 4, size;
+        GetUserObjectSecurity(handle, ref dacl, null, 0, out size);
+        var bytes = new byte[size];
+        if (size == 0 || !GetUserObjectSecurity(handle, ref dacl, bytes, size, out size)) throw Failed("read", name);
+        var descriptor = new RawSecurityDescriptor(bytes, 0);
+        var list = descriptor.DiscretionaryAcl;
+        if (list == null) return; // No list at all lets everyone in.
+        list.InsertAce(list.Count, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, rights, account, false, null));
+        bytes = new byte[descriptor.BinaryLength];
+        descriptor.GetBinaryForm(bytes, 0);
+        if (!SetUserObjectSecurity(handle, ref dacl, bytes)) throw Failed("change", name);
+    }
+
+    static Exception Failed(string verb, string name) {
+        var error = new Win32Exception(Marshal.GetLastWin32Error());
+        return new InvalidOperationException("could not " + verb + " the rights of the " + name + ": " + error.Message);
+    }
 }
 '@
 
 $Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
 if ($Log) {
-    # The starting account's variables came along; this account's own folders are asked of Windows.
-    $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
-    $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
-    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
-    $env:TEMP = $env:TMP = "$env:LOCALAPPDATA\Temp"
-    $null = New-Item -ItemType Directory -Force $env:TEMP
     try {
+        Say "started, with TEMP $env:TEMP"
         Test-Installer $false
         Say 'done'
+        exit 0
     }
-    catch { Say "at $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)" }
-    exit
+    catch {
+        Say "at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+        exit 1
+    }
 }
 
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
