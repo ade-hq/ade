@@ -1068,7 +1068,8 @@ export const en = {
       dash: "—",
       default: "Default",
       limitReached: "Reached",
-      limitUnknown: "Unknown",
+      /** Always after its label "Limit". */
+      limitUnknown: "unknown",
       limitUnread: `The limit is unknown: ${appName} could not connect its status line to Claude Code, and limit readings come through it.`,
       lost: "Interrupted",
       starting: "The agent is starting.",

@@ -293,6 +293,14 @@ for (const language of languages) {
           await expect(chip).toHaveText(work[language]);
           await expect(chip).toHaveAttribute("data-hook-status", problem.kind);
           await expect(chip).toHaveAttribute("title", problem.text[language]);
+          if (place !== "global") continue;
+          // The state is whole: it takes a second line rather than being cut.
+          const state = row(page, tabs[index]!).locator(".agent-row-state");
+          expect(
+            await state.evaluate(
+              (cell) => cell.scrollWidth <= cell.clientWidth,
+            ),
+          ).toBe(true);
         }
         await frame(page, info, `${place}-every-${language}-${width}`);
       }
@@ -358,7 +366,7 @@ for (const language of languages) {
         language === "ru" ? "Лимит" : "Limit",
       );
       await expect(row.locator("dd")).toHaveText(
-        language === "ru" ? "Неизвестен" : "Unknown",
+        language === "ru" ? "неизвестен" : "unknown",
       );
       await expect(header.locator('[data-limit="unknown"]')).toHaveText(
         language === "ru"
@@ -412,7 +420,7 @@ for (const [name, notes, window, shown] of [
     "an old reached limit without a reset is not current",
     ["statusline_unavailable"],
     { reached: true, resets_at: null },
-    /Неизвестен/,
+    /неизвестен/,
   ],
 ] as const)
   test(name, async ({ page }) => {
@@ -427,7 +435,7 @@ for (const [name, notes, window, shown] of [
     const header = headerOf(page);
     await expect(header.locator(".role-tab-facts")).toContainText(shown);
     await expect(header.locator('[data-limit="unknown"]')).toHaveCount(
-      String(shown).includes("Неизвестен") ? 1 : 0,
+      String(shown).includes("неизвестен") ? 1 : 0,
     );
   });
 

@@ -1063,7 +1063,8 @@ export const ru: typeof en = {
       dash: "—",
       default: "По умолчанию",
       limitReached: "Достигнут",
-      limitUnknown: "Неизвестен",
+      /** Always after its label «Лимит». */
+      limitUnknown: "неизвестен",
       limitUnread: `Лимит неизвестен: ${appName} не смог подключить к Claude Code свою строку состояния, а данные о лимите приходят через неё.`,
       lost: "Прерван",
       starting: "Агент запускается.",

@@ -126,6 +126,7 @@ function RosterRow(props: {
       class="agent-row"
       href={props.href}
       data-role={props.roleId}
+      data-live={props.terminal ? "" : undefined}
       aria-labelledby={`${nameId} ${props.projectTitle}`}
       aria-describedby={props.modelId ? `${detailsId} ${modelId}` : detailsId}
       onClick={(event) => followInApp(event, props.href)}
