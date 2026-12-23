@@ -10,9 +10,10 @@ import { pathToFileURL } from "node:url";
 const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
 const otherKinds = new Set(["bin", "test", "example", "bench", "custom-build"]);
-// Every test whose path contains this is in loopback-tasks and every other one in loopback-library,
-// so a new test needs no entry. `tasks` takes about half of the library's test time.
-const tasksModule = "tasks::";
+// Every test whose path contains one of these is in loopback-tasks and every other one in
+// loopback-library, so a new test needs no entry. The modules beside `tasks` are there for their
+// time alone: they even out the two parts.
+const tasksPart = ["tasks::", "git::tests", "remote::tests"];
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");
@@ -55,8 +56,15 @@ export function rustTestCommands({ packages }) {
       // `--workspace --lib` would run the ade-core library here too.
       [...select(libraries), "--lib"],
     ],
-    "loopback-library": [[...loopback, "--lib", "--", "--skip", tasksModule]],
-    "loopback-tasks": [[...loopback, "--lib", "--", tasksModule]],
+    "loopback-library": [
+      [
+        ...loopback,
+        "--lib",
+        "--",
+        ...tasksPart.flatMap((path) => ["--skip", path]),
+      ],
+    ],
+    "loopback-tasks": [[...loopback, "--lib", "--", ...tasksPart]],
     "loopback-rest": [
       [...loopback, ...named(core.targets)],
       [...loopback, "--doc"],

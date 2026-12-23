@@ -262,8 +262,22 @@ test("the parts of the Rust tests cover each target once", () => {
       ["--workspace", ...features, "--doc"],
       ["-p", "other", "--lib"],
     ],
-    "loopback-library": [[...loopback, "--lib", "--", "--skip", "tasks::"]],
-    "loopback-tasks": [[...loopback, "--lib", "--", "tasks::"]],
+    "loopback-library": [
+      [
+        ...loopback,
+        "--lib",
+        "--",
+        "--skip",
+        "tasks::",
+        "--skip",
+        "git::tests",
+        "--skip",
+        "remote::tests",
+      ],
+    ],
+    "loopback-tasks": [
+      [...loopback, "--lib", "--", "tasks::", "git::tests", "remote::tests"],
+    ],
     "loopback-rest": [
       [
         ...loopback,
@@ -279,9 +293,11 @@ test("the parts of the Rust tests cover each target once", () => {
 
 // What libtest does with the arguments after `--` that the two parts use.
 function selected(whole, args) {
-  const [first, second] = args.slice(args.indexOf("--") + 1);
-  return whole.filter((name) =>
-    first === "--skip" ? !name.includes(second) : name.includes(first),
+  const filters = args.slice(args.indexOf("--") + 1);
+  const paths = filters.filter((one) => one !== "--skip");
+  const skip = paths.length < filters.length;
+  return whole.filter(
+    (name) => skip !== paths.some((path) => name.includes(path)),
   );
 }
 
@@ -290,6 +306,7 @@ test("the two parts of the loopback library run each test of the whole list once
     "cli::tasks::brief::tests::a_brief",
     "git::tests::a_worktree",
     "ipc::control::tests::a_call",
+    "remote::tests::a_relay",
     "tasks::tests::merge::a_merge",
     "tasks_of_a_later_module::tests::a_test",
   ];
@@ -302,7 +319,7 @@ test("the two parts of the loopback library run each test of the whole list once
       return selected(whole, commands[part][0]);
     },
   );
-  assert.deepEqual([library.length, tasks.length], [3, 2]);
+  assert.deepEqual([library.length, tasks.length], [2, 4]);
   const check = (list, first, second) =>
     requireEachTestOnce(list, {
       "loopback-library": first,
@@ -312,7 +329,12 @@ test("the two parts of the loopback library run each test of the whole list once
 
   // Each defect alone is refused by its name.
   for (const [list, first, second, message] of [
-    [whole, library.slice(1), tasks, "in neither part: git::tests::a_worktree"],
+    [
+      whole,
+      library.slice(1),
+      tasks,
+      "in neither part: ipc::control::tests::a_call",
+    ],
     [
       whole,
       [...library, tasks[0]],
