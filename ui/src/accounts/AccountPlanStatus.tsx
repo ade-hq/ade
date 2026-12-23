@@ -1,6 +1,5 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
-import { modelIdAttributes, modelName } from "../clients/model-name";
 import { holdsHref } from "../core/holds";
 import { blockedByHold } from "../core/moves";
 import { ErrorMessage } from "../core/parts";
@@ -213,9 +212,7 @@ export function AccountPlanStatus(props: {
                       {props.name(next().account_id)}
                     </ClientName>
                     {" · "}
-                    <span {...modelIdAttributes(next().model)}>
-                      {modelName(next().model)}
-                    </span>
+                    {next().model}
                     {" · "}
                     {text[next().transition]}
                   </p>

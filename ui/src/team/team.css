@@ -2366,19 +2366,6 @@ textarea.role-input {
   }
 }
 
-/* A card has no column names, so it says a waiting role's cells in other words. */
-@container (min-width: 52rem) {
-  .agent-row-details [data-card-only] {
-    display: none;
-  }
-}
-
-@container (width < 52rem) {
-  .agent-row-details [data-table-only] {
-    display: none;
-  }
-}
-
 /* A held task shares the card surface with its role in the stacked roster. */
 @container (width < 52rem) {
   .roster-table[data-live] .roster-item:has(> .roster-task) {

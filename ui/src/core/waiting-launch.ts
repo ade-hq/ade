@@ -85,11 +85,6 @@ export function createWaitingLaunch(
     /** Whether the account is the plan's to name, whatever it names now. */
     planned: () => mode() !== "none",
     paused: () => !naming() && isPaused(preview()),
-    /** The core answered, and the account is the plan's to give: nobody chose one for the role. */
-    accountByPlan: () => {
-      const shown = preview();
-      return mode() === "managed" && !!shown && !shown.choice?.applies;
-    },
     /** The account cell of the row. */
     line: hold(() => {
       if (naming()) return strings.accounts.plan.checking;
