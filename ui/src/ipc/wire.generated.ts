@@ -2073,6 +2073,7 @@ export type Common_adapter_relaunch_args = {
   grace_ms?: number;
   handover?: Common_AdapterHandoverRequest;
   recovery_revision?: number;
+  go_on?: string;
 };
 
 export type Common_adapter_relaunch_result = {
@@ -4037,7 +4038,8 @@ export type Common_Waits = {
     | "limit"
     | "move_blocked"
     | "start_unconfirmed"
-    | "resumed_idle";
+    | "resumed_idle"
+    | "limit_reset";
   since: Common_Timestamp;
 };
 

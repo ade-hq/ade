@@ -9,10 +9,10 @@ use crate::{
 
 const HOUR: i64 = 3_600_000;
 
-type Shared = Arc<Mutex<Store>>;
+pub(super) type Shared = Arc<Mutex<Store>>;
 
 /// Write a hold directly: one that has already run out, or one set at an exact moment.
-fn write_hold(store: &Shared, account: &str, until: i64) {
+pub(super) fn write_hold(store: &Shared, account: &str, until: i64) {
     let hold = HoldRecord {
         hold_id: Uuid::now_v7().to_string(),
         account_id: account.into(),
@@ -26,7 +26,7 @@ fn write_hold(store: &Shared, account: &str, until: i64) {
     store.apply(&[Change::SetPickHold(&hold, until)]).unwrap();
 }
 
-fn store(core: &Core) -> Shared {
+pub(super) fn store(core: &Core) -> Shared {
     core.service().store_handle().unwrap()
 }
 
@@ -57,7 +57,7 @@ impl Choice {
 }
 
 /// Put an account on hold as its owner does, with the impact confirmed when asked.
-async fn hold(core: &Core, project: &str, account: &Account) -> Value {
+pub(super) async fn hold(core: &Core, project: &str, account: &Account) -> Value {
     let mut owner = core.owner().await;
     let mut args = json!({"project_id":project, "account_id":account.id,
         "until":timestamp(now() + HOUR), "why":"Kept for the release"});
@@ -71,7 +71,7 @@ async fn hold(core: &Core, project: &str, account: &Account) -> Value {
     ok(&response)["hold"].clone()
 }
 
-async fn lift(core: &Core, project: &str, hold: &Value) {
+pub(super) async fn lift(core: &Core, project: &str, hold: &Value) {
     let args = json!({"project_id":project, "account_id":hold["account_id"],
         "hold_id":hold["hold_id"]});
     let mut owner = core.owner().await;
@@ -115,7 +115,7 @@ fn assert_skipped(tab: &Value, account: &Account, hold: &Value) {
     );
 }
 
-fn assert_held(response: &Value, account: &Account, hold: &Value) {
+pub(super) fn assert_held(response: &Value, account: &Account, hold: &Value) {
     let refusal = &response["error"];
     assert_eq!(refusal["code"], "account_unusable", "{response}");
     assert_eq!(refusal["retryable"], false, "{response}");

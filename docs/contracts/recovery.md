@@ -25,7 +25,7 @@ The owner saves three independent switches on each role, for reboot or core rest
 | Switch | Evidence that opens an episode | Event the guard stops |
 | --- | --- | --- |
 | After reboot or core restart | Either a different boot ID for an active generation, or saved intent showing the generation was running when the core began an orderly drain. Record the drain intent under the lifecycle fence before stopping the process. The next core start consumes it for that generation once, on the same boot or a new boot, after reconciling the end. | A package upgrade or service restart strands a running role. Requiring the saved intent keeps a role the owner had already stopped down. |
-| After limit reset | The ended generation carries an account gate stop or a verified vendor quota departure for its bound account. The episode waits for room as specified below. A live role at a limit is R3's concern. | A full reading for an unrelated account, or a limit prompt in a still-live tab, provokes a second start. |
+| After limit reset | The ended generation carries an account gate stop or a verified vendor quota departure for its bound account. The episode waits for room as specified below. A live role at a limit opens no episode: it can be moved (accounts.md 5) or go on [after the reset](#a-role-that-stands-at-its-limit-ade-484). | A full reading for an unrelated account, or a limit prompt in a still-live tab, provokes a second start. |
 | After crash | Same-boot core crash settlement or an unexpected nonzero or signaled exit of the role, established from the generation record and stop intent. Treat an exit with missing evidence as undecided until settlement can classify it. | A clean client exit or a stop requested by ADE is taken for a crash. |
 
 An explicit stop, pause, remove, reap, or window-close policy that stops the role cancels or suppresses R6, even when it races a trigger. Record the stop intent before ending the process. The separate window-reopen plan can resume a role when the owner asked it to, subject to the same session and authority fences. A verified limit stop takes precedence over crash, reboot and core restart for that generation. For example, an upgrade during a quota stop cannot revive a role whose owner left reset recovery off. An otherwise qualifying restart or crash still waits if account eligibility is blocked. A successful manual start, relaunch or completed move supersedes any pending episode for the previous generation. Enablement applies to subsequent qualifying ends. For a role already stopped at cutover, the owner can resume it explicitly after transferring authority. Restore-summary dismissal only acknowledges the summary.
@@ -101,7 +101,58 @@ It is sent in the interface language, by the rule the notifications use. In a di
 - «adehq: сессия прервалась и теперь возобновлена. Причина: {лимит | перезапуск компьютера или adehq | сбой}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись.»
 - "adehq: the session was interrupted and is now resumed. Cause: {a limit | a restart of the computer or adehq | a crash}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
 
-A role that is still running at its limit has no qualifying end, so it has no episode and no line here.
+A role that is still running at its limit has no qualifying end, so it has no episode. The next section is its rule.
+
+## A role that stands at its limit (ADE-484)
+
+The process is alive and a used-up limit cut its turn. If it still stands after the reset, the core gives it the same line in a dialogue, where the person allowed that, and offers a restart in a terminal.
+
+### What each client does by itself
+
+Only Claude Code has a dialogue of adehq's.
+
+| Client | After the reset |
+| --- | --- |
+| Claude Code 2.1.234 and later, terminal | Goes on, up to three times in a row. Not after Escape, with the setting off, after a sleep of more than about 30 minutes across the reset, or when the reset is over 24 hours away, as a weekly one can be ([documentation](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset), read 2026-12-23) |
+| Claude Code, dialogue | Stands: `-p` runs, which the dialogue is, are not offered the wait (same page) |
+| Codex 0.180.0 | Stands. Queued messages go out right after the error, not at the reset ([source](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/chatwidget/turn_runtime.rs#L552-L605)) |
+| Qwen Code 0.31.0 | Stands: `insufficient_quota` fails at once ([source](https://github.com/QwenLM/qwen-code/blob/v0.31.0/packages/core/src/utils/retryErrorClassification.ts#L549)) |
+| OpenCode 2.6.7 | Stands once the turn has failed. A throttled call is first retried up to 10 times, at most 15 minutes apart ([source](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/model-retry.ts#L12-L33)). adehq starts no OpenCode role |
+| Antigravity CLI | Not known |
+
+### When the core acts
+
+Steps 1 to 3 are for every role that stands at its limit, with the recovery switch or without it. Otherwise Limits, the choice of an account and the wait would go on saying that the limit is used up after it has reset.
+
+1. At the limit the core reads the account. The latest reset of the reached windows is the one it waits for; where Codex marks both windows of a limit, the one at 100% counts. Without a reached window, as after a short 429, or without a date, there is nothing to prove.
+2. From that time it reads again, with the probe delays below. A reading taken after the reset that shows room is the proof: no window is used up, and each awaited window is gone or has a reset of its own later than the awaited one. The same figures with a new time of reading prove nothing, since a reader can repeat what it has kept. A window without a reset date is gone too: nobody has used it since. The status line has no windows of single models, so it says nothing about them. A later date moves the wait. A window that is used up meanwhile is awaited too, and each awaited window stays until a reading that can show it proves it over.
+3. 60 seconds after the proof the agent still stands if the same generation is in the same `at_limit`, with no turn, move, handover or open request since. In a dialogue the transport is also idle, with nothing queued and no uncertain turn. The 60 seconds are those that waiting.md gives Claude Code.
+
+The switch decides only whether adehq writes to the agent by itself. The line in a dialogue needs the authority `ade` and the switch "After limit reset" on. Without them the role gets the wait `limit_reset` and, in a terminal, the same button, which the person presses. The line and the restart both need a verified binding, a subscription without overage, an account that is not on hold and clear ceiling and share gates, checked right before each. A hold on the role's account keeps the line back and refuses the restart with `account_held` and its end ([holds](pick.md)). Once the hold is lifted or has run out, the next look decides on the line again.
+
+Today a live role on a Claude account blocks the probe of that account, so a standing role would hide its own reset. accounts.md 4.3 allows the probe here; when it cannot run or fails, the session's last reading stays. Claude Code on Windows has no probe and Qwen Code no reading that shows room, so nothing is proved there and the `limit` wait stays.
+
+### Dialogue: one line
+
+It is the line above, with the cause "a limit". The core writes a `continuation` row `sent` (no episode, the reset in `due_at`, a new turn id in `op_id`), saves the turn under that id as `submitting`, and then writes to Claude. The reasons and the second row are those above, but `at_limit` does not hold this line back.
+
+A second line needs a reset later than `due_at` of the last `sent` row. If the core dies, the generation ends too, and the next episode treats that row as an earlier launch's line: an id missing from the queue was never sent, one in the transcript arrived, anything else is `unconfirmed`.
+
+### Terminal: an offer
+
+Nothing is typed. In Claude Code and Codex the person can restart the session with the line as its first message. The offer stands in the role tab's header, in place of the line about the used-up limit; the row in Overview opens it. Antigravity CLI has no way in, so its line ends at "Write to it." and has no button. The same goes for a session that cannot be resumed. A restart without the person is a later card.
+
+| Place | Russian | English |
+| --- | --- | --- |
+| Header | «Лимит аккаунта {account} сброшен, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "The limit of account {account} has reset, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
+| Button | «Перезапустить и продолжить» | "Restart and go on" |
+| Price, to confirm | «Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.» | "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost." |
+
+The button calls `agent.relaunch` with `session: "resume"` and a new optional field `go_on`, the id of the wait. Nothing else about the restart can be chosen with it, and in a project with an account plan it stays on the session's own account (accounts.md 3.4). The core refuses with `conflict` if that wait is over, runs every check before it stops the process, and writes `sent` in the spawn transaction. A line that does not arrive becomes `resumed_idle`, as above.
+
+### Otherwise the person waits
+
+`limit_reset` (waiting.md) stands in a terminal from step 3 on, and in a dialogue from there on when the switch does not allow the line, or when the line was held back for a reason that makes the person wait, or did not arrive. New on the wire are this wait and `go_on`. The store stays at schema 32: the core keeps the awaited reset in memory, since no standing role outlives it.
 
 ## Account eligibility and wakeups
 

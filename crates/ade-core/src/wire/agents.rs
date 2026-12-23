@@ -611,6 +611,10 @@ pub struct RelaunchArgs {
     /// (recovery.md, one recovery authority).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_revision: Option<u64>,
+    /// The id of the `limit_reset` wait this restart answers: the resumed session gets adehq's
+    /// line to go on (recovery.md, a role that stands at its limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go_on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

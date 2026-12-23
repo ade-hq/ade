@@ -18,7 +18,7 @@ use crate::{
         claude::LaunchPlan,
         continuation::{self, Choice},
         managed::{GoOn, Permission, Queue, conflict, queue_path},
-        waits::Asked,
+        waits::{Asked, Reset},
     },
     ipc::{error, internal},
     store::Episode,
@@ -265,6 +265,7 @@ impl Manager {
             .map(crate::notifications::Agent::asked_in_terminal)
             .unwrap_or_default();
         asked.addressed = process.writer.owner_input().submissions > 0;
+        let in_dialogue = request.is_some();
         if let Some((request, message)) = request {
             asked.addressed = message;
             if let Some((id, question)) = request {
@@ -272,6 +273,10 @@ impl Manager {
                 asked.question = question;
             }
         }
+        asked.reset = self.limit_reset(terminal, &process).map(|reset| Reset {
+            written: reset.written || in_dialogue && asked.addressed,
+            ..reset
+        });
         asked
     }
 

@@ -94,6 +94,8 @@ pub(in crate::pty::lifecycle) struct Press {
     source: Option<Source>,
     /// The request sets the dialogue mode, which a move to another home does not take.
     managed: bool,
+    /// "Restart and go on" brings the session back as it was: its own account or none.
+    stays: bool,
 }
 
 /// The person's choice, looked at for this press.
@@ -260,6 +262,7 @@ impl Press {
         press.keep_model_client();
         press.effort = args.effort.clone().flatten();
         press.managed = args.managed.is_some();
+        press.stays = args.go_on.is_some();
         if args.by_plan {
             press.choice = None;
         }
@@ -290,6 +293,7 @@ impl Press {
             effort: None,
             source: None,
             managed: false,
+            stays: false,
         })
     }
 
@@ -325,6 +329,15 @@ impl Press {
 
     /// The account this press starts on, or why it starts on none.
     pub fn route(&self, service: &Service, db: &SharedStore) -> Result<Route> {
+        if let Some(source) = self.source.as_ref().filter(|_| self.stays) {
+            // The caller weighs it with the wait that this restart answers (`check_go_on`).
+            return Ok(Route {
+                account_id: source.account_id.clone(),
+                client: source.client,
+                pick: None,
+                non_metered: true,
+            });
+        }
         if let Some(chosen) = self.chosen(service, db, false)?
             && chosen.applies
         {
