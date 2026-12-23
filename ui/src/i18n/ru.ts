@@ -1324,9 +1324,10 @@ export const ru: typeof en = {
         "В проекте можно будет запускать несколько ролей. Запущенные агенты продолжат работу.",
       teamConfirm: "Перейти в командный режим",
       waiting: {
-        waiting_input: "Ответить агенту",
-        waiting_approval: "Подтвердить действие агента",
-        at_limit: "Агент упёрся в лимит",
+        permission: "Подтвердить действие агента",
+        question: "Ответить агенту",
+        limit: "Агент упёрся в лимит",
+        start_unconfirmed: "Запуск агента не подтверждён",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -1731,7 +1732,7 @@ export const ru: typeof en = {
     kinds: {
       proposals: "Предложения",
       questions: "Вопросы",
-      permissions: "Разрешения: команды агентов",
+      permissions: "Агенты ждут вас",
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
       merges: "Готово к слиянию",
@@ -1756,6 +1757,8 @@ export const ru: typeof en = {
     away: "Ждём подключения к ядру adehq.",
     asksPermission: (role: string) => `${role}: нужно ваше разрешение`,
     asksAnswer: (role: string) => `${role} ждёт вашего ответа`,
+    atLimit: (role: string) => `${role}: лимит исчерпан`,
+    startUnconfirmed: (role: string) => `${role}: запуск не подтверждён`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex спрашивает о хуках ${appName}`,
     answerInTerminal: "Ответьте в терминале",
@@ -3565,11 +3568,20 @@ export const ru: typeof en = {
       agentState: {
         starting: "запускается",
         running: "работает",
-        waiting_input: "ждёт вас",
+        waiting_input: "закончил ход",
         waiting_approval: "ждёт подтверждения",
         at_limit: "упёрся в лимит",
         ended: "остановлен",
         unknown: "без статуса",
+      },
+      /** What a role waits for the owner with (docs/contracts/waiting.md). */
+      waits: {
+        permission: "ждёт подтверждения",
+        question: "ждёт ответа",
+        hooks_question: "ждёт ответа",
+        limit: "упёрся в лимит",
+        move_blocked: "упёрся в лимит",
+        start_unconfirmed: "запуск не подтверждён",
       },
     },
     badge: {
@@ -3635,11 +3647,6 @@ export const ru: typeof en = {
       } satisfies Record<WaitingKind, string>,
       questions: "Вопросы вам",
       openTerminal: "Открыть терминал",
-      pm: {
-        waiting_input: "ПМ ждёт вашего ответа",
-        waiting_approval: "ПМ ждёт подтверждения",
-        at_limit: "ПМ упёрся в лимит",
-      },
       question: (from: string, question: string) =>
         `Вопрос от ${from}: ${question}`,
       openTask: (key: string) => `Открыть задачу ${key}`,

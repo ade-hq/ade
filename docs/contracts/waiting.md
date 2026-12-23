@@ -1,6 +1,6 @@
 # What waits for the person
 
-One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project card and the agent's own page read it from the tab's optional field `waits`, which joins the schema with those screens; until then they read the adapter's state themselves (tasks.md 9.2).
+One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project's card, the project's overview and the single agent's page read it from the tab's optional field `waits` (`common.schema.json#/$defs/Waits`), and none of them reads the adapter's state for it (tasks.md 9.2). A core without the field gives them no waits. `terminal.updated` comes when a wait begins, ends or gives way to the next, also when time alone did it.
 
 Questions, proposals, approvals of role control, merges and CI are not states of a tab. They keep their own sources (tasks.md 9.2, control.md 10, owner-pages.md).
 
@@ -8,7 +8,7 @@ Questions, proposals, approvals of role control, merges and CI are not states of
 
 A role's tab has at most one wait: `Waits` `{id, reason, since}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
 
-- `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row marks itself as the notice's only while it shows this id.
+- `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row in Overview has the mark «Из уведомления» only while the tab's wait has this id. The agent's next request never inherits the mark, also when the row was already open as the notice was pressed. The row of a refused move compares its block's id.
 - `since` is when the wait began.
 
 ## 2. The reasons
@@ -19,7 +19,7 @@ The first that holds is the tab's wait.
 | --- | --- | --- |
 | `hooks_question` | Codex runs in `waiting_approval` with a `pending` binding: before the binding it can only ask about ADE's hooks (homes.md 3.3) | the state's start |
 | `permission` | any client runs in `waiting_approval` | the request's id in a managed dialogue (adapters.md 13.6); in a raw terminal the state's start, or the first request after the person typed there |
-| `question` | the same, and the request of a managed dialogue is Claude Code's question tool. In a raw terminal the core does not keep the tool's name, so a question there is a `permission` | as for `permission` |
+| `question` | the same, and the request is Claude Code's question tool (`AskUserQuestion`). It raises `PermissionRequest` at once, in a managed dialogue and in a raw terminal; for the terminal the core remembers the tool of the open request in memory | as for `permission` |
 | `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes | the state's start |
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |

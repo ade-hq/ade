@@ -1326,9 +1326,10 @@ export const en = {
         "You can start several roles in this project. Running agents will keep working.",
       teamConfirm: "Switch to team mode",
       waiting: {
-        waiting_input: "Answer the agent",
-        waiting_approval: "Approve the agent's action",
-        at_limit: "The agent hit its limit",
+        permission: "Approve the agent's action",
+        question: "Answer the agent",
+        limit: "The agent hit its limit",
+        start_unconfirmed: "The agent's start is not confirmed",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -1742,7 +1743,7 @@ export const en = {
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
-      permissions: "Permissions: agent commands",
+      permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
       merges: "Ready to merge",
@@ -1767,6 +1768,8 @@ export const en = {
     away: "Waiting for the adehq core.",
     asksPermission: (role: string) => `${role}: your permission is needed`,
     asksAnswer: (role: string) => `${role}: waiting for your answer`,
+    atLimit: (role: string) => `${role} is at its limit`,
+    startUnconfirmed: (role: string) => `${role}: start not confirmed`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
@@ -3553,11 +3556,20 @@ export const en = {
       agentState: {
         starting: "starting",
         running: "working",
-        waiting_input: "waiting for you",
+        waiting_input: "finished its turn",
         waiting_approval: "waiting for approval",
         at_limit: "at its limit",
         ended: "stopped",
         unknown: "status unknown",
+      },
+      /** What a role waits for the owner with (docs/contracts/waiting.md). */
+      waits: {
+        permission: "waiting for approval",
+        question: "waiting for an answer",
+        hooks_question: "waiting for an answer",
+        limit: "at its limit",
+        move_blocked: "at its limit",
+        start_unconfirmed: "start not confirmed",
       },
     },
     badge: {
@@ -3623,11 +3635,6 @@ export const en = {
       } satisfies Record<WaitingKind, string>,
       questions: "Questions for you",
       openTerminal: "Open terminal",
-      pm: {
-        waiting_input: "The PM is waiting for your input",
-        waiting_approval: "The PM is waiting for approval",
-        at_limit: "The PM reached a limit",
-      },
       question: (from: string, question: string) =>
         `Question from ${from}: ${question}`,
       openTask: (key: string) => `Open task ${key}`,

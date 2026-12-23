@@ -614,7 +614,7 @@ test("the approvals of all projects fold as one list", async ({ page }) => {
 // request names what it will do, and an area reads in the interface's language.
 const polish = {
   ru: {
-    groups: ["Разрешения: команды агентов", "Разрешения: действия в adehq"],
+    groups: ["Агенты ждут вас", "Разрешения: действия в adehq"],
     more: "Ещё в запросе: ",
     whole: "Показать запрос целиком",
     less: "Свернуть запрос",
@@ -633,7 +633,7 @@ const polish = {
     },
   },
   en: {
-    groups: ["Permissions: agent commands", "Permissions: actions in adehq"],
+    groups: ["Agents waiting for you", "Permissions: actions in adehq"],
     more: "Also in the request: ",
     whole: "Show the whole request",
     less: "Hide the whole request",

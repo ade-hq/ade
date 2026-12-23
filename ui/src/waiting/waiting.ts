@@ -39,6 +39,7 @@ import {
   openProjectReads,
   type ProjectReads,
 } from "./project-reads";
+import { agentWait } from "./agent-wait";
 import { createQueue, type Read } from "./reader";
 
 export const waitingKinds = [
@@ -62,7 +63,20 @@ export interface WaitingRows<T> {
 
 /** The row a notice names in its address, a query as here (core-ipc.md 4.9). */
 export function rowOf(query: string): string | undefined {
-  return new URLSearchParams(query).get("waiting") || undefined;
+  return noticeOf(query)?.id;
+}
+
+/** The row, and for an agent's tab the one wait the notice was about. */
+interface Notice {
+  id: string;
+  wait?: string;
+}
+
+export function noticeOf(query: string): Notice | undefined {
+  const params = new URLSearchParams(query);
+  const id = params.get("waiting");
+  const wait = params.get("wait");
+  return id ? { id, ...(wait ? { wait } : {}) } : undefined;
 }
 
 /** The tab a notice of a finished turn names (docs/contracts/waiting.md, 4). */
@@ -79,13 +93,14 @@ export function tabOf(
  * The row in the page's own address. It is taken out at once: a reload or a
  * later link must not open the row again.
  */
-function takeNamedRow(): string | undefined {
+function takeNamedRow(): Notice | undefined {
   const url = new URL(location.href);
   if (!url.searchParams.has("waiting")) return undefined;
-  const id = rowOf(url.search);
+  const notice = noticeOf(url.search);
   url.searchParams.delete("waiting");
+  url.searchParams.delete("wait");
   history.replaceState(history.state, "", url);
-  return id;
+  return notice;
 }
 
 /** Oldest first; ids settle the order of equal times. */
@@ -100,10 +115,6 @@ function oldestFirst<T extends { id: string }>(
   });
 }
 
-/** The agent asks for a permission, whatever its client and its mode. */
-const asksPermission = (terminal: Common_Terminal) =>
-  terminal.state === "running" && terminal.agent?.state === "waiting_approval";
-
 /**
  * Whether the request is answered in place, as in the role's dialogue
  * (adapters.md 13.6). A raw terminal asks there, and only it can answer.
@@ -115,8 +126,7 @@ export const answeredInDialogue = (terminal: Common_Terminal) =>
 export const waitsSince = {
   proposals: (row: Owner_pages_proposal) => row.current_round.submitted_at,
   questions: (row: Common_TaskMail) => row.sent_at,
-  permissions: (row: Common_Terminal) =>
-    row.agent?.state_since ?? row.created_at,
+  permissions: (row: Common_Terminal) => row.waits?.since ?? row.created_at,
   approvals: (row: Common_ControlApproval) => row.created_at,
   moves: (row: Common_Terminal) =>
     row.account_move_blocked?.created_at ?? row.created_at,
@@ -246,7 +256,9 @@ export function createWaiting(source: ProjectsSource) {
     questions: createMemo(() =>
       gather((feed) => feed.questions?.read(), waitsSince.questions),
     ),
-    permissions: createMemo(() => tabs(asksPermission, waitsSince.permissions)),
+    permissions: createMemo(() =>
+      tabs((tab) => Boolean(agentWait(tab)), waitsSince.permissions),
+    ),
     approvals: createMemo((): WaitingRows<Common_ControlApproval> => {
       const actions = control();
       const read = actions?.approvalsRead?.();
@@ -307,8 +319,9 @@ export function createWaiting(source: ProjectsSource) {
   const drafts = new Map<string, Draft>();
   const answers = new Map<string, string>();
   const first = takeNamedRow();
-  const [named, setNamed] = createSignal(first);
-  // The row the last notice opened, told from the other open ones.
+  const [named, setNamed] = createSignal(first?.id);
+  // What the last notice was about, told from the other open rows. The next
+  // request of the same agent is another wait, so it never has the mark.
   const [marked, setMarked] = createSignal(first);
   /**
    * The owner's next press or key lets the row go: it comes late, or never
@@ -324,41 +337,6 @@ export function createWaiting(source: ProjectsSource) {
     window.addEventListener("keydown", forget, true);
   };
   let unmark: (() => void) | undefined;
-  /** Since when the row waits, where a notice can open it. */
-  const noticedSince = (id: string): string | undefined => {
-    const find = <T extends { id: string }>(
-      rows: readonly T[],
-      at: (row: T) => string,
-    ) => rows.filter((row) => row.id === id).map(at)[0];
-    return (
-      find(kinds.proposals().rows, waitsSince.proposals) ??
-      find(kinds.questions().rows, waitsSince.questions) ??
-      find(kinds.permissions().rows, waitsSince.permissions) ??
-      find(kinds.approvals().rows, waitsSince.approvals)
-    );
-  };
-  // What the marked row asks. A row that is not there, as in a list still
-  // being read, says nothing; the same id with another request does.
-  let asked: { since?: string; request?: string } = {};
-  const nowAsks = (id: string, now: typeof asked) => {
-    if (marked() !== id) return;
-    const before = asked;
-    asked = { ...before, ...now };
-    if (
-      (before.since && before.since !== asked.since) ||
-      (before.request && before.request !== asked.request)
-    )
-      unmark?.();
-  };
-  createEffect(
-    () => {
-      const id = marked();
-      return { id, since: id && noticedSince(id) };
-    },
-    ({ id, since }) => {
-      if (id && since) nowAsks(id, { since });
-    },
-  );
   /**
    * The mark stays while the owner reads or answers in the row itself. It
    * goes on the click and not on the press before it: the row can get
@@ -384,11 +362,11 @@ export function createWaiting(source: ProjectsSource) {
     };
   };
   if (first) {
-    untilInput(first);
-    untilElsewhere(first);
+    untilInput(first.id);
+    untilElsewhere(first.id);
   }
   const [opened, setOpened] = createSignal<ReadonlySet<string>>(
-    new Set(first ? [first] : []),
+    new Set(first ? [first.id] : []),
   );
   const setOpen = (id: string, open: boolean) =>
     setOpened((known) => {
@@ -478,24 +456,22 @@ export function createWaiting(source: ProjectsSource) {
     },
     arrived: () => setNamed(undefined),
     /** The row the last notice opened, until the owner goes on from it. */
-    isMarked: (id: string) => marked() === id,
+    isMarked: (id: string, wait?: string) => {
+      const notice = marked();
+      return notice?.id === id && notice.wait === wait;
+    },
     /** The owner has left the list. */
     unmark: () => unmark?.(),
-    /**
-     * The request a row shows. In a dialogue the next one can take the place
-     * of the one answered while the agent waits on (adapters.md 13.6).
-     */
-    showsRequest: (id: string, request: string) => nowAsks(id, { request }),
     /** A notice pressed while the window is open (core-ipc.md 4.9). */
     openRow(address: string) {
-      const id = rowOf(address);
-      if (!id) return;
+      const notice = noticeOf(address);
+      if (!notice) return;
+      const { id } = notice;
       setOpen(id, true);
       setNamed(id);
       untilInput(id);
       untilElsewhere(id);
-      asked = { since: noticedSince(id) };
-      setMarked(id);
+      setMarked(notice);
     },
     drafts,
     answers,

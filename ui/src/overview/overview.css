@@ -507,7 +507,7 @@
   }
 }
 
-.ov-pm-wait :is(.ov-row-main, .ov-row-meta) {
+.ov-agent-wait :is(.ov-row-main, .ov-row-meta) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
