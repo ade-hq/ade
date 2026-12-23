@@ -50,7 +50,7 @@ function spread(files) {
   for (const { cases, parallel } of files.toSorted((a, b) =>
     a.path < b.path ? -1 : 1,
   )) {
-    for (let taken = 0; taken < cases; ) {
+    for (let taken = 0; taken < cases;) {
       const free = busy.reduce((a, b) => (b.cases < a.cases ? b : a));
       const next = parallel ? 1 : cases;
       free.cases += next;
