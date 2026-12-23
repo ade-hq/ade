@@ -81,6 +81,13 @@ jobs:
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
         run: bun install --frozen-lockfile
 
+      - name: Choose the browser files that differ from main
+        id: browser
+        if: steps.lane.outputs.lane == 'quick'
+        run: |
+          node --test scripts/ci/fixtures/quick-browser.fixture.mjs
+          node scripts/ci/quick-browser.mjs
+
       - name: Format, lint, types and the policy checks
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
         run: |
@@ -89,13 +96,6 @@ jobs:
           bun run types
           node scripts/check-policy.mjs
           node --test scripts/ci/fixtures/package-cache.fixture.mjs
-
-      - name: Choose the browser files that differ from main
-        id: browser
-        if: steps.lane.outputs.lane == 'quick'
-        run: |
-          node --test scripts/ci/fixtures/quick-browser.fixture.mjs
-          node scripts/ci/quick-browser.mjs
 
   unit:
     name: ${{ matrix.name }}
