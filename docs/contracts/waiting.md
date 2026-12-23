@@ -9,7 +9,7 @@ Questions, proposals, approvals of role control, merges and CI are not states of
 A role's tab has at most one wait: `Waits` `{id, reason, since}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
 
 - `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row in Overview has the mark «Из уведомления» only while the tab's wait has this id. The agent's next request never inherits the mark, also when the row was already open as the notice was pressed. The row of a refused move compares its block's id.
-- `since` is when the wait began.
+- `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
 
 ## 2. The reasons
 
@@ -47,7 +47,7 @@ One for each `id`, for every client, in the language of the interface, over the 
 
 These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Waiting for your approval", the limit and five minutes without output.
 
-**A finished turn** has a notice of its own, «Закончил ход: посмотрите ответ». A press opens the tab: `?project=<project>&tab=worktree&terminal=<terminal>`. Only the single agent of a project and the PM of a team have it, and only for a turn that the person's own message started. A turn from the launch prompt, from mail, a task or a timer is silent, and so is one that ended with an error or that the person interrupted.
+**A finished turn** has a notice of its own, «Закончил ход: посмотрите ответ». A press opens the tab: `?project=<project>&tab=worktree&terminal=<terminal>`. Only the single agent of a project and the PM of a team have it, and only for a turn that the person's own message started; where that cannot be known, the single agent still has it and the PM does not (below). A turn from the launch prompt, from mail, a task or a timer is silent, and so is one that ended with an error or that the person interrupted.
 
 ADE types no message into a terminal (control.md 7.2). So the core compares what the client says about the turn with what the person typed there:
 
@@ -59,6 +59,6 @@ ADE types no message into a terminal (control.md 7.2). So the core compares what
 | Codex | the messages, at the end (`agent-turn-complete`); the start, from the session's record | a message is the last line typed, or Enter came in the 5 s before the start |
 | OpenCode | no message; when the turn began | Enter came in the 5 s before |
 
-One Enter explains one turn. No Enter since the last turn means that the person did not start it. Between the two it is unknown: a line that was edited, then waited for the end of a running turn; for Codex also an edited line whose turn the record does not show. The PM is silent then, and a single agent, which nobody else writes to, gives its notice.
+One Enter explains one turn, and a typed line one turn with its text: when a loop sends the same text again, that turn is not the person's. No Enter since the last turn means that the person did not start it. Between the two it is unknown: a line that was edited, then waited for the end of a running turn; for Codex also an edited line whose turn the record does not show. The PM is silent then, and a single agent, which nobody else writes to, gives its notice.
 
 The notice comes also while the tab is open in the focused window: the core does not know the window's focus or which tab it shows.

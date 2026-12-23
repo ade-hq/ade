@@ -27,6 +27,9 @@ pub(super) struct Turns {
     begun: bool,
     /// The Enter that already explained a turn.
     used: Option<i64>,
+    /// The Enter whose line already was a turn's message: a loop can send the same text again.
+    /// Apart from `used`, since another turn can take the Enter by its time before the line's own.
+    matched: Option<i64>,
 }
 
 impl Turns {
@@ -76,8 +79,9 @@ impl Turns {
     ) -> Option<bool> {
         let first = !std::mem::replace(&mut self.begun, true);
         let entered = typed.entered.filter(|at| Some(*at) != self.used);
-        if own {
+        if own && typed.entered != self.matched {
             self.used = typed.entered;
+            self.matched = typed.entered;
             return Some(true);
         }
         // Enter just before may have answered the client's question about the folder.
@@ -148,6 +152,35 @@ mod tests {
         // Enter long before may have closed a menu.
         let menu = typed(None, AT + 300_000);
         assert_eq!(turn(&mut turns, "Go on", menu, AT + 400_000), None);
+    }
+
+    #[test]
+    fn a_typed_line_explains_one_turn_of_the_same_text() {
+        let mut turns = Turns::default();
+        let line = typed(Some("Check the board"), AT);
+        let check = |turns: &mut Turns, typed, at| turn(turns, "Check the board", typed, at);
+        assert_eq!(check(&mut turns, line, AT + 100), Some(true));
+        // A loop wakes the agent with the text the person gave it.
+        assert_eq!(check(&mut turns, line, AT + 2_000), Some(false));
+        assert_eq!(check(&mut turns, line, AT + 600_000), Some(false));
+        let again = typed(Some("Check the board"), AT + 700_000);
+        assert_eq!(check(&mut turns, again, AT + 700_100), Some(true));
+        assert_eq!(
+            turns.completed(["Check the board"], true, again, None),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_timer_that_took_the_enter_leaves_the_line_to_its_own_turn() {
+        let mut turns = Turns::default();
+        turn(&mut turns, "You are the PM", Typed::default(), AT - 60_000);
+        let line = typed(Some("How is it going?"), AT);
+        turn(&mut turns, "A timer fired", line, AT + 1_000);
+        let own = turn(&mut turns, "How is it going?", line, AT + 90_000);
+        assert_eq!(own, Some(true));
+        let later = turn(&mut turns, "How is it going?", line, AT + 95_000);
+        assert_eq!(later, Some(false));
     }
 
     #[test]
