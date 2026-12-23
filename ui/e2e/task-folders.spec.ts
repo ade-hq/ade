@@ -773,6 +773,7 @@ for (const width of [390, 1200]) {
       const worker = detail(page).locator(
         `[data-opener="step-worker:${role.worker}"]`,
       );
+      await expect(detail(page).locator(".task-path")).toBeVisible();
       if (!(await worker.isVisible()))
         await detail(page).locator(".task-path button").first().click();
       await expect(worker).toHaveText(say.worker);
