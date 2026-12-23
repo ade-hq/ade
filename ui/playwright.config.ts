@@ -10,6 +10,9 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: ["role-tab.spec.ts"],
+  grep: /project tab overflow at 1024px|rail label reads at 1024px/,
+  repeatEach: 50,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [

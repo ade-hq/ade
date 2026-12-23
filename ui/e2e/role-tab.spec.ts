@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
@@ -4458,3 +4459,99 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+// Probe only (ADE-520): what the labels' boxes say while the drawer slides and
+// once it rests. It asserts nothing; the numbers go to a file.
+for (const language of ["ru", "en"] as const)
+  test(`rail label reads at 1024px in ${language}`, async ({ page }, info) => {
+    test.skip(info.repeatEachIndex >= 4, "four pages are enough");
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await page.addInitScript((locale) => {
+      localStorage.setItem("ade.ui.language.v1", locale);
+    }, language);
+    await addCoreBridge(page, coreBridge, { project, terminal, epoch, at });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    const rail = page.locator("dialog.drawer[open]");
+    const read = (sliding: boolean) =>
+      rail.evaluate(async (sheet, sliding) => {
+        const labels = [
+          ...sheet.querySelectorAll<HTMLElement>(".section-link > span"),
+        ];
+        const pass = () =>
+          labels.map((label) => {
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const lines = range.getClientRects();
+            const line = lines[0]!;
+            const box = label.getBoundingClientRect();
+            return {
+              text: label.textContent ?? "",
+              lines: lines.length,
+              left: line.left,
+              shift: box.left - line.left,
+              lineWidth: line.width,
+              boxWidth: box.width,
+              cut: label.scrollWidth > label.clientWidth,
+              flagged:
+                lines.length !== 1 ||
+                line.left < box.left - 1 ||
+                line.right > box.right + 1,
+            };
+          });
+        const moving = () => sheet.getAnimations().length > 0;
+        const passes = [];
+        do {
+          passes.push({ moving: moving(), labels: pass() });
+          await new Promise((resolve) => setTimeout(resolve));
+        } while (sliding && moving() && passes.length < 2000);
+        return passes;
+      }, sliding);
+    const sum = {
+      openings: 0,
+      firstReadFlagged: 0,
+      moving: { passes: 0, reads: 0, flagged: 0, wrapped: 0, cut: 0 },
+      resting: { passes: 0, reads: 0, flagged: 0, wrapped: 0, cut: 0 },
+      widths: {} as Record<string, string[]>,
+      examples: [] as unknown[],
+    };
+    for (; sum.openings < 40; sum.openings += 1) {
+      await page.locator(".topbar-menu").click();
+      await expect(rail).toBeVisible();
+      const sliding = await read(true);
+      await rail.evaluate(async (sheet) => {
+        await Promise.allSettled(
+          sheet.getAnimations().map((animation) => animation.finished),
+        );
+      });
+      const resting = await read(false);
+      if (sliding[0]!.labels.some(({ flagged }) => flagged))
+        sum.firstReadFlagged += 1;
+      for (const { moving, labels } of [
+        ...sliding,
+        ...resting.map((pass) => ({ ...pass, moving: false })),
+      ]) {
+        const into = moving ? sum.moving : sum.resting;
+        into.passes += 1;
+        for (const label of labels) {
+          into.reads += 1;
+          if (label.flagged) into.flagged += 1;
+          if (label.lines !== 1) into.wrapped += 1;
+          if (label.cut) into.cut += 1;
+          const width = `${label.lineWidth.toFixed(1)}/${label.boxWidth.toFixed(1)}`;
+          const seen = (sum.widths[label.text] ??= []);
+          if (!seen.includes(width)) seen.push(width);
+          if (label.flagged && sum.examples.length < 12)
+            sum.examples.push({ moving, ...label });
+        }
+      }
+      await page.keyboard.press("Escape");
+      await expect(rail).toBeHidden();
+    }
+    await writeFile(
+      info.outputPath("rail-label-reads.json"),
+      JSON.stringify(sum, null, 2),
+    );
+  });
