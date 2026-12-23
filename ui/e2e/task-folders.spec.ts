@@ -80,6 +80,9 @@ const words = {
     noFolder: "Отдельной папки нет",
     deleted: "Папка удалена",
     remove: "Удалить",
+    folders: "5 worktree",
+    limitReset: "Лимит сброшен",
+    limitUsed: "Лимит исчерпан",
     open: (name: string) => `Открыть терминал «${name}»`,
   },
   en: {
@@ -111,6 +114,9 @@ const words = {
     noFolder: "No separate folder",
     deleted: "Folder deleted",
     remove: "Delete",
+    folders: "5 worktrees",
+    limitReset: "Limit reset",
+    limitUsed: "Limit reached",
     open: (name: string) => `Open terminal “${name}”`,
   },
 } satisfies Record<Language, object>;
@@ -279,6 +285,14 @@ type Setup = FixtureBuild & {
 
 function fixture(language: Language) {
   const say = words[language];
+  const worktrees = [
+    worktree(folder.main, null, "main"),
+    worktree(folder.shared, "card-form", "feature/card-form"),
+    worktree(folder.empty, "mail-receipts", "feature/mail-receipts"),
+    worktree(folder.stopped, "try-sandbox", "try-sandbox"),
+    worktree(folder.batch, "form-fields", "feature/form-fields"),
+    worktree(folder.long, longFolder, longBranch),
+  ];
   const review = assignment(2, id(23, 1), "review", role.reviewer, true);
   const gone = terminal(
     tab.gone,
@@ -291,7 +305,19 @@ function fixture(language: Language) {
   return {
     language,
     welcome: fixtureWelcome,
-    project: teamProject,
+    // The core counts the folders it lists.
+    project: {
+      ...teamProject,
+      summary: {
+        ...teamProject.summary,
+        worktrees: {
+          ...teamProject.summary.worktrees,
+          total: worktrees.length,
+          sibling: worktrees.filter((item) => item.location === "sibling")
+            .length,
+        },
+      },
+    },
     roles: [
       roleOf(role.worker, "dev-2", say.worker, tab.worker),
       roleOf(role.reviewer, "review-1", say.reviewer, tab.reviewer),
@@ -338,14 +364,7 @@ function fixture(language: Language) {
         } as unknown as Common_Terminal["exit"],
       },
     ],
-    worktrees: [
-      worktree(folder.main, null, "main"),
-      worktree(folder.shared, "card-form", "feature/card-form"),
-      worktree(folder.empty, "mail-receipts", "feature/mail-receipts"),
-      worktree(folder.stopped, "try-sandbox", "try-sandbox"),
-      worktree(folder.batch, "form-fields", "feature/form-fields"),
-      worktree(folder.long, longFolder, longBranch),
-    ],
+    worktrees,
     tasks: [
       task(1, say.form, folder.shared, {
         status: "working",
@@ -416,6 +435,8 @@ function bridge(setup: Setup) {
   let index = 0;
   let sub = 0;
   let down = false;
+  /** How often the page asked for the folders. */
+  let listed = 0;
   const { limits } = setup.welcome;
   const core = { ...setup.welcome.core, boot: "fixture", build: setup.build };
   const status = {
@@ -494,6 +515,7 @@ function bridge(setup: Setup) {
         if (setup.refuse.includes("closed")) return refuse("internal");
         return reply({ terminals: [...setup.terminals, ...setup.closed] });
       case "worktree.list":
+        listed++;
         return reply({ worktrees: setup.worktrees });
       case "account.list":
         return reply({ accounts: [] });
@@ -522,6 +544,11 @@ function bridge(setup: Setup) {
       down = true;
       deliver(0xff, { reason: "closed" });
     },
+    /** The core answers again; the page finds it by itself. */
+    ADE_RETURN: () => {
+      down = false;
+    },
+    ADE_LISTED: () => listed,
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const next = callbacks.size + 1;
@@ -655,6 +682,12 @@ for (const width of [390, 1024, 1200, 1440]) {
         if (width >= 1200)
           await expect(page.locator(".workspace > .sections")).toBeVisible();
 
+        // The header counts the folders the list shows beside the project's own.
+        await expect(page.locator("li.core-worktree")).toHaveCount(6);
+        await expect(
+          page.locator(".project-head-part .state-line"),
+        ).toContainText(say.folders);
+
         const shared = row(page, folder.shared);
         await expect(shared.locator("[data-terminal-row]")).toHaveCount(2);
         await expect(shared).toContainText(say.now);
@@ -736,7 +769,56 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(empty).not.toContainText(say.last);
         await expect(empty).not.toContainText(say.gone);
         await expect(emptyTask).toBeVisible();
+        // The message above the page names the reason: no second one, and
+        // nothing to press that needs the core.
+        const list = page.locator(".core-worktree-list");
+        const removals = list.getByRole("button", {
+          name: new RegExp(`^${say.remove} worktree`),
+        });
+        await expect(removals).toHaveCount(5);
+        for (const removal of await removals.all())
+          await expect(removal).toBeDisabled();
+        const errors = page.locator(".tab-panel:visible .core-error");
+        await expect(errors).toHaveCount(0);
         await frame("offline", shared);
+        await expect(errors).toHaveCount(0);
+
+        // Back again, the page reads the folders anew and says nothing old.
+        const listed = () =>
+          page.evaluate(() =>
+            (window as unknown as { ADE_LISTED: () => number }).ADE_LISTED(),
+          );
+        const before = await listed();
+        await page.evaluate(() =>
+          (window as unknown as { ADE_RETURN: () => void }).ADE_RETURN(),
+        );
+        await expect(shared.locator("[data-terminal-row]")).toHaveCount(2, {
+          timeout: 15_000,
+        });
+        await expect.poll(listed).toBe(before + 1);
+        await expect(errors).toHaveCount(0);
+        for (const removal of await removals.all())
+          await expect(removal).toBeEnabled();
+      });
+
+      test(`names a limit that has reset in ${language}`, async ({ page }) => {
+        const say = words[language];
+        await open(page, language, "worktree", (setup) => {
+          const worker = setup.terminals.find(
+            (item) => item.id === tab.worker,
+          )!;
+          worker.waits = {
+            id: "limit_reset:1:1796720400000",
+            reason: "limit_reset",
+            since: ago(5),
+          };
+          worker.agent = { ...worker.agent!, state: "at_limit" };
+        });
+        const line = row(page, folder.shared).locator(
+          `[data-terminal-row="${tab.worker}"]`,
+        );
+        await expect(line).toContainText(say.limitReset);
+        await expect(line).not.toContainText(say.limitUsed);
       });
     }
   });

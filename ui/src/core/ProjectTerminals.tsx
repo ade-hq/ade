@@ -62,6 +62,7 @@ import {
   TerminalDialogueButton,
   UnreadMail,
   accountLimitLabel,
+  roleStateLabel,
 } from "./RoleTabHeader";
 import type { AttemptedLaunch } from "./launch-account";
 import { StartError } from "./StartError";
@@ -245,6 +246,11 @@ export function createProjectTerminals(
   // the plan, and the role whose person then asked for another account.
   const [attemptedLaunch, setAttemptedLaunch] = createSignal<AttemptedLaunch>();
   const [accountAsked, setAccountAsked] = createSignal<string>();
+  // ADE-529: the refusal of a restart after a limit, shown where it was pressed.
+  const [goOnRefused, setGoOnRefused] = createSignal<{
+    roleId: string;
+    error: unknown;
+  }>();
   // ADE-506: only the starts a person makes here set it. Recovery, a move, a
   // handover, another agent and another window start agents without it.
   const [startedAgent, setStartedAgent] = createSignal<StartedAgent>();
@@ -422,7 +428,17 @@ export function createProjectTerminals(
   }
 
   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
-  const operationError = () => (managedRefusal() ? null : action.error());
+  /** The same error object: any later operation's end takes its place. */
+  const goOnRefusal = (roleId?: string) => {
+    const refused = goOnRefused();
+    return refused &&
+      action.error() === refused.error &&
+      (roleId === undefined || refused.roleId === roleId)
+      ? refused.error
+      : undefined;
+  };
+  const operationError = () =>
+    managedRefusal() || goOnRefusal() ? null : action.error();
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
@@ -461,7 +477,13 @@ export function createProjectTerminals(
       .run(async (track) => {
         const operation = prepareOperation(op, args);
         track(operation.opId);
-        const result = await operation.attempt(connected);
+        const result = await operation
+          .attempt(connected)
+          .catch((error: unknown) => {
+            if ("go_on" in args && args.go_on && "role_id" in args)
+              setGoOnRefused({ roleId: args.role_id, error });
+            throw error;
+          });
         if ("terminal" in result) {
           const { id, generation } = result.terminal;
           if (op === "agent.start" || op === "agent.relaunch")
@@ -692,6 +714,8 @@ export function createProjectTerminals(
     accounts,
     action,
     operationError,
+    /** Why the role's restart after its limit was refused: its header says so. */
+    goOnRefusal: (roleId: string) => goOnRefusal(roleId),
     activity,
     attemptedAgent,
     attemptedLaunch,
@@ -1588,10 +1612,7 @@ export function ProjectTerminals(props: {
                 aria-pressed={item.id === terminal()?.id ? "true" : "false"}
                 onClick={() => props.controls.setChosen(item.id)}
               >
-                {item.title} ·{" "}
-                {item.state === "lost"
-                  ? text.role.lost
-                  : text.role.state[item.agent?.state ?? "unknown"]}
+                {item.title} · {roleStateLabel(item)}
               </button>
             )}
           </For>

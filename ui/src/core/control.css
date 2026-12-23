@@ -570,6 +570,10 @@
   overflow-wrap: anywhere;
 }
 
+.single-agent-fields > .role-permission-warning {
+  grid-column: 1 / -1;
+}
+
 /* On its own in the options the field stands outside a form. */
 .role-options-popover
   > :is(.worktree-sandbox-field, .answer-language-field, .role-permission-field)

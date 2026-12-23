@@ -731,6 +731,8 @@ export const en = {
       noneFree: (until: string) =>
         `No account is free: a suitable one is on hold until ${moment(until)}.`,
     },
+    /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+    waitOver: "The agent is no longer waiting, no restart is needed.",
     unusableFix: {
       install: "How to install the client",
       missing: (path: string) => `There is no folder at ${path}`,
@@ -1300,9 +1302,11 @@ export const en = {
       changeAccount: "Switch account",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+      /** The role's state while its limit has reset and it stands (ADE-529). */
+      limitWasReset: "Limit reset",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
-        `The limit of ${account ? `account ${account}` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+        `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
       goOn: "Restart and go on",
       goOnWarning:
         "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost.",

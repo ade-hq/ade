@@ -65,6 +65,7 @@ import {
   blockedByHold,
   keepsFollowing,
   moveBlockedText,
+  moveErrorText,
   moveSkipText,
   standingSkips,
   moveStepText,
@@ -121,13 +122,15 @@ const text = strings.terminal.role;
 type RoleTarget = { role_id: string; expect_generation: number };
 
 /**
- * What the role tab shows (adapters.md 6.1): a lost tab, a confirmed idle
- * session as «Свободен», otherwise the agent's display state.
+ * What every place that names a role's state shows (adapters.md 6.1): a lost
+ * tab, a limit that has reset while the agent stands (waiting.md), a confirmed
+ * idle session as «Свободен», otherwise the agent's display state.
  */
 export function roleStateLabel(terminal: Common_Terminal): string {
   const agent = terminal.agent;
   if (terminal.state === "lost") return text.lost;
   if (!agent) return text.state.unknown;
+  if (terminal.waits?.reason === "limit_reset") return text.limitWasReset;
   if (awaitsFirstMessage(terminal)) return text.firstMessage;
   if (agent.state === "waiting_input" && agent.idle_confirmed_at)
     return text.idle;
@@ -316,7 +319,7 @@ export function RoleTabHeader(props: {
     () => props.terminal.agent!.role_id,
     () => control()?.set,
   );
-  const launch = () => unverifiedLaunch(control(), props.terminal.generation);
+  const launch = () => unverifiedLaunch(control(), props.terminal);
   const [setForm, setSetForm] = createSignal(false);
   const [panel, setPanel] = createSignal<
     | "replace"
@@ -539,7 +542,8 @@ export function RoleTabHeader(props: {
     const now = clock();
     const current = (at: string | null | undefined) =>
       !at || Date.parse(at) > now;
-    const own = agent().limit;
+    // The core has proved that the session's own limit is over (ADE-529).
+    const own = resetWait() ? undefined : agent().limit;
     const resets = [
       ...(own && current(own.resets_at) ? [own.resets_at] : []),
       ...(readingAccount()?.limits?.windows ?? [])
@@ -937,21 +941,35 @@ export function RoleTabHeader(props: {
     sessionReason() === undefined &&
     (agent().client === "claude_code" || agent().client === "codex") &&
     !agent().notes.includes("managed_dialogue");
+  let goOnPressed = false;
+  let goOnRefusal: HTMLDivElement | undefined;
   /** Bound to the wait it was pressed for: the core refuses it once that is over. */
   const goOn = () => {
     const wait = resetWait();
     if (!wait) return;
     guarded(
       text.goOn,
-      (at) =>
+      (at) => {
+        goOnPressed = true;
         props.controls.mutateRole("agent.relaunch", {
           ...at,
           session: "resume",
           go_on: wait.id,
-        }),
+        });
+      },
       text.goOnWarning,
     )();
   };
+  // As the role form's refusal (ADE-489): whoever pressed the button sees it
+  // without scrolling, and the focus stays where it is.
+  createEffect(
+    () => props.controls.goOnRefusal(agent().role_id),
+    (error) => {
+      if (!error || !goOnPressed) return;
+      goOnPressed = false;
+      goOnRefusal?.scrollIntoView({ block: "nearest" });
+    },
+  );
   // ADE-483: a reason of the item's own stands under it where the opening
   // left room for it, else above the items, which must not move.
   const resumeOwn = () => {
@@ -1941,6 +1959,20 @@ export function RoleTabHeader(props: {
                 />
               </Show>
             </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={props.controls.goOnRefusal(agent().role_id)}>
+        {(error) => (
+          <div
+            class="role-tab-refusal"
+            ref={(element) => (goOnRefusal = element)}
+          >
+            <StartError
+              controls={props.controls}
+              error={error()}
+              texts={moveErrorText}
+            />
           </div>
         )}
       </Show>
