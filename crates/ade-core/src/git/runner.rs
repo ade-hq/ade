@@ -305,7 +305,7 @@ impl GitRunner {
         match mode {
             GitMode::Normal => {}
             GitMode::Checkout(index) => {
-                env.set("GIT_INDEX_FILE", index);
+                let _ = index;
                 // A fetched object would be written into the repository.
                 env.set("GIT_NO_LAZY_FETCH", "1");
             }
