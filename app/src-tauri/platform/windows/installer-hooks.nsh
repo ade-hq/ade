@@ -14,6 +14,7 @@
 !define ADE_VERB_LIMIT 90000
 
 Var AdePreviousDir
+Var AdeBuild
 Var AdeResult
 Var AdeText
 Var AdeFile
@@ -96,6 +97,23 @@ Var AdeTries
     "${PRODUCTNAME} не завершил работу вовремя, поэтому ничего не изменено. Попробуйте снова через минуту."
 !macroend
 
+; A program that was opened between the check above and the copy stays the old one: NSIS offers to
+; skip it, and a silent install skips it by itself and goes on. The installer then ends here with
+; exit code 3. /MBCS, because nsExec may take so short a line for UTF-16.
+!macro AdeNeedBuild program name
+  nsExec::ExecToStack /TIMEOUT=${ADE_VERB_LIMIT} /MBCS '"${program}" --version'
+  Pop $AdeResult
+  Pop $AdeText
+  ${If} $AdeText != "${name} $AdeBuild"
+    !insertmacro AdeText \
+      "${PRODUCTNAME} is not fully installed, because one of its programs was in use. Close ${PRODUCTNAME} and run the installer again." \
+      "${PRODUCTNAME} установлен не полностью, потому что одна из его программ была занята. Закройте ${PRODUCTNAME} и запустите установщик снова."
+    !insertmacro AdeShow MB_ICONEXCLAMATION
+    SetErrorLevel 3
+    Abort "$AdeText"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ReadRegStr $AdePreviousDir SHCTX "${MANUPRODUCTKEY}" ""
   ${If} $AdePreviousDir == $INSTDIR
@@ -122,6 +140,15 @@ Var AdeTries
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; Before the task names the new programs and before the old folder is emptied.
+  nsExec::ExecToStack /TIMEOUT=${ADE_VERB_LIMIT} /MBCS '"$PLUGINSDIR\ade-core.exe" --version'
+  Pop $AdeResult
+  Pop $AdeBuild
+  ; Without the 9 characters of "ade-core ".
+  StrCpy $AdeBuild $AdeBuild "" 9
+  !insertmacro AdeNeedBuild "$INSTDIR\ade-core.exe" "ade-core"
+  !insertmacro AdeNeedBuild "$INSTDIR\${MAINBINARYNAME}.exe" "ade-desktop"
+
   ReadRegStr $AdeText SHCTX "${MANUPRODUCTKEY}" "${ADE_LOGIN_MARK}"
   ${If} $AdeText == "1"
     !insertmacro AdeCore "$INSTDIR\ade-core.exe" register-at-login
