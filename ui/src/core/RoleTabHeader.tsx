@@ -319,7 +319,7 @@ export function RoleTabHeader(props: {
     () => props.terminal.agent!.role_id,
     () => control()?.set,
   );
-  const launch = () => unverifiedLaunch(control(), props.terminal.generation);
+  const launch = () => unverifiedLaunch(control(), props.terminal);
   const [setForm, setSetForm] = createSignal(false);
   const [panel, setPanel] = createSignal<
     | "replace"

@@ -11,6 +11,7 @@ import type {
   Common_ControlSet,
   Common_RolePermission,
   Common_SandboxMode,
+  Common_Terminal,
   Session_SandboxAvailability,
 } from "../ipc/wire.generated";
 import { focusQuietly } from "../actions/arrival";
@@ -315,13 +316,20 @@ export function useRoleControl(
   };
 }
 
-/** control.md 6.4: the launch of this generation that nothing confirmed. */
+/**
+ * control.md 6.4: the launch of this generation that nothing confirmed. An agent
+ * at its limit has started, whatever its client reported: Codex reports only a
+ * finished turn, and its first one may end at the limit. The state stays
+ * `at_limit` after the reset, until the agent goes on.
+ */
 export function unverifiedLaunch(
   control: Common_ControlRole | undefined,
-  generation: number,
+  terminal: Pick<Common_Terminal, "generation" | "agent">,
 ): Common_ControlLaunch | null {
   const launch = control?.launch;
-  return launch?.state === "unverified" && launch.generation === generation
+  return launch?.state === "unverified" &&
+    launch.generation === terminal.generation &&
+    terminal.agent?.state !== "at_limit"
     ? launch
     : null;
 }
