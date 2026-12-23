@@ -52,7 +52,8 @@ impl Fixture {
         if !["linux", "macos"].contains(&std::env::consts::OS) {
             return None;
         }
-        let root = tempfile::tempdir().unwrap();
+        // macOS reaches its temporary folder through a link.
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let root_path = root.path().canonicalize().unwrap();
         let suffix = format!("g{}", &Uuid::now_v7().simple().to_string()[20..]);
         let paths = fake::test_paths(&root_path, &suffix).unwrap();

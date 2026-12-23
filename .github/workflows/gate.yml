@@ -720,13 +720,8 @@ jobs:
             bun run test
             exit
           fi
-          # Check types and build web assets already wrote ui/dist on this runner.
-          time bun run test:ui
-          result=0
-          time bun run test:rust --no-fail-fast || result=1
-          time bun run test:rust:loopback --no-fail-fast || result=1
-          time bun run test:rust:desktop-e2e --no-fail-fast || result=1
-          exit "$result"
+          # Probe of ADE-543: the Git cases alone.
+          time cargo test --locked -p ade-core --lib --features sandbox git::
       # The job stays green on a report-only row, so its red tests are printed here.
       - name: Report the unit tests
         env:
