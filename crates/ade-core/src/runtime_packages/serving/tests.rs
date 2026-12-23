@@ -79,7 +79,10 @@ fn an_event_over_the_limit_interrupts_the_answer() {
 
 #[test]
 fn an_event_that_is_not_json_interrupts_the_answer() {
-    assert_eq!(read_all(&[b"data: {not json\n\n"]), Err(ServingError::Interrupted));
+    assert_eq!(
+        read_all(&[b"data: {not json\n\n"]),
+        Err(ServingError::Interrupted)
+    );
 }
 
 #[test]
