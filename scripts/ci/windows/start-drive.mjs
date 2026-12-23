@@ -132,19 +132,30 @@ function show(title, text) {
   for (const line of text.split("\n")) if (line.trim()) say(`    | ${line}`);
 }
 
-/** The client's screen once it knows it, and it has stood still for 3 s. */
+/** The rows with the mark of a list's chosen line, or the whole text when there is none. */
+function choice(text) {
+  const marked = text
+    .split("\n")
+    .filter((line) => /^[\s│|]*[❯›>]\s*\S/.test(line))
+    .join("\n");
+  return marked || text;
+}
+
+/** The client's first screen, once its words are there and its choice stood still for 4 s. */
 async function settled(expected) {
   let last = "";
+  let chosen = "";
   let since = Date.now();
   try {
-    return await until("the client showed no first screen", 120, async () => {
+    return await until("the client showed no first screen", 90, async () => {
       const now = await screen();
-      if (!now?.attached || now.text !== last) {
-        last = now?.text ?? "";
+      last = now?.text ?? "";
+      if (!now?.attached || choice(last) !== chosen) {
+        chosen = choice(last);
         since = Date.now();
         return null;
       }
-      return expected.test(last) && Date.now() - since > 3000 ? now : null;
+      return expected.test(last) && Date.now() - since > 4000 ? now : null;
     });
   } catch (error) {
     show("the terminal at the end of the wait", last);
@@ -170,7 +181,12 @@ async function agent({ key, button, tab, first }) {
         await words('.terminal-tab[role="tab"][aria-selected="true"]')
       ).startsWith(tab),
     );
-    start = await settled(first);
+    try {
+      start = await settled(first);
+    } catch (error) {
+      frame(`04-${key}`);
+      throw error;
+    }
     show(`the first screen of ${tab}, drawn by ${start.renderer}`, start.text);
     frame(`04-${key}`);
     return `frame 04-${key}.png`;
@@ -181,11 +197,13 @@ async function agent({ key, button, tab, first }) {
       desk("click", "-X", `${start.x}`, "-Y", `${start.y}`);
       await sleep(2000);
       start = await screen();
+      if (choice(start.text) === start.text)
+        say("  no row has a list's mark, so the whole text is compared");
       say(`  ${desk("down")}`);
       const changed = (seconds) =>
-        until("the screen did not change", seconds, async () => {
+        until("the choice did not move", seconds, async () => {
           const now = await screen();
-          return now.text !== start.text ? now : null;
+          return choice(now.text) !== choice(start.text) ? now : null;
         });
       let how = "the Down key of the Windows keyboard";
       try {
@@ -209,7 +227,7 @@ async function agent({ key, button, tab, first }) {
           .join("\n"),
       );
       frame(`05-${key}-keys`);
-      return `${how} changed the screen, frame 05-${key}-keys.png`;
+      return `${how} moved the choice, frame 05-${key}-keys.png`;
     });
 
   const running = tree();
@@ -268,7 +286,13 @@ async function agent({ key, button, tab, first }) {
   });
 }
 
-const connected = await point("2", async () => {
+const byCheck = process.env.ADE_CORE_BY_CHECK === "1";
+if (!byCheck)
+  await point("2 window", async () => {
+    frame("02-first-screen");
+    return `the installed window is open at ${page.url()}`;
+  });
+const connected = await point(byCheck ? "2 core, not started by ADE" : "2 core", async () => {
   await live();
   await sleep(1500);
   frame("02-first-screen");
@@ -333,7 +357,7 @@ if (connected) {
       key: "claude",
       button: "Start Claude",
       tab: "Claude Code",
-      first: /text style|login method|trust/i,
+      first: /text style|theme|log ?in|trust/i,
     });
     await agent({
       key: "codex",
@@ -343,4 +367,4 @@ if (connected) {
     });
   }
 }
-process.exit(failed ? 1 : 0);
+process.exit(!connected && !byCheck ? 3 : failed ? 1 : 0);

@@ -13,6 +13,8 @@ param(
     [string] $Evidence,
     # Internal: a step as the standard account.
     [string] $User,
+    # Internal: as SYSTEM, signs the standard account in; the file with what that needs.
+    [string] $SignIn,
     # Internal: a request of start-drive.mjs.
     [ValidateSet('', 'frame', 'click', 'down', 'tree')] [string] $Do = '',
     [string] $Name,
@@ -25,7 +27,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 $Account = 'adeuser'
-$Shared = "$env:PUBLIC\ade-start-check"
+$Shared = "$($env:PUBLIC ?? "$env:SystemDrive\Users\Public")\ade-start-check"
 $Port = 9333
 
 # ---- as the standard account ----
@@ -96,13 +98,92 @@ function Invoke-UserStep([string] $step) {
             $window.WaitForExit()
             'the window ended'
         }
+        'core' {
+            Start-Process "$env:LOCALAPPDATA\adehq\ade-core.exe" -ArgumentList '--service' -WorkingDirectory $env:TEMP -WindowStyle Hidden
+            'the installed core was started by the check'
+        }
         default { throw "no step $step" }
     }
 }
 
 if ($User) {
+    if ($Name) {
+        try { Invoke-UserStep $User *>&1 | ForEach-Object { Add-Content -LiteralPath $Name -Value "$_" -Encoding utf8 } }
+        catch { Add-Content -LiteralPath $Name -Value "at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)" -Encoding utf8; exit 1 }
+        exit 0
+    }
     try { Invoke-UserStep $User; exit 0 }
     catch { "at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"; exit 1 }
+}
+
+# ---- as SYSTEM ----
+
+# "Run as another user" (CreateProcessWithLogonW) puts the program into a job that lets no child
+# out, and ADE's core has to leave the job of its window. A person who signs in has no such job. So
+# SYSTEM signs the account in, as Windows does, and starts the step on the runner's desktop.
+if ($SignIn) {
+    $given = Get-Content -LiteralPath $SignIn -Raw | ConvertFrom-Json
+    Remove-Item -LiteralPath $SignIn -Force
+    try {
+        Add-Type @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class AdeLogon {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Profile { public int Size, Flags; public string User, Path, Default, Server, Policy; public IntPtr Key; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Startup {
+        public int Size; public string Reserved, Desktop, Title;
+        public int X, Y, Width, Height, Columns, Rows, Fill, Flags; public short Show, More;
+        public IntPtr MoreData, Input, Output, Error;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Started { public IntPtr Process, Thread; public int ProcessId, ThreadId; }
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool LogonUserW(string user, string domain, string password, int type, int provider, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetTokenInformation(IntPtr token, int what, ref int value, int size);
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool LoadUserProfileW(IntPtr token, ref Profile profile);
+    [DllImport("userenv.dll", SetLastError = true)]
+    static extern bool CreateEnvironmentBlock(out IntPtr block, IntPtr token, bool inherit);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateProcessAsUserW(IntPtr token, string program, StringBuilder line, IntPtr a, IntPtr b, bool inherit,
+        int flags, IntPtr environment, string folder, ref Startup startup, out Started started);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool inside);
+    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint wait);
+    static void Need(bool done, string what) {
+        if (!done) throw new Win32Exception(Marshal.GetLastWin32Error(), what + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
+    }
+    static IntPtr process;
+    public static bool Start(string user, string password, int session, string line, string folder) {
+        IntPtr token, block;
+        Need(LogonUserW(user, ".", password, 2, 0, out token), "LogonUser");
+        Need(SetTokenInformation(token, 12, ref session, 4), "the session of the token");
+        var profile = new Profile { Size = Marshal.SizeOf<Profile>(), Flags = 1, User = user };
+        Need(LoadUserProfileW(token, ref profile), "LoadUserProfile");
+        Need(CreateEnvironmentBlock(out block, token, false), "CreateEnvironmentBlock");
+        var startup = new Startup { Size = Marshal.SizeOf<Startup>(), Desktop = "winsta0\\default" };
+        Started started;
+        Need(CreateProcessAsUserW(token, null, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, false,
+            0x08000400, block, folder, ref startup, out started), "CreateProcessAsUser");
+        process = started.Process;
+        bool inside;
+        Need(IsProcessInJob(process, IntPtr.Zero, out inside), "IsProcessInJob");
+        return inside;
+    }
+    public static void Wait() { WaitForSingleObject(process, 0xFFFFFFFF); }
+}
+'@
+        $line = '"{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{1}\check.ps1" -User start -Name "{1}\start.out.txt"' -f (Get-Process -Id $PID).Path, $Shared
+        $inside = [AdeLogon]::Start($Account, $given.password, $given.session, $line, $Shared)
+        Set-Content "$Shared\signin.out.txt" "the account is signed in; its first process is in a job: $inside" -Encoding utf8
+        # The profile stays loaded while this process lives.
+        [AdeLogon]::Wait()
+    }
+    catch { Add-Content "$Shared\signin.err.txt" "$($_.Exception.Message)" -Encoding utf8; exit 1 }
+    exit 0
 }
 
 # ---- as the runner's account ----
@@ -310,6 +391,27 @@ function Wait-User([string] $step, [Diagnostics.Process] $shell, [int] $seconds)
     if ($shell.ExitCode -ne 0) { throw "$step ended with exit code $($shell.ExitCode)" }
 }
 
+# A program that is no real service: Windows starts it as SYSTEM, outside every job, and then reports
+# that it did not answer. By that time `start` has left the shell behind it running.
+function Start-SignedIn([string] $password) {
+    $given = "$env:RUNNER_TEMP\ade-start-check.json"
+    Set-Content $given '' -NoNewline
+    $null = & "$env:SystemRoot\System32\icacls.exe" $given /inheritance:r /grant '*S-1-5-18:F' '*S-1-5-32-544:F'
+    if ($LASTEXITCODE -ne 0) { throw "icacls ended with exit code $LASTEXITCODE" }
+    @{ password = $password; session = (Get-Process -Id $PID).SessionId } | ConvertTo-Json | Set-Content $given
+    $line = '{0}\System32\cmd.exe /c start "" /b "{1}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{2}" -SignIn "{3}"' -f `
+        $env:SystemRoot, (Get-Process -Id $PID).Path, $PSCommandPath, $given
+    $null = New-Service -Name 'ade-start-check' -BinaryPathName $line -StartupType Manual
+    try { Start-Service 'ade-start-check' -ErrorAction Stop } catch { }
+    try {
+        $null = Wait-For 'the account was not signed in' 60 {
+            if (Test-Path "$Shared\signin.err.txt") { throw 'the sign-in failed' }
+            Test-Path "$Shared\signin.out.txt"
+        }
+    }
+    finally { Show-User 'signin'; Remove-Item $given -Force -ErrorAction Ignore }
+}
+
 # Goes through the installer as a person who changes nothing, but starts ADE from the Start menu
 # and not from the last page. A frame of every page.
 function Invoke-InstallerPages([Diagnostics.Process] $shell) {
@@ -324,6 +426,8 @@ function Invoke-InstallerPages([Diagnostics.Process] $shell) {
         $window = [AdeDesk]::Windows($setup.Id) | Where-Object { $_.Class -eq '#32770' } | Select-Object -First 1
         if (-not $window) { continue }
         $items = @([AdeDesk]::Children($window.Handle) | Where-Object Visible)
+        # The frame that is left for a moment after the last page.
+        if (-not $items -and -not $window.Text) { continue }
         $button = $items | Where-Object { $_.Class -eq 'Button' -and $_.Id -eq 1 } | Select-Object -First 1
         $ready = [bool]($button -and $button.Enabled)
         # The line of the installer's progress changes many times on one page.
@@ -345,7 +449,6 @@ function Invoke-InstallerPages([Diagnostics.Process] $shell) {
     $page
 }
 
-$script:App = $null
 $failed = $false
 try {
     Say "Windows: $((Get-CimInstance Win32_OperatingSystem).Caption), build $([Environment]::OSVersion.Version)"
@@ -382,9 +485,12 @@ try {
     Say "POINT 1 proven: the installer went through $pages pages as a standard account"
 
     Wait-User 'clients' $clients 600
-    $script:App = Start-AsUser 'start'
+    try { Start-SignedIn $password }
+    catch {
+        Say "$($_.Exception.Message); ADE is started as another user instead, as in the first run"
+        $null = Start-AsUser 'start'
+    }
     $ade = Wait-For 'POINT 2 failed: ADE showed no window' 90 {
-        if ($script:App.HasExited) { throw 'POINT 2 failed: ADE ended' }
         Get-AdeWindow
     }
     [AdeDesk]::MoveTo($ade.MainWindowHandle, 0, 0)
@@ -395,7 +501,16 @@ try {
     $env:ADE_START_CHECK = $PSCommandPath
     $env:ADE_DEBUG_PORT = "$Port"
     & node "$PSScriptRoot\start-drive.mjs" 2>&1 | ForEach-Object { Say "$_" }
-    if ($LASTEXITCODE -ne 0) { $failed = $true }
+    $code = $LASTEXITCODE
+    if ($code -eq 3) {
+        $failed = $true
+        Say 'the check starts the installed core itself, so that the later points can be seen'
+        Invoke-AsUser 'core' 60
+        $env:ADE_CORE_BY_CHECK = '1'
+        & node "$PSScriptRoot\start-drive.mjs" 2>&1 | ForEach-Object { Say "$_" }
+        $code = $LASTEXITCODE
+    }
+    if ($code -ne 0) { $failed = $true }
 }
 catch {
     $failed = $true
@@ -403,14 +518,14 @@ catch {
 }
 finally {
     if ($failed) {
-        if ($script:App) { Show-User 'start' }
+        Show-User 'start'
         $ade = Get-AdeWindow
         if ($ade) { try { Save-Frame '99-failure' $ade.MainWindowHandle } catch { Say "no frame: $($_.Exception.Message)" } }
         foreach ($log in @(Get-ChildItem "$env:SystemDrive\Users\$Account\AppData\Local\ADE" -Recurse -Filter 'core.log' -ErrorAction Ignore)) {
             foreach ($line in @(Get-Content $log.FullName -Tail 60 -Encoding utf8)) { Say "  [core.log] $line" }
         }
     }
-    if ($script:App -and -not $script:App.HasExited) { $script:App.Kill($true) }
+    Get-Process ade-desktop, ade-core -ErrorAction Ignore | Stop-Process -Force -ErrorAction Ignore
 }
 if ($failed) { Say 'the start check failed'; exit 1 }
 Say 'the start check passed'
