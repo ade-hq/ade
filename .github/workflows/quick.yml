@@ -93,6 +93,11 @@ jobs:
         if: steps.lane.outputs.lane == 'quick'
         run: node --test scripts/ci/fixtures/whisper.fixture.mjs
 
+      # real-engines.yml runs only on full/** and by hand.
+      - name: Prove when the real model engines run and what their red says
+        if: steps.lane.outputs.lane == 'quick'
+        run: node --test scripts/ci/fixtures/real-engines.fixture.mjs
+
       - name: Format, lint, types and the policy checks
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
         run: |
@@ -100,11 +105,12 @@ jobs:
           bun run lint
           bun run types
           node scripts/check-policy.mjs
+          node --test scripts/ci/fixtures/package-cache.fixture.mjs
 
       # The same fixtures as in gate.yml's plan; scripts/check-policy.mjs keeps the two equal.
       - name: Prove the gate path map and required job results
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-tests}.fixture.mjs
 
   unit:
     name: ${{ matrix.name }}

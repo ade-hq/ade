@@ -407,8 +407,7 @@ impl Generation {
             .unwrap_or((self.last_prompt_submit, self.last_stop))
     }
 
-    /// The point a possible draft is compared with (control.md 7.1): a turn that the client began
-    /// itself took no line from the tab, so neither its prompt nor its end counts.
+    /// The later of the prompt and the `Stop` of `own_turn`.
     pub(crate) fn last_own_turn(&self) -> Option<i64> {
         let (prompt, stop) = self.own_turn();
         prompt.max(stop)

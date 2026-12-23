@@ -4,6 +4,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
 } from "solid-js";
@@ -74,6 +75,12 @@ interface RemovalConfirmation {
   deleteBranch: boolean;
   ignored?: IgnoredFiles;
 }
+
+/**
+ * ADE-529: without a connection nothing here starts, and the message above the
+ * page has already said why, so no error repeats it.
+ */
+const connected = (core: CoreActions) => core.terminalClient() !== undefined;
 
 /** ADE-486: what every row shows of its people and tasks. */
 interface RowPeople {
@@ -182,7 +189,7 @@ function WorktreeRow(
           type="button"
           class="quiet"
           aria-label={text.removeLabel(folder())}
-          disabled={action.running()}
+          disabled={action.running() || !connected(props.core)}
           ref={(button) => (removeButton = button)}
           onClick={() => void review()}
         >
@@ -241,7 +248,7 @@ function WorktreeRow(
             </Show>
             <button
               type="button"
-              disabled={action.running()}
+              disabled={action.running() || !connected(props.core)}
               onClick={() => void remove(draft())}
             >
               {text.confirmRemove}
@@ -263,7 +270,7 @@ function WorktreeRow(
         action={action}
         what={checking() ? text.reconciling : text.removing}
       />
-      <Show when={action.error()}>
+      <Show when={connected(props.core) && action.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
     </li>
@@ -429,11 +436,15 @@ function CreateWorktree(props: {
           </p>
         )}
       </Show>
-      <Show when={action.error()}>
+      <Show when={connected(props.core) && action.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
       <div class="core-form-actions">
-        <button type="submit" class="primary" disabled={action.running()}>
+        <button
+          type="submit"
+          class="primary"
+          disabled={action.running() || !connected(props.core)}
+        >
           {text.create}
         </button>
       </div>
@@ -443,10 +454,11 @@ function CreateWorktree(props: {
 
 /**
  * The Worktree tab's body on the real source. It shows the last list the
- * core published at once. Each time the tab opens, the core reads Git again
- * (`worktree.list`) in the background, so a checkout added or removed outside
- * ADE shows in place; the subscription carries every later change. Only a
- * failed reading is shown; a running one is not.
+ * core published at once. Each time the tab opens or the connection comes
+ * back, the core reads Git again (`worktree.list`) in the background, so a
+ * checkout added or removed outside ADE shows in place; the subscription
+ * carries every later change. Only a failed reading is shown; a running one
+ * is not.
  */
 export function CoreWorktreeTab(props: {
   core: CoreActions;
@@ -466,10 +478,14 @@ export function CoreWorktreeTab(props: {
   // the terminals.
   const [creating, setCreating] = createSignal(false);
   const createId = createUniqueId();
+  const projectId = createMemo(() => props.project.id);
+  const reader = createMemo(() =>
+    props.open ? props.core.terminalClient() : undefined,
+  );
   createEffect(
-    () => (props.open ? props.project.id : null),
-    (projectId) => {
-      if (projectId)
+    () => ({ projectId: projectId(), live: reader() !== undefined }),
+    ({ projectId, live }) => {
+      if (live)
         void reconcile.run(async () =>
           people.listed(await props.core.reconcileWorktrees(projectId)),
         );
@@ -477,7 +493,7 @@ export function CoreWorktreeTab(props: {
   );
   return (
     <TabPanel title={strings.overview.worktreeTab.title}>
-      <Show when={reconcile.error()}>
+      <Show when={connected(props.core) && reconcile.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
       <WorktreeList

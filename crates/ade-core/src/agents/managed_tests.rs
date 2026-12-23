@@ -1091,3 +1091,75 @@ fn the_persons_message_counts_from_the_queue_until_claude_reports_it() {
     assert!(!runtime.addressed());
     drop(output);
 }
+
+#[test]
+fn only_the_persons_own_compact_goes_out_as_a_command() {
+    let first = |fill: &dyn Fn(&mut Runtime)| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut runtime, output, _frames) = fixture(root.path());
+        fill(&mut runtime);
+        runtime.tick(None, false).unwrap();
+        output.try_recv().unwrap()
+    };
+    for (typed, command) in [
+        ("/compact", "/compact"),
+        (" /compact \n", "/compact"),
+        ("/compact keep the plan", "/compact keep the plan"),
+        ("/compact\nkeep\nthe plan", "/compact keep\nthe plan"),
+    ] {
+        let message = first(&|runtime| {
+            runtime.action(&submit(id(1), typed)).unwrap();
+        });
+        assert_eq!(message["message"]["content"], command);
+        assert!(message.get("client_composed").is_none(), "{message}");
+    }
+    for typed in ["/clear", "/compaction", "/Compact", "please /compact"] {
+        let message = first(&|runtime| {
+            runtime.action(&submit(id(1), typed)).unwrap();
+        });
+        assert_eq!(message["message"]["content"], typed);
+        assert_eq!(message["client_composed"], true);
+    }
+    // A brief: a role's, or one without a sender.
+    for from in [Some(TaskActor::Core), None] {
+        let message = first(&|runtime| runtime.queue.initial("/compact", from.clone()));
+        assert_eq!(message["message"]["content"], "/compact");
+        assert_eq!(message["client_composed"], true);
+    }
+}
+
+#[test]
+fn a_recorded_compact_runs_while_the_context_is_compacted_and_settles_once() {
+    let recording: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/claude/recorded-compaction.json"
+    ))
+    .unwrap();
+    let frames = recording["command_frames"].as_array().unwrap();
+    let session = &frames[0]["frame"]["session_id"];
+    let command = frames
+        .iter()
+        .find_map(|record| record["frame"]["user_message_uuid"].as_str())
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    runtime.session = session.as_str().unwrap().into();
+    let command = Uuid::parse_str(command).unwrap();
+    runtime.action(&submit(command, "/compact")).unwrap();
+    runtime.action(&submit(id(2), "and now?")).unwrap();
+    runtime.tick(None, false).unwrap();
+    assert_eq!(output.try_recv().unwrap()["uuid"], command.to_string());
+
+    let mut states = Vec::new();
+    for record in frames {
+        assert!(output.try_recv().is_err());
+        runtime.frame(&record["frame"]).unwrap();
+        runtime.tick(None, false).unwrap();
+        let state = runtime.queue.0[0].view.state;
+        if states.last() != Some(&state) {
+            states.push(state);
+        }
+    }
+    assert_eq!(states, [State::Submitting, State::Running, State::Complete]);
+    // The next message goes out once Claude is idle again.
+    assert_eq!(output.try_recv().unwrap()["uuid"], id(2).to_string());
+}

@@ -40,7 +40,8 @@ fn weight(items: &[DialogueItem]) -> usize {
         .map(|item| match item {
             DialogueItem::Message { text, .. }
             | DialogueItem::ToolResult { text, .. }
-            | DialogueItem::Error { text, .. } => text.len(),
+            | DialogueItem::Error { text, .. }
+            | DialogueItem::Compaction { text, .. } => text.len(),
             DialogueItem::ToolCall { name, summary, .. } => name.len() + summary.len(),
         })
         .sum()

@@ -167,7 +167,7 @@ function RoleRow(props: {
           <HookStatusChip
             terminal={props.terminal}
             launchNoticeShown={
-              unverifiedLaunch(control(), props.terminal.generation) !== null
+              unverifiedLaunch(control(), props.terminal) !== null
             }
           />
         </AgentRowName>
@@ -235,7 +235,7 @@ function RosterLaunch(props: {
     <Show
       when={
         !explainsLaunch(props.terminal) &&
-        unverifiedLaunch(control(), props.terminal.generation)
+        unverifiedLaunch(control(), props.terminal)
       }
     >
       <div class="roster-launch" data-launch="unverified">

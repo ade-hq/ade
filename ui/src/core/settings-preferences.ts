@@ -1,9 +1,9 @@
 import { onSettled } from "solid-js";
 import type { CoreActions } from "../data/projects-source";
-import { CoreError } from "../ipc/client";
+import { CoreError, type CoreClient } from "../ipc/client";
 import { setDeveloperMode } from "../shell/developer";
 import { setLanguage } from "../strings";
-import { setScreenReaderMode } from "../terminal/preferences";
+import { setOptionAsMeta, setScreenReaderMode } from "../terminal/preferences";
 
 const apply = {
   language(value: unknown) {
@@ -12,6 +12,9 @@ const apply = {
   terminal_screen_reader(value: unknown) {
     if (typeof value === "boolean") setScreenReaderMode(value);
   },
+  terminal_option_as_meta(value: unknown) {
+    if (typeof value === "boolean") setOptionAsMeta(value);
+  },
   developer_mode(value: unknown) {
     if (typeof value === "boolean") setDeveloperMode(value);
   },
@@ -19,6 +22,29 @@ const apply = {
 
 type Preference = keyof typeof apply;
 const ids = Object.keys(apply) as Preference[];
+
+/**
+ * Mac-2: a core older than `terminal_option_as_meta` answers `not_found` for
+ * it, and the window keeps the device's value (platform.md 8). That answer for
+ * another setting, and any other error, is not this.
+ */
+function missingOnOlderCore(id: Preference, error: unknown): boolean {
+  return (
+    id === "terminal_option_as_meta" &&
+    error instanceof CoreError &&
+    error.code === "not_found"
+  );
+}
+
+/** The core's answer for one preference; none from a core that lacks it. */
+export async function readPreference(client: CoreClient, id: Preference) {
+  try {
+    return await client.request("settings.get", { id });
+  } catch (error) {
+    if (missingOnOlderCore(id, error)) return undefined;
+    throw error;
+  }
+}
 
 // A refresh that started before a local write must not overwrite that write.
 let revision = 0;
@@ -39,7 +65,10 @@ export async function savePreference(
     const result = await client.request("settings.set", { id, value });
     apply[id](result.value);
   } catch (error) {
-    if (error instanceof CoreError && error.code === "unknown_op")
+    if (
+      (error instanceof CoreError && error.code === "unknown_op") ||
+      missingOnOlderCore(id, error)
+    )
       apply[id](value);
     else throw error;
   } finally {
@@ -66,8 +95,9 @@ export function syncPreferences(core: CoreActions | undefined) {
       try {
         await Promise.all(
           ids.map(async (id) => {
-            const result = await client.request("settings.get", { id });
+            const result = await readPreference(client, id);
             if (
+              result &&
               active &&
               started === revision &&
               core?.terminalClient() === client &&

@@ -290,6 +290,9 @@ pub(super) fn put_waiting_role(
             enum_text(crate::wire::control::ControlSet::for_owner_key(&role.key))?,
         ],
     )?;
+    if let Some(profile) = role.profile {
+        super::entities::put_profile(connection, &role.id, profile)?;
+    }
     Ok(())
 }
 

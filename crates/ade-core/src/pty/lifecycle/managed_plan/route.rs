@@ -5,7 +5,7 @@
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use super::super::{
-    moves,
+    Receipt, moves,
     roles::{self, window_close},
 };
 use super::*;
@@ -99,6 +99,8 @@ pub(in crate::pty::lifecycle) struct Press {
     managed: bool,
     /// "Restart and go on" brings the session back as it was: its own account or none.
     stays: bool,
+    /// Absent for a preview, which writes nothing.
+    asked: Option<Asked>,
 }
 
 /// The person's choice, looked at for this press.
@@ -236,7 +238,12 @@ pub(in crate::pty::lifecycle) fn check_choice(
 impl Press {
     /// `None`: the account is the request's own, or the project has no plan, and the launch goes
     /// as it does there. The caller has checked the request's authority.
-    pub fn relaunch(service: &Service, store: &Store, args: &RelaunchArgs) -> Result<Option<Self>> {
+    pub fn relaunch(
+        service: &Service,
+        store: &Store,
+        receipt: &Receipt,
+        args: &RelaunchArgs,
+    ) -> Result<Option<Self>> {
         if args.by_plan && args.account_id.is_some() {
             return Err(super::super::invalid("/args/by_plan"));
         }
@@ -257,7 +264,10 @@ impl Press {
         if args.account_id.is_some() {
             return Ok(None);
         }
+        let request = &receipt.request;
+        let asked = Asked::by(store, &request.principal, request.op_id, &role)?;
         let mut press = Self::of(service, store, role, plan)?;
+        press.asked = Some(asked);
         if args.session == AdapterSessionMode::Resume {
             // A session outside the registered accounts stays where the launch finds it.
             if !press.goes_on(store)? {
@@ -309,6 +319,7 @@ impl Press {
             source: None,
             managed: false,
             stays: false,
+            asked: None,
         })
     }
 
@@ -584,11 +595,14 @@ impl Press {
                 self.request(kind),
                 review.clone(),
                 &self.cwd,
-                Scan {
-                    excluded: excluded.clone(),
-                    refresh: !preview,
-                    own: own.clone(),
-                },
+                (
+                    Scan {
+                        excluded: excluded.clone(),
+                        refresh: !preview,
+                        own: own.clone(),
+                    },
+                    self.asked.clone(),
+                ),
             ) {
                 Ok(pick) => pick,
                 Err(cause) => return Err(forbidden.unwrap_or(cause)),
@@ -724,7 +738,8 @@ pub(in crate::pty::lifecycle) fn again(
         refresh: true,
         own: None,
     };
-    choose_with(service, db, plan, request, review, cwd, scan).map(Some)
+    // It goes on with the decision the replacement was admitted with.
+    choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)
 }
 
 /// What a form shows before the press: the person's choice and the account without it. It reads

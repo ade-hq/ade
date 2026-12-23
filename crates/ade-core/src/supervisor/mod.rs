@@ -6,7 +6,7 @@ pub(crate) mod dispatch_tests;
 pub(crate) mod duty;
 mod machine;
 mod recovery;
-mod settings;
+pub(crate) mod settings;
 mod views;
 mod window_close;
 
@@ -38,6 +38,7 @@ use crate::{
     pty::Manager,
     store::{Store, StoreError, UnitKind, daily},
     wire::{
+        agents::RolePermission,
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
         events::{CoreData, SubscriptionData},
         session::Limits,
@@ -265,6 +266,7 @@ impl Service {
             },
             projects_root: Some(projects_root),
             skip_folder_trust: Some(true),
+            new_roles_permission: Some(RolePermission::Default),
         };
         let decoder = Decoder::new().map_err(|_| StartError::internal())?;
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
@@ -382,6 +384,11 @@ impl Service {
 
     pub(crate) fn skip_folder_trust(&self) -> bool {
         self.with_core_state(|state| state.skip_folder_trust == Some(true))
+    }
+
+    /// The app-wide setting for new roles. It is read once, where a role is created.
+    pub(crate) fn new_roles_permission(&self) -> RolePermission {
+        self.with_core_state(|state| state.new_roles_permission.unwrap_or_default())
     }
 
     pub(crate) fn with_core_state<T>(&self, read: impl FnOnce(&CoreData) -> T) -> T {
@@ -564,6 +571,7 @@ impl Service {
                 }
             }
             Err(cause) => {
+                self.trace(store_failure(&cause));
                 let status = match cause {
                     StoreError::Open { status, .. } => *status,
                     _ => StoreInfo {
@@ -577,6 +585,24 @@ impl Service {
                 None
             }
         }
+    }
+}
+
+/// The marker of a start that ends without its store. The error itself can name a path, so the
+/// trace says only whether another connection held the store.
+fn store_failure(cause: &StoreError) -> &'static str {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    match cause {
+        StoreError::Open { cause, .. } => store_failure(cause),
+        StoreError::Sqlite(error)
+            if matches!(
+                error.sqlite_error_code(),
+                Some(DatabaseBusy | DatabaseLocked)
+            ) =>
+        {
+            "store.locked"
+        }
+        _ => "store.failed",
     }
 }
 
@@ -973,6 +999,7 @@ pub(crate) fn run_service(
         .get_mut()
         .expect("core state poisoned")
         .skip_folder_trust = Some(config.skip_folder_trust);
+    service.load_new_roles_permission();
     if crate::cli::install(&service.platform.paths.dirs().data).is_err() {
         service.trace("cli.install_failed");
     }

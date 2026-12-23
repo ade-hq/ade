@@ -545,6 +545,19 @@ impl<'a> Items<'a> {
         }
     }
 
+    pub(super) fn compaction(&mut self, summary: &str) {
+        if let Some((offset, n, at)) = self.next() {
+            let (text, truncated) = clip(self.options.text(summary).trim(), MESSAGE_CHARS);
+            self.items.push(DialogueItem::Compaction {
+                offset,
+                n,
+                at,
+                text,
+                truncated,
+            });
+        }
+    }
+
     pub(super) fn finish(self) -> Vec<DialogueItem> {
         self.items
     }

@@ -167,7 +167,8 @@ export const en = {
       count === 1
         ? "Stopping 1 agent…"
         : `Stopping ${numbers.format(count)} agents…`,
-    couldNotStop: "These agents could not be stopped in time.",
+    couldNotStop: "These agents were not stopped.",
+    unsentText: "Possibly unsent text in the terminal",
     interruptSent: "Turn interrupt sent",
     stopFailed: "Could not stop the core.",
     restoring: "Restoring the agents that stopped…",
@@ -257,6 +258,21 @@ export const en = {
     launcher:
       "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
     willBe: (permission: string) => `Permissions: ${permission}`,
+    /** The header chip of a role that asks while new roles have full access. */
+    chipAsClient: "Permissions as the client",
+    newRoles: {
+      apply: "Apply to existing roles",
+      count: (roles: number, permission: string) =>
+        `Permissions will change to “${permission}” for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
+      nextStart: "Takes effect from each role's next start.",
+      confirm: "Apply",
+      notNow: "Not now",
+      changed: (roles: number) =>
+        `Permissions changed for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
+      none: "There are no roles to change.",
+      skipped: (roles: number) =>
+        `Roles on OpenCode left as they were: ${numbers.format(roles)}.`,
+    },
   },
   worktreeSandbox: {
     label: "Worktree sandbox",
@@ -742,6 +758,8 @@ export const en = {
       noPlanHere: "The project is paused, so the plan starts no agent.",
       planItem: "By the project plan: the project is paused",
     },
+    /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+    waitOver: "The agent is no longer waiting, no restart is needed.",
     unusableFix: {
       install: "How to install the client",
       missing: (path: string) => `There is no folder at ${path}`,
@@ -1310,13 +1328,17 @@ export const en = {
       start: "Start",
       changeAccount: "Switch account",
       limitLine: (account: string | null, reset: string | null) =>
-        `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+        `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+      /** The role's state while its limit has reset and it stands (ADE-529). */
+      limitWasReset: "Limit reset",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
-        `The limit of ${account ? `account ${account}` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+        `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
       goOn: "Restart and go on",
       goOnWarning:
         "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost.",
+      unsentHoldsMove:
+        "There may be unsent text in the terminal. The account changes by itself once you send it.",
       limitStartRefused:
         "Starting on this account is refused for now: switch accounts.",
       closeOptions: "Close options",
@@ -1396,6 +1418,7 @@ export const en = {
       moveHoldEnded: (role: string) =>
         `${role}: the account's hold has ended, start the agent again`,
       moveTo: "Account",
+      moveUnsentLoss: "Any unsent text left in the terminal will be lost.",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
       moveClient: "Antigravity supports a single account.",
@@ -1770,6 +1793,7 @@ export const en = {
       call: "Call",
       callFailed: "The call failed",
       noResult: "No answer yet",
+      compacted: "Context compacted",
       result: "Result",
       error: "Error",
       truncated: "The text is cut.",
@@ -4480,7 +4504,7 @@ export const en = {
       forecast: {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
-        not_enough_data: "Not enough data",
+        not_enough_data: "Forecast: not enough data",
         riskShort: (time: string | null) =>
           time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>
@@ -4611,6 +4635,11 @@ export const en = {
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
       incomplete: "Not all windows were read",
       classes: { five_hour: "5h", week: "Week" },
+      /** The model groups Antigravity limits together, by its own names. */
+      groups: {
+        "Gemini Models": "Gemini",
+        "Claude and GPT models": "Claude and GPT",
+      } as Partial<Record<string, string>>,
       names: { quota: "Quota", spend_limit: "Spend limit", month: "Month" },
       resets: (time: string) => `resets ${moment(time)}`,
       notLater: (time: string) => `by ${moment(time)}`,
@@ -4649,6 +4678,42 @@ export const en = {
       noCurrentWindow: "windows have reset, no new data",
       unknown: "no data",
       qwenShare: "share not counted: the Qwen Code quota has no window start",
+      pace: {
+        slowed: "Slowed down",
+        room: (percent: string) => `${percent} left for new agents`,
+        noRoom: "No room for new agents",
+        here: "here",
+        onTheseModels: "on these models",
+        until: (time: string | null) =>
+          time ? `until ${moment(time)}` : "until the limit resets",
+        no_room: (window: string, used: string, until: string, place: string) =>
+          `${window}: ${used} used. New agents do not start ${place} ${until}.`,
+        reserve_reached: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used, and you keep the rest in reserve. New agents do not start ${place} ${until}.`,
+        new_worker_room: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used, and the rest is kept for work already started. New agents do not start ${place} ${until}.`,
+        high_risk_margin: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used. Important tasks do not start ${place} ${until}: the limit may not be enough to finish them.`,
+        claude_week_spare: (used: string, until: string) =>
+          `Week: ${used} used. If another Claude account has used less than ${percentOf(50)}, new agents take that one first ${until}.`,
+        weekly_pace: (end: string, reset: string) =>
+          `At this rate the weekly limit runs out at about ${moment(end)}, before its reset ${at(reset)}. New agents take another suitable model first if there is one.`,
+      },
       until: (time: string) => `until ${moment(time)}`,
     },
     spend: {
@@ -6329,7 +6394,7 @@ export const en = {
       contextUsed: (percent: number) => `Context ${percent}%`,
       restartPath: "Restart instructions file",
       correctionsPath: "Corrections file",
-      rereadHint: "Applies after relaunch on a qualified Claude Code session.",
+      rereadHint: "Takes effect after the role is restarted.",
       rereadSaved: "Compaction reread settings saved.",
     },
     projectCompaction: {

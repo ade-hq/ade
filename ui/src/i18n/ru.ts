@@ -170,7 +170,8 @@ export const ru: typeof en = {
     saveFailed: "Не удалось сохранить выбор.",
     stopping: (count: number) =>
       `Останавливаем ${numbers.format(count)} ${count % 10 === 1 && count % 100 !== 11 ? "агента" : "агентов"}…`,
-    couldNotStop: "Эти агенты не остановились вовремя.",
+    couldNotStop: "Эти агенты не остановлены.",
+    unsentText: "Возможно, неотправленный текст в терминале",
     interruptSent: "Отправлена команда прервать работу",
     stopFailed: "Не удалось остановить ядро.",
     restoring: "Восстанавливаем остановленных агентов…",
@@ -263,6 +264,20 @@ export const ru: typeof en = {
     launcher:
       "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у клиента».",
     willBe: (permission: string) => `Права: ${permission}`,
+    chipAsClient: "Права как у клиента",
+    newRoles: {
+      apply: "Применить к существующим ролям",
+      count: (roles: number, permission: string) =>
+        `Права изменятся на «${permission}» у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      nextStart: "Вступит в силу при следующем запуске каждой роли.",
+      confirm: "Применить",
+      notNow: "Не сейчас",
+      changed: (roles: number) =>
+        `Права изменены у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      none: "Ролей, которым нужно изменить права, нет.",
+      skipped: (roles: number) =>
+        `Роли на OpenCode остались как были: ${numbers.format(roles)}.`,
+    },
   },
   worktreeSandbox: {
     label: "Песочница рабочей копии",
@@ -746,6 +761,8 @@ export const ru: typeof en = {
       noPlanHere: "Проект на паузе, по плану агент не запустится.",
       planItem: "По плану проекта: проект на паузе",
     },
+    /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+    waitOver: "Агент уже не ждёт, перезапуск не нужен.",
     unusableFix: {
       install: "Как установить клиент",
       missing: (path: string) => `Папки нет по пути ${path}`,
@@ -1307,13 +1324,17 @@ export const ru: typeof en = {
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
       limitLine: (account: string | null, reset: string | null) =>
-        `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+      /** The role's state while its limit has reset and it stands (ADE-529). */
+      limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
-        `Лимит аккаунта${account ? ` ${account}` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
       goOn: "Перезапустить и продолжить",
       goOnWarning:
         "Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.",
+      unsentHoldsMove:
+        "Возможно, в терминале неотправленный текст. Аккаунт сменится сам, когда вы его отправите.",
       limitStartRefused:
         "Запустить на этом аккаунте сейчас не получится: смените аккаунт.",
       closeOptions: "Закрыть параметры",
@@ -1394,6 +1415,8 @@ export const ru: typeof en = {
       moveHoldEnded: (role: string) =>
         `${role}: пауза аккаунта закончилась, запустите агента снова`,
       moveTo: "Аккаунт",
+      moveUnsentLoss:
+        "Если в терминале остался неотправленный текст, он пропадёт.",
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
       moveApply: "Перенести",
       moveClient: "Antigravity поддерживает один аккаунт.",
@@ -1766,6 +1789,7 @@ export const ru: typeof en = {
       call: "Вызов",
       callFailed: "Вызов завершился ошибкой",
       noResult: "Ответа пока нет",
+      compacted: "Контекст сжат",
       result: "Результат",
       error: "Ошибка",
       truncated: "Текст обрезан.",
@@ -4501,7 +4525,7 @@ export const ru: typeof en = {
       forecast: {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
-        not_enough_data: "Мало данных",
+        not_enough_data: "Прогноз: мало данных",
         riskShort: (time: string | null) =>
           time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>
@@ -4632,6 +4656,11 @@ export const ru: typeof en = {
         "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
       incomplete: "Прочитаны не все окна",
       classes: { five_hour: "5 ч", week: "Неделя" },
+      /** The model groups Antigravity limits together, by its own names. */
+      groups: {
+        "Gemini Models": "Gemini",
+        "Claude and GPT models": "Claude и GPT",
+      } as Partial<Record<string, string>>,
       names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
       resets: (time: string) => `сброс ${moment(time)}`,
       notLater: (time: string) => `не позже ${moment(time)}`,
@@ -4671,6 +4700,42 @@ export const ru: typeof en = {
       noCurrentWindow: "окна сброшены, новых данных нет",
       unknown: "нет данных",
       qwenShare: "доля не считается: у квоты Qwen Code нет начала окна",
+      pace: {
+        slowed: "Замедлен",
+        room: (percent: string) => `Новым агентам осталось ${percent}`,
+        noRoom: "Новым агентам места нет",
+        here: "здесь",
+        onTheseModels: "на этих моделях",
+        until: (time: string | null) =>
+          time ? `до ${moment(time)}` : "до сброса лимита",
+        no_room: (window: string, used: string, until: string, place: string) =>
+          `${window}: занято ${used}. Новые агенты ${place} не запускаются ${until}.`,
+        reserve_reached: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}, остальное вы оставили в запас. Новые агенты ${place} не запускаются ${until}.`,
+        new_worker_room: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}, остаток оставлен начатой работе. Новые агенты ${place} не запускаются ${until}.`,
+        high_risk_margin: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}. Важные задачи ${place} не начинаются ${until}: лимита может не хватить, чтобы их закончить.`,
+        claude_week_spare: (used: string, until: string) =>
+          `Неделя: занято ${used}. Если на другом аккаунте Claude занято меньше ${percentOf(50)}, новые агенты ${until} сначала берут его.`,
+        weekly_pace: (end: string, reset: string) =>
+          `При таком расходе недельный лимит кончится примерно ${at(end)}, раньше сброса ${moment(reset)}. Новые агенты сначала берут другую подходящую модель, если она есть.`,
+      },
       until: (time: string) => `до ${moment(time)}`,
     },
     spend: {
@@ -6348,8 +6413,7 @@ export const ru: typeof en = {
       contextUsed: (percent: number) => `Контекст ${percent}%`,
       restartPath: "Файл инструкций для продолжения",
       correctionsPath: "Файл поправок",
-      rereadHint:
-        "Включается после перезапуска в проверенной сессии Claude Code.",
+      rereadHint: "Подействует после перезапуска роли.",
       rereadSaved: "Настройки перечитывания сохранены.",
     },
     projectCompaction: {

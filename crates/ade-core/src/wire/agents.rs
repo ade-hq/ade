@@ -22,6 +22,7 @@ pub(crate) const OPS: &[&str] = &[
     "role.list",
     "role.set_sandbox",
     "role.set_profile",
+    "role.apply_permission_default",
     "role.remove",
     "dialogue.read",
     "dialogue.configure_codex",
@@ -296,6 +297,22 @@ impl SetProfileArgs {
             permission: self.permission,
         }
     }
+}
+
+/// The app-wide permission put on the roles that exist. `permission` is the setting as the
+/// person saw it, so a setting that has changed since is a conflict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyPermissionDefaultArgs {
+    pub permission: RolePermission,
+}
+
+/// Counts of live roles. OpenCode roles are `unsupported` and keep what they have.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyPermissionDefaultResult {
+    pub changed: usize,
+    pub unchanged: usize,
+    pub unsupported: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -864,6 +881,15 @@ pub enum DialogueItem {
         at: Option<Timestamp>,
         text: String,
     },
+    /// The client compacted the session's context here; `text` is its own summary.
+    Compaction {
+        offset: Seq,
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+        text: String,
+        truncated: bool,
+    },
 }
 
 impl DialogueItem {
@@ -872,7 +898,8 @@ impl DialogueItem {
             Self::Message { offset, .. }
             | Self::ToolCall { offset, .. }
             | Self::ToolResult { offset, .. }
-            | Self::Error { offset, .. } => *offset,
+            | Self::Error { offset, .. }
+            | Self::Compaction { offset, .. } => *offset,
         }
     }
 }

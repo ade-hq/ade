@@ -188,6 +188,8 @@ fn main() {
             if let Err(error) = window_frame::open_waiting(app.handle()) {
                 failed_start::end(error.as_ref());
             }
+            #[cfg(not(feature = "e2e"))]
+            window_close::watch_quit(app.handle());
             qwen_console::start(app.handle());
             Ok(())
         })
@@ -217,12 +219,15 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| failed_start::end(&error));
-    app.run(|_, event| {
+    app.run(|app, event| {
         #[cfg(not(feature = "e2e"))]
-        if matches!(event, tauri::RunEvent::Exit) {
-            daily_backup::shutdown();
+        {
+            if matches!(event, tauri::RunEvent::Exit) {
+                daily_backup::shutdown();
+            }
+            window_close::run_event(app, &event);
         }
         #[cfg(feature = "e2e")]
-        let _ = event;
+        let _ = (app, event);
     });
 }

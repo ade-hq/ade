@@ -7,8 +7,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
 use std::time::Duration;
 
-use ade_platform::{Autostart, IfCoreRunning, Started, Stopped, Supervisor};
-use suite::harness::{CoreStart, bounded, native};
+use ade_platform::{Autostart, IfCoreRunning, PlatformError, Started, Stopped, Supervisor};
+use suite::harness::{CoreStart, bounded, native, native_own_paths, runtime};
 
 #[path = "../contract/mod.rs"]
 mod suite;
@@ -85,6 +85,48 @@ fn lifetime_live_pid_with_wrong_start_time_is_untouched() {
                 !other.core_exited(&child, Duration::ZERO),
                 "the other process is still alive"
             );
+        },
+    );
+}
+
+/// The code of a refusal, or nothing when the call succeeded.
+fn refusal<T>(result: Result<T, PlatformError>) -> Option<&'static str> {
+    result.err().map(|error| error.code())
+}
+
+/// A test root is never moved to the user's cache directory (platform.md 2.1): with the macOS paths
+/// themselves, a socket path of 103 bytes under it stays, and one of 104 is refused by every call
+/// that names it, with nothing made in its place.
+#[test]
+fn a_test_root_too_long_for_the_socket_is_refused_and_never_moved() {
+    bounded(
+        "a_test_root_too_long_for_the_socket_is_refused_and_never_moved",
+        || {
+            let env =
+                native_own_paths("a_test_root_too_long_for_the_socket_is_refused_and_never_moved");
+            let root_for = |len: usize| {
+                let used = env.dir.as_os_str().len() + "/run/core.sock".len() + 1;
+                let room = len.checked_sub(used).expect("a short scratch directory");
+                env.dir.join("r".repeat(room))
+            };
+
+            let fits = root_for(103);
+            let platform = env.platform_at(&fits).expect("a platform under the root");
+            let rendezvous = platform.paths.rendezvous().expect("a socket of 103 bytes");
+            assert_eq!(rendezvous.runtime_dir, fits.join("run"));
+            assert_eq!(rendezvous.endpoint.raw().len(), 103);
+
+            let long = root_for(104);
+            let platform = env.platform_at(&long).expect("a platform under the root");
+            assert_eq!(platform.paths.dirs().runtime, long.join("run"));
+            let too_long = Some("path_too_long");
+            assert_eq!(refusal(platform.paths.rendezvous()), too_long);
+            assert_eq!(refusal(platform.ipc.address()), too_long);
+            let executor = runtime();
+            let connect = executor.block_on(platform.ipc.connect(Duration::from_millis(100)));
+            assert_eq!(refusal(connect), too_long);
+            assert_eq!(refusal(platform.lifetime.acquire_instance()), too_long);
+            assert!(!long.join("run").exists(), "nothing made under the root");
         },
     );
 }
