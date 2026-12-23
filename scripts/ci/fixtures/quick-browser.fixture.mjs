@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  chooseFiles,
+  countCases,
+  mostJobs,
+  planJobs,
+  splitFiles,
+  summary,
+} from "../quick-browser.mjs";
+
+const spec = (name, cases) => ({ path: `ui/e2e/${name}.spec.ts`, cases });
+const paths = (files) => files.map(({ path }) => path).sort();
+
+test("new and changed specs run, a deleted one and other folders do not", () => {
+  assert.deepEqual(
+    chooseFiles([
+      { status: "M", path: "ui/e2e/team.spec.ts" },
+      { status: "A", path: "ui/e2e/new.spec.ts" },
+      { status: "D", path: "ui/e2e/old.spec.ts" },
+      { status: "M", path: "ui/e2e/support/labels.ts" },
+      { status: "M", path: "ui/e2e-lan/lan.spec.ts" },
+      { status: "M", path: "ui/src/main.tsx" },
+    ]),
+    {
+      specs: ["ui/e2e/new.spec.ts", "ui/e2e/team.spec.ts"],
+      helpers: ["ui/e2e/support/labels.ts"],
+    },
+  );
+});
+
+test("a helper alone starts no job and is named in the summary", () => {
+  const { specs, helpers } = chooseFiles([
+    { status: "M", path: "ui/e2e/support/labels.ts" },
+  ]);
+  const plan = planJobs(specs);
+  assert.deepEqual(plan.rows, []);
+  const text = summary({ files: [], helpers, ...plan });
+  assert.match(text, /No spec file/);
+  assert.match(
+    text,
+    /not looked for and not run[\s\S]*ui\/e2e\/support\/labels\.ts/,
+  );
+});
+
+test("the cases are counted through nested groups", () => {
+  const report = {
+    suites: [
+      {
+        file: "team.spec.ts",
+        specs: [{}],
+        suites: [{ specs: [{}, {}], suites: [{ specs: [{}] }] }],
+      },
+    ],
+  };
+  assert.deepEqual(countCases(report, ["ui/e2e/team.spec.ts"]), [
+    spec("team", 4),
+  ]);
+  assert.throws(
+    () => countCases(report, ["ui/e2e/lost.spec.ts"]),
+    /lists no case in ui\/e2e\/lost/,
+  );
+});
+
+test("few files take one job in each engine", () => {
+  const { rows, left } = planJobs([spec("b", 40), spec("a", 9)]);
+  assert.deepEqual(rows, [
+    {
+      engine: "webkit",
+      name: "WebKit",
+      part: "",
+      files: "ui/e2e/a.spec.ts ui/e2e/b.spec.ts",
+    },
+    {
+      engine: "chromium",
+      name: "Chromium",
+      part: "",
+      files: "ui/e2e/a.spec.ts ui/e2e/b.spec.ts",
+    },
+  ]);
+  assert.deepEqual(left, { webkit: [], chromium: [] });
+});
+
+test("more cases take more jobs, and every file runs once", () => {
+  const files = Array.from({ length: 8 }, (_, i) => spec(`f${i}`, 60));
+  const { rows, left } = planJobs(files);
+  assert.deepEqual(
+    rows.map(({ name, part }) => [name, part]),
+    [
+      ["WebKit, part 1 of 2", "-1"],
+      ["WebKit, part 2 of 2", "-2"],
+      ["Chromium", ""],
+    ],
+  );
+  assert.deepEqual(left.webkit, []);
+  assert.deepEqual(
+    rows
+      .filter(({ engine }) => engine === "webkit")
+      .flatMap((row) => row.files.split(" "))
+      .sort(),
+    paths(files),
+  );
+});
+
+test("a file over the limit runs, and small files fill the other workers", () => {
+  const files = [spec("large", 150), spec("small", 10)];
+  assert.deepEqual(splitFiles(files, "webkit"), { jobs: [files], left: [] });
+});
+
+test("a file goes to a job with a free worker before it is left out", () => {
+  // Eight files at the limit fill two jobs; the last file fits beside the large one.
+  const large = spec("a", 150);
+  const full = Array.from({ length: 8 }, (_, i) => spec(`b${i}`, 90));
+  const { jobs, left } = splitFiles([large, ...full, spec("c", 45)], "webkit");
+  assert.equal(jobs.length, mostJobs);
+  assert.deepEqual(left, []);
+});
+
+test("what does not fit into the last job is named", () => {
+  const files = Array.from({ length: 13 }, (_, i) => spec(`f${i + 10}`, 80));
+  const plan = planJobs(files);
+  const webkit = plan.rows.filter(({ engine }) => engine === "webkit");
+  assert.equal(webkit.length, mostJobs);
+  assert.deepEqual(plan.left.webkit, ["ui/e2e/f22.spec.ts"]);
+  assert.deepEqual(plan.left.chromium, []);
+  const text = summary({ files, helpers: [], ...plan });
+  assert.match(text, /Not run in WebKit[\s\S]*ui\/e2e\/f22\.spec\.ts/);
+  assert.doesNotMatch(text, /Not run in Chromium/);
+});
