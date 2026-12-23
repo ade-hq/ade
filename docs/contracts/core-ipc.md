@@ -987,11 +987,11 @@ The feature `core_update` adds two operations, for the local owner only. With a 
 | `wait` | the turn has ended with an `event.wait` open |
 | `background` | the turn has ended, and the client said that commands, subagents or monitors of its own still run |
 | `wakeup` | the turn has ended, and the client named a scheduled wake-up of the session |
-| `command` | a tab without a role runs something in the foreground besides its shell, an agent started by hand included |
-| `unknown` | ADE cannot tell: the adapter is `starting` or `unknown`, the client does not say whether background work goes on, or the platform does not say whether a command runs |
-| `typing` | the person typed in the tab in the last 60 s |
+| `command` | a tab without a role has a live process besides its shell, in the foreground or behind `&`, an agent started by hand included |
+| `unknown` | ADE cannot tell: the adapter is `starting` or `unknown`, the client does not say whether background work goes on, or the tab's processes cannot be read |
+| `typing` | in a role's tab, the last key is later than the end of the last turn, so an unsent message may stand there, however old (the draft rule of [control.md 7.1](control.md)); in a tab without a role, a key in the last 60 s. Mouse reports and the terminal's own replies are not keys |
 
-So `unknown` counts as work, however long the terminal is silent: a build or a test prints nothing for minutes. Only a finished turn without background work, and a shell at its prompt, do not work.
+So `unknown` counts as work, however long the terminal is silent: a build or a test prints nothing for minutes. Only a finished turn without background work or a draft, and a shell with nothing started in it, do not work.
 
 Background work is read from the generation's last `Stop`, when no turn began after it:
 
@@ -1005,7 +1005,7 @@ Background work is read from the generation's last `Stop`, when no turn began af
 
 It is `unknown` too when a turn ended without a `Stop` (an error, Escape), or when the report was truncated or lacks the lists. A role that has had no turn since its launch has none: a resume restarts no background command.
 
-`command` needs `PtyControl::foreground_command() -> Option<bool>`: the terminal's foreground process group against the shell's on Linux and macOS, a process in the job besides the shell and `conhost.exe` on Windows. `None` gives `unknown`.
+`command` is read from `ProcessTree::members()` (platform.md 1.5), on every system alike. Processes that already ran when the person typed the first key in the tab do not count: a prompt helper that lives as long as the shell, or an `ssh-agent` from the login files. The login shell is the tab's root and never counts. A process that has left the tab's unit is not found, and the core's stop does not reach it either.
 
 **What becomes of a role** is `after`:
 
@@ -1017,20 +1017,28 @@ It is `unknown` too when a turn ended without a `Stop` (an error, Escape), or wh
 
 `core.prepare_update` puts the `returns` roles in the restore list of 4.10. Unlike a window close it interrupts nothing, and 1.5 still records the drain of the others, so no role comes back twice. An open `event.wait`, background work and wake-ups are saved with the ended generation, since the turn's end alone would look like finished work to recovery. All are fields of stored JSON: no schema step.
 
-**The window** asks `core.working` every 5 s while an update is pending. When no tab has had a `works` value for 60 s, `steps` is 0 and no role `stays`, it sends `core.prepare_update {if_quiet: true}` and restarts the core. The minute covers a handover of work between agents. The notice stands where the one of another build stands today, across the full width under the top bar; at 390 px the text, the rows and the buttons stand under each other.
+**The window** asks `core.working` every 5 s while an update is pending. The app setting `update_when_quiet` (section 20), «Обновлять само, когда никто не работает» / "Update by itself when nobody is working", is on by default; when it is off, ADE only offers. When it is on, no tab has had a `works` value for 60 s, `steps` is 0 and no role `stays`, it sends `core.prepare_update {if_quiet: true}` and restarts the core. The minute covers a handover of work between agents. The notice stands where the one of another build stands today, across the full width under the top bar; at 390 px the text, the rows and the buttons stand under each other.
+
+The first line that fits stands in the notice. A sentence with {n} is left out when nobody is counted.
 
 | Moment | Russian | English |
 | --- | --- | --- |
-| Something works, and nothing has `ends_unseen` | «Обновление adehq готово. Установим, когда закончат: {n}.» | "An adehq update is ready. It will be installed when these finish: {n}." |
+| A role `stays` | «Обновление adehq готово. Само оно не начнётся. После него придётся запустить вручную: {n}.» | "An adehq update is ready. It will not begin by itself. To be started by hand afterwards: {n}." |
+| The setting is off | «Обновление adehq готово. Сейчас заняты: {n}.» | "An adehq update is ready. Busy now: {n}." |
 | Something has `ends_unseen` | «Обновление adehq готово. Само оно не начнётся: adehq не увидит, что эти агенты и вкладки закончили: {n}.» | "An adehq update is ready. It will not begin by itself: adehq cannot see when these agents and tabs finish: {n}." |
+| Something works | «Обновление adehq готово. Установим само, когда никто не будет занят. Сейчас заняты: {n}.» | "An adehq update is ready. It will be installed by itself when nobody is busy. Busy now: {n}." |
+| Nothing works | «Все закончили. Через минуту adehq обновится: терминалы закроются, агенты вернутся в те же сессии.» | "Everyone has finished. adehq will update in a minute: terminals will close, and agents will come back in the same sessions." |
+
+Below it, and beside it:
+
+| Part | Russian | English |
+| --- | --- | --- |
 | Three rows, then "{n} more"; a press opens the tab | «{роль}, {проект}: работает / ждёт вашего ответа / у лимита / ждёт сообщений / работает в фоне / ждёт назначенного времени / возможно, ещё работает / вы печатаете», «{вкладка}: выполняется команда / возможно, ещё работает», «ещё {n}» | "{role}, {project}: working / waiting for your answer / at its limit / waiting for messages / working in the background / waiting for a set time / may still be working / you are typing", "{tab}: a command is running / may still be working" |
-| Nothing works | «Все закончили. adehq обновится через минуту, открытые терминалы закроются.» | "Everyone has finished. adehq will update in a minute, and open terminals will close." |
-| A role `stays` | «Само обновление не начнётся: этих агентов потом придётся запустить вручную: {n}.» | "The update will not begin by itself: you will have to start these agents by hand afterwards: {n}." |
 | Buttons | «Обновить сейчас», «Позже» | "Update now", "Later" |
 | "Update now" while something works; only the parts that have names | «Обновление прервёт работу: {n}. Возможно, ещё работают: … Фоновые команды агентов завершатся. Продолжат сами: … Откроются и будут ждать вашего сообщения: … Придётся запустить вручную: … Команды прервутся: …», «Прервать и обновить», «Отмена» | "The update will cut off work: {n}. May still be working: … Background commands of the agents will end. Will go on by themselves: … Will reopen and wait for your message: … You will have to start by hand: … Commands cut off: …", "Cut off and update", "Cancel" |
 | New files beside an open old window | «Установлена новая версия adehq. Закройте окно и откройте снова.» | "A new version of adehq is installed. Close the window and open it again." |
 
-"Update now" ends a turn where it is: the unfinished answer, an open question and background commands are lost, the conversation before them is kept. The question names background commands whenever a role is open. "Later" holds for 24 hours or until the window is opened again. For the last row the window reads its sibling's build again when it gets the focus, and says whether closing keeps the agents running, by the close setting of 4.10.
+"Update now" ends a turn where it is: the unfinished answer, an open question, an unsent message and background commands are lost, the conversation before them is kept. The question names background commands whenever a role is open. "Later" holds for 24 hours or until the window is opened again. For the last row the window reads its sibling's build again when it gets the focus, and says whether closing keeps the agents running, by the close setting of 4.10.
 
 **Terminals that outlive the core** are not designed here. So as not to stand in their way, clients learn who is cut off and what comes back only from `works` and `after`, and nothing else assumes that a new core means new processes. A later card compares a small holder of our own with [shpool](https://github.com/shell-pool/shpool), WezTerm's multiplexer server, VS Code's pty host and, on Linux, systemd's [file descriptor store](https://systemd.io/FILE_DESCRIPTOR_STORE). Windows decides, since it needs a holder for the pseudoconsole and the job.
 
