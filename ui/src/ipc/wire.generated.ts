@@ -6785,7 +6785,8 @@ export type Common_AccountMoveEvidence = {
     | "codex_usage_limit_exceeded"
     | "codex_usage_limit_line"
     | "qwen_quota_exhausted"
-    | "account_held";
+    | "account_held"
+    | "model_overloaded";
   detail: string;
   reading: Common_AccountLimitReading | null;
 };
@@ -6803,6 +6804,7 @@ export type Common_AccountMoveSkip = {
     | "codex_trust_pending"
     | "account_held"
     | "slowed"
+    | "model_overloaded"
     | "unavailable";
   until?: Common_Timestamp;
 };

@@ -705,8 +705,9 @@ impl Manager {
                                 == crate::wire::agents::AdapterSessionMode::New
                         })
                         .map(|_| generation.started_at);
-                    let account =
-                        pick.recheck(service, &store.lock().expect("store poisoned"), admitted_at)?;
+                    let store = store.lock().expect("store poisoned");
+                    let account = pick.recheck_admitted(service, &store, admitted_at)?;
+                    drop(store);
                     pick.check_billing(service, &account, &spec)?;
                 }
                 let profile = if let Some(plan) = &role {

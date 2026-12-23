@@ -10,14 +10,16 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    Store, StoreError,
-    entities::{sqlite_integer, unsigned},
+    Millis, Store, StoreError,
+    entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
 };
 use crate::{
+    agents::overload::Overload,
     claude::{
         Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
         UsageRecord,
     },
+    pick::{CAPACITY_BLOCK_MS, CapacityBlock},
     supervisor::now,
     wire::{
         accounts::AccountBinding,
@@ -256,6 +258,32 @@ impl Store {
         launch
             .map(|launch| serde_json::from_str(&launch).map_err(StoreError::from))
             .transpose()
+    }
+
+    /// What each generation, running or ended, noted about a model without capacity in the last
+    /// half hour. Another kind of account has limits of its own there, so it says nothing about
+    /// a subscription (pick.md, "An overloaded model").
+    pub(crate) fn overloaded_models(&self, at: Millis) -> Result<Vec<CapacityBlock>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT a.client, entry.value AS overload
+             FROM generations g
+             JOIN accounts a ON a.id = json_extract(g.launch, '$.account_id')
+             JOIN json_each(g.launch, '$.adapter.overloads') entry
+             WHERE a.kind = 'subscription' AND (g.ended_at IS NULL OR g.ended_at > ?2)
+               AND json_extract(entry.value, '$.at') > ?2
+               AND json_extract(entry.value, '$.at') <= ?1",
+            [at, at.saturating_sub(CAPACITY_BLOCK_MS)],
+            |row| {
+                let Overload { model, effort, at } = from_json(row, "overload")?;
+                Ok(CapacityBlock {
+                    client: from_text(row, "client")?,
+                    model,
+                    effort,
+                    at,
+                })
+            },
+        )
     }
 
     /// The spawn expectation and any subsequently verified session belong to the generation until exit is proved.

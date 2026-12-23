@@ -1262,6 +1262,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 let service = service.clone();
                 clients.spawn_blocking(move || {
                     crate::pty::lifecycle::managed_plan::follow_holds(&service);
+                    crate::pty::lifecycle::managed_plan::follow_overloads(&service);
                     duty::tick(&service);
                 });
             }

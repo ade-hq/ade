@@ -198,7 +198,8 @@ wire_enum!(MoveSignal {
     CodexUsageLimitExceeded,
     CodexUsageLimitLine,
     QwenQuotaExhausted,
-    AccountHeld
+    AccountHeld,
+    ModelOverloaded
 });
 wire_enum!(MoveTrigger {
     Manual,
@@ -235,6 +236,7 @@ wire_enum!(MoveSkipReason {
     CodexTrustPending,
     AccountHeld,
     Slowed,
+    ModelOverloaded,
     Unavailable
 });
 
@@ -586,7 +588,8 @@ pub struct AccountMoveSkip {
     pub account_id: Uuid7,
     pub reason: MoveSkipReason,
     /// The end of the hold, for `account_held`. Absent once that hold is over. For `slowed`, when
-    /// a start is possible there again, if that is known.
+    /// a start is possible there again, if that is known. For `model_overloaded`, when the core
+    /// tries the move again; absent once it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
 }
