@@ -967,8 +967,13 @@
           "then": {
             "properties": {
               "details": {
+                "allOf": [{ "$ref": "worktrees.schema.json#/$defs/FolderDetails" }],
                 "required": ["reason"],
-                "properties": { "reason": { "enum": ["pinned"] } }
+                "properties": {
+                  "reason": {
+                    "oneOf": [{ "$ref": "worktrees.schema.json#/$defs/FolderReason" }, { "const": "changed_since_plan" }]
+                  }
+                }
               }
             }
           }

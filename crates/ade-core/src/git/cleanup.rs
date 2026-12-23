@@ -1,36 +1,45 @@
 //! Which task folders may go, what keeps the others, and the person's pin (§4.4.9).
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ade_platform::processes_in;
+use ade_platform::{HostOs, host_os, processes_in};
 use serde_json::{Value, json};
 
-use crate::store::{Change, FolderTasks, ProjectRecord, WorktreeRecord};
+use crate::store::{
+    Change, Completion, FolderTasks, OperationRecord, ProjectRecord, Store, WorktreeRecord,
+};
 use crate::wire::JsonObject;
+use crate::wire::common::{Principal, PrincipalKind};
 use crate::wire::worktrees::{
-    CleanupFolder, CleanupMode, CleanupPlanArgs, CleanupPlanResult, CleanupProjectMode,
-    EvidenceKind, FolderHold, FolderReason, Holder, Location, Origin, PinArgs, PinResult, State,
+    CleanupFolder, CleanupLogArgs, CleanupLogEntry, CleanupLogResult, CleanupMode, CleanupPlanArgs,
+    CleanupPlanResult, CleanupProjectMode, Evidence, EvidenceKind, FolderHold, FolderReason,
+    Holder, ListedFolder, Location, Origin, PinArgs, PinResult, RemovalOutcome, RemovedBy, State,
 };
 
 use super::create::resolve_ref;
-use super::operation::{CheckoutIdentity, publish_worktree};
-use super::porcelain::CheckoutRead;
+use super::operation::{CheckoutIdentity, Effect, plan_of, publish_worktree};
+use super::porcelain::{CheckoutRead, GitStatus};
 use super::registry::{
     find_listed, inspect_checkout, kept_record, project, recognised, view, worktree,
 };
 use super::remove::{
     foreign_ignored, foreign_lock, grouped, in_main, is_checkout_of, publication_evidence,
 };
+use super::runner::{CommandResult, git_failure};
 use super::{
-    Error, GitContext, error, now, platform_error, project_holders, read_git_worktrees, store_error,
+    Error, GitContext, error, internal, now, platform_error, project_holders, read_git_worktrees,
+    store_error, timestamp,
 };
 
 const PAGE: usize = 20;
 const PAGE_TIME: Duration = Duration::from_secs(10);
 const PROGRAMS: usize = 5;
+const MEASURE_TIME: Duration = Duration::from_secs(10);
+const LOG_PAGE: u32 = 20;
 
 /// The `finding` of a row whose removal Git began and did not end.
 const PARTLY_REMOVED: &str = "partly_removed";
@@ -142,6 +151,86 @@ pub fn cleanup_plan(
     })
 }
 
+/// Handle worktree.cleanup.log: the removals of the last 30 days, from their receipts.
+pub fn cleanup_log(
+    context: &GitContext<'_>,
+    args: &CleanupLogArgs,
+) -> Result<CleanupLogResult, Error> {
+    let project = project(context, &args.project_id)?;
+    let limit = args.limit.unwrap_or(LOG_PAGE);
+    let store = context.store()?;
+    let mut receipts = store
+        .removals(&project.id, args.before.as_deref(), limit + 1, now())
+        .map_err(store_error)?;
+    let more = receipts.len() > limit as usize;
+    receipts.truncate(limit as usize);
+    let next = receipts
+        .last()
+        .filter(|_| more)
+        .map(|receipt| receipt.request.op_id.to_string());
+    let entries = receipts
+        .iter()
+        .map(|receipt| logged(&store, receipt))
+        .collect::<Result<_, _>>()?;
+    Ok(CleanupLogResult { entries, next })
+}
+
+fn logged(store: &Store, receipt: &OperationRecord) -> Result<CleanupLogEntry, Error> {
+    let Effect::Remove(plan) = plan_of(receipt)?.effect else {
+        return Err(internal());
+    };
+    let (at, completion) = receipt.finished.as_ref().ok_or_else(internal)?;
+    let (outcome, leftover_path, code) = match completion {
+        Completion::Succeeded(_) => (RemovalOutcome::Removed, None, None),
+        Completion::Failed(failure) => match failure.details.get("leftover_path") {
+            Some(path) => (
+                RemovalOutcome::Leftover,
+                path.as_str().map(str::to_owned),
+                None,
+            ),
+            None => (RemovalOutcome::Failed, None, Some(failure.code.clone())),
+        },
+    };
+    Ok(CleanupLogEntry {
+        op_id: receipt.request.op_id.to_string(),
+        at: timestamp(*at),
+        path: plan.recorded.path.to_string(),
+        branch: plan.recorded.branch,
+        task_ids: plan.record.task_ids,
+        by: match plan.record.by {
+            Some(by) => by,
+            // A receipt of an earlier version.
+            None => remover(store, &receipt.request.principal)?,
+        },
+        outcome,
+        leftover_path,
+        code,
+        // What was measured went only when the whole folder did.
+        freed_bytes: plan
+            .record
+            .freed_bytes
+            .filter(|_| outcome == RemovalOutcome::Removed),
+    })
+}
+
+/// Who asks for a removal, in the words the history keeps after a role is gone.
+pub(super) fn remover(store: &Store, principal: &Principal) -> Result<RemovedBy, Error> {
+    Ok(match principal.kind {
+        PrincipalKind::Owner => RemovedBy::Owner,
+        PrincipalKind::Phone => RemovedBy::Phone,
+        PrincipalKind::Role => RemovedBy::Role {
+            key: match &principal.role_id {
+                Some(id) => store.role_record(id, true).map_err(store_error)?,
+                None => None,
+            }
+            .map(|role| role.key),
+        },
+        _ => RemovedBy::Cli {
+            session: principal.session.clone(),
+        },
+    })
+}
+
 /// The one reason that ends the walk.
 struct Kept {
     reason: FolderReason,
@@ -165,19 +254,52 @@ fn keeps_from_pass(reason: FolderReason, details: Value) -> Kept {
     kept(reason, FolderHold::Automatic, details)
 }
 
+/// The refusal of a removal by the list.
+pub(super) fn refusal(reason: FolderReason, mut details: JsonObject) -> Error {
+    details.insert("reason".into(), json!(reason));
+    error("worktree_kept", "The folder stays", Value::Object(details))
+}
+
 /// The fact this row asks for cannot be read, so nothing after it is asked.
 fn unread(row: FolderReason) -> Kept {
     keeps_all(FolderReason::NotChecked, json!({"what": row}))
 }
 
 /// What the removal that was cut off had recorded before Git started.
-struct CutOff {
+pub(super) struct CutOff {
     branch: Option<String>,
     head: Option<String>,
     build_folders: BTreeSet<Vec<u8>>,
 }
 
-fn cut_off(row: &WorktreeRecord) -> Option<CutOff> {
+impl CutOff {
+    /// Git may delete `.gitignore` first. What the last check had let go then shows as untracked,
+    /// and is no more new than it was.
+    fn let_go(&self, path: &[u8]) -> bool {
+        path.iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'/')
+            .map(|(end, _)| &path[..end])
+            .chain([path])
+            .any(|folder| self.build_folders.contains(folder))
+    }
+}
+
+/// Marks the failure of a removal that Git began and did not end, for its finish to read.
+pub(super) fn mark_cut_off(
+    failure: &mut Error,
+    recorded: &CheckoutIdentity,
+    build_folders: &[String],
+) {
+    failure.details.extend([
+        ("finding".into(), json!(PARTLY_REMOVED)),
+        ("branch".into(), json!(recorded.branch)),
+        ("head".into(), json!(recorded.head)),
+        ("build_folders".into(), json!(build_folders)),
+    ]);
+}
+
+pub(super) fn cut_off(row: &WorktreeRecord) -> Option<CutOff> {
     let details = &row.failure.as_ref()?.details;
     if row.state != State::Failed || details.get("finding")? != PARTLY_REMOVED {
         return None;
@@ -197,7 +319,86 @@ fn cut_off(row: &WorktreeRecord) -> Option<CutOff> {
     })
 }
 
-fn judge(context: &GitContext<'_>, project: &ProjectRecord, row: &WorktreeRecord) -> CleanupFolder {
+/// Whether the folder that a cut-off removal left is still there, by the file id alone: its `.git`
+/// file may be gone.
+pub(super) fn is_left(context: &GitContext<'_>, row: &WorktreeRecord) -> bool {
+    row.canonical_path.as_ref().is_some_and(|path| {
+        let found = context.runner.platform.paths.file_id(path.as_path());
+        found
+            .ok()
+            .is_some_and(|found| Some(&found) == row.file_id.as_ref())
+    })
+}
+
+fn git_file_is_gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path.join(".git"))
+        .is_err_and(|failure| failure.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether Git had begun to delete the folder's own files. An index that cannot be read stopped
+/// Git before that.
+pub(super) fn is_partly_removed(context: &GitContext<'_>, path: &Path) -> bool {
+    git_file_is_gone(path)
+        || super::porcelain::status(context.runner, path, &["--untracked-files=no"])
+            .is_ok_and(|status| status.absent != 0)
+}
+
+/// Put back what a cut-off removal had deleted, so that every check after it reads a whole folder
+/// (§4.4.9). A file that is there is never overwritten.
+pub(super) fn mend(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+) -> Result<(), Error> {
+    let Some(path) = row.canonical_path.as_ref().filter(|_| {
+        cut_off(row).is_some() && is_left(context, row) && kept_record(project, row).is_some()
+    }) else {
+        // The identity check that follows says what is wrong with it.
+        return Ok(());
+    };
+    let path = path.as_path();
+    let run = |cwd: &Path, args: &[OsString]| -> Result<(), Error> {
+        let tag = format!("git:mend:{}", row.id);
+        let CommandResult { result, possible } = context.runner.mutate(cwd, args, tag, |_| Ok(()));
+        // The exit code is no answer: Git reports a link that it mended and a file that it left
+        // alone as failures. Git's list and the checks that follow judge the folder.
+        result?;
+        if possible {
+            return Err(git_failure("Git may still be putting files back"));
+        }
+        Ok(())
+    };
+    if git_file_is_gone(path) {
+        run(
+            project.canonical_path.as_path(),
+            &["worktree".into(), "repair".into(), "--".into(), path.into()],
+        )?;
+    }
+    // Without its link the folder is no checkout, and Git would find another repository above it.
+    if git_file_is_gone(path) {
+        return Ok(());
+    }
+    run(
+        path,
+        &["checkout-index".into(), "--quiet".into(), "--all".into()],
+    )
+}
+
+struct Judged {
+    branch: Option<String>,
+    head: Option<String>,
+    task_ids: Vec<String>,
+    evidence: Option<Evidence>,
+    kept: Option<Kept>,
+    partly_removed: bool,
+}
+
+fn walk(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+    listed: Option<&ListedFolder>,
+) -> Judged {
     let tasks = context
         .store()
         .and_then(|store| store.folder_tasks(&row.id).map_err(store_error));
@@ -208,19 +409,208 @@ fn judge(context: &GitContext<'_>, project: &ProjectRecord, row: &WorktreeRecord
         row,
         tasks: tasks.as_ref().ok(),
         cut_off: cut_off.as_ref(),
+        listed,
         branch: row.branch.clone(),
         head: row.head.clone(),
+        evidence: None,
     };
     let kept = walk.go().err();
-    CleanupFolder {
-        worktree_id: row.id.clone(),
+    Judged {
         branch: walk.branch,
         head: walk.head,
+        evidence: walk.evidence,
+        kept,
+        partly_removed: cut_off.is_some(),
         task_ids: tasks.map(|tasks| tasks.named).unwrap_or_default(),
+    }
+}
+
+fn judge(context: &GitContext<'_>, project: &ProjectRecord, row: &WorktreeRecord) -> CleanupFolder {
+    let judged = walk(context, project, row, None);
+    let kept = judged.kept;
+    CleanupFolder {
+        worktree_id: row.id.clone(),
+        branch: judged.branch,
+        head: judged.head,
+        task_ids: judged.task_ids,
         reason: kept.as_ref().map(|kept| kept.reason),
         holds: kept.as_ref().map(|kept| kept.holds),
         details: kept.map(|kept| kept.details).unwrap_or_default(),
-        partly_removed: cut_off.is_some(),
+        partly_removed: judged.partly_removed,
+    }
+}
+
+/// The judgement of a removal by the list, in place of the checks of §4.4.5 after the identity.
+/// A reason that stops only the pass lets the caller go on.
+pub(super) fn judge_removal(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+    listed: &ListedFolder,
+) -> Result<Evidence, Error> {
+    let judged = walk(context, project, row, Some(listed));
+    match judged.kept {
+        Some(kept) if kept.holds == FolderHold::All => Err(refusal(kept.reason, kept.details)),
+        _ => judged.evidence.ok_or_else(internal),
+    }
+}
+
+/// The last check of a removal by the list. Its answer is the build folders that it lets go.
+pub(super) fn check_again(
+    read: &CheckoutRead<'_>,
+    listed: &ListedFolder,
+    cut_off: Option<&CutOff>,
+) -> Result<Vec<String>, Error> {
+    saved(read, cut_off)
+        .and_then(|(index, status)| {
+            // One read gives the files, the branch and the commit, so nothing fits between them.
+            if (&status.branch, &status.head) != (&listed.branch, &listed.head) {
+                return Err(changed_since_plan());
+            }
+            going_unasked(read.path, &index, &status, cut_off)
+        })
+        .map_err(|kept| refusal(kept.reason, kept.details))
+}
+
+fn changed_since_plan() -> Kept {
+    keeps_all(FolderReason::ChangedSincePlan, json!({}))
+}
+
+type Index = Vec<(bool, Vec<u8>)>;
+
+/// Rows 13 and 14: nothing in the folder is missing from Git.
+fn saved(read: &CheckoutRead<'_>, cut_off: Option<&CutOff>) -> Result<(Index, GitStatus), Kept> {
+    let index = read.index().map_err(|_| unread(FolderReason::Submodules))?;
+    if index.iter().any(|(submodule, _)| *submodule) {
+        return Err(keeps_all(FolderReason::Submodules, json!({})));
+    }
+    let mut status = read
+        .status(&[
+            "--branch",
+            "--no-ahead-behind",
+            "--untracked-files=all",
+            "--ignored=traditional",
+        ])
+        .map_err(|_| unread(FolderReason::Uncommitted))?;
+    if let Some(cut_off) = cut_off {
+        // Tracked files that are only gone are the work of Git's own removal.
+        status.modified -= status.absent;
+        let (known, new): (Vec<_>, Vec<_>) = std::mem::take(&mut status.untracked)
+            .into_iter()
+            .partition(|path| cut_off.let_go(path));
+        status.untracked = new;
+        status.ignored.extend(known);
+    }
+    if status.modified != 0 || !status.untracked.is_empty() {
+        return Err(keeps_all(
+            FolderReason::Uncommitted,
+            json!({"modified": status.modified, "untracked": status.untracked.len()}),
+        ));
+    }
+    Ok((index, status))
+}
+
+/// Row 17: the build folders that go with the checkout, unless another ignored file keeps it.
+fn going_unasked(
+    root: &Path,
+    index: &[(bool, Vec<u8>)],
+    status: &GitStatus,
+    cut_off: Option<&CutOff>,
+) -> Result<Vec<String>, Kept> {
+    let (asked, going) = weigh_ignored(root, index, status, cut_off);
+    if asked.is_empty() {
+        return Ok(going);
+    }
+    let files = grouped(&asked);
+    Err(keeps_all(
+        FolderReason::IgnoredFiles,
+        json!({"groups": files.groups, "count": files.count}),
+    ))
+}
+
+/// The build folders in a checkout whose ignored files the person agreed to: a finish of this
+/// removal, if it is cut off, needs them.
+pub(super) fn agreed_build_folders(
+    read: &CheckoutRead<'_>,
+    status: &GitStatus,
+    cut_off: Option<&CutOff>,
+) -> Result<Vec<String>, Error> {
+    if status.ignored.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(weigh_ignored(read.path, &read.index()?, status, cut_off).1)
+}
+
+/// What a walk below a folder finds before the last check of its removal.
+#[derive(Default)]
+pub(super) struct Contents {
+    /// The disk space that goes with the folder; none when it could not all be measured in time.
+    pub bytes: Option<u64>,
+    junctions: Vec<PathBuf>,
+}
+
+/// Measure the folder without following a link. The size is an estimate: a file with another name
+/// elsewhere, as in a package store, frees nothing, and a file system can share blocks.
+pub(super) fn contents(folder: &Path) -> Contents {
+    let started = Instant::now();
+    let mut found = Contents {
+        bytes: Some(0),
+        ..Contents::default()
+    };
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            found.bytes = None;
+            continue;
+        };
+        for entry in entries {
+            if started.elapsed() >= MEASURE_TIME {
+                found.bytes = None;
+                // The junctions are looked for to the end.
+                if host_os() != HostOs::Windows {
+                    return found;
+                }
+            }
+            if entry
+                .and_then(|entry| found.add(&entry, &mut folders))
+                .is_err()
+            {
+                found.bytes = None;
+            }
+        }
+    }
+    found
+}
+
+impl Contents {
+    fn add(
+        &mut self,
+        entry: &std::fs::DirEntry,
+        folders: &mut Vec<PathBuf>,
+    ) -> std::io::Result<()> {
+        // Of the entry itself, never of what a link leads to.
+        let metadata = entry.metadata()?;
+        if metadata.is_dir() {
+            folders.push(entry.path());
+        } else if metadata.is_file() {
+            self.bytes = self
+                .bytes
+                .map(|bytes| bytes + ade_platform::freed_by_removal(&metadata));
+        } else if ade_platform::is_junction(&entry.path(), &metadata)? {
+            self.junctions.push(entry.path());
+        }
+        Ok(())
+    }
+
+    /// Right before Git starts: older versions of Git for Windows delete what a junction leads to,
+    /// and newer ones leave the junction and the folders above it. This removes the link alone,
+    /// and a real folder that took its place only when it is empty.
+    pub(super) fn unlink_junctions(&self) -> Result<(), Error> {
+        for junction in &self.junctions {
+            std::fs::remove_dir(junction)
+                .map_err(|_| git_failure("A link in the folder could not be removed"))?;
+        }
+        Ok(())
     }
 }
 
@@ -230,9 +620,13 @@ struct Walk<'a> {
     row: &'a WorktreeRecord,
     tasks: Option<&'a FolderTasks>,
     cut_off: Option<&'a CutOff>,
+    /// What a removal says the list showed. A plan compares Git with the row instead.
+    listed: Option<&'a ListedFolder>,
     /// As the row has them, and as Git has them once it was asked.
     branch: Option<String>,
     head: Option<String>,
+    /// What lets the folder go, once Git was asked.
+    evidence: Option<Evidence>,
 }
 
 impl<'a> Walk<'a> {
@@ -248,26 +642,13 @@ impl<'a> Walk<'a> {
             record: record.as_deref(),
         };
 
-        let index = read.index().map_err(|_| unread(FolderReason::Submodules))?;
-        if index.iter().any(|(submodule, _)| *submodule) {
-            return Err(keeps_all(FolderReason::Submodules, json!({})));
-        }
-        let status = read
-            .status(&["--untracked-files=all", "--ignored=traditional"])
-            .map_err(|_| unread(FolderReason::Uncommitted))?;
-        // Tracked files that are only gone are the work of Git's own removal.
-        let modified = status.modified - self.cut_off.map_or(0, |_| status.absent);
-        if modified != 0 || status.untracked != 0 {
-            return Err(keeps_all(
-                FolderReason::Uncommitted,
-                json!({"modified": modified, "untracked": status.untracked}),
-            ));
-        }
+        let (index, status) = saved(&read, self.cut_off)?;
 
         let published = self
             .published(tasks, &checkout, &read)
             .map_err(|_| unread(FolderReason::ChangedSinceClose))?;
-        if !published.merged && !published.pushed {
+        self.evidence.clone_from(&published.evidence);
+        if published.evidence.is_none() {
             return Err(match &published.recorded {
                 Some(recorded) => keeps_all(
                     FolderReason::ChangedSinceClose,
@@ -280,23 +661,7 @@ impl<'a> Walk<'a> {
             });
         }
 
-        let mut tracked: Vec<_> = index.iter().map(|(_, path)| path.as_slice()).collect();
-        tracked.sort_unstable();
-        let ignored: Vec<_> = foreign_ignored(&status).collect();
-        let asked = Ignored {
-            root: checkout.path.as_path(),
-            tracked: &tracked,
-            ignored: &ignored,
-            build_folders: self.cut_off.map(|cut_off| &cut_off.build_folders),
-        }
-        .that_keep();
-        if !asked.is_empty() {
-            let files = grouped(&asked);
-            return Err(keeps_all(
-                FolderReason::IgnoredFiles,
-                json!({"groups": files.groups, "count": files.count}),
-            ));
-        }
+        going_unasked(read.path, &index, &status, self.cut_off)?;
 
         if programs_unknown {
             return Err(keeps_from_pass(
@@ -323,7 +688,7 @@ impl<'a> Walk<'a> {
                 json!({"recorded": recorded}),
             ));
         }
-        if !published.merged {
+        if !published.merged() {
             return Err(keeps_from_pass(
                 FolderReason::PushedOnly,
                 json!({"merge_recorded": published.merge_recorded}),
@@ -454,10 +819,7 @@ impl<'a> Walk<'a> {
         let record = self
             .cut_off
             .and(row.canonical_path.as_ref())
-            .filter(|path| {
-                std::fs::symlink_metadata(path.as_path().join(".git"))
-                    .is_err_and(|failure| failure.kind() == std::io::ErrorKind::NotFound)
-            })
+            .filter(|path| git_file_is_gone(path.as_path()))
             .map(|path| (path, kept_record(self.project, row)));
         let paths = context.runner.platform.paths.as_ref();
         let (checkout, record) = match record {
@@ -481,10 +843,21 @@ impl<'a> Walk<'a> {
             None => (inspect_checkout(context, item).map_err(unread)?, None),
         };
         // A failed row keeps the branch and commit of its failure; reconciliation leaves it alone.
+        let is_at = |branch: &Option<String>, head: &Option<String>| {
+            (&item.branch, &item.head) == (branch, head)
+        };
         if !is_checkout_of(row, &checkout)
-            || (row.state == State::Ready && (item.branch != row.branch || item.head != row.head))
+            || (self.listed.is_none()
+                && row.state == State::Ready
+                && !is_at(&row.branch, &row.head))
         {
             return Err(differs());
+        }
+        if self
+            .listed
+            .is_some_and(|listed| !is_at(&listed.branch, &listed.head))
+        {
+            return Err(changed_since_plan());
         }
         self.branch.clone_from(&item.branch);
         self.head.clone_from(&item.head);
@@ -512,13 +885,12 @@ impl<'a> Walk<'a> {
             ));
         }
         let evidence = match publication_evidence(self.context, self.project, checkout, read) {
-            Ok(evidence) => Some(evidence.kind),
+            Ok(evidence) => Some(evidence),
             Err(failure) if failure.code == "branch_not_merged_or_pushed" => None,
             Err(failure) => return Err(failure),
         };
         let mut published = Published {
-            merged: matches!(evidence, Some(EvidenceKind::Merged | EvidenceKind::Unborn)),
-            pushed: evidence == Some(EvidenceKind::Pushed),
+            evidence,
             merge_recorded: false,
             recorded: tasks
                 .last_closed
@@ -527,45 +899,57 @@ impl<'a> Walk<'a> {
                 .filter(|merge| Some(&merge.head) != self.head.as_ref())
                 .map(|merge| json!({"task_id": merge.task_id, "head": merge.head})),
         };
-        if published.merged {
+        if published.merged() {
             return Ok(published);
         }
         for merge in &tasks.merges {
             if Some(&merge.head) != self.head.as_ref() {
                 continue;
             }
-            if !self.merge_in_main(merge.commit.as_deref())? {
-                published.merge_recorded = true;
-            } else if merge.squash {
-                published.merged = true;
+            match self.merge_in_main(merge.commit.as_deref())? {
+                None => published.merge_recorded = true,
+                Some(main) if merge.squash => {
+                    published.evidence = Some(Evidence {
+                        kind: EvidenceKind::Squashed,
+                        ..main
+                    });
+                }
+                Some(_) => {}
             }
         }
         Ok(published)
     }
 
-    /// Whether the main branch has the commit of a merge. One merged on a server and not fetched
-    /// yet is not here at all.
-    fn merge_in_main(&self, commit: Option<&str>) -> Result<bool, Error> {
+    /// The main branch that has the commit of a merge. One merged on a server and not fetched yet
+    /// is not here at all.
+    fn merge_in_main(&self, commit: Option<&str>) -> Result<Option<Evidence>, Error> {
         let runner = self.context.runner;
         let cwd = self.project.canonical_path.as_path();
         let (Some(commit), Some(default)) = (commit, &self.project.default_branch) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(commit) = resolve_ref(runner, cwd, &format!("{commit}^{{commit}}"))? else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(in_main(runner, cwd, default, &commit)?.evidence.is_some())
+        Ok(in_main(runner, cwd, default, &commit)?.evidence)
     }
 }
 
 struct Published {
-    merged: bool,
-    pushed: bool,
+    evidence: Option<Evidence>,
     /// A receipt names this very commit, and the merge is not in the main branch yet, here or as
     /// last fetched.
     merge_recorded: bool,
     /// The receipt of the last closed task, where it names another commit.
     recorded: Option<Value>,
+}
+
+impl Published {
+    fn merged(&self) -> bool {
+        self.evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.kind != EvidenceKind::Pushed)
+    }
 }
 
 /// What proves that an ignored folder is build output or dependencies.

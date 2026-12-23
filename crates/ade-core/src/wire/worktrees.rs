@@ -12,7 +12,11 @@ use super::{
 
 /// Cleaning up the folders of finished tasks (core-ipc 4.4.9).
 pub(crate) const CLEANUP_FEATURE: &str = "worktree_cleanup";
-pub(crate) const CLEANUP_OPS: [&str; 2] = ["worktree.pin", "worktree.cleanup.plan"];
+pub(crate) const CLEANUP_OPS: [&str; 3] = [
+    "worktree.pin",
+    "worktree.cleanup.plan",
+    "worktree.cleanup.log",
+];
 
 /// A connection without the feature sees no pin on a worktree of a result.
 pub(crate) fn strip_pins(result: &mut JsonObject) {
@@ -40,7 +44,17 @@ pub(crate) fn hide_kept<C: PartialEq>(error: &mut Error<C>, kept: C, locked: C) 
 
 pub(crate) fn hide_cleanup(operation: &mut super::common::Operation) {
     match &mut operation.outcome {
-        OperationOutcome::Succeeded { result } => strip_pins(result),
+        OperationOutcome::Succeeded { result } => {
+            strip_pins(result);
+            // Only a removal by the list goes by a squash merge. To others the commit is merged.
+            if let Some(kind) = result
+                .get_mut("evidence")
+                .and_then(|evidence| evidence.get_mut("kind"))
+                .filter(|kind| **kind == "squashed")
+            {
+                *kind = "merged".into();
+            }
+        }
         OperationOutcome::Failed { error } => {
             hide_kept(error, "worktree_kept".into(), "worktree_locked".into());
         }
@@ -199,12 +213,27 @@ pub struct RemoveArgs {
     pub confirm_external: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ignored_digest: Option<String>,
+    /// Feature `worktree_cleanup`: a removal by the list. It excludes the three above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<ListedFolder>,
 }
 
+/// The folder's branch and commit as the list showed them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListedFolder {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub branch: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub head: Option<String>,
+}
+
+// `Squashed` comes only with `cleanup`: a merge receipt names this very commit.
 wire_enum!(EvidenceKind {
     Merged,
     Pushed,
-    Unborn
+    Unborn,
+    Squashed
 });
 wire_enum!(BranchDisposition {
     NotRequested,
@@ -291,7 +320,9 @@ wire_enum!(FolderReason {
     NotByAde,
     NoClosedTask,
     PushedOnly,
-    NotChecked
+    NotChecked,
+    // The answer to a removal only: a plan has nothing to compare with.
+    ChangedSincePlan
 });
 
 // Whom a reason stops: everybody who removes by the list, or only the automatic pass.
@@ -350,11 +381,70 @@ pub struct CleanupPlanResult {
     pub last_pass: Option<CleanupPass>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupLogArgs {
+    pub project_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Who asked for a removal. `Automatic` is the core's own pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RemovedBy {
+    Automatic,
+    Owner,
+    Phone,
+    Role {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        key: Option<String>,
+    },
+    Cli {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        session: Option<String>,
+    },
+}
+
+wire_enum!(RemovalOutcome {
+    Removed,
+    Leftover,
+    Failed
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupLogEntry {
+    pub op_id: Uuid7,
+    pub at: Timestamp,
+    pub path: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub branch: Option<String>,
+    pub task_ids: Vec<Uuid7>,
+    pub by: RemovedBy,
+    pub outcome: RemovalOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leftover_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub freed_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupLogResult {
+    pub entries: Vec<CleanupLogEntry>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub next: Option<Uuid7>,
+}
+
 pub type ListResponse = Success<ListResult>;
 pub type CreateResponse = Success<CreateResult>;
 pub type RemoveResponse = Success<RemoveResult>;
 pub type PinResponse = Success<PinResult>;
 pub type CleanupPlanResponse = Success<CleanupPlanResult>;
+pub type CleanupLogResponse = Success<CleanupLogResult>;
 
 #[cfg(test)]
 mod tests {

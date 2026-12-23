@@ -13,7 +13,7 @@ use crate::wire::JsonObject;
 use crate::wire::common::{Operation, OperationOutcome};
 use crate::wire::projects::ProjectSummary;
 use crate::wire::terminals::Survivors;
-use crate::wire::worktrees::{BranchMode, Evidence, Worktree};
+use crate::wire::worktrees::{BranchMode, Evidence, RemovedBy, Worktree};
 
 use super::registry::view;
 use super::runner::CommandResult;
@@ -69,6 +69,19 @@ pub(super) struct RemovePlan {
     pub default_branch: Option<String>,
     pub prior_failure: Option<Error>,
     pub branch_deleted: bool,
+    /// Absent from the receipts of earlier versions.
+    #[serde(default)]
+    pub record: RemovalRecord,
+}
+
+/// What the history says of a removal, and what its finish needs when it is cut off (§4.4.9).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct RemovalRecord {
+    pub by: Option<RemovedBy>,
+    pub task_ids: Vec<String>,
+    pub freed_bytes: Option<u64>,
+    /// The build and dependency folders that the last check let go.
+    pub build_folders: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -321,6 +321,7 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "worktree.remove",
     "worktree.pin",
     "worktree.cleanup.plan",
+    "worktree.cleanup.log",
     "terminal.list",
     "terminal.create",
     "terminal.attach",

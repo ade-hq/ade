@@ -82,8 +82,11 @@ pub(super) struct GitStatus {
     pub modified: u64,
     /// The entries among `modified` that are only absent from the folder.
     pub absent: u64,
-    pub untracked: u64,
+    pub untracked: Vec<Vec<u8>>,
     pub ignored: Vec<Vec<u8>>,
+    /// With `--branch`; none for a detached and an unborn checkout, as in Git's worktree list.
+    pub branch: Option<String>,
+    pub head: Option<String>,
     pub upstream: Option<String>,
     pub ahead: Option<u64>,
     pub behind: Option<u64>,
@@ -166,10 +169,17 @@ fn parse_status(bytes: &[u8]) -> Result<GitStatus, Error> {
                     .next()
                     .ok_or_else(|| git_failure("Git returned an incomplete rename"))?;
             }
-            [b'?', b' ', ..] => status.untracked += 1,
+            [b'?', b' ', path @ ..] => status.untracked.push(path.to_vec()),
             [b'!', b' ', path @ ..] => status.ignored.push(path.to_vec()),
             [b'#', b' ', header @ ..] => {
-                if let Some(upstream) = header.strip_prefix(b"branch.upstream ") {
+                let named = |value: &[u8], none: &[u8]| {
+                    (value != none).then(|| String::from_utf8_lossy(value).into_owned())
+                };
+                if let Some(head) = header.strip_prefix(b"branch.oid ") {
+                    status.head = named(head, b"(initial)");
+                } else if let Some(branch) = header.strip_prefix(b"branch.head ") {
+                    status.branch = named(branch, b"(detached)");
+                } else if let Some(upstream) = header.strip_prefix(b"branch.upstream ") {
                     status.upstream = Some(String::from_utf8_lossy(upstream).into_owned());
                 } else if let Some(counts) = header.strip_prefix(b"branch.ab ") {
                     let mut parts = counts.splitn(2, |byte| *byte == b' ');
