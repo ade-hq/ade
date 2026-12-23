@@ -1184,6 +1184,8 @@ export const en = {
         `${role}: limit reached. No eligible account for an automatic move.`,
       moveHeld: (role: string, until: string) =>
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
+      moveHoldEnded: (role: string) =>
+        `${role}: the account's hold has ended, start the agent again`,
       moveTo: "Account",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
@@ -3591,6 +3593,7 @@ export const en = {
         limit: "limit reached",
         move_blocked: "limit reached",
         account_held: "account on hold",
+        hold_ended: "start again",
         start_unconfirmed: "start not confirmed",
       },
     },

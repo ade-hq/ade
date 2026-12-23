@@ -1170,7 +1170,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             }
             _ = recovery_tick.tick(), if initialized => {
                 let service = service.clone();
-                clients.spawn_blocking(move || duty::tick(&service));
+                clients.spawn_blocking(move || {
+                    crate::pty::lifecycle::managed_plan::follow_holds(&service);
+                    duty::tick(&service);
+                });
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

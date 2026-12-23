@@ -18,6 +18,7 @@ import {
   controlRequests,
   mainAccount,
   nightAccount,
+  publishTerminal,
   roles,
   teamId,
   terminals,
@@ -214,3 +215,50 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+test("the line changes in the open window when the hold ends, ru 390", async ({
+  page,
+}, info) => {
+  const said =
+    "Разработчик: пауза аккаунта закончилась, запустите агента снова";
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [held] = heldTab("ru");
+  const role = roles.find((item) => item.id === workerRole)!;
+  const { waiting, approvals } = nothingWaits();
+  // The core tells an ended hold by the same block without the end of the hold.
+  const ended: Common_Terminal = {
+    ...held!,
+    account_move_blocked: {
+      ...held!.account_move_blocked!,
+      skipped: [{ account_id: nightAccount, reason: "account_held" }],
+    },
+  };
+  await open(page, "ru", "/?section=overview", {
+    approvals,
+    waiting: { ...waiting, terminals: [held!] },
+    roles: [{ ...role, title: labels.ru.worker, state: "ended" }],
+  });
+  const row = page.locator(`[data-waiting="${workerTerminal}"]`);
+  await expect(row).toContainText("аккаунт на паузе до");
+  await publishTerminal(page, ended);
+  await expect(row).toContainText(said);
+
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  const notice = page.locator("div.role-tab-notice");
+  await expect(liftLink(notice, "ru")).toBeVisible();
+  await publishTerminal(page, ended);
+  await expect(notice.locator("p")).toHaveText(said);
+  await expect(liftLink(notice, "ru")).toHaveCount(0);
+  await expect(notice.locator("li")).toHaveCount(0);
+  await notice.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await shot(page, {
+    path: info.outputPath("ade-489-hold-ended-ru-390.png"),
+    animations: "disabled",
+  });
+});

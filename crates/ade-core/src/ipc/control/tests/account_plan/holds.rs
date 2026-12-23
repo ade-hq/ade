@@ -30,31 +30,17 @@ fn store(core: &Core) -> Shared {
     core.service().store_handle().unwrap()
 }
 
-async fn picker(core: &Core) -> Client {
-    let (picker, welcome) = core
-        .hello(core.owner_pid, None, &["accounts", "pick"])
-        .await;
-    assert!(
-        welcome["features"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("pick")),
-        "{welcome}"
-    );
-    picker
-}
-
 /// Put an account on hold as its owner does, with the impact confirmed when asked.
 async fn hold(core: &Core, project: &str, account: &Account) -> Value {
-    let mut picker = picker(core).await;
+    let mut owner = core.owner().await;
     let mut args = json!({"project_id":project, "account_id":account.id,
         "until":timestamp(now() + HOUR), "why":"Kept for the release"});
-    let mut response = picker
+    let mut response = owner
         .mutation("pick.hold.set", args.clone(), Uuid::now_v7())
         .await;
     if response["error"]["code"] == "hold_last_room" {
         args["confirm_impact"] = response["error"]["details"]["confirm_impact"].clone();
-        response = picker.mutation("pick.hold.set", args, Uuid::now_v7()).await;
+        response = owner.mutation("pick.hold.set", args, Uuid::now_v7()).await;
     }
     ok(&response)["hold"].clone()
 }
@@ -62,10 +48,8 @@ async fn hold(core: &Core, project: &str, account: &Account) -> Value {
 async fn lift(core: &Core, project: &str, hold: &Value) {
     let args = json!({"project_id":project, "account_id":hold["account_id"],
         "hold_id":hold["hold_id"]});
-    let mut picker = picker(core).await;
-    let response = picker
-        .mutation("pick.hold.lift", args, Uuid::now_v7())
-        .await;
+    let mut owner = core.owner().await;
+    let response = owner.mutation("pick.hold.lift", args, Uuid::now_v7()).await;
     assert!(ok(&response)["hold"]["lifted"].is_object(), "{response}");
 }
 
@@ -283,8 +267,8 @@ async fn a_limit_with_the_other_account_on_hold_leaves_the_role_waiting_with_the
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;
-    pair.first.reading(&core, 100, now() + HOUR);
     let held = hold(&core, &pair.project, &pair.second).await;
+    pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
 
     let blocked = blocked_tab(&mut owner, &pair.project, terminal).await;
@@ -348,13 +332,134 @@ async fn recovery_waits_for_a_held_account_and_resumes_when_the_hold_is_lifted()
     let blocked = blocked_tab(&mut owner, &pair.project, terminal).await;
     assert_skipped(&blocked, &pair.first, &first);
     assert_skipped(&blocked, &pair.second, &second);
-    let response = owner
-        .req("role.list", json!({"project_id":pair.project}))
-        .await;
-    let role = &ok(&response)["roles"][0];
-    assert_eq!(role["recovery"]["waiting"], "account_held", "{role}");
+    // The episode saves its wait right after the tab's block.
+    let until = Instant::now() + BOUND;
+    loop {
+        let response = owner
+            .req("role.list", json!({"project_id":pair.project}))
+            .await;
+        let role = &ok(&response)["roles"][0];
+        if role["recovery"]["waiting"] == "account_held" {
+            break;
+        }
+        assert!(Instant::now() < until, "waiting for the hold: {role}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_no_launch(&core);
 
     lift(&core, &pair.project, &first).await;
     assert_resume(&last_launch(&core), &pair.first, &source);
+}
+
+/// A role that stopped at its limit with both other accounts of its plan on hold.
+struct Waiting {
+    pair: Pair,
+    third: Account,
+    terminal: Value,
+    /// The holds of the second and the third account.
+    holds: [Value; 2],
+    before: Value,
+}
+
+async fn waiting_role(core: &Core, owner: &mut Client) -> Waiting {
+    let pair = Pair::claude(core, owner, false).await;
+    let third = Account::register(core, owner, "third", AccountClient::ClaudeCode, false).await;
+    third.reading(core, 20, now() + HOUR);
+    plan(
+        core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None), (&third, None)],
+        &[],
+        true,
+    );
+    let response = start(owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    let launch = last_launch(core);
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(core, &terminal, &launch, false).await;
+    idle(core, &mut peer, &terminal, &launch).await;
+    let holds = [
+        hold(core, &pair.project, &pair.second).await,
+        hold(core, &pair.project, &third).await,
+    ];
+    pair.first.reading(core, 100, now() + HOUR);
+    check_gates(core, &pair.project);
+    let before = blocked_tab(owner, &pair.project, &terminal).await;
+    assert_skipped(&before, &pair.second, &holds[0]);
+    assert_skipped(&before, &third, &holds[1]);
+    Waiting {
+        pair,
+        third,
+        terminal,
+        holds,
+        before,
+    }
+}
+
+/// The core tells every window that the second account's hold is over: the tab comes with that
+/// account skipped without an end, the other hold as it was, and the same wait.
+async fn told_that_the_hold_ended(events: &mut Client, waiting: &Waiting) {
+    let tab = tokio::time::timeout(BOUND, async {
+        loop {
+            let event = events.read().await;
+            let tab = &event["data"]["terminal"];
+            if event["name"] != "terminal.updated" || tab["id"] != waiting.terminal["id"] {
+                continue;
+            }
+            let free = json!({"account_id":waiting.pair.second.id, "reason":"account_held"});
+            let skipped = &tab["account_move_blocked"]["skipped"];
+            if skipped
+                .as_array()
+                .is_some_and(|skipped| skipped.contains(&free))
+            {
+                return tab.clone();
+            }
+        }
+    })
+    .await
+    .expect("the core tells that the hold ended");
+    assert_skipped(&tab, &waiting.third, &waiting.holds[1]);
+    assert_eq!(tab["waits"], waiting.before["waits"], "{tab}");
+}
+
+async fn terminal_events(core: &Core) -> Client {
+    let (mut events, _) = core.hello(core.owner_pid, None, FEATURES).await;
+    ok(&events
+        .req("events.subscribe", json!({"topics":["terminals"]}))
+        .await);
+    events
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_role_is_told_when_the_first_of_its_holds_is_lifted() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let waiting = waiting_role(&core, &mut owner).await;
+    let mut events = terminal_events(&core).await;
+    lift(&core, &waiting.pair.project, &waiting.holds[0]).await;
+    told_that_the_hold_ended(&mut events, &waiting).await;
+    assert_no_launch(&core);
+
+    let response = start(&mut owner, &waiting.pair.project, "worker").await;
+    assert_account(ok(&response), &waiting.pair.second);
+    last_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_role_is_told_when_the_first_of_its_holds_runs_out() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let waiting = waiting_role(&core, &mut owner).await;
+    let mut events = terminal_events(&core).await;
+    // The hold's own end passes; nobody lifts it.
+    let changed = core
+        .db()
+        .execute(
+            "UPDATE pick_holds SET until_ms = ?1 WHERE id = ?2",
+            params![now() - 1, waiting.holds[0]["hold_id"].as_str()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    told_that_the_hold_ended(&mut events, &waiting).await;
+    assert_no_launch(&core);
 }

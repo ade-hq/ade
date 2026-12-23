@@ -60,6 +60,7 @@ import {
   keepsFollowing,
   moveBlockedText,
   moveSkipText,
+  standingSkips,
   moveStepText,
   moveTargets as targetsOf,
   originBars,
@@ -1796,28 +1797,28 @@ export function RoleTabHeader(props: {
         )}
       </Show>
       <Show when={props.terminal.account_move_blocked}>
-        {(blocked) => (
-          <div class="role-tab-notice">
-            <p>
-              {moveBlockedText(props.terminal)}
-              <Show when={blockedByHold(props.terminal)}>
-                {" "}
-                <LiftHoldLink />
-              </Show>
-            </p>
-            <Show when={blocked().skipped.length}>
-              <ul>
-                {blocked().skipped.map(({ account_id, reason, until }) => (
+        <div class="role-tab-notice">
+          <p>
+            {moveBlockedText(props.terminal)}
+            <Show when={blockedByHold(props.terminal)}>
+              {" "}
+              <LiftHoldLink />
+            </Show>
+          </p>
+          <Show when={standingSkips(props.terminal).length}>
+            <ul>
+              {standingSkips(props.terminal).map(
+                ({ account_id, reason, until }) => (
                   <li>
                     {accounts().find((account) => account.id === account_id)
                       ?.label ?? account_id}{" "}
                     · {moveSkipText(reason, until)}
                   </li>
-                ))}
-              </ul>
-            </Show>
-          </div>
-        )}
+                ),
+              )}
+            </ul>
+          </Show>
+        </div>
       </Show>
       <Show when={roleHandover()}>
         {(current) => (

@@ -91,14 +91,35 @@ export const moveSkipText = (reason: string, until?: string) =>
     ? text.moveSkippedHeld(until)
     : (text.moveSkipped[reason] ?? text.autoMoveSkipped[reason]);
 
-/** When the hold ends that keeps a stopped or limited agent where it is. */
+const heldSkips = (terminal: Common_Terminal) =>
+  terminal.account_move_blocked?.skipped.filter(
+    (skip) => skip.reason === "account_held",
+  ) ?? [];
+
+/**
+ * Whether an account that kept the agent waiting is free again. The core takes
+ * `until` away when the hold is lifted or has run out.
+ */
+export const holdEnded = (terminal: Common_Terminal): boolean =>
+  heldSkips(terminal).some((skip) => !skip.until);
+
+/** When the first hold ends that keeps a stopped or limited agent where it is. */
 export const blockedByHold = (terminal: Common_Terminal): string | undefined =>
-  terminal.account_move_blocked?.skipped
-    .flatMap((skip) => (skip.reason === "account_held" && skip.until) || [])
-    .sort()[0];
+  holdEnded(terminal)
+    ? undefined
+    : heldSkips(terminal)
+        .flatMap((skip) => skip.until ?? [])
+        .sort()[0];
+
+/** The accounts that still stand in the way, each with its reason. */
+export const standingSkips = (terminal: Common_Terminal) =>
+  terminal.account_move_blocked?.skipped.filter(
+    (skip) => skip.reason !== "account_held" || skip.until,
+  ) ?? [];
 
 /** Why the agent waits with a blocked move: a hold, or no room anywhere. */
 export function moveBlockedText(terminal: Common_Terminal): string {
+  if (holdEnded(terminal)) return text.moveHoldEnded(terminal.title);
   const until = blockedByHold(terminal);
   return until
     ? text.moveHeld(terminal.title, until)

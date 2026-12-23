@@ -1181,6 +1181,8 @@ export const ru: typeof en = {
         `${role}: лимит исчерпан. Нет подходящего аккаунта для автоматического переноса.`,
       moveHeld: (role: string, until: string) =>
         `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
+      moveHoldEnded: (role: string) =>
+        `${role}: пауза аккаунта закончилась, запустите агента снова`,
       moveTo: "Аккаунт",
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
       moveApply: "Перенести",
@@ -3603,6 +3605,7 @@ export const ru: typeof en = {
         limit: "лимит исчерпан",
         move_blocked: "лимит исчерпан",
         account_held: "аккаунт на паузе",
+        hold_ended: "запустите снова",
         start_unconfirmed: "запуск не подтверждён",
       },
     },

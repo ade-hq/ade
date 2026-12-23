@@ -567,6 +567,53 @@ pub(super) fn wait_for_hold(
     service.pty.publish_updated(service, store, row)
 }
 
+/// Keep the standing blocks true to the holds in force: a skipped account keeps the end of its
+/// hold while there is one, and loses it when the hold is lifted or has run out. A tab whose
+/// block changed is published, so every window sees it without a clock of its own.
+pub(crate) fn follow_holds(service: &Service) {
+    let Some(store) = service.store_handle() else {
+        return;
+    };
+    if service.pty.check_stopping().is_err() {
+        return;
+    }
+    let store = store.lock().expect("store poisoned");
+    if follow_holds_in(service, &store).is_err() {
+        service.trace("account.hold_follow_failed");
+    }
+}
+
+fn follow_holds_in(service: &Service, store: &Store) -> Result<()> {
+    use crate::wire::accounts::MoveSkipReason;
+    let blocks = store.held_move_blocks().map_err(store_failure)?;
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    let holds = Hold::in_force(store, now()).map_err(store_failure)?;
+    for mut block in blocks {
+        let mut changed = false;
+        for skip in &mut block.skipped {
+            if skip.reason != MoveSkipReason::AccountHeld {
+                continue;
+            }
+            let until = holds
+                .iter()
+                .find(|hold| hold.account_id == skip.account_id)
+                .map(|hold| crate::supervisor::timestamp(hold.until));
+            changed |= skip.until != until;
+            skip.until = until;
+        }
+        if changed {
+            store
+                .update_move_block_skips(&block)
+                .map_err(store_failure)?;
+            let row = super::terminal(store, &block.terminal_id)?;
+            service.pty.publish_updated(service, store, row)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn choose(
     service: &Service,
     db: &SharedStore,

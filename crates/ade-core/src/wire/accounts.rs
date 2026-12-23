@@ -580,7 +580,7 @@ pub struct AccountMove {
 pub struct AccountMoveSkip {
     pub account_id: Uuid7,
     pub reason: MoveSkipReason,
-    /// The end of the hold, for `account_held`.
+    /// The end of the hold, for `account_held`. Absent once that hold is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
 }
