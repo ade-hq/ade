@@ -97,6 +97,9 @@ pub(crate) struct Turn {
     /// What the last report of an end named, and nothing of an earlier one.
     #[serde(default)]
     named: Named,
+    /// The last `Stop` named an open wait of ADE's own that takes the role's mail (tasks.md 3.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) kept_wait: bool,
     /// When each task was first named, by the client's id. Only for `since`: a failed or cut turn
     /// brings no list, and the next list can name the same task again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -116,6 +119,7 @@ impl Turn {
     /// A new request to the model, from a client that does not name its work again at every end.
     pub(crate) fn forget_named(&mut self) {
         self.named = Named::default();
+        self.kept_wait = false;
         self.first_named.clear();
     }
 
@@ -139,6 +143,7 @@ impl Turn {
                 .collect();
         }
         self.named = named;
+        self.kept_wait = false;
         self.end_as(at, outcome, code);
     }
 

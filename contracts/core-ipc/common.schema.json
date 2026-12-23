@@ -2134,6 +2134,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "deaf": {
+          "description": "A lead or PM in Claude Code's terminal stands in no turn and without an open wait, so it does not hear its messages (tasks.md 3.3). Present only while that holds.",
+          "const": true
+        },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
           "type": "array",

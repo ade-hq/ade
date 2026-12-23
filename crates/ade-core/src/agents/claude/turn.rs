@@ -13,8 +13,8 @@ use serde_json::Value;
 use super::Generation;
 use crate::{
     agents::{
-        codex_binding,
-        turn_end::{Named, OwnTask, TaskKind, TurnOutcome, WakeUp, only_event_wait},
+        codex_binding, open_wait,
+        turn_end::{Named, OwnTask, TaskKind, TurnOutcome, WakeUp},
     },
     wire::{
         JsonObject,
@@ -52,6 +52,7 @@ impl Generation {
             _ => return,
         };
         self.turn.ended(at, outcome, code, named);
+        self.turn.kept_wait = event == Some("Stop") && open_wait::named(body);
     }
 
     /// The last chance to read the turn's end, as the generation ends: the client can have written
@@ -130,12 +131,10 @@ fn named(body: &JsonObject, at: i64) -> Named {
 
 /// Every entry is work in flight, whatever its type. The command itself is not kept.
 fn task(row: &Value, at: i64) -> OwnTask {
-    let waits =
-        || row["status"] == "running" && row["command"].as_str().is_some_and(only_event_wait);
     OwnTask {
         id: row["id"].as_str().map(str::to_owned),
         kind: match row["type"].as_str() {
-            Some("shell") if waits() => TaskKind::EventWait,
+            Some("shell") if open_wait::own_wait(row).is_some() => TaskKind::EventWait,
             Some("shell") => TaskKind::Command,
             Some("subagent") => TaskKind::Subagent,
             Some("monitor") => TaskKind::Monitor,

@@ -1,0 +1,235 @@
+//! What a lead or PM in Claude Code's terminal is told about its open wait at a launch
+//! (docs/contracts/tasks.md 2.3, handover.md 2.2, recovery.md, going on with the work).
+use super::*;
+use crate::{agents::continuation, notifications::Language, wire::agents::RecoveryCause};
+
+const LINES: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought.\nStart it again before you end your turn.";
+const RUSSIAN: &str = "В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.";
+const ENGLISH: &str = "In any case keep one wait open: run ade event wait in the background, exactly this command. When it ends, read what it brought, and start it again before you end your turn.";
+
+async fn start_role(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    set: &str,
+    prompt: Option<&str>,
+) -> (Value, Launch) {
+    let mut args = json!({
+        "project_id": pair.project, "role": {"key": set, "title": set}, "client": "claude_code",
+        "account_id": pair.first.id, "cwd": {"kind": "project"}, "control": {"set": set},
+    });
+    if let Some(prompt) = prompt {
+        args["prompt"] = json!(prompt);
+    }
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    (ok(&response).clone(), last_launch(core))
+}
+
+fn addition(core: &Core) -> &'static str {
+    match Language::chosen(&core.service()) {
+        Language::Russian => RUSSIAN,
+        Language::English => ENGLISH,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_lead_or_pm_in_claudes_terminal_gets_the_lines_with_its_first_message() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let codex = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    for (set, told) in [
+        ("pm", true),
+        ("lead", true),
+        ("worker", false),
+        ("reviewer", false),
+    ] {
+        let prompt = "Read your rules.\n";
+        let (_, launch) = start_role(&core, &mut owner, &pair, set, Some(prompt)).await;
+        let expected = if told {
+            format!("Read your rules.\n{LINES}")
+        } else {
+            prompt.into()
+        };
+        assert_eq!(first_message(&launch), Some(expected.as_str()), "{set}");
+    }
+
+    let other = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    other.catalogue(&["gpt-6.2-sol"]);
+    other.reading(&core, 20, now() + 3_600_000);
+    let args = json!({"project_id": pair.project, "role": {"key": "second", "title": "second"},
+        "client": "codex", "account_id": other.id, "model": "gpt-6.2-sol", "effort": "high",
+        "cwd": {"kind": "project"}, "control": {"set": "lead"}, "prompt": "Read your rules."});
+    ok(&owner.mutation("agent.start", args, Uuid::now_v7()).await);
+    let launch = codex.recv_timeout(BOUND).unwrap();
+    assert!(
+        !launch.args.iter().any(|arg| arg.contains("ade event wait")),
+        "{:?}",
+        launch.args
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_without_a_message_gets_none_for_the_lines() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, launch) = start_role(&core, &mut owner, &pair, "lead", None).await;
+    assert_eq!(first_message(&launch), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_new_session_of_a_leads_handover_gets_the_lines_at_its_end() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    core.service().pty.test_queue_turn_gates();
+    let (started, launch) = start_role(&core, &mut owner, &pair, "lead", None).await;
+    let mut peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+    idle(&core, &mut peer, &started["terminal"], &launch).await;
+    let args = json!({
+        "role_id": started["role"]["id"], "expect_generation": 1, "grace_ms": 0, "session": "new",
+        "handover": {"note": "skip", "confirm": false},
+    });
+    let pressed =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let launch = last_launch(&core);
+    let message = first_message(&launch).unwrap();
+    assert!(message.ends_with(&format!("\n{LINES}")), "{message}");
+    assert_eq!(message.matches("ade event wait").count(), 1);
+    let current = json!({"id": started["terminal"]["id"], "generation": 2});
+    let _proof = verified_claude(&core, &current, &launch, false).await;
+    ok(&pressed.await.unwrap());
+}
+
+/// A turn of the session, whose end names `wait` among the client's background work.
+async fn turn(peer: &mut Client, terminal: &Value, launch: &Launch, wait: bool) {
+    let session = &launch.session;
+    let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": session,
+        "prompt": "Take ALPHA-1"});
+    hook(peer, terminal, "UserPromptSubmit", prompt).await;
+    let tasks = if wait {
+        json!([{"id": "b1", "type": "shell", "status": "running", "command": "ade event wait"}])
+    } else {
+        json!([])
+    };
+    let stop = json!({"hook_event_name": "Stop", "session_id": session,
+        "background_tasks": tasks});
+    hook(peer, terminal, "Stop", stop).await;
+}
+
+async fn ended(core: &Core, terminal: &Value, generation: u64) {
+    let terminal = json!({"id": terminal["id"], "generation": generation});
+    wait("the end of the turn", || {
+        (!adapter(core, &terminal)?["last_stop"].is_null()).then_some(())
+    })
+    .await;
+}
+
+/// Restarts the computer's core and gives the message of the launch that brings the role back.
+async fn brought_back(core: &mut Core, peer: Client) -> (Launch, Option<String>) {
+    drop(peer);
+    core.restart();
+    let launch = last_launch(core);
+    let message = first_message(&launch).map(str::to_owned);
+    (launch, message)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_tells_a_lead_whose_ended_turn_had_a_wait_and_each_restart_costs_one_turn() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, launch) = start_role(&core, &mut owner, &pair, "lead", None).await;
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+    reboot_policy(&mut owner, &started).await;
+    turn(&mut peer, &terminal, &launch, true).await;
+    ended(&core, &terminal, 1).await;
+
+    let line = format!("{} {}", restart_line(&core), addition(&core));
+    let (launch, message) = brought_back(&mut core, peer).await;
+    assert_resume(&launch, &pair.first, &launch);
+    assert_eq!(message.as_deref(), Some(line.as_str()));
+
+    // The line arrived, and its turn has not ended: the next restart sends no second one.
+    let row = json!({"type": "user", "timestamp": timestamp(now()), "sessionId": launch.session,
+        "uuid": Uuid::now_v7(), "message": {"role": "user", "content": line}});
+    let mut record = fs::OpenOptions::new()
+        .append(true)
+        .open(transcript(&launch))
+        .unwrap();
+    std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+    let second = json!({"id": terminal["id"], "generation": 2});
+    let peer = verified_claude(&core, &second, &launch, true).await;
+    let (launch, message) = brought_back(&mut core, peer).await;
+    assert_eq!(message, None);
+
+    // Its turn has ended with the wait open again, so a later restart costs one more turn.
+    let third = json!({"id": terminal["id"], "generation": 3});
+    let mut peer = verified_claude(&core, &third, &launch, true).await;
+    turn(&mut peer, &third, &launch, true).await;
+    ended(&core, &terminal, 3).await;
+    let (_, message) = brought_back(&mut core, peer).await;
+    assert_eq!(message.as_deref(), Some(line.as_str()));
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_turn_without_a_wait_or_of_a_worker_gets_no_line_after_a_restart() {
+    for (set, wait) in [("lead", false), ("worker", true)] {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (started, launch) = start_role(&core, &mut owner, &pair, set, None).await;
+        let terminal = started["terminal"].clone();
+        let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+        reboot_policy(&mut owner, &started).await;
+        turn(&mut peer, &terminal, &launch, wait).await;
+        ended(&core, &terminal, 1).await;
+        let (_, message) = brought_back(&mut core, peer).await;
+        assert_eq!(message, None, "{set}");
+    }
+}
+
+#[test]
+fn a_recovery_line_goes_on_in_its_own_language() {
+    for cause in [
+        RecoveryCause::Reboot,
+        RecoveryCause::Reset,
+        RecoveryCause::Crash,
+    ] {
+        for (language, addition) in [(Language::Russian, RUSSIAN), (Language::English, ENGLISH)] {
+            let line = continuation::line(cause, language);
+            let told = continuation::with_open_wait(&line);
+            assert_eq!(told, format!("{line} {addition}"));
+        }
+    }
+    assert_eq!(
+        continuation::with_open_wait("Go on"),
+        format!("Go on\n{LINES}")
+    );
+}
+
+/// The record of a session can hold the line with the addition or without it: the role's set can
+/// change between two launches.
+#[test]
+fn a_later_launch_knows_the_line_with_and_without_the_addition() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("record.jsonl");
+    let session = Uuid::now_v7().to_string();
+    let arrived = |text: &str| {
+        let row = json!({"type": "user", "timestamp": timestamp(now()), "sessionId": session,
+            "uuid": Uuid::now_v7(), "message": {"role": "user", "content": text}});
+        fs::write(&path, format!("{row}\n")).unwrap();
+        let client = crate::wire::agents::AccountClient::ClaudeCode;
+        continuation::arrived(client, &path, RecoveryCause::Reboot, now() - 60_000)
+    };
+    for language in [Language::Russian, Language::English] {
+        let line = continuation::line(RecoveryCause::Reboot, language);
+        assert!(arrived(&line));
+        assert!(arrived(&continuation::with_open_wait(&line)));
+        assert!(!arrived(&format!("{line} And more.")));
+    }
+}

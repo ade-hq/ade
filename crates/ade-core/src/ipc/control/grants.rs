@@ -1043,6 +1043,7 @@ pub(in crate::ipc) fn welcome(
             (features.agents, "adapter.report"),
             (features.control, crate::wire::control::COMPACTION_OP),
             (features.agents, crate::wire::agents::PROMPT_CONTEXT_OP),
+            (features.agents, crate::wire::agents::STOP_CONTEXT_OP),
         ]
         .into_iter()
         .filter(|(enabled, _)| *enabled)

@@ -12,6 +12,7 @@ pub(crate) use lifecycle::RecoveryAttempt;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
 mod managed;
+mod open_wait;
 pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
@@ -112,6 +113,8 @@ struct Session {
     moving: Mutex<Option<String>>,
     /// A close asked the move to end at its next step.
     move_cancelled: AtomicBool,
+    /// Stops of the role that wait until its turn ends.
+    pending_stops: std::sync::atomic::AtomicUsize,
     wait_changed: Arc<tokio::sync::Notify>,
 }
 
@@ -140,6 +143,9 @@ struct Running {
     last_task_report: std::sync::atomic::AtomicI64,
     return_stop: Mutex<return_stop::Evidence>,
     turn_processes: turn_processes::TurnProcesses,
+    open_wait: Mutex<open_wait::OpenWait>,
+    /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
+    gate_pending: AtomicBool,
 }
 
 struct CodexTurn {
@@ -889,6 +895,7 @@ impl Manager {
             running: Mutex::new(None),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
+            pending_stops: Default::default(),
             wait_changed: self.wait_changed.clone(),
         })
     }
@@ -990,6 +997,7 @@ impl Manager {
                     terminal.unsent_line = terminal.state == State::Running
                         && adapter.binding.client == AccountClient::ClaudeCode
                         && running.writer.line_stands();
+                    terminal.deaf = terminal.state == State::Running && running.deaf(adapter);
                 } else if terminal.state == State::Running
                     && let Some(monitor) = &running.hand_session
                 {

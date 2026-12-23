@@ -186,6 +186,9 @@ fn response(example: &Example) -> Value {
         "agents.schema.json#/$defs/adapter_prompt_context_response" => {
             round_trip::<Success<agents::PromptContextResult>>(example)
         }
+        "agents.schema.json#/$defs/adapter_stop_context_response" => {
+            round_trip::<Success<agents::StopContextResult>>(example)
+        }
         "tasks.schema.json#/$defs/task_list_response" => {
             round_trip::<Success<tasks::TaskListResult>>(example)
         }

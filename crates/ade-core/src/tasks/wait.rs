@@ -70,6 +70,8 @@ struct Main {
     /// It takes every message, not only the notices of `tasks`.
     mail: bool,
     tasks: Vec<String>,
+    /// The role's generation that waits, when it is the live one.
+    generation: Option<GenerationKey>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -153,6 +155,17 @@ impl Registry {
             })
     }
 
+    /// Whether this generation of a role has a wait open that takes its mail (tasks.md 3.3). A
+    /// wait of an ended generation stays here until its slice is over.
+    pub(crate) fn takes_mail_now(&self, role: &str, terminal: &str, generation: u64) -> bool {
+        self.state().main.get(role).is_some_and(|main| {
+            main.mail
+                && main.generation.as_ref().is_some_and(|waits| {
+                    waits.terminal == terminal && waits.generation == generation
+                })
+        })
+    }
+
     /// Reaping protects the whole role while any of its waits is open.
     pub(crate) fn open_for_role(&self, role: &str) -> bool {
         self.state().open.contains_key(role)
@@ -224,7 +237,16 @@ impl Registry {
                     state.next += 1;
                     let id = state.next;
                     // A second main wait ends the first with `replaced`.
-                    state.main.insert(mailbox.clone(), Main { id, mail, tasks });
+                    let generation = place.role.as_ref().and_then(|role| role.generation.clone());
+                    state.main.insert(
+                        mailbox.clone(),
+                        Main {
+                            id,
+                            mail,
+                            tasks,
+                            generation,
+                        },
+                    );
                     place.main = Some(id);
                 }
                 None => {

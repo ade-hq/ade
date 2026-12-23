@@ -105,6 +105,7 @@ fn go_on(
     service: &Service,
     store: &SharedStore,
     episode: &Episode,
+    role: &AdapterRole,
     duty: bool,
 ) -> Result<(Choice, Option<String>)> {
     let (before, managed, line) = {
@@ -124,7 +125,8 @@ fn go_on(
                 .map_err(store_failure)?,
         )
     };
-    let mut choice = before.choose(service, episode, managed, duty);
+    let keeps_wait = crate::agents::open_wait::keeps(role, managed);
+    let mut choice = before.choose(service, episode, managed, duty, keeps_wait);
     if let Some((generation, at, turn)) = &line {
         let line = (*generation, *at, turn.as_deref());
         choice = before.after_line(service, episode, line, choice);
@@ -638,7 +640,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             role_location(service, &db, &project.id, &role_cwd(row))?
         };
-        let (choice, line) = go_on(service, store, episode, duty.is_some())?;
+        let (choice, line) = go_on(service, store, episode, role, duty.is_some())?;
         let mut launch = match plan_role(
             service,
             role.clone(),
@@ -928,7 +930,7 @@ impl Manager {
             return Ok(Err(cause));
         }
         pick.apply(&mut role);
-        let (choice, line) = go_on(service, store, &admission.episode, duty.is_some())?;
+        let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
         admission.line = line.is_some();
         let mut launch = match plan_role(
             service,

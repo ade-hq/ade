@@ -5,6 +5,7 @@ mod history;
 mod holds;
 mod introduction;
 mod new_roles;
+mod open_wait;
 mod past_sessions;
 mod permission;
 mod role_profile;

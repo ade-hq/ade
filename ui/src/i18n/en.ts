@@ -1335,6 +1335,8 @@ export const en = {
       stopNow: "Stop now",
       returnStopPending: "Stop pending",
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
+      /** A lead or PM without an open wait (docs/contracts/tasks.md 9.2). */
+      deaf: "does not hear messages",
       unreadMail: "Unread mail",
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>

@@ -1669,6 +1669,8 @@ export function RoleTabHeader(props: {
               shown={props.terminal.unread_mail}
               count={props.terminal.unread_mail_count}
             />
+            {/* A wait of the tab itself comes first (tasks.md 9.2). */}
+            <DeafMark shown={props.terminal.deaf && !props.terminal.waits} />
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox
@@ -2368,6 +2370,15 @@ export function RoleTabHeader(props: {
       </Show>
       {props.launchers}
     </section>
+  );
+}
+
+/** «не слышит сообщения»: a lead or PM that stands without its open wait. */
+export function DeafMark(props: { shown?: boolean }) {
+  return (
+    <Show when={props.shown}>
+      <span class="deaf-mark">{text.deaf}</span>
+    </Show>
   );
 }
 

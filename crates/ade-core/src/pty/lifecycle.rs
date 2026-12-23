@@ -993,6 +993,8 @@ impl Manager {
             launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
             turn_processes: Default::default(),
+            open_wait: Mutex::default(),
+            gate_pending: false.into(),
             sign_in_account,
         });
         row.state = State::Running;

@@ -840,6 +840,13 @@ impl Generation {
         }
     }
 
+    /// ADE's own hook has continued the turn at its `Stop` (tasks.md 3.3). Another hook can have
+    /// done so before it, and that `Stop` was taken for the end.
+    pub(crate) fn goes_on(&mut self, at: i64) {
+        self.binding.idle_confirmed_at = None;
+        self.state(AdapterState::Running, at);
+    }
+
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {
         if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
             self.turn.began();

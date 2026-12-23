@@ -264,7 +264,7 @@ impl Agent {
             return;
         };
         let asked = service.pty.asked(&self.terminal, self.generation);
-        let (adapter, wait) = {
+        let (adapter, wait, wait_looked) = {
             let store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
                 return;
@@ -281,7 +281,11 @@ impl Agent {
             let Ok(wait) = waits::read(&store, &tab, now()) else {
                 return;
             };
-            (adapter, wait)
+            let looked =
+                service
+                    .pty
+                    .look_for_wait(service, &store, &self.terminal, &adapter, now());
+            (adapter, wait, looked)
         };
         let changed = {
             let id = wait.as_ref().map(|wait| (wait.id.clone(), wait.reason));
@@ -291,7 +295,7 @@ impl Agent {
                 true
             }
         };
-        if changed {
+        if changed || wait_looked {
             service.pty.wait_changed(&self.terminal, self.generation);
         }
         if let Some(wait) = wait

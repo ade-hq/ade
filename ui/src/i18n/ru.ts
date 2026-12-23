@@ -1332,6 +1332,8 @@ export const ru: typeof en = {
       returnStopPending: "Ожидает остановки",
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
+      /** A lead or PM without an open wait (docs/contracts/tasks.md 9.2). */
+      deaf: "не слышит сообщения",
       unreadMail: "Непрочитанные сообщения",
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>

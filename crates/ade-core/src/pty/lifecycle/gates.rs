@@ -433,6 +433,9 @@ impl Manager {
         else {
             return Ok(());
         };
+        process
+            .gate_pending
+            .store(false, std::sync::atomic::Ordering::Release);
         if session.moving().is_some() {
             return Ok(());
         }
@@ -568,7 +571,12 @@ impl Manager {
             Decision::Unknown(reason) => trace(reason, "account.gate_unknown"),
             // The stop waits for the end of the turn and a quiet tab; the next
             // check tries again.
-            Decision::Pending(reason) => trace(reason, "account.gate_pending"),
+            Decision::Pending(reason) => {
+                process
+                    .gate_pending
+                    .store(true, std::sync::atomic::Ordering::Release);
+                trace(reason, "account.gate_pending");
+            }
             Decision::Stop(check, label, switching) => {
                 trace(
                     check

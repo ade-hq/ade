@@ -1,0 +1,209 @@
+//! Whether a lead or PM in Claude Code's terminal has its wait open (docs/contracts/tasks.md 3.3):
+//! what its `Stop` is answered without one, and the mark of a role that stands without one.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::{Manager, Running, Session, State};
+use crate::{
+    agents::open_wait,
+    claude::Generation,
+    store::Store,
+    supervisor::{Service, now},
+    wire::agents::{AdapterNote, AdapterState, AdapterVerification, PromptContextArgs},
+};
+
+/// How long the client reports nothing and the tab puts out nothing before the role is deaf.
+const QUIET_MS: i64 = 60_000;
+
+#[derive(Default)]
+pub(super) struct OpenWait {
+    /// The prompt of the turn in which the core has asked for the wait.
+    asked: Option<i64>,
+    deaf: bool,
+}
+
+/// A stop, a restart or a move of the role that waits until its turn ends.
+pub(super) struct PendingStop<'a>(&'a AtomicUsize);
+
+impl Session {
+    #[must_use]
+    pub(super) fn pending_stop(&self) -> PendingStop<'_> {
+        self.pending_stops.fetch_add(1, Ordering::AcqRel);
+        PendingStop(&self.pending_stops)
+    }
+}
+
+impl Drop for PendingStop<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The client is known to stand in no turn.
+fn stands(adapter: &Generation) -> bool {
+    adapter.binding.session.verification == AdapterVerification::Verified
+        && matches!(
+            adapter.binding.state,
+            AdapterState::WaitingInput | AdapterState::AtLimit
+        )
+}
+
+impl Running {
+    pub(super) fn deaf(&self, adapter: &Generation) -> bool {
+        stands(adapter) && self.open_wait.lock().expect("open wait poisoned").deaf
+    }
+}
+
+impl Manager {
+    /// The words for a `Stop` that names no open wait. `None` lets the turn end.
+    pub(crate) fn stop_request(
+        &self,
+        service: &Service,
+        args: &PromptContextArgs,
+    ) -> Option<&'static str> {
+        // Before any lock: a hook that waited too long for them has reported its `Stop` since.
+        self.stop_request_of(service, args, now())
+    }
+
+    pub(crate) fn stop_request_of(
+        &self,
+        service: &Service,
+        args: &PromptContextArgs,
+        received: i64,
+    ) -> Option<&'static str> {
+        let session = self.get(&args.terminal_id)?;
+        let _lifecycle = session.lifecycle.lock().ok()?;
+        let process = session
+            .running()
+            .filter(|process| process.generation == args.generation)?;
+        if self.check_stopping().is_err()
+            || service.window_close_pending()
+            || session.pending_stops.load(Ordering::Acquire) != 0
+            || process.gate_pending.load(Ordering::Acquire)
+            || session.moving().is_some()
+        {
+            return None;
+        }
+        let store = service.store_handle()?;
+        let mut store = store.lock().ok()?;
+        let row = store.terminal(&args.terminal_id).ok()??;
+        if row.state != State::Running || row.generation != args.generation {
+            return None;
+        }
+        let mut adapter = store.claude_generation(&row.id, row.generation).ok()??;
+        if adapter.binding.session.verification != AdapterVerification::Verified
+            || adapter.binding.session.id.as_deref() != Some(args.session_id.as_str())
+            || !adapter.profile.current()
+            || adapter.last_stop.is_some_and(|stop| stop >= received)
+            || !self.keeps_wait(&store, &adapter, &row.id)
+            || store.return_stop(&row.id, row.generation).ok()?.is_some()
+            || store
+                .unfinished_handover(&adapter.binding.role_id)
+                .ok()?
+                .is_some()
+            || service
+                .mail
+                .waits
+                .takes_mail_now(&adapter.binding.role_id, &row.id, row.generation)
+        {
+            return None;
+        }
+        let turn = Some(adapter.last_prompt_submit.unwrap_or_default());
+        {
+            let mut wait = process.open_wait.lock().ok()?;
+            if wait.asked == turn {
+                return None;
+            }
+            wait.asked = turn;
+        }
+        let before = adapter.binding.clone();
+        adapter.goes_on(now());
+        if adapter.binding != before {
+            store.save_claude(&row.id, &adapter).ok()?;
+            process.adapter_dirty.store(true, Ordering::Release);
+        }
+        process.last_task_report.store(now(), Ordering::Release);
+        Some(open_wait::REQUEST)
+    }
+
+    fn keeps_wait(&self, store: &Store, adapter: &Generation, terminal: &str) -> bool {
+        let managed = adapter
+            .binding
+            .notes
+            .contains(&AdapterNote::ManagedDialogue);
+        store
+            .role(&adapter.binding.role_id)
+            .ok()
+            .flatten()
+            .is_some_and(|role| {
+                role.removed_at.is_none()
+                    && role.terminal_id.as_deref() == Some(terminal)
+                    && open_wait::keeps(&role, managed)
+            })
+    }
+
+    /// Looks whether the role stands without its wait, and says whether that has changed. The
+    /// mark stays until a wait opens or a turn begins: a later report of an idle client, such as
+    /// its reminder, ends neither. The caller holds the tab's lifecycle lock.
+    pub(crate) fn look_for_wait(
+        &self,
+        service: &Service,
+        store: &Store,
+        terminal: &str,
+        adapter: &Generation,
+        at: i64,
+    ) -> bool {
+        let Some(session) = self.get(terminal) else {
+            return false;
+        };
+        let Some(process) = session
+            .running()
+            .filter(|process| process.generation == adapter.generation)
+        else {
+            return false;
+        };
+        let (waits, role) = (&service.mail.waits, &adapter.binding.role_id);
+        let mut wait = process.open_wait.lock().expect("open wait poisoned");
+        let quiet = || {
+            // `ade event wait` repeats a short wait, so its last end also has to be long ago.
+            let (_, waited) = waits.quiet_activity(role, terminal, adapter.generation);
+            let reported = process.last_task_report.load(Ordering::Acquire);
+            let latest = session
+                .ring
+                .last_output()
+                .max(waited)
+                .max(Some(reported))
+                .unwrap_or_default();
+            at.saturating_sub(latest) >= QUIET_MS
+        };
+        let deaf = stands(adapter)
+            && !waits.takes_mail_now(role, terminal, adapter.generation)
+            && (wait.deaf || quiet())
+            && self.keeps_wait(store, adapter, terminal);
+        std::mem::replace(&mut wait.deaf, deaf) != deaf
+    }
+}
+
+#[cfg(test)]
+impl Manager {
+    /// The look of the monitor at the time `at`.
+    pub(crate) fn test_look_for_wait(&self, service: &Service, terminal: &str, at: i64) -> bool {
+        let session = self.get(terminal).unwrap();
+        let _fence = session.lifecycle.lock().unwrap();
+        let generation = session.running().unwrap().generation;
+        let shared = service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let adapter = store
+            .claude_generation(terminal, generation)
+            .unwrap()
+            .unwrap();
+        self.look_for_wait(service, &store, terminal, &adapter, at)
+    }
+
+    pub(crate) fn test_pending_stops(&self, terminal: &str) -> usize {
+        self.get(terminal)
+            .unwrap()
+            .pending_stops
+            .load(Ordering::Acquire)
+    }
+}
