@@ -712,6 +712,8 @@ export const ru: typeof en = {
       /** ADE-582: the core names nobody, and the plan can give any client. */
       planPicks: "Выберет план",
       newPair: (pair: string) => `Клиент и модель: ${pair}.`,
+      /** In a replacement the person picks the client. */
+      planModel: (model: string) => `Модель выберет план: ${model}.`,
       newByPlan: (account: string) =>
         `Начнётся на «${account}» по плану проекта`,
       newChosen: (account: string) =>

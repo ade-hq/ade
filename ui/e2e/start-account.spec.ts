@@ -2702,7 +2702,7 @@ for (const width of [390, 1440]) {
     const model = list(words.modelPicker.model);
     const line = page
       .locator(".handover-model")
-      .getByText(view.words.planPick("Codex", "GPT-5.6"), { exact: true });
+      .getByText(view.words.planModel("GPT-5.6"), { exact: true });
     await expect(account).toContainText(view.words.byPlan(planned.label));
     // The agent's own model stands in the field, and it is what the press sends.
     await expect(line).toHaveCount(0);

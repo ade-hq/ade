@@ -711,6 +711,8 @@ export const en = {
       /** ADE-582: the core names nobody, and the plan can give any client. */
       planPicks: "The plan picks",
       newPair: (pair: string) => `Client and model: ${pair}.`,
+      /** In a replacement the person picks the client. */
+      planModel: (model: string) => `The plan picks the model: ${model}.`,
       newByPlan: (account: string) =>
         `Starts on “${account}” by the project plan`,
       newChosen: (account: string) =>

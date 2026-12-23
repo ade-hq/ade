@@ -135,6 +135,18 @@ export function createUnnamedPress(unnamed: () => boolean) {
 export const unnamedReason = (preview: LaunchPreview | undefined) =>
   preview ? noAccount(preview) : strings.terminal.single.limitsUnavailable;
 
+/** `models`: the list of the account the plan names. It names a model better than its id does. */
+const givenModel = (
+  { model }: NonNullable<LaunchPreview["next"]>,
+  models: readonly Common_AccountModelOption[] | undefined,
+) => models?.find(({ id }) => id === model)?.display_name ?? modelName(model);
+
+/** The model of a replacement on the plan's account: the person has picked its client. */
+export const planModel = (
+  next: LaunchPreview["next"] | undefined,
+  models: readonly Common_AccountModelOption[] | undefined,
+) => (next ? text.planModel(givenModel(next, models)) : undefined);
+
 /**
  * What a new agent on the plan's item starts with, whatever client the form is on: the plan sets
  * the client, the model and the effort. `named`: the account the item names, which the core's last
@@ -143,14 +155,12 @@ export const unnamedReason = (preview: LaunchPreview | undefined) =>
 export function planPick(
   next: LaunchPreview["next"] | undefined,
   named: string | undefined,
-  /** The model list of that account, which names a model better than its id does. */
   models: readonly Common_AccountModelOption[] | undefined,
 ): string | undefined {
   if (!next || next.account_id !== named) return undefined;
-  const { client, model } = next;
   return text.planPick(
-    strings.accounts.clients[client],
-    models?.find(({ id }) => id === model)?.display_name ?? modelName(model),
+    strings.accounts.clients[next.client],
+    givenModel(next, models),
   );
 }
 

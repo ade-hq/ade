@@ -44,7 +44,7 @@ import {
   isPaused,
   launchLine,
   planItem,
-  planPick,
+  planModel,
   refusedBeforePress,
   shownAccount,
   shownArgs,
@@ -573,14 +573,11 @@ export function HandoverPanel(props: {
       : undefined,
   );
   /** A new session on the plan's account, with no model named here, gets the plan's own. */
-  const planModel = press.hold(() => {
+  const planGives = press.hold(() => {
     const shown = launch.preview();
     if (!planned() || !fresh() || picked() || model().trim()) return undefined;
     if (picked() === undefined && shown?.choice?.applies) return undefined;
-    const named = shown?.next?.account_id;
-    return {
-      line: planPick(shown?.next, named, modelOptions.options()?.models),
-    };
+    return { line: planModel(shown?.next, modelOptions.options()?.models) };
   });
   /** The project's pause, or why the field shows no account that can start. */
   const choiceLine = press.hold(() => {
@@ -881,7 +878,7 @@ export function HandoverPanel(props: {
                 live={modelOptions}
                 model={model()}
                 effort={effort()}
-                plan={planModel()}
+                plan={planGives()}
                 anchored
                 describedBy={
                   profileProblem(catalogError()) ? ids.profile : undefined
