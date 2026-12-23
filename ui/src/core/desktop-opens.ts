@@ -5,11 +5,18 @@ import { onSettled } from "solid-js";
 export function watchDesktopOpens(open: (address: string) => void) {
   if (!isTauri()) return;
   onSettled(() => {
-    const channel = new Channel<string>();
-    channel.onmessage = open;
-    void invoke("window_watch_opens", { channel }).catch(() => undefined);
+    let channel: Channel<string> | undefined;
+    // Making the channel can throw too, and that would take the page down.
+    const watch = async () => {
+      channel = new Channel<string>();
+      channel.onmessage = open;
+      await invoke("window_watch_opens", { channel });
+    };
+    watch().catch((error: unknown) =>
+      console.error("window notice channel failed", error),
+    );
     return () => {
-      channel.onmessage = () => undefined;
+      if (channel) channel.onmessage = () => undefined;
     };
   });
 }
