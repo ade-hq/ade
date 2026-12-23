@@ -4,23 +4,19 @@
 // matrix of quick.yml's `browser` job to GITHUB_OUTPUT and what was chosen, and
 // what was not, to the run's summary.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const engines = { webkit: "WebKit", chromium: "Chromium" };
 export const mostJobs = 3;
 
 // The split goes by the number of cases, which a new file has too, unlike a time
-// from an earlier run. A job lasts as long as its busiest worker. Playwright
-// keeps a file on one worker, unless the file sets mode "parallel": then each of
-// its cases goes to a free worker. The seconds are those of the dearest large
-// file on the slowest runner of a full run; the limit is that of the job's test
-// step. With a parallel file all workers are busy, so such a job is counted to
-// end a minute earlier.
+// from an earlier run. Playwright keeps a file on one worker, so a job lasts as
+// long as its busiest worker. The seconds are those of the dearest large file on
+// the slowest runner of a full run; the limit is that of the job's test step.
 const workers = 4;
 const secondsPerCase = { webkit: 6, chromium: 2.7 };
 const stepSeconds = 9 * 60;
-const parallelSeconds = 8 * 60;
 
 /** Sorts the changed paths of ui/e2e into specs to run and other files. */
 export function chooseFiles(changes) {
@@ -41,45 +37,26 @@ export function isParallel(source) {
   );
 }
 
-/**
- * The cases of a job by worker: each free worker takes the next file, or the
- * next case of a parallel file.
- */
+/** The files of a job by worker: each free worker takes the next file. */
 function spread(files) {
   const busy = Array.from({ length: workers }, () => ({ cases: 0, files: 0 }));
-  for (const { cases, parallel } of files.toSorted((a, b) =>
+  for (const { cases } of files.toSorted((a, b) =>
     a.path < b.path ? -1 : 1,
   )) {
-    for (let taken = 0; taken < cases;) {
-      const free = busy.reduce((a, b) => (b.cases < a.cases ? b : a));
-      const next = parallel ? 1 : cases;
-      free.cases += next;
-      free.files += 1;
-      taken += next;
-    }
+    const free = busy.reduce((a, b) => (b.cases < a.cases ? b : a));
+    free.cases += cases;
+    free.files += 1;
   }
   return busy;
 }
 
-/** Whether the count lets these files share one job. */
-function fits(files, engine) {
-  const busy = spread(files);
-  if (files.some(({ parallel }) => parallel)) {
-    // Under the shorter time, not equal to it.
-    const limit = Math.ceil(parallelSeconds / secondsPerCase[engine]) - 1;
-    return busy.every(({ cases }) => cases <= limit);
-  }
-  const limit = Math.floor(stepSeconds / secondsPerCase[engine]);
-  return busy.every(({ cases, files }) => files < 2 || cases <= limit);
-}
-
 /**
- * Splits files over as few jobs as fit the limit. In a job without a parallel
- * file, only a worker with a single file may pass it: such a file is still
- * tried, and nothing waits behind it. `left` holds what does not fit into the
- * last allowed job.
+ * Splits files over as few jobs as fit the limit. Only a worker with a single
+ * file may pass it: such a file is still tried, and nothing waits behind it.
+ * `left` holds what does not fit into the last allowed job.
  */
 export function splitFiles(files, engine) {
+  const limit = Math.floor(stepSeconds / secondsPerCase[engine]);
   const order = files.toSorted(
     (a, b) => b.cases - a.cases || (a.path < b.path ? -1 : 1),
   );
@@ -88,10 +65,13 @@ export function splitFiles(files, engine) {
     const left = [];
     for (const file of order) {
       const [best] = jobs
-        .filter((job) => fits([...job, file], engine))
-        .map((job) => ({
+        .map((job) => ({ job, busy: spread([...job, file]) }))
+        .filter(({ busy }) =>
+          busy.every(({ cases, files }) => files < 2 || cases <= limit),
+        )
+        .map(({ job, busy }) => ({
           job,
-          length: Math.max(...spread([...job, file]).map(({ cases }) => cases)),
+          length: Math.max(...busy.map(({ cases }) => cases)),
         }))
         .sort((a, b) => a.length - b.length || a.job.length - b.job.length);
       if (best) best.job.push(file);
@@ -221,12 +201,7 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const { specs, helpers } = chooseFiles(changesAgainstMain());
-  // Playwright's list does not tell the mode, so it is read from the file.
-  const counted = specs.length ? countCases(listCases(specs), specs) : [];
-  const files = counted.map((file) => ({
-    ...file,
-    parallel: isParallel(readFileSync(file.path, "utf8")),
-  }));
+  const files = specs.length ? countCases(listCases(specs), specs) : [];
   const { rows, left } = planJobs(files);
   const text = summary({ files, helpers, rows, left });
   console.log(text);
