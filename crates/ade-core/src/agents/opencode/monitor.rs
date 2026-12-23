@@ -11,7 +11,10 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    agents::claude::{Generation, UsageRecord},
+    agents::{
+        claude::{Generation, UsageRecord},
+        turn_end::{Named, TurnOutcome},
+    },
     supervisor::{now, timestamp},
     wire::agents::{AdapterBoundBy, AdapterNote, AdapterState, AdapterTokens, AdapterVerification},
 };
@@ -177,6 +180,9 @@ impl Monitor {
         {
             generation.binding.state = state;
             generation.binding.state_since = timestamp(now());
+            if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
+                generation.turn.began();
+            }
             if state != AdapterState::WaitingInput {
                 generation.binding.idle_confirmed_at = None;
             }
@@ -184,6 +190,13 @@ impl Monitor {
         if let Some((turn, at)) = snapshot.finished.take() {
             generation.last_stop = Some(at);
             generation.binding.idle_confirmed_at = Some(timestamp(at));
+            let outcome = match turn {
+                Turn::Failed => TurnOutcome::Failed,
+                Turn::Interrupted => TurnOutcome::Interrupted,
+                _ => TurnOutcome::Done,
+            };
+            // It says nothing about background work.
+            generation.turn.ended(at, outcome, None, Named::default());
             generation.binding.last_error = match turn {
                 Turn::Failed => Some("OpenCode execution failed".into()),
                 Turn::Interrupted => Some("OpenCode execution interrupted".into()),

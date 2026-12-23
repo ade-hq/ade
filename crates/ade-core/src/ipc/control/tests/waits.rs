@@ -298,6 +298,43 @@ async fn a_notice_during_the_persons_turn_leaves_it_theirs_and_after_a_cut_one_d
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_after_a_failed_one_is_told_and_the_error_stays_until_it_begins() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+    let error = || {
+        let shared = core.service().store_handle().unwrap();
+        let adapter = shared.lock().unwrap().claude_generation(&pm.terminal, 1);
+        adapter.unwrap().unwrap().binding.last_error
+    };
+    let failed = Some("server_error".to_owned());
+
+    pm.types(&core, "Fix the build");
+    pm.report(
+        &core,
+        "UserPromptSubmit",
+        json!({"prompt": "Fix the build"}),
+    );
+    pm.report(&core, "StopFailure", json!({"error": "server_error"}));
+    assert_eq!(error(), failed);
+    // A subagent still asks, and a notice that joins its request begins no turn.
+    let request = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+    pm.report(&core, "PermissionRequest", request);
+    pm.report(&core, "UserPromptSubmit", json!({"prompt": NOTICE}));
+    assert_eq!(error(), failed);
+    pm.report(&core, "Stop", json!({}));
+    assert_eq!((error(), told(&core, TURN_ENDED)), (failed, 0));
+
+    pm.types(&core, "Go on");
+    pm.report(&core, "UserPromptSubmit", json!({"prompt": "Go on"}));
+    assert_eq!(error(), None);
+    pm.report(&core, "Stop", json!({}));
+    assert_eq!(told(&core, TURN_ENDED), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_is_told_once_when_a_turn_the_client_began_fails_at_it_again() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;

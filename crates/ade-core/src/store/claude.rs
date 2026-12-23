@@ -703,6 +703,7 @@ impl Store {
                         at,
                     )?;
                 }
+                state.read_turn_end(at);
                 state.end(at);
                 self.save_claude(&terminal, &state)?;
             }
@@ -1512,6 +1513,54 @@ mod tests {
         assert_eq!(state.binding.state, AdapterState::Running);
         assert_eq!(watch.grown(&state, 3_000), Some(0));
         assert_eq!(watch.grown(&state, 4_000), None);
+    }
+
+    /// The core stopped after Codex wrote the end of its turn and before the next look at it.
+    #[test]
+    fn a_codex_refusal_is_read_when_the_core_starts_again() {
+        use crate::agents::turn_end::{OwnWork, TurnOutcome};
+
+        let mut fixture = fixture();
+        let home = fixture.root.path().join("codex");
+        let sessions = home.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let mut state = generation();
+        state.home = home;
+        state.binding.client = AccountClient::Codex;
+        state.binding.state = AdapterState::Running;
+        let session = &mut state.binding.session;
+        session.client = AccountClient::Codex;
+        session.verification = AdapterVerification::Verified;
+        session.bound_at = Some(Some(timestamp(1_000)));
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE generations SET state = 'ended', ended_at = 3000, end_reason = 'core_crash',
+                   launch = json_object('client', 'codex', 'adapter', json(?1))",
+                [serde_json::to_string(&state).unwrap()],
+            )
+            .unwrap();
+        let meta = serde_json::json!({"type": "session_meta", "payload": {"id": SESSION}});
+        let end = serde_json::json!({
+            "timestamp": timestamp(2_000), "type": "event_msg",
+            "payload": {"type": "task_complete", "error": {"codex_error_info": "cyber_policy"}},
+        });
+        let rollout = sessions.join(format!("rollout-1970-01-01T00-00-01-{SESSION}.jsonl"));
+        fs::write(rollout, format!("{meta}\n{end}\n")).unwrap();
+
+        // The second start finds the generation ended and changes nothing.
+        for _ in 0..2 {
+            fixture.store.recover_claude().unwrap();
+            let state = fixture.store.claude_generation(TERMINAL, 1);
+            let state = state.unwrap().unwrap();
+            assert_eq!(state.binding.state, AdapterState::Ended);
+            let end = state.turn.end.as_ref().unwrap();
+            assert_eq!(end.outcome, TurnOutcome::Refused);
+            assert_eq!(end.code.as_deref(), Some("cyber_policy"));
+            assert_eq!(end.at, 2_000);
+            assert_eq!(state.turn.own_work(), OwnWork::Unknown);
+        }
     }
 
     #[test]

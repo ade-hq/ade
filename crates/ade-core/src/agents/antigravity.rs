@@ -9,9 +9,12 @@ use ade_platform::{Environment, LaunchSpec, quote_hook_argument};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::claude::{
-    Confirmation, Generation, LaunchPlan, LaunchRequest, LaunchedGeneration, SessionStartEvidence,
-    StartSource, UsageRecord, version_at_least,
+use super::{
+    claude::{
+        Confirmation, Generation, LaunchPlan, LaunchRequest, LaunchedGeneration,
+        SessionStartEvidence, StartSource, UsageRecord, version_at_least,
+    },
+    turn_end::{Named, OwnTask, TaskKind, TurnOutcome},
 };
 use crate::{
     supervisor::timestamp,
@@ -557,7 +560,13 @@ impl Generation {
             }
             Some("tool_use") if pending => WaitingApproval,
             Some("tool_use") => Running,
-            Some("idle" | "error") if !at_limit => WaitingInput,
+            Some("idle" | "error") if !at_limit => {
+                // Escape ends a turn without a `Stop`; only the status line shows it.
+                if matches!(self.binding.state, Running | WaitingApproval) {
+                    self.turn.over(now);
+                }
+                WaitingInput
+            }
             Some("authenticating") if verified && !at_limit => WaitingInput,
             _ => return,
         };
@@ -566,8 +575,14 @@ impl Generation {
 
     fn antigravity_hook(&mut self, event: Option<&str>, body: &JsonObject, now: i64) {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
+        match event {
+            Some("PreToolUse" | "PostToolUse") => self.turn.began(),
+            Some("Stop") => self.antigravity_stop(body, now),
+            _ => {}
+        }
         let state = match event {
             Some("PreInvocation") => {
+                self.turn.forget_named();
                 self.binding.last_error = None;
                 self.binding.limit = None;
                 Running
@@ -575,7 +590,7 @@ impl Generation {
             Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
             Some("Stop") if field(body, "terminationReason").as_str() == Some("ERROR") => {
                 let error = field(body, "error").as_str().unwrap_or_default();
-                if error.contains("Error 429") || error.contains("RESOURCE_EXHAUSTED") {
+                if is_rate_limit(error) {
                     let resets_at = self.quota_reset.filter(|reset| *reset > now);
                     self.binding.last_error = Some("rate_limit".into());
                     self.binding.limit = Some(AdapterLimit {
@@ -590,7 +605,7 @@ impl Generation {
                     AtLimit
                 } else {
                     self.binding.last_error = Some(
-                        if error.contains("Error 401") || error.contains("UNAUTHENTICATED") {
+                        if is_signed_out(error) {
                             "authentication_failed"
                         } else {
                             "error"
@@ -605,6 +620,42 @@ impl Generation {
         };
         self.state(state, now);
     }
+}
+
+impl Generation {
+    /// What a `Stop` says of the turn's end (https://antigravity.google/docs/hooks). `fullyIdle:
+    /// false` names no task, and was never recorded.
+    fn antigravity_stop(&mut self, body: &JsonObject, now: i64) {
+        let error = field(body, "error").as_str().unwrap_or_default();
+        let (outcome, code) = match field(body, "terminationReason").as_str() {
+            Some("ERROR") if is_rate_limit(error) => (TurnOutcome::Failed, Some("rate_limit")),
+            Some("ERROR") if is_signed_out(error) => {
+                (TurnOutcome::SignedOut, Some("authentication_failed"))
+            }
+            Some("ERROR") => (TurnOutcome::Failed, Some("error")),
+            Some("USER_CANCELED") => (TurnOutcome::Interrupted, None),
+            Some("NO_TOOL_CALL") => (TurnOutcome::Done, None),
+            _ => (TurnOutcome::Over, None),
+        };
+        let tasks = (field(body, "fullyIdle").as_bool() == Some(false)).then_some(OwnTask {
+            id: None,
+            kind: TaskKind::Other,
+            since: now,
+        });
+        let named = Named {
+            tasks: tasks.into_iter().collect(),
+            ..Named::default()
+        };
+        self.turn.ended(now, outcome, code, named);
+    }
+}
+
+fn is_rate_limit(error: &str) -> bool {
+    error.contains("Error 429") || error.contains("RESOURCE_EXHAUSTED")
+}
+
+fn is_signed_out(error: &str) -> bool {
+    error.contains("Error 401") || error.contains("UNAUTHENTICATED")
 }
 
 /// The latest reset of a quota bucket with nothing left: `remaining_fraction` or

@@ -20,6 +20,7 @@ mod rest;
 mod return_stop;
 mod screen;
 mod standing;
+mod turn_processes;
 pub(crate) use screen::{DEFAULT_HISTORY, MAX_HISTORY};
 mod wait;
 pub(crate) use wait::TerminalWait;
@@ -137,6 +138,7 @@ struct Running {
     launch: Mutex<Option<launch_state::Launch>>,
     last_task_report: std::sync::atomic::AtomicI64,
     return_stop: Mutex<return_stop::Evidence>,
+    turn_processes: turn_processes::TurnProcesses,
 }
 
 struct CodexTurn {
@@ -296,6 +298,9 @@ impl Manager {
             return ReportOutcome::StoreUnavailable;
         };
         let session = self.get(id);
+        if let Some(process) = session.as_ref().and_then(|session| session.running()) {
+            process.note_first_turn(report);
+        }
         // A report that comes before the launch-time poll of 3.3 has ended waits for it, outside
         // the tab's locks; the poll is bounded at 5 s.
         if report.source == crate::wire::agents::AdapterReportSource::CodexHook
