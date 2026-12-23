@@ -882,6 +882,8 @@ fn utf8(path: &Path) -> io::Result<&str> {
 #[cfg(test)]
 mod bypass_tests;
 #[cfg(test)]
+mod checkout_tests;
+#[cfg(test)]
 mod hook_shape_tests;
 #[cfg(test)]
 mod interrupt_tests;

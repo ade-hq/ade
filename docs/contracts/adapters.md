@@ -319,7 +319,7 @@ Order. Claude Code hooks carry `session_id` but no turn sequence [cc-hooks "Comm
 
 Example (new session, Opus, high effort, prompt): `claude --session-id 3f0e…9a1c --name "Agent" --model opus --effort high --settings ~/.local/state/ade/agents/<terminal>/<n>/claude-settings.json "Read AGENTS.md and fix the failing test"`.
 
-Hooks are switched off for the whole session when the owner's settings carry `"disableAllHooks": true`, or managed settings set `allowManagedHooksOnly` [cc-hooks "Disable or remove hooks", "Hook locations"]. Then the adapter has only the process exit: the role shows `unknown` with `hooks_disabled`, no binding is verified, and Resume, moves and usage are unavailable (5.1, 7). The core logs the reason once per generation.
+Hooks are switched off for the whole session when the owner's settings carry `"disableAllHooks": true` (the local file of the main checkout included, for a role in a linked worktree too, 2.1.2), or managed settings set `allowManagedHooksOnly` [cc-hooks "Disable or remove hooks", "Hook locations"]. Then the adapter has only the process exit: the role shows `unknown` with `hooks_disabled`, no binding is verified, and Resume, moves and usage are unavailable (5.1, 7). The core logs the reason once per generation.
 
 ### 4.2 Codex
 
