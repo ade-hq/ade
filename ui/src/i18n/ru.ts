@@ -5166,7 +5166,7 @@ export const ru: typeof en = {
         damaged:
           "Файл правил выбора повреждён, перенести правила нельзя. Исправьте его в настройках.",
         saved: (count: number) => `Сохранено правил выбора: ${count}.`,
-        notSaved: `Аккаунты, проекты и роли сохранены, правила выбора нет. ${appName} работает по прежним правилам.`,
+        notSaved: `Правила выбора не сохранены. ${appName} работает по прежним правилам.`,
         saveAgain: "Сохранить правила ещё раз",
         changed:
           "Правила выбора изменились во время импорта. Откройте импорт ещё раз и сравните их.",
@@ -5199,6 +5199,7 @@ export const ru: typeof en = {
         project: (project: string) => `Проект «${project}»: файлы правил`,
         none: "нет",
         decisions: "решения",
+        noDecisions: "файла решений нет",
         projectHelp: (setting: string) =>
           `Эти файлы получат роли, у которых включено «${setting}».`,
         whole:
@@ -5210,7 +5211,7 @@ export const ru: typeof en = {
           `Файл решений ${file} не переносится: ${appName} читает только .md.`,
       },
       model: {
-        question: "Модель и усилие роли",
+        question: (role: string) => `Модель и усилие роли «${role}»`,
         row: (model: string | null, effort: string | null) =>
           model
             ? `Модель: ${model}${effort ? `, усилие ${effort}` : ""}`
@@ -5260,8 +5261,15 @@ export const ru: typeof en = {
         row: (permission: string) => `Права: ${permission}`,
         saved: "Права этих ролей:",
       },
-      receipt: (accounts: number, pins: number, roles: number) =>
-        `Сохранено аккаунтов: ${accounts}, настроек проектов: ${pins}, ролей: ${roles}.`,
+      /** Names what was saved; an import that changed nothing names all three. */
+      receipt: (accounts: number, pins: number, roles: number) => {
+        const nothing = accounts + pins + roles === 0;
+        return `Сохранено ${[
+          ...(nothing || accounts > 0 ? [`аккаунтов: ${accounts}`] : []),
+          ...(nothing || pins > 0 ? [`настроек проектов: ${pins}`] : []),
+          ...(nothing || roles > 0 ? [`ролей: ${roles}`] : []),
+        ].join(", ")}.`;
+      },
       dispositions: {
         new: "Новый",
         reuse: "Использовать существующий",

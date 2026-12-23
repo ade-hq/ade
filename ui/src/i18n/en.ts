@@ -5142,7 +5142,7 @@ export const en = {
         damaged:
           "The selection rules file is damaged, so rules cannot be imported. Fix it in Settings.",
         saved: (count: number) => `Selection rules saved: ${count}.`,
-        notSaved: `Accounts, projects and roles are saved, the selection rules are not. ${appName} still uses the old rules.`,
+        notSaved: `The selection rules are not saved. ${appName} still uses the old rules.`,
         saveAgain: "Save the rules again",
         changed:
           "The selection rules changed during the import. Open the import again and compare them.",
@@ -5176,6 +5176,7 @@ export const en = {
         project: (project: string) => `Project “${project}”: rule files`,
         none: "none",
         decisions: "decisions",
+        noDecisions: "no decisions file",
         projectHelp: (setting: string) =>
           `Roles with “${setting}” turned on get these files.`,
         whole:
@@ -5187,7 +5188,7 @@ export const en = {
           `The decisions file ${file} is not imported: ${appName} reads only .md.`,
       },
       model: {
-        question: "The role's model and effort",
+        question: (role: string) => `Model and effort of “${role}”`,
         row: (model: string | null, effort: string | null) =>
           model
             ? `Model: ${model}${effort ? `, effort ${effort}` : ""}`
@@ -5238,8 +5239,24 @@ export const en = {
         row: (permission: string) => `Permissions: ${permission}`,
         saved: "Permissions of these roles:",
       },
-      receipt: (accounts: number, pins: number, roles: number) =>
-        `Saved ${accounts} accounts, ${pins} project settings and ${roles} roles.`,
+      /** Names what was saved; an import that changed nothing names all three. */
+      receipt: (accounts: number, pins: number, roles: number) => {
+        const nothing = accounts + pins + roles === 0;
+        const saved = [
+          ...(nothing || accounts > 0
+            ? [`${accounts} ${accounts === 1 ? "account" : "accounts"}`]
+            : []),
+          ...(nothing || pins > 0
+            ? [`${pins} ${pins === 1 ? "project setting" : "project settings"}`]
+            : []),
+          ...(nothing || roles > 0
+            ? [`${roles} ${roles === 1 ? "role" : "roles"}`]
+            : []),
+        ];
+        return `Saved ${[saved.slice(0, -1).join(", "), saved.at(-1)]
+          .filter(Boolean)
+          .join(" and ")}.`;
+      },
       dispositions: {
         new: "New",
         reuse: "Reuse",

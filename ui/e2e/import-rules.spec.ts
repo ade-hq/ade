@@ -456,6 +456,34 @@ for (const locale of locales)
         row("Example duty"),
         info.outputPath(`ade-553-differs-${locale}-${width}.png`),
       );
+      await frame(
+        page,
+        dialog,
+        row("Example design"),
+        info.outputPath(`ade-553-plan-${locale}-${width}.png`),
+      );
+
+      // The project has a plan, so the list offers it before the accounts.
+      const plan = ru ? "По плану проекта" : "By the project's plan";
+      await row("Example design")
+        .getByRole("combobox", {
+          name: ru ? "Аккаунт роли" : "Role account",
+          exact: true,
+        })
+        .click();
+      await expect(dialog.getByRole("option")).toHaveText([
+        ru ? "Выбрать" : "Choose",
+        plan,
+        "work · Codex",
+      ]);
+      await expect(dialog.getByRole("option", { selected: true })).toHaveText(
+        plan,
+      );
+      await shot(page, {
+        path: info.outputPath(`ade-553-list-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+      await dialog.getByRole("option", { name: plan, exact: true }).click();
 
       await row("Example PM")
         .getByRole("radio", { name: ru ? "Запускать с ней" : "Start with it" })
@@ -476,7 +504,7 @@ for (const locale of locales)
       ]);
       await confirm.click();
       await expect(dialog.getByRole("status")).toContainText(
-        ru ? "ролей: 4" : "4 roles",
+        ru ? "Сохранено ролей: 4." : "Saved 4 roles.",
       );
     });
 
@@ -673,9 +701,11 @@ for (const locale of locales)
       // The store has its part and the policy file does not: say so, and try that part again.
       await expect(dialog.getByRole("alert")).toHaveText(
         ru
-          ? "Аккаунты, проекты и роли сохранены, правила выбора нет. adehq работает по прежним правилам."
-          : "Accounts, projects and roles are saved, the selection rules are not. adehq still uses the old rules.",
+          ? "Правила выбора не сохранены. adehq работает по прежним правилам."
+          : "The selection rules are not saved. adehq still uses the old rules.",
       );
+      // Nothing else was saved, so nothing says that 0 roles were.
+      await expect(dialog.getByRole("status")).toHaveCount(0);
       const again = dialog.getByRole("button", {
         name: ru ? "Сохранить правила ещё раз" : "Save the rules again",
       });
@@ -691,6 +721,7 @@ for (const locale of locales)
           ru ? "Сохранено правил выбора: 5." : "Selection rules saved: 5.",
         ),
       ).toBeVisible();
+      await expect(dialog.getByRole("status")).toHaveCount(1);
       await expect(again).toHaveCount(0);
       await expect(dialog.getByRole("alert")).toHaveCount(0);
     });
@@ -698,7 +729,7 @@ for (const locale of locales)
 for (const locale of locales)
   test(`import says why rules cannot be taken in ${locale}`, async ({
     page,
-  }) => {
+  }, info) => {
     const ru = locale === "ru";
     const say = words(locale);
     const dialog = await openImport(page, 390, {
@@ -726,7 +757,7 @@ for (const locale of locales)
         {
           accounts: 0,
           pins: 0,
-          roles: 0,
+          roles: 2,
           rules: { count: 1, state: "changed" },
         },
       ],
@@ -758,6 +789,14 @@ for (const locale of locales)
         : "The rules file could not be written. Nothing was saved.",
     );
     await confirm.click();
+    await expect(dialog.getByRole("status")).toHaveText(
+      ru ? "Сохранено ролей: 2." : "Saved 2 roles.",
+    );
+    await expect(dialog.getByRole("alert")).toHaveText(
+      ru
+        ? "Правила выбора не сохранены. adehq работает по прежним правилам."
+        : "The selection rules are not saved. adehq still uses the old rules.",
+    );
     await expect(
       dialog.getByText(
         ru
@@ -770,6 +809,12 @@ for (const locale of locales)
         name: ru ? "Сохранить правила ещё раз" : "Save the rules again",
       }),
     ).toHaveCount(0);
+    await frame(
+      page,
+      dialog,
+      dialog.getByRole("status"),
+      info.outputPath(`ade-552-partly-${locale}-390.png`),
+    );
   });
 
 // ADE-554 (import.md, Rereading): what of a role's list comes back after a compaction, what does
@@ -933,6 +978,12 @@ for (const locale of locales)
             exact: true,
           })
           .click();
+        // This project has no plan, so there is none to leave the role to.
+        await expect(dialog.getByRole("option")).toHaveText([
+          ru ? "Выбрать" : "Choose",
+          "work · Codex",
+          "main · Claude Code",
+        ]);
         await dialog
           .getByRole("option", {
             name: key === "duty" ? "work · Codex" : "main · Claude Code",
@@ -985,7 +1036,7 @@ for (const locale of locales)
             [
               "Проект «Fixture project»: файлы правил",
               [
-                "Сейчас в adehq: docs/OLD.md; решения нет",
+                "Сейчас в adehq: docs/OLD.md; файла решений нет",
                 "В роутере: docs/TEAM.md, docs/STYLE.md; решения docs/DECISIONS.md",
                 "Берётся весь файл, а не отдельные разделы. Роль получит начало и указание прочитать остальное.",
                 "Эти файлы получат роли, у которых включено «Перечитывать после сжатия».",
@@ -1028,7 +1079,7 @@ for (const locale of locales)
             [
               "Project “Fixture project”: rule files",
               [
-                "In adehq now: docs/OLD.md; decisions none",
+                "In adehq now: docs/OLD.md; no decisions file",
                 "In the router: docs/TEAM.md, docs/STYLE.md; decisions docs/DECISIONS.md",
                 "The whole file is used, not single sections. The role gets the beginning and is told to read the rest.",
                 "Roles with “Reread after compaction” turned on get these files.",
@@ -1036,6 +1087,12 @@ for (const locale of locales)
             ],
           ] as const))
         for (const line of lines) await expect(row(title)).toContainText(line);
+      // "These files" are the two chosen above it, not the ones named after it.
+      await expect(row("Example lead")).toContainText(
+        ru
+          ? /роль получит эти файлы.*Не перечитываются:.*не переносится/s
+          : /the role gets these files.*Not reread:.*not imported/s,
+      );
 
       const confirm = dialog.getByRole("button", { name: say.confirm });
       await expect(dialog.getByRole("radio", { checked: true })).toHaveCount(0);
@@ -1044,6 +1101,7 @@ for (const locale of locales)
       for (const [title, name] of [
         ["Example lead", "files"],
         ["Example design", "standing"],
+        ["Example talks", "not-standing"],
         [ru ? "После сжатия контекста" : "After the context is compacted", ""],
       ] as const)
         await frame(
@@ -1105,9 +1163,172 @@ for (const locale of locales)
       ]);
       await confirm.click();
       await expect(dialog.getByRole("status")).toContainText(
-        ru ? "ролей: 5" : "5 roles",
+        ru
+          ? "Сохранено настроек проектов: 1, ролей: 5."
+          : "Saved 1 project setting and 5 roles.",
       );
     });
+
+// What was said about one role of adehq is not an answer about another (import.md, Preview,
+// confirmation and retries).
+for (const locale of locales)
+  test(`import asks again about another role in ${locale}`, async ({
+    page,
+  }) => {
+    const ru = locale === "ru";
+    const say = words(locale);
+    const first = role("Example notes", "notes", {
+      disposition: "reuse",
+      standing: false,
+      model: { ...pair, current_model: "fixture-older-model" },
+    });
+    const asked = {
+      ...pair,
+      status: "listed",
+      outcome: "choose",
+    } satisfies Role["model"];
+    const notes: Role = {
+      ...first,
+      selected_account: claude,
+      standing: true,
+      model: { ...asked, current_model: "fixture-older-model" },
+      reread: {
+        ...own,
+        status: "incomplete",
+        client: "claude_code",
+        files: ["docs/CORRECTIONS.md", "docs/BRIEF.md"],
+        restart: null,
+      },
+    };
+    const talks: Role = {
+      ...first,
+      key: "talks",
+      selected_account: claude,
+      model: { ...asked, current_model: "fixture-other-model" },
+      reread: {
+        status: "seat_unavailable",
+        client: "claude_code",
+        files: [],
+        corrections: null,
+        restart: null,
+        refused: [],
+      },
+    };
+    const moved: Role = {
+      ...talks,
+      model: { ...asked, current_model: "fixture-third-model" },
+    };
+    const [work] = base.accounts as [Preview["accounts"][number]];
+    const main = {
+      ...work,
+      source_id: "main",
+      label: "main",
+      client: "claude_code",
+      home: "/fixture/claude-main",
+    } satisfies Preview["accounts"][number];
+    const shown = (entry: Role, ready = false): Preview => ({
+      ...withClaude,
+      accounts: [work, main],
+      ready,
+      roles: [entry],
+    });
+    const dialog = await openImport(page, 390, {
+      locale,
+      previews: [
+        shown(first),
+        shown(notes, true),
+        shown(talks, true),
+        shown(talks, true),
+        // A refresh reads the files without a choice first, then with those that stay.
+        shown(first),
+        shown(moved, true),
+      ],
+      receipts: ["destination_changed"],
+    });
+    const row = dialog.locator("article").filter({
+      has: page.getByRole("heading", { name: "Example notes", exact: true }),
+    });
+    const standing = row.getByRole("checkbox", {
+      name: ru ? "Постоянная роль" : "Standing role",
+      exact: true,
+    });
+    const radios = row.getByRole("radio");
+    const picked = row.getByRole("radio", { checked: true });
+    const review = dialog.getByRole("button", { name: say.review });
+    const confirm = dialog.getByRole("button", { name: say.confirm });
+    const left = dialog.getByRole("status").filter({ hasText: say.left });
+
+    // Confirming the key as it is changes no role, so the tick stays.
+    await standing.check();
+    await row
+      .getByRole("button", {
+        name: ru ? "Подтвердить ключ роли" : "Confirm this role key",
+      })
+      .click();
+    await row
+      .getByRole("combobox", {
+        name: ru ? "Аккаунт роли" : "Role account",
+        exact: true,
+      })
+      .click();
+    await dialog
+      .getByRole("option", { name: "main · Claude Code", exact: true })
+      .click();
+    await review.click();
+    await expect(
+      row.getByRole("group", {
+        name: ru
+          ? "Модель и усилие роли «Example notes»"
+          : "Model and effort of “Example notes”",
+        exact: true,
+      }),
+    ).toHaveAccessibleDescription(
+      ru
+        ? "Сейчас: fixture-older-model В роутере: fixture-model, усилие high"
+        : "Now: fixture-older-model In the router: fixture-model, effort high",
+    );
+    expect((await lastChoices(page))?.roles).toEqual([
+      { key: "notes", account: claude, by_plan: false, standing: true },
+    ]);
+    await row.getByRole("radio", { name: say.take }).check();
+    await row
+      .getByRole("combobox", { name: ru ? "Состояние" : "State", exact: true })
+      .click();
+    await dialog
+      .getByRole("option", { name: "docs/BRIEF.md", exact: true })
+      .click();
+    await expect(left).toHaveCount(0);
+
+    // Until the review the preview still shows the first role, so it asks nothing.
+    await row.getByRole("textbox").fill("talks");
+    await expect(radios).toHaveCount(0);
+    await expect(confirm).toBeDisabled();
+    await review.click();
+    await expect(row).toContainText("fixture-other-model");
+    expect((await lastChoices(page))?.roles).toEqual([
+      { key: "talks", account: claude, by_plan: false },
+    ]);
+    await expect(radios).toHaveCount(2);
+    await expect(picked).toHaveCount(0);
+    await expect(standing).not.toBeChecked();
+    await expect(left).toHaveText(`${say.left}: 1`);
+    await expect(confirm).toBeDisabled();
+
+    // The role's own model changed before the confirmation: the answer was about the old one.
+    await row.getByRole("radio", { name: say.take }).check();
+    await review.click();
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect(row).toContainText("fixture-third-model");
+    await expect(row).toContainText(
+      ru
+        ? "Строка добавилась или изменилась. Проверьте её."
+        : "New or changed since the previous preview. Review this row.",
+    );
+    await expect(picked).toHaveCount(0);
+    await expect(left).toHaveText(`${say.left}: 1`);
+    await expect(confirm).toBeDisabled();
+  });
 
 for (const locale of locales)
   test(`import says why files cannot be reread in ${locale}`, async ({

@@ -66,6 +66,71 @@ function matchRows<T>(
   };
 }
 
+/** What the person said about one role of ADE; another role is asked anew. */
+const noAnswers = {
+  take_model: undefined,
+  reread: undefined,
+  standing: undefined,
+} satisfies Partial<RoleChoice>;
+
+/** Keep an answer over a refresh only while its role and what it compared are the same. */
+function askAgain(
+  shown: Preview | undefined,
+  next: Preview,
+  restored: ReturnType<typeof restoreChoices>,
+) {
+  let again = false;
+  const same = (
+    index: number,
+    question: (row: RoleRow) => unknown[] | undefined,
+  ) => {
+    const row = next.roles[index];
+    const old = shown?.roles.find(
+      (item) => item.session_id === row?.session_id,
+    );
+    const about = (role: RoleRow | undefined) =>
+      role &&
+      JSON.stringify([
+        role.project_id,
+        role.key,
+        role.disposition === "new",
+        question(role),
+      ]);
+    return about(old) === about(row);
+  };
+  const changed = [...restored.changes.roles];
+  const roles = restored.choices.roles?.map((choice, index) => {
+    const model =
+      choice.take_model !== undefined &&
+      !same(
+        index,
+        ({ model }) =>
+          model && [
+            model.model,
+            model.effort,
+            model.current_model,
+            model.current_effort,
+          ],
+      );
+    const files =
+      choice.reread !== undefined &&
+      !same(index, ({ reread }) => reread?.files);
+    if (!model && !files) return choice;
+    again = true;
+    changed[index] = true;
+    return {
+      ...choice,
+      ...(model ? { take_model: undefined } : {}),
+      ...(files ? { reread: undefined } : {}),
+    };
+  });
+  return {
+    again,
+    choices: { ...restored.choices, roles },
+    changes: { ...restored.changes, roles: changed },
+  };
+}
+
 function restoreChoices(before: Preview, after: Preview, pending: Choices) {
   const same = (old: object, current: object) =>
     JSON.stringify(old) === JSON.stringify(current);
@@ -161,7 +226,7 @@ function restoreChoices(before: Preview, after: Preview, pending: Choices) {
         // The answer was about the list of an account that is gone.
         take_model:
           choice.account && !selection ? undefined : choice.take_model,
-        project_id: projectRemoved ? null : project,
+        ...(projectRemoved ? { ...noAnswers, project_id: null } : {}),
       };
     }),
   };
@@ -326,6 +391,7 @@ function ImportChoice<T extends string>(props: {
 /** Two answers to one difference between the router and ADE; neither is chosen beforehand. */
 function ImportAnswer(props: {
   legend: string;
+  describedBy?: string;
   take: string;
   keep: string;
   value: boolean | undefined;
@@ -333,7 +399,7 @@ function ImportAnswer(props: {
 }) {
   const name = createUniqueId();
   return (
-    <fieldset class="import-answer">
+    <fieldset class="import-answer" aria-describedby={props.describedBy}>
       <legend class="visually-hidden">{props.legend}</legend>
       <For each={[true, false]}>
         {(take) => (
@@ -510,9 +576,18 @@ function modelPair(model: string | null, effort: string | null): string {
   return text.model.pair(model && modelName(model), effort);
 }
 
-/** The preview checked the file's model against the account the row shows now. */
+/** The preview looked at the role that the project and the key name now. */
+function sameTarget(row: RoleRow, choice: RoleChoice | undefined) {
+  return (
+    (choice?.key ?? row.key) === row.key &&
+    (choice?.project_id ?? row.project_id) === row.project_id
+  );
+}
+
+/** The preview checked the file's model against the role and the account the row shows now. */
 function modelChecked(row: RoleRow, choice: RoleChoice | undefined) {
   return (
+    sameTarget(row, choice) &&
     row.selected_account != null &&
     row.selected_account === choice?.account &&
     !choice.by_plan &&
@@ -539,6 +614,7 @@ function ImportModel(props: {
   change: (take: boolean) => void;
 }) {
   const words = text.model;
+  const id = createUniqueId();
   const existing = () => props.row.disposition !== "new";
   const checked = () => modelChecked(props.row, props.choice);
   const missing = () => checked() && props.model.status === "not_listed";
@@ -548,7 +624,7 @@ function ImportModel(props: {
       <Show
         when={differs()}
         fallback={
-          <p {...modelIdAttributes(props.model.model)}>
+          <p id={`${id}-router`} {...modelIdAttributes(props.model.model)}>
             {words.row(
               props.model.model && modelName(props.model.model),
               props.model.effort,
@@ -556,12 +632,12 @@ function ImportModel(props: {
           </p>
         }
       >
-        <p {...modelIdAttributes(props.model.current_model)}>
+        <p id={`${id}-now`} {...modelIdAttributes(props.model.current_model)}>
           {words.now(
             modelPair(props.model.current_model, props.model.current_effort),
           )}
         </p>
-        <p {...modelIdAttributes(props.model.model)}>
+        <p id={`${id}-router`} {...modelIdAttributes(props.model.model)}>
           {words.router(modelPair(props.model.model, props.model.effort))}
         </p>
       </Show>
@@ -582,7 +658,8 @@ function ImportModel(props: {
       </Show>
       <Show when={modelAsked(props.row, props.choice)}>
         <ImportAnswer
-          legend={words.question}
+          legend={words.question(props.row.title)}
+          describedBy={differs() ? `${id}-now ${id}-router` : `${id}-router`}
           take={existing() ? text.take : words.startWith}
           keep={existing() ? text.keepOwn : words.clientDefault(props.client)}
           value={props.choice?.take_model}
@@ -635,11 +712,12 @@ function RefusedFiles(props: { files: Refused[] }) {
   );
 }
 
-/** The preview read the list for the account and the seat the row shows now. */
+/** The preview read the list for the role, the account and the seat the row shows now. */
 function rereadChecked(row: RoleRow, choice: RoleChoice | undefined) {
   if (
-    row.standing != null &&
-    (choice?.standing ?? row.standing) !== row.standing
+    !sameTarget(row, choice) ||
+    (row.standing != null &&
+      (choice?.standing ?? row.standing) !== row.standing)
   )
     return false;
   return choice?.by_plan
@@ -703,12 +781,6 @@ function ImportReread(props: {
         <Match when={true}>
           {file("corrections")}
           {file("restart")}
-          <Show when={left().length > 0}>
-            <p class="muted">
-              {words.left} <FileNames files={left()} />
-            </p>
-          </Show>
-          <RefusedFiles files={props.reread.refused} />
           <p
             class={
               chosen().corrections && chosen().restart
@@ -722,6 +794,12 @@ function ImportReread(props: {
                 ? words.enabled(strings.control.role.rereadAfterCompaction)
                 : words.incomplete}
           </p>
+          <Show when={left().length > 0}>
+            <p class="muted">
+              {words.left} <FileNames files={left()} />
+            </p>
+          </Show>
+          <RefusedFiles files={props.reread.refused} />
         </Match>
       </Switch>
     </>
@@ -752,9 +830,12 @@ function ImportProjectFiles(props: {
       </Show>
       <Show when={decisionsDiffer()}>
         {rulesDiffer() ? "; " : ""}
-        {words.decisions}{" "}
-        <Show when={decisions} fallback={words.none}>
-          {(file) => <FieldPath path={file()} />}
+        <Show when={decisions} fallback={words.noDecisions}>
+          {(file) => (
+            <>
+              {words.decisions} <FieldPath path={file()} />
+            </>
+          )}
         </Show>
       </Show>
     </>
@@ -975,6 +1056,14 @@ function ImportPlan(props: {
   );
 }
 
+/** Counts of 0 say nothing beside another line of the same receipt. */
+function receiptShown(receipt: Receipt): boolean {
+  return (
+    receipt.accounts + receipt.pins + receipt.roles > 0 ||
+    !(receipt.rules || receipt.languages?.length || receipt.permissions?.length)
+  );
+}
+
 /** What became of the rules, which are written after everything else. */
 function SavedRules(props: {
   rules: NonNullable<Receipt["rules"]>;
@@ -1104,7 +1193,20 @@ export function AccountImport(props: { actions: AccountActions }) {
     pin(index, choice);
   }
   function role(index: number, choice: Partial<RoleChoice>) {
-    edit({ ...choices(), roles: update(choices().roles, index, choice) });
+    const row = preview()?.roles[index];
+    const old = choices().roles?.[index];
+    const other =
+      ("key" in choice && choice.key !== (old?.key ?? row?.key)) ||
+      ("project_id" in choice &&
+        choice.project_id !== (old?.project_id ?? row?.project_id));
+    edit({
+      ...choices(),
+      roles: update(
+        choices().roles,
+        index,
+        other ? { ...choice, ...noAnswers } : choice,
+      ),
+    });
   }
   function rule(id: string, take: boolean) {
     const others = choices().rules?.filter((choice) => choice.id !== id) ?? [];
@@ -1178,10 +1280,13 @@ export function AccountImport(props: { actions: AccountActions }) {
     const restored = restoreChoices(baseline, fresh, choices());
     try {
       const next = await requestPreview(fresh, restored.choices);
+      const asked = askAgain(preview(), next, restored);
       baseline = fresh;
-      setChoices(restored.choices);
-      setChanges(restored.changes);
+      setChoices(asked.choices);
+      setChanges(asked.changes);
       showPreview(next);
+      // This preview still counts with the answer that was taken back.
+      if (asked.again) setDirty(true);
     } finally {
       release(fresh);
     }
@@ -2090,9 +2195,11 @@ export function AccountImport(props: { actions: AccountActions }) {
           >
             {(done) => (
               <>
-                <p role="status">
-                  {text.receipt(done().accounts, done().pins, done().roles)}
-                </p>
+                <Show when={receiptShown(done())}>
+                  <p role="status">
+                    {text.receipt(done().accounts, done().pins, done().roles)}
+                  </p>
+                </Show>
                 <Show when={done().rules}>
                   {(rules) => (
                     <SavedRules

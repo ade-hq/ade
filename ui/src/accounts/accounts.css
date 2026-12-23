@@ -955,6 +955,18 @@
   margin-inline-end: var(--space-2);
 }
 
+/* WebKit, which draws the Linux window, leaves an empty radio or box almost as dark as the
+   dialog, so each has a ring of its own. */
+.account-import input:is([type="checkbox"], [type="radio"]) {
+  border-radius: 0.1875rem;
+  box-shadow: 0 0 0 1px
+    color-mix(in srgb, var(--text-muted) 70%, var(--surface));
+}
+
+.account-import input[type="radio"] {
+  border-radius: 50%;
+}
+
 .account-import .import-answer {
   display: flex;
   flex-wrap: wrap;
