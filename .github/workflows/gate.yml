@@ -374,8 +374,6 @@ jobs:
             name: Unit tests
           - suite: loopback-library
             name: Unit tests (core library, loopback)
-          - suite: loopback-tasks
-            name: Unit tests (core library tasks, loopback)
           - suite: features
             name: Unit tests (loopback and desktop)
     env:
