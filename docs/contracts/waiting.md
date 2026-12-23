@@ -2,7 +2,7 @@
 
 One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project's card, the project's overview and the single agent's page read it from the tab's optional field `waits` (`common.schema.json#/$defs/Waits`), and none of them reads the adapter's state for it (tasks.md 9.2). A core without the field gives them no waits. A new `reason` extends a closed list, so a reader that checks the older list can refuse the tab. `terminal.updated` comes when a wait begins, ends or gives way to the next, also when time alone did it.
 
-Questions by mail, proposals, approvals of role control, merges and CI are not states of a tab. They keep their own sources (tasks.md 9.2, control.md 10, owner-pages.md). So does a question that the agents did not answer among themselves, and a role that does not read what happened to its tasks: both reach the person by the steps of tasks.md 3.6, with a row and one notice.
+Questions by mail, proposals, approvals of role control, merges and CI are not states of a tab. They keep their own sources (tasks.md 9.2, control.md 10, owner-pages.md). So does a question that the agents did not answer among themselves, and a role that does not read what happened to its tasks: both reach the person by the steps of tasks.md 3.6, with a row and one notice, or with the row alone while the tab of the one who gave the task already waits for the person.
 
 ## 1. The wait
 
@@ -85,7 +85,7 @@ The notice comes also while the tab is open in the focused window: the core does
 
 ## 5. The same wait, told to the lead
 
-Contract of ADE-492, not built yet. When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
+Contract of ADE-492, not built yet: ADE-522, and ADE-523 for the two rows at the end. When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
 
 | `reason` here | Reason for the lead | The lead hears |
 | --- | --- | --- |
@@ -102,6 +102,8 @@ Two rows of the person come from tasks.md 3.6 and have no `waits`. Their words a
 | Row | Begins | Goes when |
 | --- | --- | --- |
 | a question that nobody answered | 15 minutes after the PM was told, or 15 minutes after it was asked where no PM stands between | it is answered, or the asker's task ends or is taken back |
-| a role that does not read what happened to its tasks | the same two times, counted while the role is in no turn | the role has read it |
+| a role that does not read what happened to its tasks | the same two times, each counted from the end of the role's last turn; 60 minutes after the event also during a turn | the role has read it |
+
+When the tab of the one who gave the task has a wait of its own as the row begins, the person already has its row and notice. The new row then comes without a notice, and none follows later.
 
 A press on the notice opens the row, as in section 4.
