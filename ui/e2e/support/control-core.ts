@@ -588,8 +588,14 @@ export type ControlSetup = {
   /**
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
    * bridge refuses both. The requests are recorded with the control ones.
+   * `held` refuses an account on hold until that moment (pick.md, holds).
    */
-  launches?: ("started" | "package_unavailable" | "wait_over")[];
+  launches?: (
+    | "started"
+    | "package_unavailable"
+    | "wait_over"
+    | { held: string; account: string }
+  )[];
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
   handoverFiles?: Common_AdapterHandoverFile[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
@@ -1223,11 +1229,17 @@ function controlBridge(setup: BridgeSetup) {
       case "agent.relaunch": {
         if (!setup.launches) break;
         requests.push({ op, args });
-        const launched = setup.launches.shift();
+        const launch = setup.launches.shift();
+        if (typeof launch === "object")
+          return refuse(id, "account_unusable", {
+            account_id: launch.account,
+            reason: "account_held",
+            until: launch.held,
+          });
         // recovery.md: the wait the restart answers has gone meanwhile.
-        if (launched === "wait_over")
+        if (launch === "wait_over")
           return refuse(id, "conflict", { reason: "wait_over" });
-        if (launched !== "started")
+        if (launch !== "started")
           return refuse(id, "unavailable", {
             what: "managed_dialogue",
             reason: "package_unavailable",

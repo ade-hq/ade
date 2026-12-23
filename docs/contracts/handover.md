@@ -319,6 +319,7 @@ Class read, target role, no `op_id`, feature `agents`. Two forms, exactly one of
 
   For case B the preview runs the target rule of accounts.md 5.3 and the gates of accounts.md 4.4 on stored state, with each client's own rules, and refuses only what stored state decides:
 
+  - a hold on the account (`account_held`, pick.md), for every client;
   - check 1 with the stored home and sign-in (`home`, `signed_out`) and check 2 (`left_on_limit`), for every client;
   - check 4: for Claude Code the stored kind and overage (`metered`), while the sign-in the client would report is deferred (`sign_in_reported`); for Qwen Code the whole check, which accounts.md 5.3 decides from stored state;
   - check 3: for Qwen Code by its own rule in accounts.md 5.3, so a stored `qwen_quota_error` reading is full whatever its age unless a reset time in it has passed, when it is room, and no reading is room; for Claude Code the stored reading under the move's freshness (`refresh_verdict` with `limit_fresh_ms`), where `room` passes, `full` refuses (`reading_full`), and `unknown` (a reading that is old, past its reset, or missing) is deferred (`reading_now`), since the admission takes a reading then;

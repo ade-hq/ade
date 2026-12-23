@@ -282,9 +282,12 @@ fn reports_at_start(binding: &AdapterBinding) -> bool {
 }
 
 /// Since when a limit will not pass without the person; `None` while the client may go on by
-/// itself, as Claude Code does until it is idle or lets its own reset go by.
+/// itself, as Claude Code does in a terminal until it is idle or lets its own reset go by. In the
+/// managed dialogue it runs with `--print`, which has no such waiting.
 fn stands_since(binding: &AdapterBinding, since: i64, now: i64) -> Option<i64> {
-    if binding.client != AccountClient::ClaudeCode {
+    if binding.client != AccountClient::ClaudeCode
+        || binding.notes.contains(&AdapterNote::ManagedDialogue)
+    {
         return Some(since);
     }
     let idle = binding
@@ -473,6 +476,37 @@ mod tests {
             reason(&reset, &Moves::default(), passed),
             Some(WaitReason::Limit)
         );
+    }
+
+    #[test]
+    fn a_claude_limit_in_the_dialogue_waits_at_once_and_after_ades_own_move() {
+        let terminal = binding(ClaudeCode, AtLimit, Verified);
+        let mut dialogue = terminal.clone();
+        dialogue.notes.push(AdapterNote::ManagedDialogue);
+        let none = Moves::default();
+        assert_eq!(reason(&terminal, &none, 0), None);
+        assert_eq!(reason(&dialogue, &none, 0), Some(WaitReason::Limit));
+
+        let automatic = Moves {
+            automatic: true,
+            ..Moves::default()
+        };
+        assert_eq!(reason(&dialogue, &automatic, OWN_MOVE_BOUND - 1), None);
+        assert_eq!(
+            reason(&dialogue, &automatic, OWN_MOVE_BOUND),
+            Some(WaitReason::Limit)
+        );
+        let moving = Moves {
+            running: true,
+            ..Moves::default()
+        };
+        assert_eq!(reason(&dialogue, &moving, OWN_MOVE_BOUND), None);
+        // The wait that a move interrupted keeps its id, so it is told once.
+        let id = |after| rule(&tab(&dialogue), &none, AT + after).unwrap().id;
+        assert_eq!(id(0), id(OWN_MOVE_BOUND));
+
+        dialogue.state = Running;
+        assert_eq!(reason(&dialogue, &none, 0), None);
     }
 
     #[test]

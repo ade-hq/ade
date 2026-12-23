@@ -85,6 +85,7 @@ jobs:
           bun run lint
           bun run types
           node scripts/check-policy.mjs
+          node --test scripts/ci/fixtures/package-cache.fixture.mjs
 
   unit:
     name: ${{ matrix.name }}
@@ -104,15 +105,31 @@ jobs:
             name: Unit tests (core library, loopback)
           - suite: features
             name: Unit tests (loopback and desktop)
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - *setup-node
+      # Restored here and saved only by gate.yml on main (see there).
+      - &name-packages
+        name: Name the package cache entry
+        id: packages
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
+      - &restore-packages
+        name: Restore the Ubuntu packages
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
       - name: Install pinned Bun, the build libraries, the keyring and a user bus
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       - &restore-bun
         name: Restore the Bun download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -169,12 +186,16 @@ jobs:
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      LINUX_PACKAGES: build
     steps:
       - *checkout
       - *setup-node
+      - *name-packages
+      - *restore-packages
       - name: Install pinned Bun and the build libraries
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
       - *restore-bun
       - *install
       - *restore-cargo

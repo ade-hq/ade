@@ -665,10 +665,10 @@ function checkPermissions(file, where, permissions, required) {
     fail(file, `${where} permissions must be read or none for each scope`);
 }
 
-// The job's own `if` requires the repository, as a conjunct at the top:
-// then no output of another job can make it run in a copy.
-function namesRepository(condition) {
-  if (typeof condition !== "string") return false;
+// The parts that `&&` joins at the top of a condition, without white space.
+// Each of them must hold; none when `||` stands at the top.
+function conjuncts(condition) {
+  if (typeof condition !== "string") return [];
   const wrapped = condition.trim().match(/^\$\{\{([\s\S]*)\}\}$/);
   const source = wrapped ? wrapped[1] : condition;
   const parts = [""];
@@ -679,7 +679,7 @@ function namesRepository(condition) {
     if (char === "'") quoted = !quoted;
     else if (!quoted && char === "(") depth++;
     else if (!quoted && char === ")") depth--;
-    else if (!quoted && depth === 0 && source.startsWith("||", i)) return false;
+    else if (!quoted && depth === 0 && source.startsWith("||", i)) return [];
     else if (!quoted && depth === 0 && source.startsWith("&&", i)) {
       parts.push("");
       i++;
@@ -687,10 +687,13 @@ function namesRepository(condition) {
     }
     parts[parts.length - 1] += char;
   }
-  return parts.some(
-    (part) =>
-      part.replace(/\s+/g, "") === `github.repository=='${ownRepository}'`,
-  );
+  return parts.map((part) => part.replace(/\s+/g, ""));
+}
+
+// The job's own `if` requires the repository, as a conjunct at the top:
+// then no output of another job can make it run in a copy.
+function namesRepository(condition) {
+  return conjuncts(condition).includes(`github.repository=='${ownRepository}'`);
 }
 
 function checkGuard(file, name, condition) {
@@ -1121,6 +1124,160 @@ function checkUnitSuites(file, jobs, aggregate) {
   }
 }
 
+// The store of GitHub's cache holds 10 GB, and an entry saved from another ref
+// serves only that ref. So every entry is saved on main alone, by a job that
+// passed. A changed fallback fails no run, it only makes the runs start empty,
+// so the order of the fallbacks is held here too.
+const packageFolder = "${{ runner.temp }}/ade-packages";
+const compilerFolder = "${{ runner.temp }}/ade-sccache";
+
+function requireCacheRules(jobs) {
+  const toolchain = "${{ hashFiles('rust-toolchain.toml') }}-";
+  const lock = "${{ hashFiles('Cargo.lock') }}-";
+  const combined = "${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-";
+  for (const [id, job] of Object.entries(jobs))
+    for (const step of Array.isArray(job?.steps) ? job.steps : []) {
+      const action = /^actions\/cache(\/\w+)?@/.exec(step?.uses ?? "");
+      if (!action) continue;
+      assert.ok(
+        action[1] === "/restore" || action[1] === "/save",
+        `job ${id}: actions/cache saves from every ref; use its restore and save`,
+      );
+      if (action[1] === "/save") {
+        const required = conjuncts(step.if);
+        assert.ok(
+          required.includes("github.ref=='refs/heads/main'") &&
+            required.includes("github.event_name!='pull_request'"),
+          `job ${id}: a cache entry is saved only on main`,
+        );
+        assert.ok(
+          !/\b(?:always|failure|cancelled)\s*\(/.test(step.if),
+          `job ${id}: a job that failed saves no cache entry`,
+        );
+        if (step.with?.path === packageFolder) {
+          const restore = job.steps.find(
+            (other) =>
+              other.uses?.startsWith("actions/cache/restore@") &&
+              other.with?.path === packageFolder,
+          );
+          assert.ok(
+            restore?.id &&
+              step.with.key ===
+                `\${{ steps.${restore.id}.outputs.cache-primary-key }}`,
+            `job ${id}: the packages are saved under the key of the restore step`,
+          );
+        }
+        continue;
+      }
+      const { path, key } = step.with ?? {};
+      const fallbacks = (step.with?.["restore-keys"] ?? "").trim().split("\n");
+      if (path === packageFolder) {
+        const list = "${{ steps.packages.outputs.list }}-";
+        assert.equal(
+          key,
+          `${list}\${{ steps.packages.outputs.week }}`,
+          `job ${id}: the package entry is named by its list and the week`,
+        );
+        assert.deepEqual(
+          fallbacks,
+          [list],
+          `job ${id}: the packages fall back to an older entry of the same list only`,
+        );
+      }
+      if (path === compilerFolder) {
+        const tool = key.slice(0, key.indexOf("${{ hashFiles"));
+        assert.equal(
+          key,
+          `${tool}${toolchain}${lock}\${{ github.sha }}`,
+          `job ${id}: the compiler entry is named by the toolchain, the lock file and the commit`,
+        );
+        const order = [toolchain + lock, toolchain].map((part) => tool + part);
+        // The combined form is the key's old one and may be removed.
+        if (fallbacks.length > order.length) order.push(tool + combined);
+        assert.deepEqual(
+          fallbacks,
+          order,
+          `job ${id}: the compiler outputs fall back to both hashes first, then to the toolchain's`,
+        );
+      }
+    }
+}
+
+function checkCaches(file, jobs) {
+  try {
+    requireCacheRules(jobs);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  if (file !== ".github/workflows/gate.yml") return;
+
+  // Each rule must refuse the edit it is there for.
+  const refuses = (action, folder, edit, message) => {
+    const edited = structuredClone(jobs);
+    const step = Object.values(edited)
+      .flatMap((job) => job.steps)
+      .find(
+        (step) =>
+          step.uses?.startsWith(`actions/cache/${action}@`) &&
+          step.with.path === folder,
+      );
+    assert.ok(step, `${file} has no ${action} step for ${folder}`);
+    edit(step);
+    assert.throws(() => requireCacheRules(edited), message);
+  };
+  const lines = (step) => step.with["restore-keys"].trim().split("\n");
+  for (const folder of [packageFolder, compilerFolder]) {
+    for (const edit of [
+      (step) => delete step.if,
+      (step) => (step.if = step.if.replace("refs/heads/main", "refs/heads/x")),
+      (step) => (step.if += " || startsWith(github.ref, 'refs/heads/full/')"),
+    ])
+      refuses("save", folder, edit, /saved only on main/);
+    refuses(
+      "save",
+      folder,
+      (step) => (step.if = `always() && ${step.if}`),
+      /a job that failed saves no cache entry/,
+    );
+    refuses(
+      "restore",
+      folder,
+      (step) => (step.uses = step.uses.replace("/restore@", "@")),
+      /saves from every ref/,
+    );
+    refuses(
+      "restore",
+      folder,
+      (step) => delete step.with["restore-keys"],
+      /fall back to/,
+    );
+  }
+  refuses(
+    "save",
+    packageFolder,
+    (step) => (step.with.key = "${{ steps.packages.outputs.list }}-"),
+    /saved under the key of the restore step/,
+  );
+  refuses(
+    "restore",
+    packageFolder,
+    (step) => (step.with["restore-keys"] = "apt-"),
+    /older entry of the same list only/,
+  );
+  for (const reorder of [
+    ([both, toolchain, ...old]) => [toolchain, both, ...old],
+    ([both, , ...old]) => [both, ...old],
+    ([both, toolchain]) => ["sccache-", both, toolchain],
+  ])
+    refuses(
+      "restore",
+      compilerFolder,
+      (step) => (step.with["restore-keys"] = reorder(lines(step)).join("\n")),
+      /fall back to both hashes first/,
+    );
+}
+
 function checkLanePolicy(file, workflow, jobs) {
   const quick = file === ".github/workflows/quick.yml";
   checkUnitSuites(file, jobs, quick ? "quick" : "gate");
@@ -1291,6 +1448,7 @@ function checkWorkflows() {
     }
     for (const [name, job] of Object.entries(jobs)) checkJob(file, name, job);
     checkGateName(file, workflow, jobs);
+    checkCaches(file, jobs);
     if (
       file === ".github/workflows/gate.yml" ||
       file === ".github/workflows/quick.yml"

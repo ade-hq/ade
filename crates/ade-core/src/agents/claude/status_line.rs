@@ -226,9 +226,9 @@ impl LaunchPlan {
         {
             return None;
         }
-        let forwarder = std::env::current_exe().ok()?;
+        let forwarder = ade_platform::own_exe().ok()?;
         let text = forwarder.to_str()?;
-        let facts = gather(platform, &forwarder, text, env);
+        let facts = gather(platform, forwarder, text, env);
         let choice = status_line(HostOs::Windows, text, &facts);
         platform
             .trace

@@ -29,6 +29,7 @@ import { ManagedRequest } from "../dialogue/ManagedApproval";
 import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import "../team/owner-pages.css";
+import { moveBlockedText } from "../core/moves";
 import { waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
@@ -326,7 +327,7 @@ export function MoveRow(props: AgentRowProps) {
     <LinkRow
       id={props.terminal.id}
       icon={<UnplugIcon />}
-      title={strings.terminal.role.moveBlocked(props.terminal.title)}
+      title={moveBlockedText(props.terminal)}
       where={[props.project]}
       at={waitsSince.moves(props.terminal)}
       action={strings.overview.waiting.openTerminal}

@@ -1,0 +1,596 @@
+// ADE-506: where the keyboard goes. A press anywhere in the terminal's field
+// takes the focus, and so does an agent a person starts, unless the person has
+// moved on. The core holds each start's reply, so a case acts in between.
+import { expect, test, type Page } from "@playwright/test";
+import type { Common_Terminal } from "../src/ipc/wire.generated";
+import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import {
+  accounts,
+  ago,
+  epoch,
+  roles,
+  teamProject,
+  terminals,
+} from "./support/control-core";
+
+const role: Common_Terminal = terminals[0]!;
+const shell: Common_Terminal = {
+  ...role,
+  id: "01a254bc-f780-7009-8009-5eed00000050",
+  shell: { program: "/bin/bash", args: [] },
+  title: "bash",
+  title_user: null,
+  accounts: undefined,
+  agent: undefined,
+};
+/** What the terminal menu's «Запустить Claude» opens. */
+const claude: Common_Terminal = {
+  ...shell,
+  id: "01a254bc-f780-7009-8009-5eed00000051",
+  shell: { program: "/usr/bin/claude", args: [] },
+  title: "Claude Code",
+  title_user: "Claude Code",
+  position: 1,
+};
+const ended = {
+  state: "exited",
+  exit: {
+    status: { kind: "unix_code", code: 0 },
+    reason: "exited",
+    forced: false,
+    at: ago(1),
+  },
+} as const satisfies Partial<Common_Terminal>;
+
+type Fixture = {
+  /** What each terminal was sent, by its id. */
+  input: Record<string, string>;
+  /** Every view opened, as `id:generation`. */
+  attached: string[];
+  /** Answers the start under way, as the core does once the agent runs. */
+  release?: () => void;
+  /** The core adds or changes a terminal without a request of this window. */
+  publish(terminal: Common_Terminal): void;
+};
+
+function bridge(
+  setup: FixtureBuild & {
+    project: typeof teamProject;
+    terminals: Common_Terminal[];
+    created: Common_Terminal;
+    roles: typeof roles;
+    accounts: typeof accounts;
+    epoch: string;
+    output: string;
+  },
+) {
+  const callbacks = new Map<number, (message: unknown) => void>();
+  const streams = new Map<number, string>();
+  const list = setup.terminals;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  let stream = 0;
+  const send = (frame: object) => {
+    const bytes = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(bytes.length + 1);
+    message.set(bytes, 1);
+    channel?.({ index: index++, message });
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const core = {
+    version: "0.1.0",
+    instance_id: setup.epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: setup.created.created_at,
+    build: setup.build,
+  };
+  const status = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: null },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const fixture: Fixture = {
+    input: {},
+    attached: [],
+    publish(terminal) {
+      const at = list.findIndex((item) => item.id === terminal.id);
+      if (at < 0) list.push(terminal);
+      else list[at] = terminal;
+      send({
+        t: "evt",
+        sub: 1,
+        ev: ++ev,
+        name: at < 0 ? "terminal.added" : "terminal.updated",
+        data: { terminal },
+      });
+    },
+  };
+  Object.assign(window, {
+    isTauri: true,
+    ADE_RENDERER: "dom",
+    ADE_FOCUS_FIXTURE: fixture,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "desktop_build":
+            return setup.desktop;
+          case "list_repositories":
+            return [];
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "core_send":
+            break;
+          default:
+            return null;
+        }
+        const frame = JSON.parse(
+          decoder.decode((args as Uint8Array).subarray(1)),
+        ) as {
+          t: string;
+          id: number;
+          op: string;
+          args: {
+            terminal_id?: string;
+            role_id?: string;
+            stream?: number;
+            data?: string;
+          };
+        };
+        if (frame.t === "hello")
+          send({
+            t: "welcome",
+            protocol: 1,
+            core,
+            limits,
+            features: ["agents", "accounts"],
+            principal: { kind: "owner", via: "peer" },
+            grants: [{ ops: ["*"], scope: { kind: "all" } }],
+          });
+        if (frame.t !== "req") return null;
+        const reply = (result: object) =>
+          send({ t: "res", id: frame.id, ev, ok: true, result });
+        const target = list.find(
+          (item) =>
+            item.id === frame.args.terminal_id ||
+            (frame.args.role_id !== undefined &&
+              item.agent?.role_id === frame.args.role_id),
+        );
+        const hold = (terminal: Common_Terminal) => {
+          fixture.release = () => {
+            fixture.release = undefined;
+            fixture.publish(terminal);
+            reply({ terminal, role: setup.roles[1] });
+          };
+          return null;
+        };
+        switch (frame.op) {
+          case "core.status":
+            return reply({ ...status, limits });
+          case "events.subscribe":
+            return reply({
+              sub: 1,
+              cursor: { epoch: setup.epoch, ev },
+              snapshot: {
+                core: status,
+                projects: [setup.project],
+                terminals: list,
+                operations: [],
+                worktrees: [],
+                accounts: setup.accounts,
+              },
+            });
+          case "terminal.list":
+            return reply({ terminals: list });
+          case "role.list":
+            return reply({
+              roles: list.some((item) => item.agent) ? [setup.roles[1]] : [],
+            });
+          case "worktree.list":
+            return reply({ worktrees: [] });
+          case "account.list":
+            return reply({ accounts: setup.accounts });
+          case "terminal.create":
+            return hold(setup.created);
+          case "terminal.respawn":
+          case "agent.relaunch":
+            if (!target) break;
+            return hold({
+              ...target,
+              state: "running",
+              exit: null,
+              generation: target.generation + 1,
+            });
+          case "terminal.attach": {
+            if (!target) break;
+            const id = ++stream;
+            streams.set(id, target.id);
+            fixture.attached.push(`${target.id}:${target.generation}`);
+            const bytes = encoder.encode(setup.output);
+            reply({
+              stream: id,
+              mode: "control",
+              mode_used: "snapshot",
+              generation: target.generation,
+              state: target.state,
+              size: target.size,
+              output_epoch: setup.epoch,
+              seq_head: bytes.length,
+            });
+            send({
+              t: "evt",
+              stream: id,
+              name: "stream.snapshot",
+              data: {
+                snap: 1,
+                seq: bytes.length,
+                generation: target.generation,
+                ...target.size,
+                encoding: "vt-replay-1",
+                bytes: bytes.length,
+              },
+            });
+            const message = new Uint8Array(17 + bytes.length);
+            message[0] = 1;
+            const header = new DataView(message.buffer, 1);
+            header.setUint8(0, 2);
+            header.setUint8(1, 1);
+            header.setUint32(4, id);
+            header.setBigUint64(8, BigInt(bytes.length));
+            message.set(bytes, 17);
+            channel?.({ index: index++, message });
+            return null;
+          }
+          case "terminal.input": {
+            const bytes = atob(frame.args.data!);
+            const id = streams.get(frame.args.stream!)!;
+            fixture.input[id] = (fixture.input[id] ?? "") + bytes;
+            return reply({ written: bytes.length });
+          }
+          // The grid keeps its 24 rows, so a strip stays free under them.
+          case "terminal.resize":
+          case "terminal.detach":
+            return reply({});
+          case "dialogue.read":
+            if (!target?.agent) break;
+            return reply({
+              state: "unavailable",
+              client: "claude_code",
+              reason: "file_missing",
+            });
+        }
+        send({
+          t: "res",
+          id: frame.id,
+          ev,
+          ok: false,
+          error: {
+            code: "unsupported",
+            message: frame.op,
+            retryable: false,
+            admitted: false,
+            details: {},
+          },
+        });
+        return null;
+      },
+    },
+  });
+}
+
+const screen = (page: Page) =>
+  page.locator(".project-terminals .terminal-screen");
+const input = (page: Page) =>
+  page.getByRole("textbox", { name: "Ввод в терминал" });
+const selectedTab = (page: Page) =>
+  page.locator(".terminal-tabs [aria-selected=true]");
+
+async function open(page: Page, listed: Common_Terminal[], width = 1440) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  await addCoreBridge(page, bridge, {
+    project: teamProject,
+    terminals: listed,
+    created: claude,
+    roles,
+    accounts,
+    epoch,
+    output:
+      "ready\r\n\x1b]8;;https://destination.example/guide\x07Guide\x1b]8;;\x07",
+  });
+  await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+}
+
+/** The view of this generation is open, and what asked for the focus is done. */
+async function shown(page: Page, terminal: Common_Terminal) {
+  await expect(selectedTab(page)).toHaveAttribute("data-terminal", terminal.id);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+            .ADE_FOCUS_FIXTURE.attached,
+      ),
+    )
+    .toContain(`${terminal.id}:${terminal.generation}`);
+  await expect(screen(page)).toHaveAttribute("data-attachment", "attached");
+}
+
+/** The key a person types next reaches this terminal. */
+async function typed(page: Page, terminal: Common_Terminal, letter = "k") {
+  await page.keyboard.press(letter);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (id) =>
+          (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+            .ADE_FOCUS_FIXTURE.input[id],
+        terminal.id,
+      ),
+    )
+    .toBe(letter);
+}
+
+/** «Терминал с агентом», «Запустить Claude»; the core holds its reply. */
+async function startClaude(page: Page) {
+  const bar = page.locator(".terminals-bar");
+  await bar.getByRole("button", { name: "Терминал с агентом" }).click();
+  await bar
+    .getByRole("button", { name: "Запустить Claude", exact: true })
+    .click();
+  await held(page);
+}
+
+async function held(page: Page) {
+  await page.waitForFunction(() =>
+    Boolean(
+      (window as unknown as { ADE_FOCUS_FIXTURE: Fixture }).ADE_FOCUS_FIXTURE
+        .release,
+    ),
+  );
+}
+
+const release = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { ADE_FOCUS_FIXTURE: Fixture }).ADE_FOCUS_FIXTURE
+      .release!(),
+  );
+const publish = (page: Page, terminal: Common_Terminal) =>
+  page.evaluate(
+    (value) =>
+      (
+        window as unknown as { ADE_FOCUS_FIXTURE: Fixture }
+      ).ADE_FOCUS_FIXTURE.publish(value),
+    terminal,
+  );
+
+/** Places in the terminal's field that no row covers, from its corner. */
+async function besideRows(page: Page) {
+  await screen(page).scrollIntoViewIfNeeded();
+  const places = await screen(page).evaluate((field) => {
+    const box = field.getBoundingClientRect();
+    const mount = field
+      .querySelector(".terminal-mount")!
+      .getBoundingClientRect();
+    const rows = field.querySelector(".xterm")!.getBoundingClientRect();
+    return {
+      strip: mount.bottom - rows.bottom,
+      edge: { x: 5, y: 5 },
+      under: {
+        x: mount.left - box.left + 40,
+        y: (rows.bottom + mount.bottom) / 2 - box.top,
+      },
+    };
+  });
+  expect(places.strip, "the strip under the last row").toBeGreaterThan(4);
+  return places;
+}
+
+for (const place of ["edge", "under"] as const)
+  test(`a press ${place === "edge" ? "on the edge" : "under the last row"} takes the focus and keeps it`, async ({
+    page,
+  }) => {
+    await open(page, [role]);
+    await shown(page, role);
+    const position = (await besideRows(page))[place];
+    await selectedTab(page).focus();
+    await screen(page).click({ position });
+    await expect(input(page)).toBeFocused();
+    await screen(page).click({ position });
+    await expect(input(page)).toBeFocused();
+    await typed(page, role);
+  });
+
+test("a selection that ends under the last row stays", async ({ page }) => {
+  await open(page, [role]);
+  await shown(page, role);
+  const { under } = await besideRows(page);
+  const box = (await screen(page).boundingBox())!;
+  const line = (await page.locator(".xterm-rows > div").first().boundingBox())!;
+  await page.mouse.move(line.x + 2, line.y + line.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + under.x, box.y + under.y, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator(".xterm-selection > div")).not.toHaveCount(0);
+  await expect(input(page)).toBeFocused();
+});
+
+test("a link in the terminal still opens", async ({ page }) => {
+  await open(page, [role]);
+  await shown(page, role);
+  await screen(page).scrollIntoViewIfNeeded();
+  const link = (await page
+    .locator(".xterm-rows > div")
+    .filter({ hasText: "Guide" })
+    .boundingBox())!;
+  await page.mouse.move(link.x + 10, link.y + link.height / 2, { steps: 4 });
+  await expect(
+    page.locator(".terminal-screen .xterm-cursor-pointer"),
+  ).toHaveCount(1);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(page.locator(".terminal-output-toggle")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+});
+
+test("an agent started from the menu gets the focus", async ({ page }) => {
+  await open(page, [shell]);
+  await shown(page, shell);
+  await startClaude(page);
+  await expect(input(page)).not.toBeFocused();
+  await release(page);
+  await shown(page, claude);
+  await expect(input(page)).toBeFocused();
+  await typed(page, claude);
+});
+
+test("a stopped role started again gets the focus", async ({ page }) => {
+  await open(page, [{ ...role, ...ended }]);
+  await page
+    .locator(".stopped-role")
+    .getByRole("button", { name: "Запустить", exact: true })
+    .click();
+  await held(page);
+  await release(page);
+  await shown(page, { ...role, generation: 2 });
+  await expect(input(page)).toBeFocused();
+  await typed(page, role);
+});
+
+test("an ended agent of its own tab started again gets the focus", async ({
+  page,
+}) => {
+  await open(page, [{ ...claude, ...ended }]);
+  await shown(page, claude);
+  const menu = page.locator(".terminal-standalone-menu");
+  await menu.locator(".more-menu-toggle").click();
+  await menu.getByRole("button", { name: "Запустить снова" }).click();
+  await held(page);
+  await release(page);
+  await shown(page, { ...claude, generation: 2 });
+  await expect(input(page)).toBeFocused();
+  await typed(page, claude);
+});
+
+test("a person on another tab keeps the focus there", async ({ page }) => {
+  await open(page, [shell]);
+  await shown(page, shell);
+  await startClaude(page);
+  const tab = page.locator(`.terminal-tabs [data-terminal="${shell.id}"]`);
+  await tab.press("Enter");
+  await expect(tab).toBeFocused();
+  await release(page);
+  await shown(page, claude);
+  await expect(tab).toBeFocused();
+});
+
+test("a person in another section keeps the focus, also on the way back", async ({
+  page,
+}) => {
+  await open(page, [shell]);
+  await shown(page, shell);
+  await startClaude(page);
+  const tabs = page.locator(".project-page > .project-tabs-frame");
+  const overview = tabs.getByRole("tab", { name: "Обзор", exact: true });
+  await overview.press("Enter");
+  await expect(screen(page)).toBeHidden();
+  await release(page);
+  await expect(overview).toBeFocused();
+  const back = tabs.getByRole("tab", { name: "Терминалы", exact: true });
+  await back.press("Enter");
+  await shown(page, claude);
+  await expect(back).toBeFocused();
+});
+
+test("the open palette keeps the focus and what is typed", async ({ page }) => {
+  await open(page, [shell]);
+  await shown(page, shell);
+  await startClaude(page);
+  await page.keyboard.press("Control+K");
+  const field = page.getByRole("dialog").getByRole("combobox");
+  await expect(field).toBeFocused();
+  await release(page);
+  await shown(page, claude);
+  await expect(field).toBeFocused();
+  await page.keyboard.type("abc");
+  await expect(field).toHaveValue("abc");
+});
+
+test("a menu opened meanwhile stays open without the focus going", async ({
+  page,
+}) => {
+  await open(page, [shell]);
+  await shown(page, shell);
+  await startClaude(page);
+  const menu = page.getByRole("button", { name: "Терминал с агентом" });
+  await menu.click();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  await release(page);
+  await shown(page, claude);
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  await expect(input(page)).not.toBeFocused();
+});
+
+test("an agent this window did not start takes nothing", async ({ page }) => {
+  await open(page, []);
+  await expect(page.locator(".terminals-empty")).toBeVisible();
+  // Another agent's start, then a recovery of the same role.
+  for (const generation of [1, 2]) {
+    await publish(page, { ...role, generation });
+    await shown(page, { ...role, generation });
+    await expect(input(page)).not.toBeFocused();
+  }
+});
+
+test.describe("on a phone", () => {
+  test.use({ hasTouch: true });
+
+  test("a start leaves the keyboard shut and a tap opens it", async ({
+    page,
+  }) => {
+    await open(page, [shell], 390);
+    await shown(page, shell);
+    await startClaude(page);
+    await release(page);
+    await shown(page, claude);
+    await expect(input(page)).not.toBeFocused();
+    const { under } = await besideRows(page);
+    await screen(page).tap({ position: under });
+    await expect(input(page)).toBeFocused();
+  });
+});

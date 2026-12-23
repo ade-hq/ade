@@ -1,4 +1,5 @@
 use std::fs::{File, Metadata};
+use std::path::Path;
 
 /// Whether the opened file has exactly one name. An unavailable link count fails the check.
 pub fn has_single_file_link(file: &File, metadata: &Metadata) -> bool {
@@ -23,6 +24,36 @@ pub fn has_single_file_link(file: &File, metadata: &Metadata) -> bool {
             unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
         // SAFETY: A successful call initialized the output structure.
         success != 0 && unsafe { info.assume_init().nNumberOfLinks == 1 }
+    }
+}
+
+/// Which file lies at a path: another one, or the same one changed, compares as different.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileIdentity {
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+}
+
+/// The identity of the file at `path`, through links. None when there is no file, and on Windows.
+pub fn file_identity(path: &Path) -> Option<FileIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        let file = std::fs::metadata(path).ok()?;
+        Some(FileIdentity {
+            device: file.dev(),
+            inode: file.ino(),
+            size: file.len(),
+            changed: (file.ctime(), file.ctime_nsec()),
+        })
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        None
     }
 }
 

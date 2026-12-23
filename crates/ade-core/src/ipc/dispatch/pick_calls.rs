@@ -273,12 +273,7 @@ fn last_room(
     let holds: Vec<_> = holds
         .iter()
         .filter(|hold| hold.account_id != target)
-        .filter_map(|hold| {
-            Some(pick::Hold {
-                account_id: hold.account_id.clone(),
-                until: parse_limit_timestamp(&hold.until)?,
-            })
-        })
+        .filter_map(pick::Hold::of)
         .collect();
     let limits = &service.accounts.limits;
     for project in store.projects(false).map_err(|_| internal())? {

@@ -182,6 +182,7 @@ impl Service {
         let (row, source, departure) = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
+            super::gate::refuse_held(&store, id)?;
             let departure = store
                 .departure(request.role_key, id)
                 .map_err(super::store_error)?;

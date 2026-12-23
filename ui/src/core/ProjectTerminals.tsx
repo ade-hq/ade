@@ -65,6 +65,7 @@ import {
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
+import { PHONE_QUERY } from "../shell/phone";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -157,6 +158,13 @@ function failureCode(value: unknown): string | undefined {
   return typeof value.code === "string" ? value.code : undefined;
 }
 
+/** An agent a person started in this window, and where the focus was then. */
+type StartedAgent = {
+  id: string;
+  generation: number;
+  from: Element | null;
+};
+
 export function createProjectTerminals(
   core: CoreActions,
   projectId: () => string,
@@ -177,6 +185,9 @@ export function createProjectTerminals(
   >("creating");
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
+  // ADE-506: only the starts a person makes here set it. Recovery, a move, a
+  // handover, another agent and another window start agents without it.
+  const [startedAgent, setStartedAgent] = createSignal<StartedAgent>();
   const action = createAction(core);
   const client = () => core.terminalClient();
   // Read at once from what the core published: the checkout choice never
@@ -315,12 +326,17 @@ export function createProjectTerminals(
     setAttemptedAgent(undefined);
     setActivity("changingRole");
     const args: Args<"agent.relaunch"> = { ...launch.args, managed: false };
+    const from = document.activeElement;
     void action.run(async (track) => {
       const operation = prepareOperation("agent.relaunch", args);
       track(operation.opId);
       try {
         const result = await operation.attempt(connected);
-        if ("terminal" in result) setChosen(result.terminal.id);
+        if ("terminal" in result) {
+          const { id, generation } = result.terminal;
+          setChosen(id);
+          setStartedAgent({ id, generation, from });
+        }
         setRoleView("terminal");
       } catch (cause) {
         if (cause instanceof CoreError && cause.code === "generation_mismatch")
@@ -360,12 +376,18 @@ export function createProjectTerminals(
       setManagedLaunch({ op, args });
     }
     setActivity("changingRole");
+    const from = document.activeElement;
     void action
       .run(async (track) => {
         const operation = prepareOperation(op, args);
         track(operation.opId);
         const result = await operation.attempt(connected);
-        if ("terminal" in result) setChosen(result.terminal.id);
+        if ("terminal" in result) {
+          const { id, generation } = result.terminal;
+          setChosen(id);
+          if (op === "agent.start" || op === "agent.relaunch")
+            setStartedAgent({ id, generation, from });
+        }
         onSuccess?.(result);
       })
       .then((ok) => {
@@ -382,9 +404,16 @@ export function createProjectTerminals(
     setManagedLaunch(undefined);
     setAttemptedAgent(agent);
     setActivity(agent ? "launching" : "creating");
+    const from = document.activeElement;
     return action.run(async (track) => {
       const created = await core.createTerminal(input, track);
       setChosen(created.id);
+      if (agent)
+        setStartedAgent({
+          id: created.id,
+          generation: created.generation,
+          from,
+        });
       onCreated?.(created.id);
     });
   }
@@ -562,7 +591,15 @@ export function createProjectTerminals(
     setManagedLaunch(undefined);
     setAttemptedAgent(terminalAgent(current));
     setActivity("launching");
-    void action.run((track) => core.respawnTerminal(current, track));
+    const from = document.activeElement;
+    void action.run(async (track) => {
+      await core.respawnTerminal(current, track);
+      setStartedAgent({
+        id: current.id,
+        generation: current.generation + 1,
+        from,
+      });
+    });
   }
 
   const accounts = () => core.accounts();
@@ -638,6 +675,8 @@ export function createProjectTerminals(
       setChosen(id);
       if (changed) noteMove();
     },
+    startedAgent,
+    clearStartedAgent: () => setStartedAgent(undefined),
     roleView,
     setRoleView,
     /** Where the core last said a role tab's session file stands (adapters.md 13.4). */
@@ -791,6 +830,49 @@ export function ProjectTerminals(props: {
         previous?.agent === next?.agent,
     },
   );
+
+  // ADE-506: a start whose reply finds «Терминалы» closed asks for nothing.
+  createEffect(
+    () => !props.open && props.controls.startedAgent(),
+    (missed) => {
+      if (missed) props.controls.clearStartedAgent();
+    },
+  );
+  /** The agent just started here, once its own view shows and no form does. */
+  const agentToFocus = () => {
+    const started = props.controls.startedAgent();
+    const shown = view();
+    return started &&
+      !choosing() &&
+      shown?.id === started.id &&
+      shown.generation === started.generation
+      ? started
+      : undefined;
+  };
+  /**
+   * The person is still where the start left them: on what started the agent,
+   * on nothing, or on this section's heading, where the palette puts the
+   * focus. Not on a touch screen, where the focus opens the keyboard.
+   */
+  const startMayFocus = ({ from }: StartedAgent) => {
+    if (window.matchMedia(`(pointer: coarse), ${PHONE_QUERY}`).matches)
+      return false;
+    // Safari gives a pressed button no focus, so an open menu is looked for.
+    if (
+      document.querySelector(
+        "dialog[open], .more-menu-list:not([hidden]), .role-tab-menu:not([hidden])",
+      )
+    )
+      return false;
+    const active = document.activeElement;
+    return (
+      !active ||
+      active === document.body ||
+      active === from ||
+      active.id === heading ||
+      !isRendered(active)
+    );
+  };
 
   // ADE-73: the agent starts on «Обзор» or «Агенты»; here a terminal, plain
   // or running a client's CLI with the account the line under it names.
@@ -1523,8 +1605,18 @@ export function ProjectTerminals(props: {
                       role={isRole()}
                       agentRuns={agentRuns()}
                       label={text.screen}
-                      focusRequested={shellToFocus() === current().id}
-                      onFocusHandled={() => setShellToFocus(undefined)}
+                      focusRequested={
+                        shellToFocus() === current().id ||
+                        agentToFocus() !== undefined
+                      }
+                      mayFocus={() => {
+                        const started = agentToFocus();
+                        return !started || startMayFocus(started);
+                      }}
+                      onFocusHandled={() => {
+                        setShellToFocus(undefined);
+                        props.controls.clearStartedAgent();
+                      }}
                       ended={sessionEnded()}
                       initiallyDetached={
                         detachedTerminals.get(current().id) ===

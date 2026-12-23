@@ -519,6 +519,8 @@ export const ru: typeof en = {
         "Это окно из сборки для разработки и работает с установленным ядром. Перезапускать ядро отсюда не нужно.",
       reopen:
         "Рядом с этим окном нет ядра его сборки. Закройте окно и откройте установленный adehq заново, ядро остаётся работать.",
+      replaced:
+        "Файлы adehq обновились, а ядро работает из прежней сборки, и новый агент не смог бы сообщать, что он делает. Нажмите «Перезапустить ядро» вверху окна adehq на компьютере. Если кнопки нет, закройте окно и откройте adehq заново.",
       failed: "Ядро не перезапустилось.",
       reconnect: "Подключиться снова",
       incomplete: (reason: "timeout" | "other_build", build: string | null) =>
@@ -555,7 +557,17 @@ export const ru: typeof en = {
       overflow_maximum_unknown: "Расход аккаунта в выбранном окне неизвестен.",
       vendor_limit_reached: "Аккаунт исчерпал лимит подписки.",
       vendor_limit_unknown: "Текущий лимит подписки неизвестен.",
+      account_held: "Аккаунт на паузе",
     } as Partial<Record<string, string>>,
+    /** ADE-489: a start that an account's hold refused. */
+    held: {
+      account: (until: string) =>
+        `Аккаунт на паузе до ${moment(until)}. Снимите паузу или выберите другой аккаунт.`,
+      afterChoice: (until: string) =>
+        `Пока агент запускался, его аккаунт поставили на паузу до ${moment(until)}. Запустите агента ещё раз: ${appName} выберет другой аккаунт.`,
+      noneFree: (until: string) =>
+        `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
+    },
     unusableFix: {
       install: "Как установить клиент",
       missing: (path: string) => `Папки нет по пути ${path}`,
@@ -801,6 +813,7 @@ export const ru: typeof en = {
       share_reached: "Проект израсходовал свою долю лимита этого аккаунта.",
       overflow_maximum_exceeded:
         "Выбранный аккаунт превысил порог для резервного списка.",
+      account_held: "Выбранный аккаунт на паузе.",
       unknown: "Продолжить сессию сейчас нельзя.",
     } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
     noteReasons: {
@@ -1198,6 +1211,10 @@ export const ru: typeof en = {
       moveAction: "Перенести на другой аккаунт",
       moveBlocked: (role: string) =>
         `${role}: лимит исчерпан. Нет подходящего аккаунта для автоматического переноса.`,
+      moveHeld: (role: string, until: string) =>
+        `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
+      moveHoldEnded: (role: string) =>
+        `${role}: пауза аккаунта закончилась, запустите агента снова`,
       moveTo: "Аккаунт",
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
       moveApply: "Перенести",
@@ -1231,8 +1248,11 @@ export const ru: typeof en = {
       autoMoveSkipped: {
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
         codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
+        account_held: "Этот аккаунт на паузе.",
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
+      moveSkippedHeld: (until: string) =>
+        `Этот аккаунт на паузе до ${moment(until)}.`,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
       moveStep: {
         waiting_turn_end: "Перенос: ждём конец хода",
@@ -3620,6 +3640,8 @@ export const ru: typeof en = {
         hooks_question: "ждёт ответа",
         limit: "лимит исчерпан",
         move_blocked: "лимит исчерпан",
+        account_held: "аккаунт на паузе",
+        hold_ended: "запустите снова",
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",
         limit_reset: "лимит сброшен, нужно сообщение",
@@ -4815,6 +4837,7 @@ export const ru: typeof en = {
       noModel: "Модель или уровень усилий недоступны",
       clientUnavailable: "Клиент или действие на этой платформе недоступны",
       billing: "Не подтверждена работа по подписке",
+      held: "Аккаунт на паузе",
       noCandidate: "Нет доступного аккаунта",
       noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
       resume: "Продолжит сессию, если клиент подтвердит перенос",
@@ -6195,6 +6218,7 @@ export const ru: typeof en = {
         settling: "конца старого процесса",
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
+        account_held: "конца паузы аккаунта",
       } as Record<string, string>,
       nextCheck: (at: string) => `следующая проверка ${moment(at)}`,
       causes: {

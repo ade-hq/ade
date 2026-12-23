@@ -47,6 +47,7 @@ pub fn watch(config: PlatformConfig) {
     if START.set(start).is_err() {
         return;
     }
+    let _ = ade_platform::own_exe();
     let default = panic::take_hook();
     panic::set_hook(Box::new(move |panic| {
         default(panic);
@@ -127,7 +128,7 @@ fn tell(log: Option<PathBuf>) {
     if TOLD.swap(true, Ordering::AcqRel) || silent(|name| std::env::var_os(name)) {
         return;
     }
-    let Ok(program) = std::env::current_exe() else {
+    let Ok(program) = ade_platform::own_exe() else {
         return;
     };
     let _ = Command::new(program)

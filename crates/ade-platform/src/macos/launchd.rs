@@ -30,7 +30,7 @@ impl Agent {
         if self.isolated {
             return false;
         }
-        std::env::current_exe().is_ok_and(|exe| bundled_plist(&exe))
+        crate::own_exe().is_ok_and(bundled_plist)
     }
 
     pub(super) fn autostart(&self) -> Autostart {
