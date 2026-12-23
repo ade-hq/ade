@@ -557,7 +557,7 @@ The pending lifecycle stop after a returned task or submitted verdict follows ta
 
 ### 7.2 Message delivery
 
-No ADE component may write a message, mailbox notice or handover request into an agent's terminal input line. This applies to typing, paste, synthetic submissions, file pointers and writes through a proxy or another process. Waiting for the owner to stop typing, for the tab to lose focus or for it to reach rest is never a delivery path. The PTY input path carries explicit owner input and emulator protocol replies. Lifecycle controls have their own authorization and carry no message data.
+No ADE component may write a message, mailbox notice or handover request into an agent's terminal input line. This applies to typing, paste, synthetic submissions, file pointers and writes through a proxy or another process. Waiting for the owner to stop typing, for the tab to lose focus or for it to reach rest is never a delivery path. That a message is urgent, or that nobody has read it for long, changes nothing here: it goes to the next one instead (tasks 3.6). The PTY input path carries explicit owner input and emulator protocol replies. Lifecycle controls have their own authorization and carry no message data.
 
 Event: on 2026-12-16 at 05:2x +07, the owner reported that an agent's message was inserted into his terminal while he was typing and was submitted together with his unfinished draft.
 
@@ -578,7 +578,7 @@ A new generation's explicit launch brief travels through the vendor launch inter
 | `needs_owner` | the state is `waiting_approval` or `at_limit` | as adapters 6 reports them |
 | `ended` | the generation is over: the process ended, the tab was closed, or a newer generation runs | all |
 
-`turn_ended` is the display state and an invitation to look: a client's hook may still continue the turn, and a Codex tab may show a dialog. Reap may require `at_rest` (section 8). With `after`, `turn_ended`, `at_rest` and `needs_owner` count only evidence later than that time. A mail sender waits for the message id through `event.wait` (tasks 4.1).
+`turn_ended` is the display state and an invitation to look: a client's hook may still continue the turn, a command of the agent may still run in the background, and a Codex tab may show a dialog. Whether a worker has stopped without returning its task is a stricter question with a proof of its own, and the one who gave the task is told without asking (tasks 2.4). A lead therefore waits with `ade event wait` and uses `terminal.wait` for a launch or for one tab it is looking at. Reap may require `at_rest` (section 8). With `after`, `turn_ended`, `at_rest` and `needs_owner` count only evidence later than that time. A mail sender waits for the message id through `event.wait` (tasks 4.1).
 
 Result: `{met: [{terminal_id, generation, condition, at}], tabs, as_of}`, with `met` empty when the time is over. `tabs` has one entry per watched tab: `terminal_id`, `generation`, `state`, `agent_state`, `launch` (6.4), `at_rest` (true, false, or null where the client has no evidence), `last_error` and `limit`. Errors: `not_found` or `permission_denied` for a tab, `invalid_argument` for an empty or too long list, `unsupported` (`what: "at_rest"`) when `until` is only `at_rest` and no watched client has evidence for it, `too_many_requests` above 256 waits in the core.
 
@@ -768,8 +768,8 @@ With `docs/contracts/tasks.md` (ADE-139), read as a draft on 2026-12-12. That co
 | Here | There |
 | --- | --- |
 | who is calling: `Caller::Role {role_id, terminal_id, generation, seat}` is filled by CT-2 from the capability; a third value, `Caller::Cli {project_id?, seat?, session?}`, stands for callers outside, with the three fields only for a session | what a known caller may do with a task |
-| `terminal.wait`: a fact about a tab now, with no memory | `event.wait`: stored facts such as a return, a verdict, a CI result or mail, and the record `worker_ended` with its quiet time |
-| Messages from roles and duty sessions | `mail.send` stores the message (tasks 3). A native wake can signal the inbox. The recipient reads and acknowledges the stored message. |
+| `terminal.wait`: a fact about a tab now, with no memory | `event.wait`: stored facts such as a return, a verdict, a CI result or mail, and the records `worker_ended` and `worker_warned` with their proof and times (tasks 2.4) |
+| Messages from roles and duty sessions | `mail.send` stores the message (tasks 3), and an unanswered question goes up by tasks 3.6. A native wake can signal the inbox. The recipient reads and acknowledges the stored message. |
 | `role.reap`, also after a closed task (section 8) | the facts it uses: which tasks a role worked on, its open assignment, the close |
 | `started_by`: who started a role | which task a role works on and who dispatched it; the member `task` of `agent.start`, which `ade role start --task <KEY> --for work\|review` passes |
 | approvals of one request by the owner | review, CI and merge receipts |

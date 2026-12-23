@@ -100,7 +100,8 @@ Every change of a task adds one row to `task_events` in the transaction that mak
 | `created`, `updated` | the record; `updated` names the changed fields in `data.fields` |
 | `dispatched`, `returned`, `withdrawn`, `reassigned` | assignments (2.2). A `dispatched` that takes over from another agent names the earlier assignment and the cause (2.7). |
 | `session_changed` | another generation holds the assignment: `data.cause` is `restart`, `resume`, `move` (another account) or `handover` (another client or a fresh session with a pack) |
-| `worker_ended` | 2.4 |
+| `worker_ended`, `worker_warned` | 2.4 |
+| `raised` | a question or an unread event went one step up (3.6): `data.message_id` and `data.raised_to`, `pm` or `owner` |
 | `head_changed` | 1.3 |
 | `review_submitted`, `finding_resolved`, `fix_verified`, `same_maker_allowed`, `review_carried`, `ci_updated`, `merge_approved`, `merged` | section 5. `ci_updated` is written for each final result of each attempt, so a failed one stays in the journal after its rerun passed. |
 | `closed`, `reopened`, `regression` | 2.6 |
@@ -192,6 +193,7 @@ Work in this folder. When you are done, commit.
 [Wait for the quick checks: ade event wait --ci <commit> --handin]
 Then run: ade task return <KEY> --ready --head <commit> --summary "<what changed>" --report <file>
 If you cannot go on, run: ade task return <KEY> --blocked --summary "<what you need decided>"
+[If you need an answer and can go on after it: ade mail send --question --task <KEY> --text-file <file>, then ade event wait. Do not use your own question dialog: nobody may be at your screen.]
 [When the return succeeds, finish this turn.]
 Your messages: ade mail inbox. To write to whoever gave you the task: ade mail send --text-file <file>
 [<the prompt given with the start, such as a handoff brief>]
@@ -208,32 +210,106 @@ Submit the verdict: ade review submit <KEY> --head <head> --findings <file> --re
 When the verdict is accepted, finish this turn.
 ```
 
+The line about a question is left out when the owner gave the task, since `dispatcher` then has no mailbox (3.1) and `blocked` is the way. Event: a worker opens its client's question dialog at night; its lead knows the answer and cannot press a key there (control 7.2).
+
 For a role continuing in its current generation, the notice of `task.dispatch` carries the same instructions by mail. For a worker or reviewer on the return and resume path, those instructions are the brief of its next generation (2.2). The command names are those of 9.1.
 
-### 2.4 "The worker ended"
+### 2.4 When a worker finishes, asks or stops
 
-A worker that finishes runs `ade task return`, and that is the normal signal. An agent can also stop without it: it ends its turn with "done" in the chat, hits a limit, waits for an approval, or its process exits. The core then records `worker_ended` on the assignment and tells the dispatcher.
+Written anew for ADE-492 and not built yet: the code knows the reasons `exited`, `at_limit`, `needs_approval` and `turn_ended` and has no warnings.
+
+Whoever gave out an open `work` or `review` assignment hears each of these once, as a notice (3.1):
+
+| What happened | Notice | It stands on |
+| --- | --- | --- |
+| The worker finished, with a result | `hand_in`: `ready`, `blocked` or `declined`; for a review `verdict` | the worker's own `task.return` or `review.submit` (2.2). Nothing else counts as finished. |
+| It needs an answer | a `question` by mail (3.1), or `worker_stopped` with `needs_answer` or `needs_approval` when it asks in its own tab | the stored message; the tab's wait |
+| It stopped without a result | `worker_stopped` with the reason | the table below |
+| The model's provider refused the request because of its content | `worker_stopped` with `refused` | the client's own error code |
+| It runs, but something looks wrong | `worker_warning` | the warnings below |
 
 It applies to open `work` and `review` assignments. Standing at the prompt is normal for a role that holds a task for `plan` or `lead`, and is not reported. `terminal.wait` (control 7.3) shows the same facts about a tab to somebody who is watching it at that moment; `worker_ended` is stored and reaches the dispatcher later too.
+
+**The reasons of a stop.** The first that holds is recorded. "The tab's wait" is `waits` of [waiting.md](waiting.md): the core asks that one rule and derives nothing beside it, so the lead and the person never hear two different things about one tab.
 
 | Reason | Evidence, from the assignment's live generation | Recorded |
 | --- | --- | --- |
 | `exited` | the process ended: an exit, or `lost` after a crash of the core (`process_exit`) | at once; after a crash at start-up |
-| `at_limit` | the adapter's `limit.kind` is `usage_limit` (adapters 6.2) (`adapter_state`) | at once |
-| `needs_approval` | state `waiting_approval` (`adapter_state`) | after `worker_ended_quiet_ms`; the owner's own notice (core-ipc 4.9) does not wait for this |
-| `turn_ended` | Claude Code: confirmed idle (adapters 6.1) (`confirmed_idle`). Qwen Code and Antigravity CLI: state `waiting_input`; Codex: a `notify` report that its turn ended (`turn_report`). Any client with none of these: the quiet episode of core-ipc 4.9 (`quiet`). | `worker_ended_quiet_ms` after the last terminal output, input or report |
+| `refused` | the last turn ended with a code that the client gives a refusal for content (below) (`turn_error`) | after 60 s |
+| `signed_out` | the last turn ended because the account's sign-in no longer holds (`turn_error`) | after 60 s |
+| `needs_answer`, `needs_approval` | the tab's wait is `question`; it is `permission` or `hooks_question` (`adapter_state`) | after 60 s |
+| `limit_reset`, `no_account`, `resumed_idle`, `start_unconfirmed` | the tab's wait is `limit_reset`, `move_blocked`, `resumed_idle` or `start_unconfirmed` (`adapter_state`) | when that wait begins |
+| `at_limit` | the adapter's `limit.kind` is `usage_limit` (adapters 6.2) (`adapter_state`) | at once; 60 s later where the project lets ADE move its agents, so that ADE's own move is tried first |
+| `turn_failed` | the last turn ended with any other error, a short rate limit included (`turn_error`) | after 60 s |
+| `turn_ended` | the turn is over and nothing was handed in, by the rule below (`confirmed_idle`, `turn_report`, `adapter_state`) | after 60 s or five minutes, see there |
 
-`worker_ended_quiet_ms` is a `config.toml` key, 300,000 by default. It is five minutes because an agent often continues by itself within seconds of a turn's end: another hook continues it, or a background command reports back.
+The 60 s are for a person who sits at the tab: an answered request, a new sign-in or a message ends the matter there, and each notice costs the lead a turn. The person's own notice does not wait for them (waiting.md 4).
 
-Rules:
+`at_limit` does not wait until the work is known to stand, as the person's row does. The lead may have another agent free now, and the reset can be days away. `goes_on` says whether the agent will go on without anybody: Claude Code in a terminal by itself, a role with ADE's recovery for this case (recovery.md), or neither. `until` is the reset, or the end of a hold on the account. `exited` carries `goes_on` too, when ADE will bring the role back. If that fails, the dispatcher gets the `recovery_failed` notice beside the PM.
 
-1. One record per stop. Activity after it clears the row's `worker_ended`, and the next stop records again. The journal keeps each one.
-2. A generation that has an `event.wait` open has not ended: it is waiting on purpose. The time runs from the end of that wait.
+**When a turn has ended with nothing handed in.** All of these hold:
+
+1. The client reported the end of its last turn, and since then no prompt, no tool and no request came.
+2. The client names no work of its own that goes on: a command in the background, a subagent, a monitor, a wake-up it has set.
+3. Where the client cannot say that, the tab has no process that this turn started and that still runs: the core compares the tab's processes (platform 1.5) with those that were there when the turn began. A tab whose processes cannot be read has no such proof.
+4. The generation has no `event.wait` open. The time runs from the end of that wait.
+5. The worker has no question about this task open that nobody has answered (3.6). The time runs from the answer, so a worker that ended its turn after asking and does not read the answer is told as well.
+6. The tab has no wait of waiting.md, and no move or handover runs.
+
+Then `turn_ended` is recorded 60 s after the end where the client itself says 1 and 2, and otherwise after `worker_ended_quiet_ms` without output, input or a report. `worker_ended_quiet_ms` is a `config.toml` key, 300,000 by default: a client continues by itself within seconds of a turn's end, when another hook continues it or a command reports back. Input in the tab starts either time again, and an unsent line does not hold it longer.
+
+| Client | The end of the turn | Work of its own | Time |
+| --- | --- | --- | --- |
+| Claude Code, terminal and dialogue | `Stop`; in a dialogue also the settled turn (adapters 13.6) | the lists `background_tasks` and `session_crons` of that `Stop`. Recorded with 2.1.357, both ways of writing, for shell commands and wake-ups; other kinds are documented ([Stop input](https://code.claude.com/docs/en/hooks#stop-input)) | 60 s when both lists are there and empty |
+| Codex 0.180.0 | `task_complete` in the verified session's record, else its `notify` report | not said: `Stop` [has no such field](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/hooks/src/schema.rs#L618-L637), and the record [does not keep](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rollout/src/policy.rs) the start of a command. Processes decide | five minutes |
+| Qwen Code 0.31.0 | `Stop` | jobs and subagents are [documented](https://github.com/QwenLM/qwen-code/blob/v0.31.0/docs/users/features/hooks.md#stop), shell commands are not. Processes decide | five minutes |
+| Antigravity CLI | `Stop` with `fullyIdle: true`, or the status line `idle` | `fullyIdle: false` is [documented](https://antigravity.google/docs/hooks) and was never recorded. Processes decide too | five minutes |
+| OpenCode | the end of its execution (`agents/opencode/monitor.rs`) | not known. ADE starts no OpenCode role | five minutes |
+
+A turn that ended without a `Stop`, by Escape or an error, has no lists; there the processes decide for every client. Without proof nothing is recorded as an end. The tab then gets the warning `silent` at its time, so the case is told later and in other words, and is not lost. That is the price for a helper that a client starts in the middle of a turn and keeps: it counts as work until the warning.
+
+Event: an agent starts a build in the background, says "I will look at the result" and ends its turn. Until now it was reported as stopped after five minutes, and a lead that believes this starts a second agent in the same folder.
+
+What the agent wrote decides nothing. "Done" and "Shall I go on?" in the chat are both an ended turn; the lead reads them.
+
+**A refusal for content.** The notice names the task and the role. When the assignment is a review, `subject` holds what was to be reviewed and the text its round, so the lead sees which review is missing. The refusal is no verdict: the round stays open and the merge check goes on saying that a review is needed (5.4).
+
+ADE does nothing about it by itself. It sends no line to go on, starts no other model, moves no account and hands nothing over: the same request would most likely be refused again. The lead chooses: another wording, another agent (2.7), or taking the task back. While the text that caused it is in the session, the next message can be refused too, as Claude Code [documents](https://code.claude.com/docs/en/errors#usage-policy-refusal); the notice says so.
+
+| Client | Known by |
+| --- | --- |
+| Codex 0.180.0 | the last turn's `task_complete` has `error.codex_error_info` `cyber_policy`, `bio_policy` or `misalignment_policy_violation` ([source](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L2097-L2145)). The code decides, never the message |
+| Claude Code | not known yet. It shows a refusal as an API error ([documentation](https://code.claude.com/docs/en/errors#usage-policy-refusal)), while `StopFailure` [has no value for one](https://code.claude.com/docs/en/hooks#stopfailure-input). Until a recording names a field, it comes as `turn_failed` with the client's code |
+| Qwen Code, Antigravity CLI, OpenCode | not known; it comes as `turn_failed` or `turn_ended` |
+
+**Warnings.** These stop nothing and end nothing. One notice per case:
+
+| `worker_warning` | The case | Its bound | It ends with |
+| --- | --- | --- | --- |
+| `silent` | A turn runs, or one of points 1 to 3 above cannot be shown, and the client gave no sign of life: no report, no record in its session file, no part of an answer, no request to ADE, no input. What the terminal draws does not count where the client gives such signs, because a waiting screen redraws itself while the command behind it hangs. Not while the tab waits, stands at a limit or has an `event.wait` or a question open, and not before a wake-up that the client named | 30 minutes | the next sign of life |
+| `repeating` | The same tool was called with the same input again and again in one turn. ADE's own wait does not count | 20 times | the end of the turn |
+| `refusals` | The same request was refused again and again: by ADE with one reason for one operation (control 6.3), or by the client's own rule where it reports that | three in a row, or 20 in the generation | the generation; the same refusal is not told twice in it |
+
+Claude Code ends a command in front after ten minutes at most by default ([tools reference](https://code.claude.com/docs/en/tools-reference#timeout-and-output-limits)), so half an hour without any sign is no ordinary command. The bound is an estimate; a command that really takes longer costs the lead one look. ADE keeps a digest of the last call in memory, never the input. A client whose calls ADE cannot read gives no `repeating`: Claude Code, Qwen Code and Antigravity CLI report the tool after its use, Codex writes it into its record, and no recording shows a loop. Claude Code reports denials of its automatic mode only ([PermissionDenied](https://code.claude.com/docs/en/hooks#permissiondenied)), and ADE does not listen to that yet.
+
+Events: a test hangs on a lock, and the screen shows a running clock until the morning. An agent asks for the same missing file for an hour. A worker tries to start helpers, which its set does not allow, and rewords the command each time.
+
+**Rules.**
+
+1. One record and one notice per stop. A stop is one wait of the tab, by its `id`, or one ended turn. Another reason in the same stand is a new stop: a limit that has reset without the agent going on follows `at_limit`. Activity after a stop clears `worker_ended`, and the next stop records again. The journal keeps each one.
+2. A second return after a fix is a new event: each attempt has its own assignment (2.7). So is a return after a stop, and a stop after an answer.
 3. A stop that ADE caused on somebody's order (`agent.stop`, a relaunch, a move, a handover) is not `exited`.
-4. A return, a verdict or a recall ends the assignment, and nothing is recorded after it.
+4. A return, a verdict or a recall ends the assignment, and nothing is recorded or warned about after it.
 5. The record ends nothing. The assignment stays open and the role stays the holder, since the agent may go on as soon as somebody answers. The dispatcher looks, then writes to the role, recalls the task, restarts the role, or gives the task to another agent (2.7).
+6. The record, its journal row and the notice are one transaction, before anything is sent. What then happens to the notice while the lead works, stands, is stopped or starts again is 3.3, and 3.6 when nobody reads it.
 
-False alarm, accepted: an agent that ends its turn while a shell command of its own still runs in the background is reported after five minutes. It costs the dispatcher one look, and the notice says that the task was not returned.
+The text of a notice has three short parts: the task and what happened, since when and until when, and where to look. The client's code is named, its message is not.
+
+```text
+SHOP-12: the review by reviewer-2 stopped. The model's provider refused the request because of its content (cyber_policy). Review round 2 of <commit> is not finished.
+Since 14:20. adehq will not send it again. A message to the same session may be refused again.
+Look: ade task show SHOP-12, ade dialogue reviewer-2
+```
 
 ### 2.5 State, step and status
 
@@ -244,7 +320,7 @@ False alarm, accepted: an agent that ends its turn while a shell command of its 
 `status`, the first that applies:
 
 1. `closed`.
-2. `owner`: a question to the owner about this task has no answer yet (3.1).
+2. `owner`: a question about this task that was sent or raised to the owner has no answer yet (3.1, 3.6).
 3. `failed`: a required check of `head` failed, and the task is with a `plan` or `lead` holder.
 4. `returned`: the open `work` assignment has `attempt` above 1.
 5. `working`: the holder's agent is `starting` or `running` (adapters 6.1).
@@ -360,9 +436,9 @@ A message goes from a role, a session, the owner or the core to a role, a sessio
 | `note` | default: a status, an instruction, a fact |
 | `question` | needs an answer. A question to the owner stays in the overview's waiting list until it is answered, and puts its task on `owner` (2.5). |
 | `answer` | replies to a question (`reply_to`); the question is then answered |
-| `notice` | from the core only, with `notice.event` saying what happened: `dispatched`, `hand_in`, `verdict`, `withdrawn`, `worker_stopped` (2.4), `ci_final`, `ci_stalled` (5.3), `reassigned`, `closed`, `mail_failed`, `dispatch_settled` (7.4), `recovered` and `recovery_failed` (recovery.md). It carries the journal number, the assignment, the receipt, and for a hand-in or a verdict the commit or report, so nobody has to read the text to tell a hand-in from a worker that stopped. |
+| `notice` | from the core only, with `notice.event` saying what happened: `dispatched`, `hand_in`, `verdict`, `withdrawn`, `worker_stopped` and `worker_warning` (2.4), `unanswered`, `unread` and `answered` (3.6), `ci_final`, `ci_stalled` (5.3), `reassigned`, `closed`, `mail_failed`, `dispatch_settled` (7.4), `recovered` and `recovery_failed` (recovery.md). It carries the journal number, the assignment, the receipt, and for a hand-in or a verdict the commit or report, so nobody has to read the text to tell a hand-in from a worker that stopped. |
 
-Who gets a notice: `hand_in`, `verdict` and `worker_stopped` go to the dispatcher; `dispatched` and `reassigned` to the holder they are about; `withdrawn` to the holder whose assignment ended and to its dispatcher; `ci_final` to the `lead` holder, else the `plan` holder, and a failed one also to the author and the PM (below); `ci_stalled` to the same three; `closed` to the holders of the chain other than the one that closed it; `mail_failed` to the sender; `recovered` and `recovery_failed` to the PM the role's recovery policy names, else the project's one `pm` role, written in the transaction that closes the episode. These two are about a role, not a task: `task_id`, `n`, `assignment_id` and `receipt_id` are null and `subject` and `result` absent, and the text names the role, the cause and, on a give-up, the reason. Without a live PM the recovery history records `no_recipient`. The owner hears of a give-up through the notification channels, with no owner role-mail row. For `dispatch_settled`, the result goes to the original dispatcher even if it withdrew its own queued request. For other events, nobody gets a notice of what they did themselves. One operation sends each recipient at most one notice: a recall that ends several assignments names to each the one it held, else the one it gave out, and a close with `withdraw` sends `withdrawn` to those whose assignment it ends and `closed` to the others. Event: the PM recalls a worker, and the lead who waits for that worker's return would wait for ever. Where the recipient is the owner, the window shows the fact and no message is written. After a `task.reassign` they go to the new holder.
+Who gets a notice: `hand_in`, `verdict`, `worker_stopped` and `worker_warning` go to the dispatcher; `unanswered` and `unread` to the PM and `answered` to the one who was asked first (3.6); `dispatched` and `reassigned` to the holder they are about; `withdrawn` to the holder whose assignment ended and to its dispatcher; `ci_final` to the `lead` holder, else the `plan` holder, and a failed one also to the author and the PM (below); `ci_stalled` to the same three; `closed` to the holders of the chain other than the one that closed it; `mail_failed` to the sender; `recovered` and `recovery_failed` to the PM the role's recovery policy names, else the project's one `pm` role, written in the transaction that closes the episode. These two are about a role, not a task: `task_id`, `n`, `assignment_id` and `receipt_id` are null and `subject` and `result` absent, and the text names the role, the cause and, on a give-up, the reason. Without a live PM the recovery history records `no_recipient`. The owner hears of a give-up through the notification channels, with no owner role-mail row. When the role held an open `work` or `review` assignment, a `recovery_failed` also goes to its dispatcher, unless that is the same PM: it was told that the role would go on by itself (2.4). For `dispatch_settled`, the result goes to the original dispatcher even if it withdrew its own queued request. For other events, nobody gets a notice of what they did themselves. One operation sends each recipient at most one notice: a recall that ends several assignments names to each the one it held, else the one it gave out, and a close with `withdraw` sends `withdrawn` to those whose assignment it ends and `closed` to the others. Event: the PM recalls a worker, and the lead who waits for that worker's return would wait for ever. Where the recipient is the owner, the window shows the fact and no message is written. After a `task.reassign` they go to the new holder.
 
 CI that needs somebody (5.3). The author is the holder of the task's last `work` assignment, ended or not, while that role exists. The PM is the one the author's recovery policy names, else the project's one `pm` role, as for `recovered`; its notice belongs to no assignment, so `assignment_id` is null. A role that is two of the three gets one notice. A failed `ci_final` comes once per attempt and recipient, and its text names the failed check and links the run: `CI failed: <check>. <link>`. When two runs turn red within one reading, one notice names one of them, the one with the newest failed check, and the task page shows both. A `ci_stalled` comes once per stall and recipient, with `n` null, the commit in `subject`, `result` `not_started` or `no_change`, the run and attempt in `run` when the check has one, and the text `CI check <name> has not started for N minutes. <link>` or `CI check <name>: no change for N minutes. <link>`. Event: a job waits for a runner that never comes, and the task shows "running" for the rest of the night.
 
@@ -377,7 +453,7 @@ Who may write to whom, beyond the sets (`permission_denied`, `details.reason: "o
 | set `pm` | every live role and session of the project, and the owner |
 | the owner | every live role and session of the project |
 
-A session has the row of its set. Only the PM writes to the owner, because the PM is who the owner talks to. Event: five workers each put a question on the overview that their lead could have answered.
+A session has the row of its set. Only the PM writes to the owner, because the PM is who the owner talks to. A question that nobody answered reaches the owner through the core (3.6). Event: five workers each put a question on the overview that their lead could have answered.
 
 Messages stay inside a project. `origin.installation_id` is the installation the message was written on (core-ipc 7). Every message has it from the first version, so messages that another installation forwards later fit the same record.
 
@@ -398,7 +474,7 @@ Rules:
 
 1. `delivered` belongs to the generation that received it. When that generation ends before the confirmation, the message is `queued` again for the next one. Event: the agent reads its inbox and hits its limit or is replaced before it acts. A session has no generation, so for it only rule 2 applies.
 2. A message not confirmed within `mail_lease_ms` (`config.toml`, 600,000) of its delivery is `queued` again. After the third delivery without a confirmation it is `failed` with `not_acknowledged`. Event: the agent's context is compacted right after it read the message.
-3. A `notice` is `acked` on delivery and never comes again: the journal holds its fact. After a compaction or a restart an agent finds where its tasks stand with `ade task list --mine`.
+3. A `notice` is `acked` on delivery and never comes again: the journal holds its fact. After a compaction or a restart an agent finds where its tasks stand with `ade task list --mine`. One case is different: when a role gets a fresh session (a new start, a handover), a `hand_in`, `verdict` or `worker_stopped` that its previous generation received within `mail_lease_ms` of its end is `queued` once more. A resumed session has the text in its conversation, so nothing is repeated there. Event: a lead reaches its limit in the very turn that its waiting command started, and another agent takes its seat.
 4. When a role's message becomes `failed`, its sender gets a notice. A failed notice causes none.
 5. The owner's messages are shown by the window and the phone, which confirm them with `mail.ack` once the owner has opened them.
 6. Order: an inbox is read oldest first. Nothing promises an order between two senders.
@@ -426,6 +502,21 @@ Until a qualified wake is available, an idle running role keeps mail `queued` wi
 Event: an idle standing role has queued mail and the owner needs to know why it has yet to respond.
 
 Event: relaunching an idle tab to deliver mail can destroy the owner's unfinished draft.
+
+What this means for a lead, when a worker finishes, asks or stops (2.4):
+
+| The lead at that moment | What happens |
+| --- | --- |
+| has an `event.wait` open, idle or in a turn | the wait takes the notice at once, and the agent goes on with it when its client wakes it (below) |
+| works, without a wait | the notice is stored; the lead gets it with its next inbox read or wait. In a dialogue the core starts a turn for it when the running one is over |
+| stands idle in a dialogue | the core starts one turn that says there is mail, at once. An unsent text in the composer stays as it is |
+| stands idle in a terminal, without a wait | the notice is stored and the tab has its unread mark. Nothing is typed there, whether or not a draft stands in the line. 3.6 tells the PM and then the person |
+| stands at a limit or waits for the person | the same |
+| is stopped, or starts again | the notice is stored under the role and not under the session. The next generation reads it |
+| was replaced: `task.reassign` | it goes over with the tasks (2.2) |
+| was removed | its workers' assignments were withdrawn with it, and each holder was told (2.2) |
+
+A notice is one stored row, and an answer that is being written holds it, so two waits never get it twice (3.2). So the lead hears at once in a dialogue, or with an open wait. The brief of a lead in a terminal therefore tells it to end each turn with `ade event wait` in the background, exactly this command, so that ADE knows its own wait among the client's background work. Claude Code [documents](https://code.claude.com/docs/en/hooks#stop-input) that background work wakes the session again; that the end of this command does so in a terminal still needs its recording (adapters 6.6). For the other clients nothing is known. Where no turn follows, 3.6 notices it.
 
 The persisted message id, stable role and project scope govern delivery. A wake attempt belongs to the verified live generation. One notice may cover the queued messages. Coalesce attempts within the existing one-minute cooldown and stop when a qualified path disappears, a wait takes the mail or the recipient changes generation. A vendor receipt can settle the notice attempt. Only the completed authorized inbox or wait response advances mail to `delivered`; the recipient's ack or reply advances it to `acked`. A send to the transport, a prompt hook report or a turn completion is insufficient for either state. The delivery lease of 3.2 starts on delivery.
 
@@ -478,6 +569,36 @@ The check covers `text` of `mail.send`, `body` of `task.comment`, `summary` of `
 | `23:58` at stamp 00:02 | passes: two minutes to midnight yesterday |
 
 The word lists live in one file with the tests of this table, so a false refusal is fixed by adding a word and a row.
+
+### 3.6 When nobody answers or reads
+
+Two things go up to the next one when they stay where they are:
+
+- a `question` about a task from the holder of an open assignment to its dispatcher, without an answer;
+- a `hand_in`, `verdict` or `worker_stopped` that nobody has read: it is still `queued`, or a wait took it while the agent stood idle and no turn has followed. Its time runs only while the dispatcher is in no turn, since an agent at work reads it afterwards.
+
+| Step | Who | When | How |
+| --- | --- | --- | --- |
+| 1 | the one who gave the task | when it is sent | the message itself (3.3) |
+| 2 | the project's PM | 15 minutes later | a notice: `unanswered` with the question in full, or `unread` with the role and the number of its unread events |
+| 3 | the person | 15 minutes after step 2 | a row in the overview's waiting list and one notice over the channels of core-ipc 4.9. A question is answered in the row; an unread one opens the role's tab |
+
+Step 2 falls away when the PM is the dispatcher or the one who asks, or when the project has no `pm` role; the person then comes after the first 15 minutes. When the owner gave the task, a question is refused (3.1) and the window shows the return, so nothing goes up. The times are constants and an estimate: a lead in the middle of its own work should get to answer first, and a worker should not lose an evening.
+
+What ends it:
+
+- An answer, from whichever step it comes. The first one counts: it goes to the one who asked, and the lead gets `answered` with the answer, so that it does not decide the same thing differently. The PM and the owner may reply to a question that was raised to them although it was not addressed to them.
+- A reply of another kind (`ade mail send --reply <id>` without an answer) from someone who was asked: somebody is on it. The time of the present step starts again.
+- The end of the asker's assignment, by a return, a recall or the close of the task.
+- For an unread event, its delivery in a turn, or the turn that follows it.
+
+Once per case: one notice per question and step. For unread events one per dispatcher and step until it has read them, however many come. Each step is a `raised` row of the journal, written with its notice, so a restart repeats none, and step 3 counts from the row of step 2. Event: the computer slept, and both times are long over when it wakes; the PM still has its 15 minutes.
+
+A request in the worker's own tab does not go this way. A permission, or a question in the client's own dialog, can be answered only in that tab or its dialogue, so it is in the overview's waiting list at once (waiting.md 2), and the lead is told after 60 s (2.4) and can help by another way: a message, a recall, a fresh start.
+
+Nothing in this section writes into a terminal or sends what stands there (control 7.2).
+
+Events: a lead reaches its weekly limit while its worker asks which of two tables to change. A lead in a terminal ends its turn and forgets to wait, three workers hand in, and the project stands until the morning.
 
 ## 4. Waiting
 
@@ -1007,7 +1128,8 @@ CREATE UNIQUE INDEX task_dispatch_queue_active ON task_dispatch_queue(task_id) W
 - Store the pending return stop with the returned generation and the owner-input position recorded at acceptance (2.2). Queue creation commits `task_dispatch_queue`, the journal event and the `task.dispatch` receipt together. Repeating that `op_id` returns the original response (core-ipc 2.8). Read the current queue state through `task.get`, the journal or the dispatcher notice. On a clear stop and valid approvals, under the task and lifecycle locks, commit the assignment, its initial generation, launch receipt and the queue's `admitted` state in one transaction. A recovered launch uses that receipt. Recall by queue id, task close and role removal settle queued requests as `withdrawn` (7.4).
 - On restart, recover queued requests from the store. A crash does not certify an orderly stop or clear the previous generation's session lease (adapters 10). Resume queue processing only when generation and survivor evidence allow it, and recheck the dispatcher, holder, target and binding. Approval state is in memory (control 5.2). Ask again under the original dispatcher's recorded role or named session when approval is required, and refuse the queue if that identity no longer has authority. An already admitted queue entry follows launch recovery, without spawning again.
 - Start-up, after core-ipc 1.7 step 6: a message `delivered` to a generation that has ended becomes `queued`, except a notice; a `nudge` with result `pending` becomes `unconfirmed`; open `work` and `review` assignments whose generation is `lost` get `worker_ended` `exited`; an assignment admitted with an `agent.start` that start-up settles as failed ends with `start_failed`. Nothing is sent to GitHub until a head needs a reading.
-- `mail_lease_ms` and `worker_ended_quiet_ms` run from stored times, so a restart neither forgets nor repeats them.
+- `mail_lease_ms` and `worker_ended_quiet_ms` run from stored times, so a restart neither forgets nor repeats them. The two steps of 3.6 run from `sent_at` and from the `raised` row.
+- Sections 2.4 and 3.6 need no schema step. The new reasons and their fields are in the JSON of `task_assignments.worker_ended`, the notices in `messages`, and `worker_warned` and `raised` are kinds of `task_events`, whose column has no fixed list. A standing warning is in memory only: a restart of the core ends the generation, and the case with it.
 
 ### 6.3 Retention
 
@@ -1018,7 +1140,7 @@ CREATE UNIQUE INDEX task_dispatch_queue_active ON task_dispatch_queue(task_id) W
 
 ### 6.4 Configuration
 
-New `config.toml` keys: `worker_ended_quiet_ms` (300,000), `mail_lease_ms` (600,000). The limits of 3.1, 1.2 and 4.2 are constants in the schemas.
+New `config.toml` keys: `worker_ended_quiet_ms` (300,000), `mail_lease_ms` (600,000). The 60 s, 30 minutes and counts of 2.4 and the 15 minutes of 3.6 are constants. The limits of 3.1, 1.2 and 4.2 are constants in the schemas.
 
 ## 7. Wire
 
@@ -1171,7 +1293,12 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     { "type": "object", "required": ["kind", "head"], "properties": { "kind": { "const": "commit" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false },
     { "type": "object", "required": ["kind", "report_id"], "properties": { "kind": { "const": "report" }, "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false } ] },
   "TaskGeneration": { "description": "One role generation that held an assignment (tasks.md 5.1).", "type": "object", "required": ["terminal_id", "generation", "client", "model", "vendors", "started_at", "ended_at"], "properties": { "terminal_id": { "$ref": "#/$defs/Uuid7" }, "generation": { "type": "integer", "minimum": 1 }, "client": { "$ref": "#/$defs/AccountClient" }, "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] }, "vendors": { "description": "The vendor of the launch model, then of other models its usage records name.", "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "started_at": { "$ref": "#/$defs/Timestamp" }, "ended_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } },
-  "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval"] }, "evidence": { "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state"] }, "at": { "$ref": "#/$defs/Timestamp" } } },
+  "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval", "needs_answer", "limit_reset", "no_account", "resumed_idle", "start_unconfirmed", "signed_out", "turn_failed", "refused"] }, "evidence": { "description": "quiet stands only in records written before ADE-492.", "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state", "turn_error"] }, "at": { "$ref": "#/$defs/Timestamp" },
+    "wait": { "description": "The id of the tab's wait it stands on (waiting.md 1).", "type": "string", "maxLength": 200 },
+    "until": { "description": "The reset of the limit, or the end of the hold, when known.", "$ref": "#/$defs/Timestamp" },
+    "goes_on": { "description": "at_limit and exited: the agent goes on without anybody.", "type": "boolean" },
+    "error": { "description": "signed_out, turn_failed and refused: the client's own code, never its message.", "type": "string", "maxLength": 64 } } },
+  "TaskWorkerWarning": { "description": "tasks.md 2.4: stands while the case lasts.", "type": "object", "required": ["kind", "since", "at"], "properties": { "kind": { "enum": ["silent", "repeating", "refusals"] }, "since": { "$ref": "#/$defs/Timestamp" }, "at": { "$ref": "#/$defs/Timestamp" }, "count": { "type": "integer", "minimum": 1 } } },
   "TaskContinues": { "description": "The assignment this one takes over from another agent (tasks.md 2.7).", "type": "object", "required": ["assignment_id", "cause"], "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "cause": { "enum": ["limit", "exited", "replaced"] } }, "additionalProperties": false },
   "TaskAssignmentEnd": { "type": "object", "required": ["reason", "at"], "properties": { "reason": { "enum": ["returned", "reviewed", "withdrawn", "taken_over", "closed", "role_removed", "start_failed"] }, "result": { "description": "With returned only.", "enum": ["ready", "blocked", "declined"] }, "summary": { "$ref": "#/$defs/TaskText" }, "report": { "$ref": "#/$defs/TaskReportRef" }, "head": { "$ref": "#/$defs/CommitId" }, "handin_receipt_ids": { "description": "The CI receipts the hand-in checks were accepted with (tasks.md 2.2).", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/Uuid7" } }, "at": { "$ref": "#/$defs/Timestamp" } } },
   "TaskAssignment": { "type": "object", "required": ["id", "task_id", "parent_id", "holder", "purpose", "attempt", "by", "note", "subject", "continues", "same_maker_id", "state", "end", "worker_ended", "generations", "started_at"], "properties": {
@@ -1186,7 +1313,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     "same_maker_id": { "description": "The exception a review was dispatched under (tasks.md 5.2).", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
     "state": { "enum": ["open", "ended"] },
     "end": { "oneOf": [{ "$ref": "#/$defs/TaskAssignmentEnd" }, { "type": "null" }] },
-    "worker_ended": { "oneOf": [{ "$ref": "#/$defs/TaskWorkerEnded" }, { "type": "null" }] },
+    "worker_ended": { "oneOf": [{ "$ref": "#/$defs/TaskWorkerEnded" }, { "type": "null" }] }, "worker_warning": { "$ref": "#/$defs/TaskWorkerWarning" },
     "generations": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/TaskGeneration" } },
     "started_at": { "$ref": "#/$defs/Timestamp" } } },
   "TaskClose": { "description": "tasks.md 2.6. A null value was not recorded, is listed in missing and is never read as zero or a pass.", "type": "object", "required": ["outcome", "gate", "first_gate", "reviews", "verdict", "accepted", "serious", "findings", "rollback", "commits", "size", "worker_ended_at", "superseded_by", "note", "typed", "missing", "by", "at"], "properties": {
@@ -1237,9 +1364,9 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     "earlier_closes": { "description": "Closes that a reopening ended, newest first.", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/TaskClose" } } } },
   "TaskEvent": { "description": "One row of the journal (tasks.md 1.4).", "type": "object", "required": ["n", "task_id", "project_id", "kind", "by", "at", "data"], "properties": {
     "n": { "type": "integer", "minimum": 1 }, "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
-    "kind": { "enum": ["created", "updated", "dispatched", "returned", "withdrawn", "session_changed", "reassigned", "worker_ended", "head_changed", "review_submitted", "finding_resolved", "fix_verified", "same_maker_allowed", "review_carried", "ci_updated", "merge_approved", "merged", "closed", "reopened", "regression"] },
+    "kind": { "enum": ["created", "updated", "dispatched", "returned", "withdrawn", "session_changed", "reassigned", "worker_ended", "worker_warned", "raised", "head_changed", "review_submitted", "finding_resolved", "fix_verified", "same_maker_allowed", "review_carried", "ci_updated", "merge_approved", "merged", "closed", "reopened", "regression"] },
     "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" },
-    "data": { "description": "The ids of the rows the event names (tasks.md 1.4).", "type": "object", "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "receipt_id": { "$ref": "#/$defs/Uuid7" }, "finding": { "$ref": "#/$defs/TaskFindingId" }, "head": { "$ref": "#/$defs/CommitId" }, "fields": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 64 } }, "cause": { "description": "session_changed: the first four. dispatched with continues: the last three.", "enum": ["restart", "resume", "move", "handover", "limit", "exited", "replaced"] }, "from": { "$ref": "#/$defs/TaskHolder" }, "to": { "$ref": "#/$defs/TaskHolder" }, "note": { "$ref": "#/$defs/TaskText" } } } } },
+    "data": { "description": "The ids of the rows the event names (tasks.md 1.4).", "type": "object", "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "receipt_id": { "$ref": "#/$defs/Uuid7" }, "finding": { "$ref": "#/$defs/TaskFindingId" }, "head": { "$ref": "#/$defs/CommitId" }, "fields": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 64 } }, "cause": { "description": "session_changed: the first four. dispatched with continues: the last three.", "enum": ["restart", "resume", "move", "handover", "limit", "exited", "replaced"] }, "from": { "$ref": "#/$defs/TaskHolder" }, "to": { "$ref": "#/$defs/TaskHolder" }, "note": { "$ref": "#/$defs/TaskText" }, "message_id": { "description": "raised.", "$ref": "#/$defs/Uuid7" }, "raised_to": { "description": "raised.", "enum": ["pm", "owner"] } } } } },
   "TaskMailTo": { "oneOf": [
     { "type": "object", "required": ["kind", "role_id"], "properties": { "kind": { "const": "role" }, "role_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
     { "type": "object", "required": ["kind", "session"], "properties": { "kind": { "const": "cli" }, "session": { "$ref": "#/$defs/Slug" } }, "additionalProperties": false },
@@ -1247,10 +1374,11 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["dispatcher", "owner"] } }, "additionalProperties": false } ] },
   "TaskMailText": { "type": "string", "minLength": 1, "maxLength": 16384 },
   "TaskNotice": { "description": "What a notice is about, so a reader tells the events apart without parsing text (tasks.md 3.1).", "type": "object", "required": ["event", "n", "assignment_id", "receipt_id"], "properties": {
-    "subject": { "description": "hand_in when ready, and verdict: what it is about.", "$ref": "#/$defs/TaskSubjectRef" },
-    "event": { "enum": ["dispatched", "hand_in", "verdict", "withdrawn", "worker_stopped", "ci_final", "ci_stalled", "reassigned", "closed", "mail_failed", "recovered", "recovery_failed"] },
+    "subject": { "description": "hand_in when ready, verdict, and worker_stopped of a review: what it is about.", "$ref": "#/$defs/TaskSubjectRef" },
+    "message_id": { "description": "unanswered and answered: the question. unread: the oldest unread notice.", "$ref": "#/$defs/Uuid7" },
+    "event": { "enum": ["dispatched", "hand_in", "verdict", "withdrawn", "worker_stopped", "worker_warning", "unanswered", "unread", "answered", "ci_final", "ci_stalled", "reassigned", "closed", "mail_failed", "recovered", "recovery_failed"] },
     "n": { "description": "The journal row; null for ci_stalled, mail_failed, recovered and recovery_failed.", "type": ["integer", "null"], "minimum": 1 },
-    "assignment_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "receipt_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "result": { "description": "hand_in: ready, blocked or declined. verdict: approve or changes. worker_stopped: its reason. withdrawn: recalled, closed, role_removed or taken_over. ci_final: passed or failed. ci_stalled: not_started or no_change.", "type": "string", "maxLength": 32 },
+    "assignment_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "receipt_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "result": { "description": "hand_in: ready, blocked or declined. verdict: approve or changes. worker_stopped: its reason. worker_warning: its kind. withdrawn: recalled, closed, role_removed or taken_over. ci_final: passed or failed. ci_stalled: not_started or no_change.", "type": "string", "maxLength": 32 },
     "run": { "description": "ci_stalled: the workflow run and attempt that stands still, when the check has one.", "type": "object", "required": ["id", "attempt"], "properties": { "id": { "type": "integer", "minimum": 1 }, "attempt": { "type": "integer", "minimum": 1 } } } } },
   "TaskMailDelivery": { "type": "object", "required": ["state", "reach", "deliveries", "delivered_at", "acked_at", "nudge", "failed"], "properties": {
     "state": { "enum": ["queued", "delivered", "acked", "failed"] },
@@ -1266,7 +1394,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     "from": { "$ref": "#/$defs/TaskActor" },
     "to": { "oneOf": [{ "$ref": "#/$defs/TaskHolder" }, { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false }] },
     "kind": { "enum": ["note", "question", "answer", "notice"] }, "notice": { "description": "Set when kind is notice.", "oneOf": [{ "$ref": "#/$defs/TaskNotice" }, { "type": "null" }] }, "text": { "$ref": "#/$defs/TaskMailText" },
-    "reply_to": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "sent_at": { "$ref": "#/$defs/Timestamp" }, "delivery": { "$ref": "#/$defs/TaskMailDelivery" } } },
+    "reply_to": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "sent_at": { "$ref": "#/$defs/Timestamp" }, "raised": { "description": "tasks.md 3.6: the last step it went up to; absent before the first.", "type": "object", "required": ["to", "at"], "properties": { "to": { "enum": ["pm", "owner"] }, "at": { "$ref": "#/$defs/Timestamp" } } }, "delivery": { "$ref": "#/$defs/TaskMailDelivery" } } },
   "TaskFindingId": { "description": "The round it was first reported in and its number there. It keeps the id when its severity changes (tasks.md 5.2).", "type": "string", "pattern": "^F[1-9][0-9]?\\.[1-9][0-9]{0,2}$" },
   "TaskFinding": { "description": "One finding over all rounds.", "type": "object", "required": ["id", "severity", "reported", "action"], "properties": {
     "id": { "$ref": "#/$defs/TaskFindingId" }, "severity": { "description": "As last reported.", "enum": ["blocking", "minor"] },
@@ -1583,11 +1711,11 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 | Task, «Ревью» | each round with the reviewer, its model's maker, the verdict and the report on tap; between the rounds the lead's own checks of a fix, under that name; the findings once each, with every severity they had and what became of them. A receipt that does not cover what the task offers is marked, and so is an exception for the same maker, with its reason. | `reviews`, `verifications`, `findings`, `same_maker`, `task.report` |
 | Task, «Проверки» | the required checks of the head, each attempt with a link to its run, and why one does not count; above them, in words, a check that has not started, a run without a change or a wait for approval, with the time of the last change and a link | `checks`, `ci_standing` |
 | Task, «Слияние» | the nine items, the failing ones first; for a stack the tasks in their order, each with its own seven; the approval; after the merge the commits and the method | `merge.check` when opened and on `task.updated`, `merge` |
-| «Ждёт вас» | one row per open question, with the project, the task and the PM, next to the rows that exist. A tap opens the question. | `mail.list` with `to_owner` and `unanswered` |
+| «Ждёт вас» | one row per open question to the owner or raised to the owner (3.6), with the project, the task and who asks, next to the rows that exist. A tap opens the question. One row for a role that does not read what happened to its tasks (3.6); a tap opens its tab. | `mail.list` with `to_owner` and `unanswered`, which includes raised questions; `unread_raised: true` beside `unread_mail` on the terminal or the role |
 | The section Overview | everything that waits for the owner over all projects, by kind, the oldest first in each, with the project on every row: open proposals (owner-pages), questions, what each running agent waits with, whatever its client (waiting.md: a permission request, a question, a limit, a start that nothing confirmed), pending approvals (control 10), blocked account moves, tasks at the step `merge` whose check is ready and has no approval yet, and CI that only the owner can move: a failed or stalled one when none of the roles in `ci_told` runs, and an approval that `can_approve` says the owner can give. A proposal, a question, a request of a managed dialogue (adapters 13.6) and an approval are answered in place with the operation their own screen uses. Every other wait of an agent opens its tab: a request in a raw terminal, Codex's question about ADE's hooks included, can be answered only there. A finished turn gives no row. A blocked move opens its terminal, a merge its task, where the diff is inspected first, and CI its task. A list that could not be read says so in its place. The left panel shows the number of rows, marked while a list did not answer. No event says that only the target branch moved, so a ready merge is checked again when its task changes or another task of the project closes. | `proposal.list` with `state: open`, `owner_pages.changed`; `mail.list` with `to_owner` and `unanswered`, `mail.updated`; `task.list`, `task.updated`, `ci_told`, `merge.check`; `control.approval.list`; the terminals with their `waits`, and `dialogue.turn` while a permission request of a managed dialogue is open |
 | A closed task | the close record (2.6). What is in `missing` reads «не записано», and typed values are marked. | `TaskDetail.close` |
 | «Обзор», the row for the team | as today, with real numbers, at most eight open tasks | `task.list` |
-| «Агенты», a role | its task beside the set and the starter of control 10, and «закончил, но не вернул задачу» after `worker_ended` | `TaskSummary.holder`, `worker_ended` |
+| «Агенты», a role | its task beside the set and the starter of control 10, and after `worker_ended` or with a `worker_warning` the words for its reason (below), with the time. The role tab's header has the same line, unless it already shows the tab's own wait. The task shows it under «Путь задачи» | `TaskSummary.holder`, `worker_ended`, `worker_warning` |
 | Project «Настройки», new part «Слияние» | the policy as plain choices: who reviews, how many rounds, which checks, the target branch | `task.policy.get`, `task.policy.set` |
 | «Модели» | 8.2 in place of «Рейтинга пока нет» | `usage.models` |
 
@@ -1601,7 +1729,22 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | --- | --- | --- |
 | delivery `queued`, by `reach` | «ожидает уведомления агента» (`nudge`), «прочтёт, когда проверит почту» (`on_read`), «агент остановлен, прочтёт после запуска» (`stopped`) | "waiting to notify the agent", "read when the agent checks its mail", "agent stopped, read after the next start" |
 | `delivered`, `acked`, `failed` | «доставлено», «прочитано», «не дошло» | "delivered", "read", "not delivered" |
-| `worker_ended` | «закончил ход, но не вернул задачу» | "ended its turn without returning the task" |
+| `turn_ended` | «закончил ход, но не вернул задачу» | "ended its turn without returning the task" |
+| `exited`; with `goes_on` | «агент завершился, задача не сдана»; «агент завершился, adehq запустит его снова» | "the agent has exited, the task is not handed in"; "the agent has exited, adehq will start it again" |
+| `needs_answer`, `needs_approval` | «ждёт вашего ответа», «ждёт вашего разрешения» | "waits for your answer", "waits for your permission" |
+| `at_limit`; with `goes_on`; without a known time | «лимит исчерпан до {time}»; «лимит исчерпан, продолжит сам после {time}»; «лимит исчерпан» | "limit used up until {time}"; "limit used up, goes on by itself after {time}"; "limit used up" |
+| `limit_reset` | «лимит сброшен, но агент не продолжил» | "the limit has reset, but the agent did not go on" |
+| `no_account`; with `until` | «лимит исчерпан, другого аккаунта нет»; «нет свободного аккаунта до {time}» | "limit used up, no other account"; "no free account until {time}" |
+| `resumed_idle` | «сессия возобновлена, но агент не продолжил» | "session resumed, but the agent did not go on" |
+| `start_unconfirmed` | «запуск не подтверждён» | "start not confirmed" |
+| `signed_out` | «нужно снова войти в аккаунт» | "the account needs a new sign-in" |
+| `turn_failed` | «ответ прервался из-за ошибки» | "the answer broke off with an error" |
+| `refused`; on the task of a review; under it on the task | «модель отказалась отвечать из-за содержания запроса»; «ревью не закончено: модель отказалась отвечать из-за содержания»; «adehq не повторяет такой запрос. Что делать дальше, решает {role}.» | "the model refused to answer because of the request's content"; "review not finished: the model refused to answer because of the content"; "adehq does not repeat such a request. {role} decides what to do next." |
+| `silent` | «не подаёт признаков работы уже {n} мин» | "no sign of work for {n} min" |
+| `repeating` | «повторяет одно и то же действие» | "keeps repeating the same action" |
+| `refusals` | «снова просит то, что ему не разрешено» | "keeps asking for what it is not allowed to do" |
+| a raised question, under who asks | «Нет ответа от {role} уже {n} мин»; with both «Нет ответа ни от {role}, ни от {pm}» | "No answer from {role} for {n} min"; "No answer from {role} or {pm}" |
+| a role that does not read (row; notice) | «{role} не читает сообщения о своих задачах: {n}»; «Не читает сообщения о задачах: напишите ему» | "{role} does not read messages about its tasks: {n}"; "Does not read messages about its tasks: write to it" |
 | outcomes | «влита», «отменена», «заменена задачей {key}», «исход неизвестен» | "merged", "abandoned", "replaced by {key}", "outcome unknown" |
 | a receipt that does not cover the head | «для старого коммита {commit}» | "for an older commit {commit}" |
 | a fix verification; a carried review | «правку проверил лид»; «ревью перенесено с {commit}, изменение то же» | "the lead checked the fix"; "review carried over from {commit}, same change" |
@@ -1609,6 +1752,8 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | a missing close field | «не записано» | "not recorded" |
 | merged without an approval | «влито без проверки» | "merged without a check" |
 | review items | «другой производитель модели», «все замечания закрыты», «основная ветка внутри» | "another model maker", "all findings settled", "contains the target branch" |
+
+The journal of a task names the reason with the same words in place of one "agent stopped" for all.
 
 On a phone at 390 px a task opens as one list of folded parts (path, request, messages, review, checks, merge) with one line each, and the first part that needs attention is open.
 
@@ -1653,6 +1798,11 @@ These come from what our own team did in its last tasks. A card is done when its
 | F13 | F1 with every command typed in the tab of the role it belongs to, by fake agents in role tabs that authenticate with their role's capability, on the installed program. | Each journal row names the role and generation that did it, and none names the owner. | T8 |
 | F14 | The lead is a session from outside; worker and reviewer are roles. Then the lead moves into ADE. | The session dispatches, waits and merges as in F1. It is refused as a reviewer. Opened again under its name, it still holds its tasks. `task.reassign` gives the tasks and the unread mail to the new role, and the next return reaches that role. | T2, T3, T8 |
 | F15 | An author waits 70 minutes for a review and helped on a second task that closes; a designer's seat with the set `worker` finishes a task. | Both stay, with `task_open` and `standing` or `owner_started`. Once all its tasks are closed, the author goes if its tab shows rest (control 7.1). A running Codex author stays, with `no_source`, until the lead stops it and names it in `ade role reap`. | T2 with CT-8 |
+| F16 | A worker ends its turn with a build in the background, and the build ends an hour later. Another one ends its turn with nothing going on. | The first gives no `turn_ended`, and `silent` once. The second gives `turn_ended` once. Its return after a message is a second event. | ADE-492 |
+| F17 | A reviewer's turn ends with a content code; the core restarts a minute later. | One `refused` with the review's subject. No line, start or move by ADE. After the restart the same stop is not told again as `refused`. | ADE-492 |
+| F18 | A worker asks its lead; the lead stands at its limit, the PM does not answer, the person does. | Notices at 15 and 30 minutes, one each, also over a restart of the core and a computer that slept. The answer reaches the worker, `answered` the lead. | ADE-492 |
+| F19 | A lead in a terminal has an unsent draft and no wait; three workers hand in. | Nothing is written into the terminal, one `unread` to the PM, one row for the person, both gone after the lead has read. | ADE-492 |
+| F20 | A lead takes a notice, its generation ends within ten minutes, and the role starts with a fresh session; the same with a resumed one. | The fresh session gets the notice again, the resumed one does not. | ADE-492 |
 
 After S3-T8 the rehearsal of the cutover plan (its card C2) can run: F2, F3, F7, F9 and F14 on the sandbox project with the fake clients, through the commands.
 
@@ -1660,8 +1810,8 @@ After S3-T8 the rehearsal of the cutover plan (its card C2) can run: F2, F3, F7,
 
 | # | Risk | What happens and what ADE does |
 | --- | --- | --- |
-| R1 | An agent forgets `ade task return`. | `worker_ended` reaches the dispatcher after five minutes (2.4). The first prompt and the notice name the command. |
-| R2 | An idle running role without a qualified wake has unread mail. | Mail stays `queued` with `reach: on_read`. The owner sees an unread mark on the tab and in Agents and the role can read or wait for mail when it chooses (3.3). Later assignments for a returned worker or reviewer use the launch brief after its generation ends (2.2). |
+| R1 | An agent forgets `ade task return`. | `worker_ended` reaches the dispatcher after one to five minutes, by client (2.4). The first prompt and the notice name the command. |
+| R2 | An idle running role without a qualified wake has unread mail. | Mail stays `queued` with `reach: on_read`. The owner sees an unread mark on the tab and in Agents and the role can read or wait for mail when it chooses (3.3). What happened to its tasks goes to the PM and then to the person when it stays unread (3.6). Later assignments for a returned worker or reviewer use the launch brief after its generation ends (2.2). |
 | R3 | A wake starts a turn and costs tokens. A renewed wait costs a model call per expiry if the client wakes the model to renew it. | One coalesced notice for queued mail, at most once a minute. Mail has no automatic wait renewal. A proposed background wake must account for its wait deadline, expiry notices and resulting model calls during qualification (adapters 6.6). |
 | R4 | The future-time rule refuses a sentence that is true. | The agent gets the time and the reason and rewords it; the lists are data with a test per word. A refusal costs one call. |
 | R5 | GitHub changes a field of its answers or limits the requests. | The receipt reads `unavailable` and nothing merges by mistake. A merge needs a reading that just succeeded (5.3). `scripts/merge-guard.mjs` stays in the repository until S3-T9's comparison has passed. |
@@ -1672,6 +1822,7 @@ After S3-T8 the rehearsal of the cutover plan (its card C2) can run: F2, F3, F7,
 | R10 | The removal at the close takes a worker somebody still wanted to ask. | Its session, dialogue and worktree stay (control 8), the report is in the task, and `ade role keep` prevents it. |
 | R11 | The change is the same after a rebase, but the newer base makes it behave differently. | The review is carried, since nobody would read the same lines again; the full CI run on the new commit is what finds this, and it is always required anew (5.2, 5.3). |
 | R12 | The exception for the same maker becomes a habit. | It needs a reason and an empty pool each time, and the task shows it. The records are in the store, so a team can count them. |
+| R13 | A client starts a helper in the middle of a turn and keeps it, or the tab's processes cannot be read. | The ended turn is not told as one; `silent` comes after 30 minutes instead (2.4). |
 
 | # | Open item | Recommendation |
 | --- | --- | --- |
