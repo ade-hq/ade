@@ -187,6 +187,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
           </h4>
           <p>{text.openCode2Description}</p>
           <p class="muted">{text.openCode2Media}</p>
+          <p class="muted">{text.openCode2Off}</p>
           <p class="muted">{text.openCode2Pending}</p>
         </section>
       </Show>

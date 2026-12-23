@@ -1282,6 +1282,52 @@ fn another_agent_and_a_new_session_inside_the_client_keep_the_chosen_model() {
     assert_eq!(bench.tab(&project)["agent"]["model"], "standin/chosen");
 }
 
+/// Where a project's file names a model that is gone, OpenCode takes the first one it lists for a
+/// new session.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_project_that_names_a_missing_model_moves_no_text_to_another_one() {
+    let mut bench = Bench::start(vec![
+        says("ALPHA", "the first answer", FEW),
+        says("BRAVO", "the second answer", FEW),
+    ]);
+    let project = bench.project("one");
+    let file = json!({"model": "standin/absent"});
+    fs::write(project.path.join("opencode.json"), file.to_string()).unwrap();
+
+    // Without a pick the agent's own model would run, and another agent on any.
+    bench.settings(|settings| settings["agents"] = json!({"build": {"model": "standin/chosen"}}));
+    let args = bench.start_args(&project, "LOST begin", json!({}));
+    let missing = json!({
+        "what": "opencode_model_not_found", "reason": "opencode_model_not_found",
+        "model": "standin/absent",
+    });
+    bench.link.refused("agent.start", args, &missing);
+    bench.settings(|settings| {
+        settings.as_object_mut().unwrap().remove("agents");
+    });
+
+    bench.launch(&project, "ALPHA begin", json!({"model": "standin/chosen"}));
+    bench.finished(&project, "ALPHA", 1);
+    assert_eq!(bench.content(&project)["model"], "standin/chosen");
+    // The leader key and n. Only an empty message box outside a session says this.
+    bench.presses(&project, "\x18n", "Ask anything");
+    bench.sends(&project, "BRAVO start over");
+    assert!(
+        !bench.newest_request("BRAVO").contains("ALPHA begin"),
+        "a new session"
+    );
+    bench.until("both conversations get their titles", |bench| {
+        let sent = bench.sent();
+        sent.iter()
+            .filter(|body| names_a_conversation(body))
+            .count()
+            >= 2
+    });
+    bench.only_model("chosen");
+    assert!(bench.requests("LOST").is_empty(), "nothing refused is sent");
+}
+
 /// What ADE switches off stands beside the settings the person keeps in their environment, and a
 /// tool whose model a project's file names stays on.
 #[test]
@@ -1304,7 +1350,8 @@ fn the_persons_own_settings_count_and_only_tools_without_a_model_are_off() {
     let off = |experimental: Value| {
         json!({
             "model": "standin/chosen", "experimental": experimental,
-            "plugins": ["-opencode.tool.classify"],
+            "plugins": ["-opencode.tool.classify", "-opencode.tool.artifact"],
+            "automations": false,
         })
     };
 

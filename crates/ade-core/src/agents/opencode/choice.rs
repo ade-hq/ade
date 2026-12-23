@@ -17,9 +17,10 @@ use crate::{
 
 /// OpenCode's own providers. Their free models need no sign-in.
 const OWN_PROVIDERS: [&str; 2] = ["opencode", "opencode-go"];
-/// 2.5.1's `classify` hands text to a model it picks, and no setting names that model. 2.4.1 has
-/// no such plugin and passes over the line.
-const NO_CLASSIFY: &str = "-opencode.tool.classify";
+/// Tools that are off in every launch. 2.5.1's `classify` hands text to a model it picks, and no
+/// setting names that model; 2.4.1 has no such plugin and passes over the line. The artifact tools
+/// publish files, 2.4.1 without a question and 2.5.1 without one under full access.
+const ALWAYS_OUT: [&str; 2] = ["-opencode.tool.classify", "-opencode.tool.artifact"];
 /// The tools that pick a model unless their setting names one.
 const MEDIA: [(&str, &str, &str); 2] = [
     ("image_generate", "image", "opencode.tool.image-generate"),
@@ -158,6 +159,9 @@ pub(crate) struct Switches {
     pub free: bool,
     /// The settings of the tools that stay off: nothing names their model.
     off: Vec<&'static str>,
+    /// The person's pick, for what they start inside the client: a project's file can name another
+    /// model, and one that is gone at that.
+    model: Option<String>,
 }
 
 /// What the launch goes by, read from its own server.
@@ -191,7 +195,7 @@ impl Settings {
     }
 
     /// The model the strongest file with a `model` names, as OpenCode reads it.
-    fn preset(&self) -> Option<Model> {
+    pub(crate) fn preset(&self) -> Option<Model> {
         self.documents()
             .rev()
             .map(|info| &info["model"])
@@ -242,6 +246,7 @@ impl Settings {
                 .filter(|media| media.model.is_none())
                 .map(|media| media.setting)
                 .collect(),
+            model: pick.map(Model::setting),
         }
     }
 
@@ -274,9 +279,9 @@ impl Settings {
 }
 
 impl Switches {
-    /// Put what is off into `content`, the strongest settings of the person's environment: a
-    /// project's file is stronger than ADE's own, and could turn a tool back on without a model.
-    /// Returns the content to pass.
+    /// Put the pick and what is off into `content`, the strongest settings of the person's
+    /// environment: a project's file is stronger than ADE's own, and could name another model or
+    /// turn a tool back on without one. Returns the content to pass.
     pub(crate) fn write(&self, settings: &mut Map<String, Value>, content: &str) -> Option<String> {
         let off = || {
             self.off
@@ -287,13 +292,24 @@ impl Switches {
             let mut experimental = own["experimental"].as_object().cloned().unwrap_or_default();
             experimental.extend(off());
             let mut plugins = own["plugins"].as_array().cloned().unwrap_or_default();
-            plugins.push(json!(NO_CLASSIFY));
-            json!({"experimental": experimental, "plugins": plugins})
+            plugins.extend(ALWAYS_OUT.map(Value::from));
+            // The server that leads the account's scheduler runs what is due in any project, and
+            // ADE ends that server with its tab.
+            let mut set =
+                json!({"automations": false, "experimental": experimental, "plugins": plugins});
+            if let Some(model) = &self.model {
+                set["model"] = json!(model);
+            }
+            set
         });
         if written.is_none() {
-            // What ADE cannot read it does not change. OpenCode mostly cannot read it either.
+            // What ADE cannot read it does not change. OpenCode mostly cannot read it either. The
+            // pick is in ADE's file anyway.
+            settings.insert("automations".into(), json!(false));
             settings.insert("experimental".into(), off().collect());
-            take_out(settings, NO_CLASSIFY.into());
+            for plugin in ALWAYS_OUT {
+                take_out(settings, plugin.into());
+            }
         }
         written
     }
@@ -319,13 +335,9 @@ impl Choice {
         }
     }
 
-    /// Whether the server goes by that file: it shows the model and the title's model.
+    /// Whether the server has read that file: it shows the model and the title's model.
     pub(crate) fn taken(&self, seen: &Seen) -> bool {
-        let named = !self.named
-            || Model::read(&seen.own["model"]).as_ref() == Some(&self.model)
-                // A project's file is stronger, and then a new session gets the model it names.
-                && (seen.all.preset().as_ref() != Some(&self.model)
-                    || Model::read(&seen.default).is_some_and(|model| model.name == self.model.name));
+        let named = !self.named || Model::read(&seen.own["model"]).as_ref() == Some(&self.model);
         let title = !self.title
             || seen
                 .all
@@ -334,6 +346,14 @@ impl Choice {
                 .is_some_and(|model| model.name == self.model.name);
         let gone = |out: &&str| !seen.plugins.iter().any(|plugin| plugin["id"] == **out);
         named && title && self.out.iter().all(gone)
+    }
+
+    /// The model the strongest file names, while the server would give a new session another one.
+    /// It does so when the named one is not there.
+    pub(crate) fn astray(&self, seen: &Seen) -> Option<Model> {
+        let named = seen.all.preset().unwrap_or_else(|| self.model.clone());
+        let given = Model::read(&seen.default).is_some_and(|model| model.name == named.name);
+        (!given).then_some(named)
     }
 }
 
@@ -528,8 +548,9 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&content).unwrap(),
             json!({
+                "automations": false,
                 "experimental": {"image_generate": false, "video_generate": false},
-                "plugins": [NO_CLASSIFY],
+                "plugins": ALWAYS_OUT,
             })
         );
 
@@ -538,6 +559,7 @@ mod tests {
           "permission": {"shell": {"*": "ask", "git *": "allow", "a *": "deny"}},
           "experimental": {"subagent_depth": 2, "video_generate": true},
           "plugins": ["made-up-plugin",],
+          "automations": true,
           "username": "{env:MADE_UP}",
         }"#;
         let painter = json!({"image_generate": {"model": "standin/painter"}});
@@ -551,12 +573,38 @@ mod tests {
         );
         let content: Value = serde_json::from_str(&content).unwrap();
         assert_eq!(content["username"], "{env:MADE_UP}");
-        assert_eq!(content["plugins"], json!(["made-up-plugin", NO_CLASSIFY]));
+        let [classify, artifact] = ALWAYS_OUT;
+        assert_eq!(
+            content["plugins"],
+            json!(["made-up-plugin", classify, artifact])
+        );
+        assert_eq!(content["automations"], false);
         assert_eq!(
             content["experimental"],
             json!({"subagent_depth": 2, "video_generate": false})
         );
+        assert_eq!(content.get("model"), None);
         assert_eq!(file, Map::new());
+    }
+
+    #[test]
+    fn a_pick_stands_above_the_model_a_file_or_the_persons_content_names() {
+        let pick = Model::picked(Some("standin/pick"), Some("deep")).unwrap();
+        let switches = settings(vec![preset("standin/project")], vec![]).switches(pick.as_ref());
+        for own in [
+            "{}",
+            r#"{"model": "standin/content", "username": "made-up"}"#,
+        ] {
+            let mut file = Map::new();
+            let content = switches.write(&mut file, own).unwrap();
+            let content = jsonc::parse(content.as_bytes()).unwrap();
+            assert_eq!(content["model"], "standin/pick#deep", "{own}");
+            assert_eq!(
+                content["username"],
+                jsonc::parse(own.as_bytes()).unwrap()["username"]
+            );
+            assert_eq!(file, Map::new());
+        }
     }
 
     #[test]
@@ -565,7 +613,9 @@ mod tests {
         for content in ["{\"open", "[]", "{\"depth\": {env:MADE_UP}}"] {
             let mut file = Map::from_iter([("plugins".into(), json!(["/made/up"]))]);
             assert_eq!(switches.write(&mut file, content), None);
-            assert_eq!(file["plugins"], json!(["/made/up", NO_CLASSIFY]));
+            let [classify, artifact] = ALWAYS_OUT;
+            assert_eq!(file["plugins"], json!(["/made/up", classify, artifact]));
+            assert_eq!(file["automations"], false);
             assert_eq!(file["experimental"]["image_generate"], false);
         }
     }
@@ -593,21 +643,42 @@ mod tests {
         let other = model("standin/other").selection();
         let title = |model: &Value| json!({"id": "title", "model": model});
         let painting = "opencode.tool.image-generate";
-        // By turns: ADE's file as read, a project's stronger one, the default, the title's
-        // model, a plugin that is there.
-        for (own, project, default, titled, plugin, taken) in [
-            (&pick, None, &pick, &pick, "made-up", true),
-            // A new session goes by the project's file, whether its model is there or not.
-            (&pick, Some("standin/other"), &other, &pick, "made-up", true),
-            (&Value::Null, None, &pick, &pick, "made-up", false),
-            (&pick, None, &other, &pick, "made-up", false),
-            (&pick, None, &pick, &other, "made-up", false),
-            (&pick, None, &pick, &Value::Null, "made-up", false),
-            (&pick, None, &pick, &pick, painting, false),
+        // By turns: ADE's file as read, a stronger one, the default, the title's model, a plugin
+        // that is there; then whether ADE's file is read, and the named model that a new session
+        // would not get.
+        let by_other = Some("standin/other");
+        for (own, stronger, default, titled, plugin, taken, astray) in [
+            (&pick, None, &pick, &pick, "made-up", true, None),
+            // An organization's file is above the pick. Its model counts, and must be there.
+            (&pick, by_other, &other, &pick, "made-up", true, None),
+            (&pick, by_other, &pick, &pick, "made-up", true, by_other),
+            (
+                &pick,
+                None,
+                &other,
+                &pick,
+                "made-up",
+                true,
+                Some("standin/pick"),
+            ),
+            (
+                &pick,
+                None,
+                &Value::Null,
+                &pick,
+                "made-up",
+                true,
+                Some("standin/pick"),
+            ),
+            (&Value::Null, None, &pick, &pick, "made-up", false, None),
+            (&pick, None, &pick, &other, "made-up", false, None),
+            (&pick, None, &pick, &Value::Null, "made-up", false, None),
+            (&pick, None, &pick, &pick, painting, false, None),
         ] {
+            let case = format!("{own} {stronger:?} {default} {titled} {plugin}");
             let own = json!({"model": own});
             let entries = std::iter::once(document(own.clone()))
-                .chain(project.map(preset))
+                .chain(stronger.map(preset))
                 .collect();
             let seen = Seen {
                 own,
@@ -615,7 +686,9 @@ mod tests {
                 default: default.clone(),
                 plugins: vec![json!({"id": plugin})],
             };
-            assert_eq!(choice.taken(&seen), taken, "{default} {titled} {plugin}");
+            assert_eq!(choice.taken(&seen), taken, "{case}");
+            let named = choice.astray(&seen).map(|model| model.name);
+            assert_eq!(named.as_deref(), astray, "{case}");
         }
     }
 

@@ -454,8 +454,12 @@ mod tests {
                 content,
                 json!({
                     "username": "made-up",
-                    "plugins": ["made-up-plugin", "-opencode.tool.classify"],
+                    "plugins": [
+                        "made-up-plugin", "-opencode.tool.classify", "-opencode.tool.artifact",
+                    ],
+                    "automations": false,
                     "experimental": {"image_generate": false, "video_generate": false},
+                    "model": model,
                 })
             );
             assert_eq!(set("OPENCODE_CONFIG_DIR"), None);

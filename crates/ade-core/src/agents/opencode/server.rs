@@ -59,6 +59,8 @@ pub(crate) struct Endpoint {
     http: Client,
     cwd: PathBuf,
     scoped_tmp: Option<PathBuf>,
+    /// Its launch had a model picked in ADE, which stands among the settings it shows.
+    picked: bool,
 }
 
 pub(crate) struct Attached {
@@ -215,6 +217,7 @@ fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)
             http,
             cwd,
             scoped_tmp: Some(scoped_tmp),
+            picked: false,
         },
     ))
 }
@@ -265,7 +268,7 @@ pub(crate) fn settle(plan: &mut LaunchPlan, running: Option<&Endpoint>) -> Resul
     let pick = pick(plan)?;
     let files = files::read(&plan.spec.env, &plan.spec.cwd);
     let named = pick.is_some() || files.name_a_model();
-    let told = match running.filter(|endpoint| endpoint.serves(&plan.spec)) {
+    let told = match running.filter(|endpoint| endpoint.serves(&plan.spec, pick.is_some())) {
         Some(endpoint) => runtime()?.block_on(endpoint.would_take(pick.clone())),
         None => Err(Refusal::Server),
     };
@@ -301,7 +304,8 @@ pub(crate) fn attach(
         .and_then(Value::as_object)
         .cloned()
         .ok_or_else(unavailable)?;
-    let (lease, endpoint) = start(platform, spec)?;
+    let (lease, mut endpoint) = start(platform, spec)?;
+    endpoint.picked = pick.is_some();
     let pid = lease.tree.identity().pid;
     let (session, model) = runtime()?.block_on(async {
         endpoint.owned(version, pid).await?;
@@ -348,6 +352,7 @@ impl Endpoint {
             http: local_client().unwrap(),
             cwd,
             scoped_tmp: None,
+            picked: false,
         }
     }
 
@@ -395,9 +400,11 @@ impl Endpoint {
         Ok(())
     }
 
-    /// Whether this server would run a launch of that spec: the same folder and account.
-    fn serves(&self, spec: &LaunchSpec) -> bool {
-        self.matches_location(&spec.cwd)
+    /// Whether this server can speak for a launch of that spec: the same folder and account, and
+    /// for a launch without a pick none in its own settings.
+    fn serves(&self, spec: &LaunchSpec, picked: bool) -> bool {
+        (picked || !self.picked)
+            && self.matches_location(&spec.cwd)
             && spec
                 .env
                 .get(OsStr::new("TMPDIR"))
@@ -417,13 +424,19 @@ impl Endpoint {
 
     /// Whether the next launch finds its model, as this server knows the settings and models.
     async fn would_take(&self, pick: Option<Model>) -> Result<(), Refusal> {
-        let choice = self.settings().await?.choose(pick);
-        let model = choice.ok_or(Refusal::NotChosen)?.model;
-        // It may run without OpenCode's own free models, and the next one with them.
-        if model.own() {
-            return Ok(());
+        let settings = self.settings().await?;
+        // A pick stands above the files. Without one, the model they name has to be there too,
+        // also when the agent has its own.
+        let preset = settings.preset().filter(|_| pick.is_none());
+        let model = settings.choose(pick).ok_or(Refusal::NotChosen)?.model;
+        let preset = preset.filter(|preset| preset.name != model.name);
+        for model in [Some(model), preset].into_iter().flatten() {
+            // It may run without OpenCode's own free models, and the next one with them.
+            if !model.own() {
+                self.lists(&model, None).await?;
+            }
         }
-        self.lists(&model, None).await
+        Ok(())
     }
 
     /// Choose by the person's settings, and find what of them is not there.
@@ -451,12 +464,21 @@ impl Endpoint {
         Ok(choice)
     }
 
-    /// Wait until the server goes by ADE's settings file, which it reads again by itself.
+    /// Wait until the server goes by ADE's settings file, which it reads again by itself, and
+    /// would give a new session the model that is named.
     async fn takes(&self, choice: &Choice, bound: Duration) -> Result<(), Refusal> {
         let started = tokio::time::Instant::now();
         loop {
-            if self.seen().await.is_ok_and(|seen| choice.taken(&seen)) {
-                return Ok(());
+            if let Ok(seen) = self.seen().await
+                && choice.taken(&seen)
+            {
+                let Some(named) = choice.astray(&seen) else {
+                    return Ok(());
+                };
+                self.until(bound, "/api/model", None, |models| named.listed(models))
+                    .await?
+                    .then_some(())
+                    .ok_or_else(|| Refusal::NotListed(named.name.clone()))?;
             }
             if started.elapsed() >= bound {
                 return Err(Refusal::NotTaken(choice.model.name.clone()));
@@ -1100,6 +1122,50 @@ mod tests {
         }
     }
 
+    /// The agent has its own model, so the launch would run. But the file names one that is gone,
+    /// and what the person starts inside the client would get the first one on the list.
+    #[tokio::test]
+    async fn a_launch_ends_when_the_strongest_file_names_a_model_that_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().canonicalize().unwrap();
+        let file = json!({"type": "document", "info": {"model": standin("gone")}});
+        let agents = json!([
+            {"id": "build", "model": standin("agent")},
+            {"id": "title", "model": standin("agent")},
+        ]);
+        let settings = Settings {
+            entries: vec![file.clone()],
+            agents: agents.as_array().unwrap().clone(),
+        };
+        let choice = settings.choose(None).unwrap();
+        assert_eq!(choice.model.name, "standin/agent");
+        let round = |default: &str| {
+            vec![
+                ("/api/plugin", json!([{"id": "made-up"}])),
+                ("/api/config", json!([ades_file(json!({})), file])),
+                ("/api/agent", agents.clone()),
+                ("/api/model/default", standin(default)),
+            ]
+        };
+        let first = || json!([standin("first"), standin("agent")]);
+        let answers = [round("first"), vec![("/api/model", first())]].concat();
+        let (endpoint, server) = answering(&worktree, answers).await;
+        let refusal = endpoint.takes(&choice, Duration::ZERO).await;
+        assert!(
+            matches!(&refusal, Err(Refusal::NotListed(model)) if model == "standin/gone"),
+            "{refusal:?}"
+        );
+        all_asked(server).await;
+
+        // It was only late.
+        let late = json!([standin("first"), standin("gone")]);
+        let models = vec![("/api/model", first()), ("/api/model", late)];
+        let answers = [round("first"), models, round("gone")].concat();
+        let (endpoint, server) = answering(&worktree, answers).await;
+        endpoint.takes(&choice, TAKEN_BOUND).await.unwrap();
+        all_asked(server).await;
+    }
+
     /// Asked before the running agent is stopped for the next launch.
     #[tokio::test]
     async fn a_running_server_says_whether_the_next_launch_finds_its_model() {
@@ -1127,6 +1193,29 @@ mod tests {
                 Ok(()) => assert!(!refused),
                 Err(refusal) => assert!(refused && matches!(refusal, Refusal::NotChosen)),
             }
+            all_asked(server).await;
+        }
+        // The agent's own model is there, and the one the file names is not looked for with a pick.
+        let file = json!({"type": "document", "info": {"model": standin("preset")}});
+        let listed = || {
+            (
+                "/api/model",
+                json!([standin("agent"), standin("pick"), standin("preset")]),
+            )
+        };
+        for (pick, more) in [
+            (None, vec![listed(), listed()]),
+            (Some("standin/pick"), vec![listed()]),
+        ] {
+            let build = json!({"id": "build", "model": standin("agent")});
+            let mut answers = vec![
+                ("/api/config", json!([earlier, file])),
+                ("/api/agent", json!([build])),
+            ];
+            answers.extend(more);
+            let (endpoint, server) = answering(&worktree, answers).await;
+            let pick = Model::picked(pick, None).unwrap();
+            endpoint.would_take(pick).await.unwrap();
             all_asked(server).await;
         }
         // One that is gone says nothing.
@@ -1162,7 +1251,12 @@ mod tests {
                 tag: "opencode-fixture".into(),
                 sandbox: None,
             };
-            assert_eq!(endpoint.serves(&spec), expected, "{cwd:?} {tmp:?}");
+            assert_eq!(endpoint.serves(&spec, false), expected, "{cwd:?} {tmp:?}");
+            // With a pick of its own launch it shows no settings without one.
+            endpoint.picked = true;
+            assert!(!endpoint.serves(&spec, false));
+            assert_eq!(endpoint.serves(&spec, true), expected, "{cwd:?} {tmp:?}");
+            endpoint.picked = false;
         }
     }
 

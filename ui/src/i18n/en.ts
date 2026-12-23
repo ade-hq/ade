@@ -5479,6 +5479,8 @@ export const en = {
       "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
     openCode2Media:
       "OpenCode creates images or video only when its settings name a model for that: otherwise it would pick one itself.",
+    openCode2Off:
+      "OpenCode automations and publishing files to OpenCode Console are off in adehq.",
     openCode2Pending: "Account setup is pending qualification.",
     clients: {
       open_code2: "OpenCode 2",

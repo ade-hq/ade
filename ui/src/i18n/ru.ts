@@ -5503,6 +5503,8 @@ export const ru: typeof en = {
       "Текущая версия OpenCode, для новых настроек и плагинов OpenCode 2.",
     openCode2Media:
       "OpenCode создаёт картинки и видео, только если в его настройках указана модель для этого: иначе он выбрал бы её сам.",
+    openCode2Off:
+      "Автоматизации OpenCode и публикация файлов в OpenCode Console в adehq выключены.",
     openCode2Pending: "Настройка аккаунтов станет доступна после проверки.",
     clients: {
       open_code2: "OpenCode 2",
