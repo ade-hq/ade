@@ -2,12 +2,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use uuid::Uuid;
 
 use crate::{
     supervisor::timestamp,
-    tasks::ci_receipts::{CiEvidence, WorkflowReading, commit, includes},
+    tasks::ci_receipts::{
+        CiEvidence, WorkflowReading, commit, includes,
+        standing::{CheckTimes, CommitReading, Held, RunReading, Suite, millis, took},
+    },
     wire::tasks::{
         TaskCiChecks, TaskCiReceipt, TaskCiReceiptRun, TaskCiReceiptRunner,
         TaskCiReceiptStatus as Status,
@@ -29,6 +32,14 @@ struct Check {
     status: String,
     conclusion: Option<String>,
     app: Option<App>,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+    check_suite: Option<CheckSuite>,
+}
+
+#[derive(Deserialize)]
+struct CheckSuite {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +56,7 @@ struct Job {
     labels: Option<Vec<String>>,
     runner_group_name: Option<String>,
     runner_name: Option<String>,
+    created_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -57,7 +69,36 @@ struct Run {
     path: Option<String>,
     event: Option<String>,
     head_branch: Option<String>,
+    conclusion: Option<String>,
+    check_suite_id: Option<u64>,
+    created_at: Option<String>,
+    run_started_at: Option<String>,
 }
+
+#[derive(Deserialize)]
+struct Runs {
+    workflow_runs: Vec<Run>,
+}
+
+#[derive(Deserialize)]
+struct PendingDeployment {
+    reviewers: Option<Vec<IgnoredAny>>,
+    current_user_can_approve: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct RepositoryAccess {
+    permissions: Option<Permissions>,
+}
+
+#[derive(Deserialize)]
+struct Permissions {
+    push: Option<bool>,
+}
+
+/// Keeps the shape of GitHub's answer and only the fields read here.
+const COMMIT_RUNS_FILTER: &str = "{workflow_runs: [.workflow_runs[] | {id, run_attempt, status, \
+    conclusion, head_sha, path, event, check_suite_id, created_at, run_started_at}]}";
 
 #[derive(Deserialize)]
 struct Repository {
@@ -69,7 +110,7 @@ pub(super) fn read(
     gh: &Gh<'_>,
     binding: &ProjectBinding,
     request: CommitChecks<'_>,
-) -> Result<Vec<CiEvidence>, HostError> {
+) -> Result<CommitReading, HostError> {
     let CommitChecks {
         project_id,
         head,
@@ -85,11 +126,13 @@ pub(super) fn read(
     if pages.is_empty() {
         return Err(HostError::ProviderUnavailable);
     }
+    let listed: Vec<Check> = pages.into_iter().flat_map(|page| page.check_runs).collect();
+    let mut suites = suites(&listed);
     let mut workflow_runs = HashMap::<u64, Run>::new();
     let cached: HashMap<_, _> = cached.iter().map(|r| (r.check_id, r)).collect();
     let mut receipts = BTreeMap::new();
     let read_at = timestamp(at);
-    for check in pages.into_iter().flat_map(|page| page.check_runs) {
+    for check in listed {
         if !includes(checks, &check.name) {
             continue;
         }
@@ -124,6 +167,9 @@ pub(super) fn read(
             && (!matches!(checks, TaskCiChecks::All) || check.status == "completed")
         {
             let job: Job = gh.api(&format!("{root}/actions/jobs/{}", check.id), &[])?;
+            if let Some(suite) = suites.iter_mut().find(|s| s.checks.contains(&check.id)) {
+                suite.changed = suite.changed.max(millis(job.created_at.as_deref()));
+            }
             let (run_id, attempt) = match (job.id, job.run_id, job.run_attempt) {
                 (Some(id), Some(run), Some(attempt))
                     if id == check.id
@@ -174,7 +220,20 @@ pub(super) fn read(
             superseded_by: None,
             read_at: read_at.clone(),
         };
-        slot.insert(CiEvidence { receipt, workflow });
+        let run_longest_ms = suites
+            .iter()
+            .find(|suite| suite.checks.contains(&receipt.check_id))
+            .and_then(|suite| suite.longest_ms);
+        let times = CheckTimes {
+            started_at: check.started_at,
+            completed_at: check.completed_at,
+            run_longest_ms,
+        };
+        slot.insert(CiEvidence {
+            receipt,
+            workflow,
+            times: times.took_ms().is_some().then_some(times),
+        });
     }
     // A fresh answer for a run also updates any cached jobs from that run.
     for evidence in receipts.values_mut() {
@@ -184,7 +243,122 @@ pub(super) fn read(
             evidence.workflow = current.reading(run);
         }
     }
-    Ok(receipts.into_values().rev().collect())
+    Ok(CommitReading {
+        receipts: receipts.into_values().rev().collect(),
+        suites,
+    })
+}
+
+/// The check runs by suite. For a job that waits for a runner GitHub gives the
+/// time the job was created as `started_at` too, so a time says that the check
+/// changed and only its status says that a machine has taken it.
+fn suites(listed: &[Check]) -> Vec<Suite> {
+    let mut suites = Vec::<Suite>::new();
+    for check in listed {
+        let id = check.check_suite.as_ref().map(|suite| suite.id);
+        let known = id.and_then(|id| suites.iter().position(|suite| suite.id == Some(id)));
+        let index = known.unwrap_or(suites.len());
+        if known.is_none() {
+            suites.push(Suite {
+                id,
+                ..Suite::default()
+            });
+        }
+        let suite = &mut suites[index];
+        let started = millis(check.started_at.as_deref());
+        let completed = millis(check.completed_at.as_deref());
+        suite.checks.push(check.id);
+        suite.waiting |= check.status == "waiting";
+        suite.changed = suite.changed.max(started).max(completed);
+        suite.longest_ms = suite.longest_ms.max(took(started, completed));
+    }
+    suites
+}
+
+/// The commit's workflow runs that are not finished or that wait for a person.
+/// `waiting` names the suites with a check that waits for an environment.
+pub(super) fn read_runs(
+    gh: &Gh<'_>,
+    binding: &ProjectBinding,
+    head: &str,
+    waiting: &[u64],
+) -> Result<Vec<RunReading>, HostError> {
+    let root = format!("repos/{}", binding.repository_id);
+    let listed: Runs = gh.api(
+        &format!("{root}/actions/runs?head_sha={head}&per_page=100"),
+        &["--jq", COMMIT_RUNS_FILTER],
+    )?;
+    // Asked once, and only when a first contribution is held.
+    let mut can_run = None::<Option<bool>>;
+    let mut runs = Vec::new();
+    for run in listed.workflow_runs {
+        let (Some(id), Some(workflow), Some(event)) = (run.id, run.path, run.event) else {
+            continue;
+        };
+        if !sqlite_id(id) || run.head_sha.as_deref() != Some(head) {
+            continue;
+        }
+        let status = run.status.as_deref();
+        // A run of a first contribution is listed as completed, without a job.
+        let contribution = status == Some("action_required")
+            || run.conclusion.as_deref() == Some("action_required");
+        let held = if contribution {
+            let can_approve = *can_run.get_or_insert_with(|| {
+                gh.api::<RepositoryAccess>(&root, &["--jq", "{permissions}"])
+                    .ok()
+                    .and_then(|repository| repository.permissions?.push)
+            });
+            Some(Held::Person { can_approve })
+        } else if status == Some("completed") {
+            continue;
+        } else if status == Some("waiting")
+            || run
+                .check_suite_id
+                .is_some_and(|suite| waiting.contains(&suite))
+        {
+            held_by_environment(gh, &root, id)?
+        } else {
+            None
+        };
+        runs.push(RunReading {
+            id,
+            attempt: run.run_attempt.unwrap_or(1),
+            suite: run.check_suite_id,
+            workflow,
+            event,
+            // A rerun moves its start and keeps the time it was created.
+            started: millis(run.run_started_at.as_deref().or(run.created_at.as_deref())),
+            url: GitHub.run_web_link(binding, &id.to_string())?,
+            held,
+        });
+    }
+    Ok(runs)
+}
+
+/// An environment without a reviewer waits for a timer or for another app.
+fn held_by_environment(gh: &Gh<'_>, root: &str, run: u64) -> Result<Option<Held>, HostError> {
+    let pending: Vec<PendingDeployment> = gh.api(
+        &format!("{root}/actions/runs/{run}/pending_deployments"),
+        &[],
+    )?;
+    let mut by_people = pending
+        .iter()
+        .filter(|item| {
+            item.reviewers
+                .as_ref()
+                .is_some_and(|people| !people.is_empty())
+        })
+        .map(|item| item.current_user_can_approve)
+        .peekable();
+    Ok(if pending.is_empty() {
+        None
+    } else if by_people.peek().is_none() {
+        Some(Held::Rule)
+    } else {
+        Some(Held::Person {
+            can_approve: by_people.max().flatten(),
+        })
+    })
 }
 
 fn read_run<'a>(

@@ -1,0 +1,841 @@
+//! The account of a start, a relaunch or a replacement in a project with a plan (accounts.md
+//! 3.4): the person's choice, then the account the session lives on while it has room, then the
+//! plan's pick. A move at a limit and a recovery do not come here: nobody pressed anything.
+
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+
+use super::super::{
+    Receipt, moves,
+    roles::{self, window_close},
+};
+use super::*;
+use crate::{
+    accounts::{self, gate, moves::TargetRequest},
+    store::Change,
+    wire::{
+        accounts::{AccountBinding, ResolvedBy, parse_limit_timestamp},
+        agents::{AdapterSessionMode, RelaunchArgs},
+        common::{Principal, PrincipalKind},
+        projects::ProjectOrigin,
+    },
+};
+
+/// The evaluator's reason for an account without room.
+const NO_ROOM: &str = "no_room";
+
+/// What a launch does to the person's choice (accounts.md 3.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::pty::lifecycle) enum Choice {
+    #[default]
+    Keep,
+    /// The person named the account.
+    Person,
+    /// The person went back to the plan.
+    Plan,
+}
+
+impl Choice {
+    /// Only the owner and their phone choose. An agent's request never changes the choice.
+    pub fn of(principal: &Principal, named: bool, by_plan: bool) -> Self {
+        if !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+            Self::Keep
+        } else if by_plan {
+            Self::Plan
+        } else if named {
+            Self::Person
+        } else {
+            Self::Keep
+        }
+    }
+
+    /// The launch's own write. `saves`: the request named the account.
+    pub fn change<'a>(
+        self,
+        role: &'a str,
+        account: Option<&'a AccountBinding>,
+        saves: bool,
+    ) -> Option<Change<'a>> {
+        let named = account.filter(|account| account.resolved_by == ResolvedBy::Explicit);
+        match self {
+            Self::Plan => Some(Change::ClearRoleAccounts(role)),
+            Self::Person => named.map(|binding| Change::ChooseRoleAccount { role, binding }),
+            Self::Keep => named
+                .filter(|_| saves)
+                .map(|binding| Change::PutRoleAccount { role, binding }),
+        }
+    }
+}
+
+/// The account one press starts on.
+pub(in crate::pty::lifecycle) struct Route {
+    pub account_id: String,
+    pub client: AccountClient,
+    /// The plan chose it. Without one it is the person's choice or the session's own account.
+    pub pick: Option<Arc<Pick>>,
+    /// The person did not choose it, so it must not bring extra charges.
+    pub non_metered: bool,
+}
+
+/// The session a relaunch goes on with, and the account it lives on.
+struct Source {
+    account_id: String,
+    client: AccountClient,
+    id: String,
+    adapter: Option<crate::claude::Generation>,
+    row: TerminalRecord,
+}
+
+pub(in crate::pty::lifecycle) struct Press {
+    role: AdapterRole,
+    plan: EffectiveAccountPlan,
+    choice: Option<(AccountClient, String)>,
+    cwd: PathBuf,
+    /// The client and the model the request names stay, and the plan picks the account.
+    client: Option<AccountClient>,
+    model: Option<String>,
+    effort: Option<String>,
+    source: Option<Source>,
+    /// The request sets the dialogue mode, which a move to another home does not take.
+    managed: bool,
+    /// "Restart and go on" brings the session back as it was: its own account or none.
+    stays: bool,
+    /// Absent for a preview, which writes nothing.
+    asked: Option<Asked>,
+}
+
+/// The person's choice, looked at for this press.
+struct Chosen {
+    client: AccountClient,
+    account_id: String,
+    /// Whether this press can use it: a session cannot go to every account.
+    applies: bool,
+    refusal: Option<super::super::Failure>,
+}
+
+/// Compare the account a form showed with the one that would start (accounts.md 3.4).
+pub(in crate::pty::lifecycle) fn shown(
+    expected: Option<&str>,
+    account: Option<&str>,
+) -> Result<()> {
+    match expected {
+        Some(expected) if account != Some(expected) => Err(error(
+            ErrorCode::Conflict,
+            "The account changed since it was shown",
+            true,
+            json!({
+                "reason": "account_changed",
+                "expected_account_id": expected,
+                "account_id": account,
+            }),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a press on this role is routed: its project has a plan, or the request asks for one.
+/// Every other launch keeps its own order of checks.
+pub(in crate::pty::lifecycle) fn concerns(store: &Store, args: &RelaunchArgs) -> Result<bool> {
+    if args.by_plan {
+        return Ok(true);
+    }
+    match store.role(&args.role_id).map_err(store_failure)? {
+        Some(role) => Ok(read(store, &role.project_id)?.is_some()),
+        None => Ok(false),
+    }
+}
+
+/// The refusal of `by_plan` in a project without a plan.
+pub(in crate::pty::lifecycle) fn no_plan() -> super::super::Failure {
+    error(
+        ErrorCode::Conflict,
+        "The project has no account plan",
+        true,
+        json!({"reason": "no_account_plan"}),
+    )
+}
+
+/// The person's choice cannot start: it is never replaced in silence, so the refusal says that
+/// the account is theirs, and the form offers the plan or another account.
+fn refused_choice(
+    mut cause: super::super::Failure,
+    role: &str,
+    account: &str,
+) -> super::super::Failure {
+    let reason = reason_of(&cause);
+    let details = &mut cause.details;
+    details.insert("reason".into(), json!(reason));
+    details.insert("chosen_by".into(), json!("person"));
+    details.insert("role_id".into(), json!(role));
+    details.insert("account_id".into(), json!(account));
+    cause
+}
+
+fn unusable(account: &str, reason: &str) -> super::super::Failure {
+    error(
+        ErrorCode::AccountUnusable,
+        "The selected account cannot start",
+        false,
+        json!({"account_id": account, "reason": reason}),
+    )
+}
+
+/// Whether the account cannot start now, unlike a failure to find that out.
+fn stands_in_the_way(cause: &super::super::Failure) -> bool {
+    matches!(
+        cause.code,
+        ErrorCode::AccountUnusable
+            | ErrorCode::MeteredTarget
+            | ErrorCode::MoveNotSupported
+            | ErrorCode::NoMoveTarget
+            | ErrorCode::NotFound
+            | ErrorCode::NotResumable
+    )
+}
+
+/// The checks of a start on a named account: its hold, home, sign-in and gates. A preview reads
+/// what is stored and asks no vendor.
+fn startable(
+    service: &Service,
+    db: &SharedStore,
+    project: &str,
+    (client, account): (AccountClient, &str),
+    preview: bool,
+) -> Result<()> {
+    gate::refuse_held(&db.lock().expect("store poisoned"), account)?;
+    service.resolve_account_gated(
+        &ResolveArgs {
+            client,
+            account_id: Some(account.into()),
+            role_id: None,
+            project_id: Some(project.into()),
+        },
+        !preview,
+        // The launch looks for its own program.
+        true,
+    )?;
+    if preview {
+        service.plan_start_gates(account, Some(project))?;
+    }
+    Ok(())
+}
+
+/// The checks of a start on the account the person chose earlier.
+pub(in crate::pty::lifecycle) fn check_choice(
+    service: &Service,
+    db: &SharedStore,
+    (project, role): (&str, &str),
+    (client, account): (AccountClient, &str),
+) -> Result<()> {
+    startable(service, db, project, (client, account), false).map_err(|cause| {
+        if stands_in_the_way(&cause) {
+            refused_choice(cause, role, account)
+        } else {
+            cause
+        }
+    })
+}
+
+impl Press {
+    /// `None`: the account is the request's own, or the project has no plan, and the launch goes
+    /// as it does there. The caller has checked the request's authority.
+    pub fn relaunch(
+        service: &Service,
+        store: &Store,
+        receipt: &Receipt,
+        args: &RelaunchArgs,
+    ) -> Result<Option<Self>> {
+        if args.by_plan && args.account_id.is_some() {
+            return Err(super::super::invalid("/args/by_plan"));
+        }
+        let role = roles::live_role(store, &args.role_id)?;
+        let project = roles::role_project_record(store, &role.project_id)?;
+        let plan = if project.origin == ProjectOrigin::Sandbox {
+            None
+        } else {
+            read(store, &role.project_id)?
+        };
+        let Some(plan) = plan else {
+            return if args.by_plan {
+                Err(no_plan())
+            } else {
+                Ok(None)
+            };
+        };
+        if args.account_id.is_some() {
+            return Ok(None);
+        }
+        let request = &receipt.request;
+        let asked = Asked::by(store, &request.principal, request.op_id, &role)?;
+        let mut press = Self::of(service, store, role, plan)?;
+        press.asked = Some(asked);
+        if args.session == AdapterSessionMode::Resume {
+            // A session outside the registered accounts stays where the launch finds it.
+            if !press.goes_on(store)? {
+                return Ok(None);
+            }
+        } else {
+            press.client = args.client;
+        }
+        press.model = args.model.clone().flatten();
+        press.keep_model_client();
+        press.effort = args.effort.clone().flatten();
+        press.role.patch_profile(args.profile);
+        press.managed = args.managed.is_some();
+        press.stays = args.go_on.is_some();
+        if args.by_plan {
+            press.choice = None;
+        }
+        // What a client cannot do holds on every account, so the plan is not asked about it.
+        let client = press.source.as_ref().map(|source| source.client);
+        if let Some(client) = client.or(press.client) {
+            roles::refuse_profile_client(args.profile, client)?;
+            accounts::require_launch_available(client, "agent.start")?;
+        }
+        Ok(Some(press))
+    }
+
+    fn of(
+        service: &Service,
+        store: &Store,
+        role: AdapterRole,
+        plan: EffectiveAccountPlan,
+    ) -> Result<Self> {
+        let terminal = stored_role_terminal(store, Some(&role))?;
+        let cwd = stored_launch_cwd(
+            service,
+            store,
+            &role.project_id,
+            Some(&role),
+            terminal.as_ref(),
+        )?;
+        Ok(Self {
+            choice: store.role_choice(&role.id).map_err(store_failure)?,
+            cwd: cwd.as_path().to_owned(),
+            role,
+            plan,
+            client: None,
+            model: None,
+            effort: None,
+            source: None,
+            managed: false,
+            stays: false,
+            asked: None,
+        })
+    }
+
+    /// A model named without a client is a model of the role's own client.
+    fn keep_model_client(&mut self) {
+        if self.source.is_none() && self.model.is_some() {
+            self.client = self.client.or(Some(self.role.client));
+        }
+    }
+
+    /// Read the session this press goes on with. `false`: it is on no registered account.
+    fn goes_on(&mut self, store: &Store) -> Result<bool> {
+        let row = roles::role_terminal(store, &self.role)?;
+        let binding = roles::verified_binding(&self.role)?;
+        let Some(account_id) = roles::roles_approval::resume_source(store, &row, binding)? else {
+            return Ok(false);
+        };
+        let id = binding
+            .id
+            .clone()
+            .ok_or_else(|| roles::not_resumable("pending"))?;
+        self.source = Some(Source {
+            account_id,
+            client: binding.client,
+            id,
+            adapter: store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?,
+            row,
+        });
+        Ok(true)
+    }
+
+    /// The account this press starts on, or why it starts on none.
+    pub fn route(&self, service: &Service, db: &SharedStore) -> Result<Route> {
+        if let Some(source) = self.source.as_ref().filter(|_| self.stays) {
+            // The caller weighs it with the wait that this restart answers (`check_go_on`).
+            return Ok(Route {
+                account_id: source.account_id.clone(),
+                client: source.client,
+                pick: None,
+                non_metered: true,
+            });
+        }
+        if let Some(chosen) = self.chosen(service, db, false)?
+            && chosen.applies
+        {
+            return match chosen.refusal {
+                Some(cause) => Err(refused_choice(cause, &self.role.id, &chosen.account_id)),
+                None => Ok(Route {
+                    account_id: chosen.account_id,
+                    client: chosen.client,
+                    pick: None,
+                    non_metered: false,
+                }),
+            };
+        }
+        self.by_plan(service, db, false)
+    }
+
+    fn chosen(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Option<Chosen>> {
+        let Some((client, account_id)) = self.choice.clone() else {
+            return Ok(None);
+        };
+        let project = self.role.project_id.as_str();
+        let (applies, checked) = match &self.source {
+            None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(())),
+            None => {
+                let checked = startable(service, db, project, (client, &account_id), preview);
+                (true, checked)
+            }
+            Some(source) if source.account_id == account_id => {
+                (true, self.own_account(service, db, source, preview))
+            }
+            Some(source)
+                if source.client != client || !self.carries(service, db, &account_id)? =>
+            {
+                (false, Ok(()))
+            }
+            Some(source) if preview => {
+                let checked = startable(service, db, project, (client, &account_id), true);
+                (true, checked)
+            }
+            Some(source) => {
+                let admitted = service
+                    .admit_move_target(&self.target(source, &account_id))
+                    .map(|_| ());
+                (true, admitted)
+            }
+        };
+        let refusal = match checked {
+            Ok(()) => None,
+            Err(cause) if stands_in_the_way(&cause) => Some(cause),
+            Err(cause) => return Err(cause),
+        };
+        Ok(Some(Chosen {
+            client,
+            account_id,
+            applies,
+            refusal,
+        }))
+    }
+
+    fn target<'a>(&'a self, source: &'a Source, target: &'a str) -> TargetRequest<'a> {
+        TargetRequest {
+            role_key: &self.role.id,
+            source: &source.account_id,
+            target,
+            client: source.client,
+            cwd: &self.cwd,
+            project: Some(&self.role.project_id),
+            confirm_spend: false,
+            billing: None,
+            permission: self.role.permission(),
+        }
+    }
+
+    /// The session's own account goes on with it while a start there passes: in the person's
+    /// choice as it is, by the plan inside the plan and without extra charges.
+    fn own_account(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        source: &Source,
+        preview: bool,
+    ) -> Result<()> {
+        window_close::check_resume_limit(
+            service,
+            &db.lock().expect("store poisoned"),
+            &source.row,
+        )?;
+        let own = (source.client, source.account_id.as_str());
+        startable(service, db, &self.role.project_id, own, preview)
+    }
+
+    fn own_account_by_plan(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        source: &Source,
+        preview: bool,
+    ) -> Result<()> {
+        let id = source.account_id.as_str();
+        if gate::managed::entry(&self.plan.plan, id).is_none() {
+            return Err(unusable(id, "outside_plan"));
+        }
+        let row = {
+            let store = db.lock().expect("store poisoned");
+            store.account(id).map_err(store_failure)?
+        };
+        if row
+            .as_ref()
+            .is_none_or(|row| accounts::moves::metered_refusal(row).is_some())
+        {
+            return Err(unusable(id, "metered"));
+        }
+        self.own_account(service, db, source, preview)?;
+        self.own_room(service, db, source, preview)
+    }
+
+    /// Room on the session's own account by the start bound. A reading that stays unknown sends
+    /// the session nowhere: the start gates have already looked at it.
+    fn own_room(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        source: &Source,
+        preview: bool,
+    ) -> Result<()> {
+        let id = source.account_id.as_str();
+        let read = || {
+            let account =
+                (db.lock().expect("store poisoned").account(id)).map_err(store_failure)?;
+            account.ok_or_else(changed)
+        };
+        let mut row = read()?;
+        if !preview && service.start_verdict(&row) == LimitVerdict::Unknown {
+            let _ = service.read_account_limits(id);
+            row = read()?;
+        }
+        if service.start_verdict(&row) != LimitVerdict::Full {
+            return Ok(());
+        }
+        let reading = row.account.limits.as_ref();
+        let until = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+        let mut refusal = unusable(id, NO_ROOM);
+        let until = until.map(crate::supervisor::timestamp);
+        refusal.details.insert("until".into(), json!(until));
+        Err(refusal)
+    }
+
+    /// Whether ADE can take the session to that account: the same client, and homes whose history
+    /// it can share or carry (accounts.md 5.1, 5.5).
+    fn carries(&self, service: &Service, db: &SharedStore, target: &str) -> Result<bool> {
+        let Some(source) = &self.source else {
+            return Ok(false);
+        };
+        let Some(adapter) = &source.adapter else {
+            return Ok(false);
+        };
+        match source.client {
+            AccountClient::Codex => {}
+            AccountClient::ClaudeCode | AccountClient::QwenCode if !self.managed => {}
+            _ => return Ok(false),
+        }
+        let (from, to) = {
+            let store = db.lock().expect("store poisoned");
+            let account = |id: &str| store.account(id).map_err(store_failure);
+            (account(&source.account_id)?, account(target)?)
+        };
+        let Some((from, to)) = from.zip(to) else {
+            return Ok(false);
+        };
+        Ok(to.account.client == source.client
+            && [&from, &to].into_iter().all(|row| {
+                !accounts::plain_home(&row.account) && service.check_codex_move_home(row).is_ok()
+            })
+            && moves::check_resume_history(service, adapter, &to, &source.id).is_ok())
+    }
+
+    /// The account without the person's choice: the session's own one while it has room, then the
+    /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
+    fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
+        let mut excluded = BTreeSet::new();
+        let mut own = None;
+        if let Some(source) = &self.source {
+            match self.own_account_by_plan(service, db, source, preview) {
+                Ok(()) => {
+                    return Ok(Route {
+                        account_id: source.account_id.clone(),
+                        client: source.client,
+                        pick: None,
+                        non_metered: true,
+                    });
+                }
+                Err(cause) if stands_in_the_way(&cause) => {
+                    let carried = match source.client {
+                        AccountClient::Codex => true,
+                        AccountClient::ClaudeCode | AccountClient::QwenCode => !self.managed,
+                        _ => false,
+                    };
+                    if !carried {
+                        return Err(cause);
+                    }
+                    own = no_room_there(&source.account_id, &cause);
+                }
+                Err(cause) => return Err(cause),
+            }
+            excluded.insert(source.account_id.clone());
+        }
+        let client = self
+            .source
+            .as_ref()
+            .map(|source| source.client)
+            .or(self.client);
+        if let Some(client) = client {
+            let store = db.lock().expect("store poisoned");
+            for (id, _) in gate::managed::entries(&self.plan.plan) {
+                let account = store.account(id).map_err(store_failure)?;
+                if account.is_none_or(|row| row.account.client != client) {
+                    excluded.insert(id.into());
+                }
+            }
+        }
+        let (kind, review) = active_route(db, &self.role)?;
+        // Settings that forbid full access are the reason, and not a lack of room.
+        let mut forbidden = None;
+        loop {
+            let pick = match choose_with(
+                service,
+                db,
+                self.plan.clone(),
+                self.request(kind),
+                review.clone(),
+                &self.cwd,
+                (
+                    Scan {
+                        excluded: excluded.clone(),
+                        refresh: !preview,
+                        own: own.clone(),
+                    },
+                    self.asked.clone(),
+                ),
+            ) {
+                Ok(pick) => pick,
+                Err(cause) => return Err(forbidden.unwrap_or(cause)),
+            };
+            let id = pick.selected.account_id.clone();
+            if let Some(source) = &self.source {
+                let admitted = self.carries(service, db, &id)?
+                    && (preview
+                        || match service.admit_managed_move_target(&self.target(source, &id)) {
+                            Ok(_) => true,
+                            Err(cause) if cause.code == ErrorCode::Internal => return Err(cause),
+                            Err(cause) => {
+                                if cause.code == ErrorCode::Unsupported {
+                                    forbidden = Some(cause);
+                                }
+                                if let Some(own) = &mut own {
+                                    own.other_unknown = true;
+                                }
+                                false
+                            }
+                        });
+                if !admitted {
+                    excluded.insert(id);
+                    continue;
+                }
+            }
+            return Ok(Route {
+                account_id: id,
+                client: pick.selected.tuple.client,
+                pick: Some(Arc::new(pick.only())),
+                non_metered: true,
+            });
+        }
+    }
+
+    fn request(&self, kind: Kind) -> pick::Request {
+        let source = self
+            .source
+            .as_ref()
+            .map(|source| source.account_id.as_str());
+        let Some(model) = &self.model else {
+            return match source {
+                Some(source) => successor(&self.role, kind, source, true),
+                None => new_start(&self.role.project_id, kind, self.role.session.is_none()),
+            };
+        };
+        let client = self.client.unwrap_or(self.role.client);
+        let same = client == self.role.client;
+        let named = self.effort.as_deref();
+        exact(
+            &self.role.project_id,
+            kind,
+            pick::Tuple {
+                client,
+                model: model.clone(),
+                effort: named
+                    .or(self.role.effort.as_deref().filter(|_| same))
+                    .and_then(effort),
+            },
+            source,
+        )
+    }
+}
+
+/// The session's own account, when it is the lack of room that keeps the session from it.
+fn no_room_there(account: &str, cause: &super::super::Failure) -> Option<OwnAccount> {
+    let reason = cause.details.get("reason")?.as_str()?;
+    matches!(reason, NO_ROOM | "vendor_limit_reached").then(|| OwnAccount {
+        id: account.into(),
+        reason: reason.into(),
+        until: until_of(&cause.details).and_then(|until| parse_limit_timestamp(&until)),
+        other_unknown: false,
+    })
+}
+
+/// A request for one model, whether or not the project's table lists it: the plan picks only the
+/// account. The owner's limits on models and effort still count.
+fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: Option<&str>) -> pick::Request {
+    if tuple.effective().is_none() {
+        // The effort the picker pins for a model without one.
+        tuple.effort = Some(Effort::Medium);
+    }
+    let request = new_start(project, kind, false);
+    pick::Request {
+        intent: pick::Intent::Continue(pick::Prior {
+            kind,
+            risk: if kind == Kind::Critical {
+                pick::Risk::High
+            } else {
+                pick::Risk::Medium
+            },
+            needs: BTreeSet::new(),
+            tuple,
+            tier: None,
+            account_id: source.unwrap_or_default().into(),
+            session_verified: source.is_some(),
+        }),
+        // The session's own account is not a candidate here, so with a session it is a move.
+        purpose: match source {
+            Some(_) => pick::Purpose::Move,
+            None => pick::Purpose::Start,
+        },
+        ..request
+    }
+}
+
+/// The same account and model again, for a replacement that the person confirms after reading its
+/// pack: what the form showed starts, or nothing does.
+pub(in crate::pty::lifecycle) fn again(
+    service: &Service,
+    db: &SharedStore,
+    role: &AdapterRole,
+    to: &crate::store::HandoverSide,
+    cwd: &Path,
+) -> Result<Option<Pick>> {
+    let Some((account, model)) = to.account_id.as_ref().zip(to.model.as_ref()) else {
+        return Ok(None);
+    };
+    let plan = read(&db.lock().expect("store poisoned"), &role.project_id)?;
+    let Some(plan) = plan else {
+        return Ok(None);
+    };
+    let excluded = others(&plan, account);
+    let (kind, review) = active_route(db, role)?;
+    let tuple = pick::Tuple {
+        client: to.client,
+        model: model.clone(),
+        effort: to.effort.as_deref().and_then(effort),
+    };
+    let request = exact(&role.project_id, kind, tuple, None);
+    let scan = Scan {
+        excluded,
+        refresh: true,
+        own: None,
+    };
+    // It goes on with the decision the replacement was admitted with.
+    choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)
+}
+
+/// What a form shows before the press: the person's choice and the account without it. It reads
+/// what is stored, asks no vendor and writes nothing.
+pub(super) fn preview_launch(
+    service: &Service,
+    db: &SharedStore,
+    args: &crate::wire::accounts::AccountPlanLaunchPreview,
+) -> Result<crate::wire::JsonObject> {
+    let press = {
+        let store = db.lock().expect("store poisoned");
+        let role = roles::live_role(&store, &args.role_id)?;
+        if role.project_id != args.project_id {
+            return Err(super::super::not_found("role", &role.id));
+        }
+        roles::role_project_record(&store, &role.project_id)?;
+        let plan = read(&store, &role.project_id)?.ok_or_else(no_plan)?;
+        let mut press = Press::of(service, &store, role, plan)?;
+        if args.session == AdapterSessionMode::Resume {
+            if !press.goes_on(&store)? {
+                return Err(roles::not_resumable("missing_account"));
+            }
+        } else {
+            press.client = args.client;
+        }
+        press.model.clone_from(&args.model);
+        press.keep_model_client();
+        press.effort.clone_from(&args.effort);
+        press
+    };
+    let choice = press.chosen(service, db, true)?.map(|chosen| {
+        let details = chosen.refusal.as_ref().map(|cause| &cause.details);
+        json!({
+            "account_id": chosen.account_id,
+            "client": chosen.client,
+            "applies": chosen.applies,
+            "reason": chosen.refusal.as_ref().map(reason_of),
+            "retry_at": details.and_then(until_of),
+        })
+    });
+    let (next, reason, retry_at) = match press.by_plan(service, db, true) {
+        Ok(route) => {
+            let model = route
+                .pick
+                .as_ref()
+                .map(|pick| pick.selected.tuple.model.clone())
+                .or_else(|| press.role.model.clone());
+            let transition = if press.source.is_some() {
+                "resume"
+            } else {
+                "start"
+            };
+            let next = json!({
+                "account_id": route.account_id, "client": route.client,
+                "model": model.unwrap_or_default(), "transition": transition,
+            });
+            (Some(next), None, None)
+        }
+        Err(cause) if cause.code == ErrorCode::NoAccount || stands_in_the_way(&cause) => {
+            (None, Some(reason_of(&cause)), until_of(&cause.details))
+        }
+        Err(cause) => return Err(cause),
+    };
+    Ok(crate::ipc::object(json!({
+        "outcome": null, "active": null, "limits": [], "skipped": [],
+        "next": next, "reason": reason, "retry_at": retry_at,
+        "auto_move": press.plan.plan.auto_move,
+        "choice": choice,
+    })))
+}
+
+/// The reason that stands in the way, for a refusal of the plan the first of its accounts.
+fn reason_of(cause: &super::super::Failure) -> String {
+    let first = cause
+        .details
+        .get("candidates")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item["account_id"].is_string())
+        .find_map(|item| {
+            let reasons = item["reasons"].as_array()?;
+            reasons.iter().find(|reason| *reason != EXCLUDED)?.as_str()
+        });
+    first
+        .or_else(|| cause.details.get("reason")?.as_str())
+        // A refused move target names its reason per account.
+        .or_else(|| cause.details.get("skipped")?["reason"].as_str())
+        .or((cause.code == ErrorCode::MeteredTarget).then_some("metered"))
+        .unwrap_or("unavailable")
+        .to_owned()
+}
+
+fn until_of(details: &crate::wire::JsonObject) -> Option<String> {
+    ["until", "retry_at", "resets_at"]
+        .into_iter()
+        .find_map(|name| details.get(name)?.as_str())
+        .map(str::to_owned)
+}

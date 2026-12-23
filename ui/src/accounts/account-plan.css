@@ -99,6 +99,11 @@
   inline-size: 4rem;
 }
 
+/* Room for «100» beside the field's own padding and the number arrows. */
+.account-plan .account-plan-value input {
+  inline-size: 5.5rem;
+}
+
 .account-plan-unlimited {
   white-space: nowrap;
 }

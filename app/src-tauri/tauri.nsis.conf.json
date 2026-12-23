@@ -1,0 +1,20 @@
+{
+  "bundle": {
+    "active": true,
+    "license": "LicenseRef-PolyForm-Internal-Use-1.0.0",
+    "publisher": "DXVSI",
+    "targets": ["nsis"],
+    "externalBin": ["binaries/ade-core"],
+    "shortDescription": "adehq",
+    "longDescription": "adehq is a desktop environment for working with teams of AI agents.",
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "platform/windows/installer-hooks.nsh",
+        "languages": ["English", "Russian"]
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
-// «Ждёт вас»: the approvals agents need (control.md section 10), the
-// questions agents put to the owner (tasks.md 9.2), then the team's tasks
+// «Ждёт вас»: what the project's agents wait with, the oldest first
+// (docs/contracts/waiting.md), the approvals agents need (control.md section
+// 10), the questions agents put to the owner (tasks.md 9.2), then the team's tasks
 // waiting for the owner's decision, each newest first. The card previews
 // three of each. A question opens in place with its answer field; the arrow
 // opens «Задачи».
@@ -24,6 +25,8 @@ import { strings } from "../strings";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { TeamSession } from "../team/session";
 import { AnswerForm } from "../team/TaskParts";
+import { moveBlockedText } from "../core/moves";
+import { agentWait, waitTitle } from "../waiting/agent-wait";
 import type { OwnerQuestion } from "../team/team-source";
 import type { WaitingItem, WaitingKind } from "./overview-source";
 import { Card, ListPreview, NoData, PlaceLink } from "./parts";
@@ -137,23 +140,19 @@ export function WaitingCard(props: {
   projectName?: string;
   session: TeamSession | null;
   hasRoster?: boolean;
-  pm?: Common_Terminal;
   terminals?: readonly Common_Terminal[];
   onTerminal?: (id: string) => void;
   allHref: string;
   onAll: () => void;
   onOpen: (taskId: string) => void;
 }) {
-  const pmWait = () => {
-    const agent = props.pm?.agent;
-    if (props.pm?.state !== "running" || props.pm.account_move_blocked)
-      return null;
-    if (agent?.state === "waiting_approval" || agent?.state === "at_limit")
-      return agent.state;
-    return agent?.state === "waiting_input" && !agent.idle_confirmed_at
-      ? agent.state
-      : null;
-  };
+  const waits = () =>
+    (props.terminals ?? [])
+      .flatMap((terminal) => {
+        const wait = agentWait(terminal);
+        return wait ? [{ terminal, wait, id: terminal.id }] : [];
+      })
+      .sort((a, b) => a.wait.since.localeCompare(b.wait.since));
   const questions = () => props.session?.team.questions ?? [];
   const blocked = () =>
     props.terminals?.filter((terminal) => terminal.account_move_blocked) ?? [];
@@ -179,7 +178,7 @@ export function WaitingCard(props: {
     approvals().length +
     questions().length +
     blocked().length +
-    Number(pmWait() !== null);
+    waits().length;
   const hasConsents = () => keptConsents(props.projectId).length > 0;
   const shown = () =>
     Boolean(props.session) || props.hasRoster || count() > 0 || hasConsents();
@@ -223,7 +222,7 @@ export function WaitingCard(props: {
                     >
                       <QuestionIcon />
                       <span class="ov-row-main">
-                        {strings.terminal.role.moveBlocked(terminal.title)}
+                        {moveBlockedText(terminal)}
                       </span>
                       <span class="ov-row-meta">{text.openTerminal}</span>
                     </button>
@@ -232,26 +231,26 @@ export function WaitingCard(props: {
               </For>
             </ul>
           </Show>
-          <Show when={pmWait()}>
-            {(kind) => (
-              <ul class="ov-rows">
-                <li>
-                  <button
-                    type="button"
-                    class="ov-row ov-waiting-row ov-pm-wait"
-                    aria-label={`${text.pm[kind()]} ${text.openTerminal}`}
-                    onClick={() => {
-                      const terminal = props.pm;
-                      if (terminal) props.onTerminal?.(terminal.id);
-                    }}
-                  >
-                    <QuestionIcon />
-                    <span class="ov-row-main">{text.pm[kind()]}</span>
-                    <span class="ov-row-meta">{text.openTerminal}</span>
-                  </button>
-                </li>
-              </ul>
-            )}
+          <Show when={waits().length}>
+            <ul class="ov-rows">
+              <For each={waits()} keyed={(row) => row.id}>
+                {(row) => (
+                  <li>
+                    <button
+                      type="button"
+                      class="ov-row ov-waiting-row ov-agent-wait"
+                      onClick={() => props.onTerminal?.(row().id)}
+                    >
+                      <QuestionIcon />
+                      <span class="ov-row-main">
+                        {waitTitle(row().terminal, row().wait)}
+                      </span>
+                      <span class="ov-row-meta">{text.openTerminal}</span>
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
           </Show>
           <KeptConsents projectId={props.projectId} />
           <Show when={control()}>

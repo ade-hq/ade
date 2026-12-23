@@ -30,7 +30,10 @@ impl Source for Claude {
         }
         let mut items = Items::new(offset, at(&row["timestamp"]), options);
         match row["type"].as_str() {
-            Some("user") => user(&row["message"]["content"], &mut items),
+            Some("user") => {
+                items.record(&row["uuid"]);
+                user(&row["message"]["content"], &mut items);
+            }
             Some("assistant") => assistant(&row, &mut items),
             Some("system") => {
                 let failed = row["subtype"] == "api_error" || row["level"] == "error";

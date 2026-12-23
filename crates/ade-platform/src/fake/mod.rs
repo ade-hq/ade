@@ -24,6 +24,7 @@ use crate::{Platform, PlatformError};
 pub mod fixture;
 mod ipc;
 mod lifetime;
+pub mod notices;
 mod paths;
 mod process;
 mod program;
@@ -145,6 +146,8 @@ pub enum Durability {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PathsFaults {
+    /// Identity reported for one existing directory at this canonical fixture path.
+    pub file_id_override: Option<(PathBuf, crate::FileId)>,
     pub sync_file: Durability,
     /// `Unsupported` refuses before renaming; `Fails` renames, then fails the directory flush
     /// (`NotDurable`).
@@ -268,6 +271,23 @@ pub fn set_unix_mode(path: &std::path::Path, mode: u32) {
     let _ = (path, mode);
 }
 
+/// Create a fixture symlink on Unix. Return false on hosts where the fixture has no symlink case.
+pub fn fixture_file_symlink(
+    target: &std::path::Path,
+    link: &std::path::Path,
+) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)?;
+        Ok(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (target, link);
+        Ok(false)
+    }
+}
+
 impl FakeHandle {
     fn current(&self) -> MutexGuard<'_, u64> {
         self.current
@@ -310,6 +330,7 @@ impl FakeHandle {
             sandbox: Arc::new(crate::api::sandbox::NoSandbox {
                 reason: "the fakes model S1: no sandbox (contract section 7)",
             }),
+            desktop: Arc::new(crate::DesktopLink::new(Some("fake"))),
             trace: inst.trace.clone(),
         }
     }

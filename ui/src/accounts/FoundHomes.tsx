@@ -79,6 +79,8 @@ function FoundHome(props: {
   home: string | null;
   homeVariables: readonly string[];
   disabled: boolean;
+  /** The line that says what a check writes into the folder. */
+  warning: string | undefined;
   onAdd: (
     path: string,
     generator: Common_AccountGenerator | null,
@@ -86,12 +88,8 @@ function FoundHome(props: {
   ) => void;
 }) {
   const candidate = props.candidate;
-  const warning = createUniqueId();
   const described = createUniqueId();
   const [who, setWho] = createSignal<Who>(null);
-  /** Codex writes into the folder it checks: the check's tooltip and
-      description say so (and the screen's ⓘ). */
-  const warned = () => candidate.client === "codex" && who() === null;
   const foundBy = () =>
     candidate.found_by === "client_default"
       ? text.found.client_default
@@ -159,19 +157,13 @@ function FoundHome(props: {
       <span id={described} hidden>
         {description()}
       </span>
-      <Show when={warned()}>
-        <span id={warning} hidden>
-          {text.found.codexWrites}
-        </span>
-      </Show>
       <span class="candidate-actions">
         <Show when={probed(candidate.client)}>
           <button
             type="button"
             class="quiet"
             aria-label={text.found.checkLabel(candidate.path)}
-            aria-describedby={warned() ? warning : undefined}
-            title={warned() ? text.found.codexWrites : undefined}
+            aria-describedby={props.warning}
             disabled={who() === "asking"}
             onClick={check}
           >
@@ -209,6 +201,9 @@ export function FoundHomes(props: {
   ) => void;
 }) {
   const list = createUniqueId();
+  const warning = createUniqueId();
+  /** Codex writes into the folder it checks: said before any check, once. */
+  const warned = () => props.client === "codex";
   const [open, setOpen] = createSignal(false);
   return (
     <div class="accounts-found">
@@ -222,6 +217,11 @@ export function FoundHomes(props: {
         <ChevronRight />
         {text.found.toggle(props.homes.length)}
       </button>
+      <Show when={open() && warned()}>
+        <p id={warning} class="accounts-found-note">
+          {text.found.codexWritesAll}
+        </p>
+      </Show>
       <ul id={list} class="candidates" hidden={!open()}>
         <For
           each={props.homes}
@@ -234,6 +234,7 @@ export function FoundHomes(props: {
               home={props.home}
               homeVariables={props.homeVariables}
               disabled={props.disabled}
+              warning={warned() ? warning : undefined}
               onAdd={props.onAdd}
             />
           )}

@@ -42,6 +42,10 @@ export interface ProjectCi {
 
 export interface CiRun {
   workflow?: string;
+  /** The core's marks of the run (core-ipc `project.ci`). */
+  manual?: boolean;
+  old?: boolean;
+  headline?: Projects_ci_run["headline"];
   /** Run number, as CI shows it. */
   run: string;
   /** Short commit the run checked. */

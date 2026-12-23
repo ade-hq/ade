@@ -1034,6 +1034,9 @@ fn a_target_over_its_ceiling_or_the_projects_share_is_refused() {
     // The project's weighted use of the target is all of it: 25% against 10%.
     let project = setup.fixture.project.clone();
     setup.fixture.mv_usage(&target, &project, 10);
+    // Another project used the source, or the share would stop the session there too.
+    let source = setup.source.clone();
+    setup.fixture.mv_usage(&source, "fixture-other", 10);
     ok(setup.fixture.read(
         "account.project.set",
         json!({"project_id":project,"auto_move":false,"allowed":[],"limit_share_percent":10}),
@@ -1494,6 +1497,60 @@ fn a_target_made_metered_during_the_launch_planning_is_never_spawned() {
     setup.rolled_back_without_the_target(&started, "metered_target");
 }
 
+/// Event: Claude Code's settings change between a move's check and its launch. The rollback asks
+/// for the same full access, so it is refused as well where the source's settings forbid it.
+#[test]
+fn settings_that_forbid_full_access_during_the_launch_planning_end_the_move() {
+    for source_forbids in [false, true] {
+        let Some(mut setup) = at_limit() else { return };
+        let role = setup.first["role"]["id"].clone();
+        ok(setup.fixture.read(
+            "role.set_profile",
+            json!({"role_id":role,"permission":"full"}),
+        ));
+        let started = setup.start_move();
+        let default_home = setup.fixture.account_home.clone();
+        let hold = setup.claude.hold(&default_home, Held::Version);
+        poll("the launch planning", || hold.reached().then_some(()));
+        let mut homes = vec![setup.target_home.clone()];
+        if source_forbids {
+            homes.push(default_home);
+        }
+        for home in homes {
+            fs::write(
+                home.join("settings.json"),
+                r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#,
+            )
+            .unwrap();
+        }
+        hold.release();
+        let blocked = json!({"what":"permission_profile_blocked","client":"claude_code"});
+        if source_forbids {
+            let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+            assert_eq!(done["outcome"], "old_lost");
+            assert_eq!(done["failure"]["code"], "unsupported");
+            assert_eq!(done["failure"]["details"], blocked, "{done}");
+            let tab = setup.tab();
+            poll("the tab to end", || {
+                (setup.fixture.mv_tab(&tab)["state"] == "exited").then_some(())
+            });
+            let source = setup.source.clone();
+            assert_eq!(
+                setup.fixture.mv_tab(&tab)["accounts"][0]["account_id"],
+                source
+            );
+            assert_eq!(setup.claude.launches(), 1);
+        } else {
+            setup.rolled_back_without_the_target(&started, "unsupported");
+            let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+            assert_eq!(done["failure"]["details"], blocked, "{done}");
+            let launches = setup.claude.launches.lock().unwrap();
+            let flag = ["--permission-mode", "bypassPermissions"];
+            assert!(launches[1].args.windows(2).any(|pair| pair == flag));
+        }
+    }
+}
+
 #[test]
 fn automatic_move_rechecks_the_billing_route_after_launch_planning() {
     let Some(mut setup) = at_limit() else { return };
@@ -1708,4 +1765,104 @@ fn a_resume_after_a_crash_in_the_move_runs_on_the_source_whatever_the_default_is
     assert!(last.args.contains(&"--resume".to_owned()));
     // The client's default home is the source's, whatever the default is now.
     assert_eq!(last.config, None);
+}
+
+/// A role in a project whose accounts change by themselves, before its limit.
+fn switching() -> Option<(Fixture, Value)> {
+    let (mut fixture, _) = moving(120_000)?;
+    fixture.account();
+    let (target, _) = fixture.mv_account("claude-second", "none");
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
+    ok(fixture.read(
+        "account.project.set",
+        json!({
+            "project_id":fixture.project,"auto_move":true,"allowed":[{"account_id":target,"spend_cap":null}],
+        }),
+    ));
+    Some((fixture, first))
+}
+
+#[test]
+fn no_automatic_move_takes_a_begun_line_along() {
+    let Some((mut fixture, first)) = switching() else {
+        return;
+    };
+    let (tab, session) = (first["terminal"]["id"].clone(), Fixture::mv_session(&first));
+    let mut person = Typist::attach(&fixture, &tab);
+    ok(person.type_text(&fixture, 1, "And the "));
+    let prompt = "<task-notification>\n<status>completed</status>\n</task-notification>";
+    let notice = json!({"session_id":session,"prompt":prompt});
+    fixture.mv_report(&tab, 1, Some("UserPromptSubmit"), notice);
+    // Claude's idle report counts five seconds after the last input.
+    std::thread::sleep(Duration::from_millis(5_100));
+    fixture.mv_at_limit(&first);
+    // The tab is looked at several times a second.
+    std::thread::sleep(Duration::from_millis(1_500));
+    for table in ["account_moves", "account_move_blocks"] {
+        let count = fixture.mv_count(&format!("SELECT COUNT(*) FROM {table}"), []);
+        assert_eq!(count, 0, "{table}");
+    }
+    let standing = fixture.mv_tab(&tab);
+    assert_eq!(standing["generation"], 1);
+    assert_eq!(standing["state"], "running");
+    assert_eq!(standing["unsent_line"], true);
+
+    // The line alone held it: once that is sent, the same role moves at its next limit.
+    ok(person.type_text(&fixture, 1, "tests\r"));
+    let own = json!({"session_id":session,"prompt":"And the tests"});
+    fixture.mv_report(&tab, 1, Some("UserPromptSubmit"), own);
+    poll("the line's turn", || {
+        (fixture.mv_tab(&tab)["agent"]["state"] == "running").then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(5_100));
+    fixture.mv_at_limit(&first);
+    poll("the automatic move", || {
+        fixture.mv_row(
+            "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+            [],
+        )
+    });
+}
+
+#[test]
+fn an_answered_request_does_not_hold_the_automatic_move() {
+    let Some((mut fixture, first)) = switching() else {
+        return;
+    };
+    let (tab, session) = (first["terminal"]["id"].clone(), Fixture::mv_session(&first));
+    let request = json!({"session_id":session,"tool_name":"Bash","tool_input":{"command":"ls"}});
+    fixture.mv_report(&tab, 1, Some("PermissionRequest"), request);
+    poll("the request", || {
+        (fixture.mv_tab(&tab)["agent"]["state"] == "waiting_approval").then_some(())
+    });
+    let mut person = Typist::attach(&fixture, &tab);
+    ok(person.type_text(&fixture, 1, "1"));
+    std::thread::sleep(Duration::from_millis(5_100));
+    fixture.mv_at_limit(&first);
+    poll("the automatic move", || {
+        fixture.mv_row(
+            "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+            [],
+        )
+    });
+}
+
+#[test]
+fn a_move_by_hand_names_the_begun_line_it_lost() {
+    let Some(mut setup) = at_limit() else { return };
+    let (tab, generation) = (setup.tab(), setup.generation());
+    let mut person = Typist::attach(&setup.fixture, &tab);
+    ok(person.type_text(&setup.fixture, generation, "And the "));
+    std::thread::sleep(Duration::from_millis(5_100));
+    let first = setup.first.clone();
+    setup.fixture.mv_idle(&first);
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    let carried = setup.carried();
+    setup.resume_confirmed(generation + 1, &carried);
+    let done = setup.fixture.mv_wait(&started["move_id"], "done");
+    assert_eq!(done["outcome"], "moved");
+    assert_eq!(done["lost"], json!(["prompt_input"]));
 }

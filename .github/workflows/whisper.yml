@@ -1,0 +1,126 @@
+name: Whisper transcription
+
+# The one unit test that downloads the pinned Whisper engine and model and
+# transcribes a recording with them. It runs every night on main, and in the
+# full run of a branch that changes the meetings, the pins or the test itself.
+# Every other unit run lists it as ignored, so that a foreign server cannot
+# make those runs red. It is not part of the `gate` check.
+#
+# A red run says in its annotation and its summary which of these it was: a
+# failed download, a passed deadline or a wrong transcription.
+on:
+  push:
+    branches: ["full/**"]
+  schedule:
+    - cron: "47 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-whisper-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  plan:
+    name: Select meeting changes
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.selection.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The whole branch against its merge base with main, as in strata-packages.yml.
+      - name: Check the paths of the meetings
+        id: selection
+        shell: bash
+        run: |
+          paths=(
+            .github/workflows/whisper.yml
+            crates/ade-core/runtime/whisper-pins.json
+            crates/ade-core/src/meetings.rs
+            crates/ade-core/src/meetings
+            crates/ade-core/tests/fixtures/meetings
+          )
+          run=true
+          if [[ $GITHUB_EVENT_NAME == push ]] &&
+            changed=$(git diff --name-only origin/main...HEAD -- "${paths[@]}") && [[ -z $changed ]]; then
+            run=false
+          fi
+          echo "event: $GITHUB_EVENT_NAME; run: $run; changed: ${changed:-not compared or none}"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  whisper:
+    name: Whisper import with the real engine
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - name: Build the web assets
+        run: bun run build
+
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      # A filter that matches nothing passes too, so the one test must be counted.
+      - name: Download the engine and the model and transcribe
+        id: case
+        shell: bash
+        run: |
+          cargo test --locked -p ade-core --lib -- --ignored --exact --nocapture \
+            meetings::tests::hosted_whisper_import_transcribes_a_public_domain_recording 2>&1 |
+            tee "$RUNNER_TEMP/whisper.log"
+          grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/whisper.log"
+
+      - name: Say what failed
+        if: failure() && steps.case.outcome == 'failure'
+        shell: bash
+        run: |
+          log=$RUNNER_TEMP/whisper.log
+          if grep -q 'failed: Some(Download)' "$log"; then
+            what='Download failed: the engine or the model did not arrive, or its size or hash is not the pinned one. No transcription was made.'
+          elif grep -q 'missed the hosted smoke deadline' "$log"; then
+            what='Deadline passed: the download and the transcription together took more than 150 seconds. The log does not say which of them.'
+          elif grep -q 'failed: Some(' "$log"; then
+            what="Import failed after the download: $(grep -o 'failed: Some([A-Za-z]*)' "$log" | head -1)"
+          elif grep -q 'panicked at crates/ade-core/src/meetings/tests.rs' "$log"; then
+            what='Wrong transcription: the engine ran, and its text, its speaker or the cleanup after it is not as expected.'
+          else
+            what='The test did not run: see the step before this one.'
+          fi
+          echo "::error title=Whisper::$what"
+          echo "**$what**" >> "$GITHUB_STEP_SUMMARY"

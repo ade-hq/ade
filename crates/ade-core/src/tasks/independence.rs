@@ -171,7 +171,12 @@ impl Pool {
                 role_id: None,
                 project_id: Some(project.into()),
             };
-            let state = match service.resolve_account(&args) {
+            let resolved = service.resolve_account(&args).and_then(|resolved| {
+                let store = shared.lock().expect("store poisoned");
+                crate::accounts::gate::refuse_held(&store, &candidate.id)?;
+                Ok(resolved)
+            });
+            let state = match resolved {
                 Ok(resolved) => {
                     let store = shared.lock().expect("store poisoned");
                     let row = store
@@ -274,6 +279,12 @@ impl Pool {
                     .map(account_refusal)
                     .transpose()?
                 }
+                TaskSameMakerPoolItemReason::AccountHeld => {
+                    crate::accounts::gate::refuse_held(store, &row.account.id)
+                        .err()
+                        .map(account_refusal)
+                        .transpose()?
+                }
                 TaskSameMakerPoolItemReason::LimitReached => {
                     active_limit(row.account.limits.as_ref(), at)
                         .map(|until| (TaskSameMakerPoolItemReason::LimitReached, Some(until)))
@@ -352,13 +363,18 @@ fn account_refusal(
         Some("overflow_maximum_unknown") => OverflowMaximumUnknown,
         Some("vendor_limit_reached") => VendorLimitReached,
         Some("vendor_limit_unknown") => VendorLimitUnknown,
+        Some("account_held") => AccountHeld,
         _ => return Err(refusal),
     };
     Ok((
         reason,
         refusal
             .details
-            .get("resets_at")
+            .get(if reason == AccountHeld {
+                "until"
+            } else {
+                "resets_at"
+            })
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned),
     ))

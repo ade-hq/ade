@@ -41,12 +41,14 @@ import type {
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
+  Common_OwnSkillsVersion,
 } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
 import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { introductions } from "./introductions/ru";
 import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
 
@@ -68,6 +70,11 @@ const plural = new Intl.PluralRules(locale);
 const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
+});
+const longDay = new Intl.DateTimeFormat(locale, {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
 });
 const {
   numbers,
@@ -93,6 +100,15 @@ const {
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+
+const skillsAndRules = (skills: number, rules: number) =>
+  `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
+
+/** A person's own version: when they confirmed it, and what it holds. */
+const ownVersion = (version: Common_OwnSkillsVersion) => {
+  const day = new Date(version.approved_at);
+  return `${longDay.format(day)} в ${clock.format(day)}: ${skillsAndRules(version.skills, version.rules)}`;
+};
 
 /** The phases the core records for worktree operations (core-ipc.md 4.4.4, 4.4.5). */
 const phaseNames: Partial<Record<string, string>> = {
@@ -154,7 +170,8 @@ export const ru: typeof en = {
     saveFailed: "Не удалось сохранить выбор.",
     stopping: (count: number) =>
       `Останавливаем ${numbers.format(count)} ${count % 10 === 1 && count % 100 !== 11 ? "агента" : "агентов"}…`,
-    couldNotStop: "Эти агенты не остановились вовремя.",
+    couldNotStop: "Эти агенты не остановлены.",
+    unsentText: "Возможно, неотправленный текст в терминале",
     interruptSent: "Отправлена команда прервать работу",
     stopFailed: "Не удалось остановить ядро.",
     restoring: "Восстанавливаем остановленных агентов…",
@@ -214,11 +231,166 @@ export const ru: typeof en = {
   },
 
   /** The desktop window's real source: the core's connection, actions and errors. */
+  answerLanguage: {
+    label: "Язык ответов",
+    asClient: "Как у клиента",
+    names: { ru: "Русский", en: "Английский" },
+    nextStart: "Применится при следующем запуске",
+    unavailable: "Для OpenCode пока недоступно",
+    openCode:
+      "В OpenCode язык ответов пока не применяется. OpenCode работает со своими настройками.",
+    notApplied:
+      "При этом запуске язык ответов не задан. Агент отвечает так, как настроен его клиент.",
+    willBe: (language: string) => `Язык ответов: ${language}`,
+  },
+  rolePermission: {
+    label: "Права",
+    asClient: "Как у клиента",
+    full: "Полный доступ",
+    nextStart: "Применится при следующем запуске",
+    unavailable: "Для OpenCode пока недоступно",
+    fullNote:
+      "Клиент будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии ему доступны все файлы, доступные вам на этом компьютере.",
+    codexNote:
+      "Полный доступ в Codex отключает и его собственную песочницу: команды выполняются без ограничений и без запросов.",
+    qwenTrust:
+      "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
+    openCode:
+      "В OpenCode полный доступ пока не применяется. OpenCode работает со своими настройками.",
+    openCodeBoth:
+      "В OpenCode язык ответов и полный доступ пока не применяются. OpenCode работает со своими настройками.",
+    blocked:
+      "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у клиента».",
+    launcher:
+      "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у клиента».",
+    willBe: (permission: string) => `Права: ${permission}`,
+    chipAsClient: "Права как у клиента",
+    newRoles: {
+      apply: "Применить к существующим ролям",
+      count: (roles: number, permission: string) =>
+        `Права изменятся на «${permission}» у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      nextStart: "Вступит в силу при следующем запуске каждой роли.",
+      confirm: "Применить",
+      notNow: "Не сейчас",
+      changed: (roles: number) =>
+        `Права изменены у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
+      none: "Ролей, которым нужно изменить права, нет.",
+      skipped: (roles: number) =>
+        `Роли на OpenCode остались как были: ${numbers.format(roles)}.`,
+    },
+  },
+  worktreeSandbox: {
+    label: "Песочница рабочей копии",
+    off: "Выключено",
+    worktree: "Включено",
+    mark: "В песочнице",
+    unavailable: "Песочница рабочей копии требует новой версии ядра.",
+    platform: "Песочница рабочей копии недоступна на этой платформе.",
+    linux: "Запуск в песочнице рабочей копии пока недоступен на Linux.",
+    windows: "Песочница рабочей копии пока недоступна на Windows.",
+    macos: "Песочница рабочей копии пока недоступна на macOS.",
+    linked:
+      "Песочница работает только в отдельном worktree. Выберите его в поле «Рабочая папка агента».",
+    sessionCheckout:
+      "У этой сессии нет готовой связанной рабочей копии. Для продолжения выберите «Выключено».",
+    bubblewrap:
+      "Для запуска в песочнице нужен Bubblewrap (bwrap). Установите Bubblewrap или выключите песочницу.",
+    setupFailed:
+      "Песочница не запустилась: обычно её не разрешает система этого компьютера. Найдите в справке системы, как разрешить «user namespaces» для bwrap, или попросите администратора. Песочницу можно и выключить.",
+  },
   core: {
     connecting: "Подключаемся к ядру adehq…",
-    failed: (seconds: number) =>
-      `Нет связи с ядром adehq. Следующая попытка через ${numbers.format(seconds)} с.`,
+    nextTry: (seconds: number) =>
+      `Следующая попытка через ${numbers.format(seconds)} с.`,
+    trying: "Пробуем ещё раз…",
     retry: "Повторить сейчас",
+    noCore: {
+      desktop: {
+        program_missing: [
+          "Файл ядра adehq не найден.",
+          "Установите adehq ещё раз. Если файл снова пропадёт, посмотрите в карантине антивируса.",
+        ],
+        exited: [
+          "Ядро adehq запустилось и сразу закрылось.",
+          "adehq пробует снова. Если не проходит, перезагрузите компьютер.",
+        ],
+        confined: [
+          "Windows не дала запустить ядро adehq отдельно от этого окна.",
+          "Откройте adehq из меню «Пуск» под своей учётной записью: не через «Запуск от имени другого пользователя» и не из другой программы.",
+        ],
+        pending: [
+          "Предыдущий запуск ядра adehq ещё не закончился.",
+          "Подождите немного: adehq продолжит без вас.",
+        ],
+        previous_core: [
+          "Прежнее ядро adehq ещё закрывается.",
+          "Подождите минуту. Если не проходит, перезагрузите компьютер.",
+        ],
+        no_answer: [
+          "Ядро adehq не отвечает.",
+          "adehq пробует снова. Если не проходит, закройте adehq и откройте ещё раз. Не помогло: перезагрузите компьютер.",
+        ],
+        start_timeout: [
+          "Ядро adehq не успело запуститься.",
+          "adehq пробует снова. Если компьютер занят обновлением или проверкой антивируса, дайте ему закончить.",
+        ],
+        denied: [
+          "Система не дала запустить ядро adehq или открыть его файлы.",
+          "Проверьте, не заблокировал ли adehq антивирус и есть ли у вашей учётной записи доступ к папкам adehq.",
+        ],
+        disk_full: [
+          "На диске нет места, и ядро adehq не может записать свои файлы.",
+          "Освободите место. После этого adehq продолжит без вас.",
+        ],
+        session: [
+          "Не удалось подготовить папки adehq.",
+          "Закройте adehq и откройте ещё раз. Если не поможет, выйдите из системы и войдите снова.",
+        ],
+        stopped: ["Ядро adehq остановлено.", "adehq запускает его снова."],
+        still_starting: [
+          "Ядро adehq запускается больше 10 минут.",
+          "После обновления оно сначала готовит данные, поэтому пока не выключайте компьютер. Если запуск так и не закончится, перезагрузите компьютер.",
+        ],
+        lost: [
+          "Связь с ядром adehq прервалась.",
+          "adehq восстанавливает её. Если связь рвётся снова и снова, перезагрузите компьютер.",
+        ],
+        other_version: [
+          "Ядро adehq другой версии, чем это окно.",
+          "Перезагрузите компьютер: после этого adehq запустит ядро своей версии.",
+        ],
+        unknown: [
+          "Ядро adehq не запустилось или не отвечает.",
+          "adehq пробует снова. Если не проходит, перезагрузите компьютер и приложите строку ниже к сообщению об ошибке.",
+        ],
+      },
+      browser: {
+        no_answer: [
+          "adehq на компьютере не отвечает.",
+          "Проверьте, что компьютер включён и не спит, а adehq на нём запущен.",
+        ],
+        stopped: [
+          "adehq на компьютере остановлен.",
+          "Откройте adehq на компьютере. После этого страница подключится без вас.",
+        ],
+        still_starting: [
+          "adehq на компьютере запускается больше 10 минут.",
+          "После обновления adehq сначала готовит данные, поэтому не выключайте компьютер. Посмотрите на его экран.",
+        ],
+        lost: [
+          "Связь с adehq на компьютере прервалась.",
+          "Страница восстанавливает её. Если связь рвётся снова и снова, проверьте сеть здесь и на компьютере.",
+        ],
+        other_version: [
+          "Эта страница и adehq на компьютере разных версий.",
+          "Обновите страницу.",
+        ],
+        unknown: [
+          "Нет связи с adehq на компьютере.",
+          "Проверьте, что компьютер включён и не спит, adehq на нём запущен, а у этого устройства есть сеть.",
+        ],
+      },
+    },
     errorCode: (code: string) => `Код ответа: ${code}`,
     working: (what: string, phase: string | null) =>
       phase ? `${what}, этап: ${phaseNames[phase] ?? phase}…` : `${what}…`,
@@ -258,6 +430,18 @@ export const ru: typeof en = {
       chooseClient: "Клиент…",
       chooseModel: "Выберите модель",
       noModels: "В каталоге нет моделей",
+      defaultSuggestions: (account: string) =>
+        `Варианты из аккаунта клиента по умолчанию (${account}).`,
+      lastKnownSuggestions: (account: string) =>
+        `Последние известные варианты из аккаунта клиента по умолчанию (${account}).`,
+      suggestionsUnavailable: "Нет вариантов из аккаунта по умолчанию.",
+      enterModelId: "Ввести ID модели…",
+      useModelId: "Использовать ID",
+      cancelModelId: "Отмена",
+      finishModelId: "Примените ID модели или отмените ввод.",
+      invalidModelId: "Введите корректный ID модели без пробелов.",
+      savedModelId: "Сохранённый ID модели",
+      clearEffort: "Сбросить усилие",
       fixedEffort: "Задано моделью",
       chosenEffort: "Выбирает adehq",
       noEffortOptions: "Нет вариантов усилия",
@@ -413,6 +597,20 @@ export const ru: typeof en = {
       create: "Создать",
       creating: "Создаём worktree",
       created: (folder: string) => `Worktree ${folder} создан.`,
+      /** ADE-486: who is in a folder, who was there last, and its tasks. */
+      people: {
+        now: "Сейчас здесь",
+        elsewhere: (title: string) => `${title}, терминал не из этого проекта`,
+        nobody: "Сейчас здесь никого нет",
+        offline: `Нет связи с ${appName}. Кто сейчас в папке, неизвестно.`,
+        unconfirmed: `Здесь могли остаться запущенные программы: ${appName} не смог проверить, что они завершились.`,
+        last: "Работал последним",
+        lastFailed: "Не удалось узнать, кто работал здесь раньше",
+        task: "Задача",
+        more: (count: number) => `Ещё ${numbers.format(count)}`,
+        noTask: "Без задачи",
+        tasksFailed: "Не удалось загрузить задачи",
+      },
     },
     sandbox: {
       create: "Создать песочницу",
@@ -460,6 +658,8 @@ export const ru: typeof en = {
         "Это окно из сборки для разработки и работает с установленным ядром. Перезапускать ядро отсюда не нужно.",
       reopen:
         "Рядом с этим окном нет ядра его сборки. Закройте окно и откройте установленный adehq заново, ядро остаётся работать.",
+      replaced:
+        "Файлы adehq обновились, а ядро работает из прежней сборки, и новый агент не смог бы сообщать, что он делает. Нажмите «Перезапустить ядро» вверху окна adehq на компьютере. Если кнопки нет, закройте окно и откройте adehq заново.",
       failed: "Ядро не перезапустилось.",
       reconnect: "Подключиться снова",
       incomplete: (reason: "timeout" | "other_build", build: string | null) =>
@@ -496,7 +696,62 @@ export const ru: typeof en = {
       overflow_maximum_unknown: "Расход аккаунта в выбранном окне неизвестен.",
       vendor_limit_reached: "Аккаунт исчерпал лимит подписки.",
       vendor_limit_unknown: "Текущий лимит подписки неизвестен.",
+      account_held: "Аккаунт на паузе",
     } as Partial<Record<string, string>>,
+    /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
+    launchAccount: {
+      byPlan: (account: string) => `По плану проекта: «${account}»`,
+      byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      newByPlan: (account: string) =>
+        `Начнётся на «${account}» по плану проекта`,
+      newChosen: (account: string) =>
+        `Начнётся на «${account}», этот аккаунт выбрали вы`,
+      chosenBlocked: (account: string, reason: string) =>
+        `Вы выбрали «${account}», но ${reason}. Нажмите, чтобы начать по плану или сменить аккаунт.`,
+      same: (account: string) => `Продолжится на «${account}»`,
+      sameMoved: (account: string) =>
+        `Продолжится на «${account}»: на прежнем аккаунте нет места`,
+      sameChosen: (account: string) =>
+        `Продолжится на «${account}», этот аккаунт выбрали вы`,
+      sameNotCarried: (account: string, chosen: string) =>
+        `Продолжится на «${account}»: этот разговор нельзя перенести на «${chosen}». Ваш выбор подействует в новой сессии.`,
+      refused: (account: string, reason: string) =>
+        `Агент не запущен. Вы выбрали для него «${account}», но ${reason}.`,
+      refusedRunning: (account: string, reason: string) =>
+        `Агент не перезапущен и работает как раньше. Вы выбрали для него «${account}», но ${reason}.`,
+      reasons: {
+        limitUntil: (until: string) =>
+          `лимит подписки исчерпан до ${moment(until)}`,
+        limit: "лимит подписки исчерпан",
+        ceiling: "он дошёл до потолка, заданного для подписки",
+        share: "проект израсходовал свою долю этой подписки",
+        reserve: "он дошёл до порога для резервного списка",
+        unread: "не удалось узнать, сколько лимита на нём осталось",
+        held: (until: string) => `он на паузе до ${moment(until)}`,
+        signedOut: "в нём не выполнен вход",
+        unavailable: "сейчас он недоступен",
+      },
+      startByPlan: (account: string) => `Начать по плану: «${account}»`,
+      startByPlanNote:
+        "Ваш выбор аккаунта снимется, дальше агент пойдёт по плану проекта.",
+      planNoRoom: "По плану сейчас тоже нет аккаунта с запасом.",
+      chooseAnother: "Выбрать другой аккаунт",
+      changed: (from: string, to: string) =>
+        `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
+      changedRunning: (from: string, to: string) =>
+        `Агент не перезапущен и работает как раньше: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
+    },
+    /** ADE-489: a start that an account's hold refused. */
+    held: {
+      account: (until: string) =>
+        `Аккаунт на паузе до ${moment(until)}. Снимите паузу или выберите другой аккаунт.`,
+      afterChoice: (until: string) =>
+        `Пока агент запускался, его аккаунт поставили на паузу до ${moment(until)}. Запустите агента ещё раз: ${appName} выберет другой аккаунт.`,
+      noneFree: (until: string) =>
+        `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
+    },
+    /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+    waitOver: "Агент уже не ждёт, перезапуск не нужен.",
     unusableFix: {
       install: "Как установить клиент",
       missing: (path: string) => `Папки нет по пути ${path}`,
@@ -603,6 +858,71 @@ export const ru: typeof en = {
       unknown: "не удалось проверить",
     },
     account: "Аккаунт",
+    profile: {
+      title: "Восстановление профиля",
+      changed: "Папка профиля изменилась",
+      changedNext:
+        "Проверьте папку и связанные настройки, прежде чем решать, регистрировать ли её.",
+      missing: "Папка профиля отсутствует",
+      missingNext:
+        "Восстановите папку на компьютере или выберите другой аккаунт.",
+      notDirectory: "По пути профиля находится не папка",
+      notDirectoryNext:
+        "Восстановите папку по этому пути на компьютере или выберите другой аккаунт.",
+      unreadable: "Нет доступа к папке профиля",
+      unreadableNext:
+        "Проверьте права на папку на компьютере или выберите другой аккаунт.",
+      unsupported: "Список моделей для этого аккаунта недоступен",
+      unsupportedNext:
+        "Используйте модель по умолчанию или введите идентификатор модели вручную.",
+      auth: "Требуется вход в аккаунт",
+      authNext:
+        "Проверьте вход в разделе «Аккаунты» или выберите другой аккаунт.",
+      denied: "Нет доступа к списку моделей",
+      deniedNext:
+        "Проверьте доступ в разделе «Аккаунты» или выберите другой аккаунт.",
+      desktop:
+        "Откройте adehq на компьютере, где зарегистрирован профиль, чтобы проверить его.",
+      upgrade:
+        "Обновите adehq и ядро на компьютере до версии с проверкой профиля или выберите другой аккаунт.",
+      review: "Проверить профиль",
+      reviewing: "Проверяем профиль и связанные настройки…",
+      identity:
+        "adehq не может подтвердить, что папка принадлежит прежнему аккаунту.",
+      future:
+        "Регистрация папки создаст отдельный аккаунт для будущих сессий. Текущие сессии, история, лимиты и права останутся у прежнего аккаунта. Настройки по умолчанию, проекты и роли сохранят прежний выбор, пока вы его не измените.",
+      default: "Аккаунт Codex по умолчанию",
+      defaultAffected:
+        "По умолчанию по-прежнему выбран прежний аккаунт. Проверьте эту настройку.",
+      projects: "Связанные проекты",
+      roles: "Связанные роли",
+      none: "Нет",
+      cancel: "Отменить проверку",
+      register: "Зарегистрировать для будущих сессий",
+      registering: "Регистрируем папку…",
+      expired: "Срок проверки истёк. Проверьте профиль снова.",
+      reviewAgain:
+        "Профиль или связанные настройки могли измениться. Проверьте профиль снова.",
+      reviewFailed:
+        "Не удалось проверить профиль. Попробуйте снова или выберите другой аккаунт.",
+      uncertain:
+        "Не удалось подтвердить результат. Проверьте раздел «Аккаунты», прежде чем повторять регистрацию.",
+      success: "Профиль зарегистрирован",
+      select: "Выбрать новый аккаунт",
+      waitingForAccount: "Ждём появления нового аккаунта в списке…",
+      freshSession:
+        "Этот аккаунт зарегистрирован для будущих сессий. Чтобы использовать его, начните новую сессию.",
+      chooseAccount: "Выберите доступный аккаунт для замены.",
+      tryAccountOrRestoreFolder:
+        "Попробуйте другой аккаунт или восстановите исходную папку профиля на компьютере.",
+      restoreFolder:
+        "Восстановите исходную папку профиля на компьютере, где зарегистрирован аккаунт.",
+      attention: "Требует внимания",
+      chooseRegistration: "Выберите новую регистрацию в поле «Аккаунт».",
+      reviewFor: (label: string) => `Прежняя регистрация «${label}».`,
+      registered: (label: string) =>
+        `Аккаунт «${label}» можно выбрать в этой форме.`,
+    },
     defaultAccount: (label: string | null) =>
       label ? `По умолчанию · ${label}` : "По умолчанию",
     limitLine: (value: string) => `Лимит: ${value}`,
@@ -660,8 +980,9 @@ export const ru: typeof en = {
       client_mismatch: "Это аккаунт другого клиента.",
       same_account: "Это тот же аккаунт.",
       plain_home:
-        "Сессии этого аккаунта лежат в его собственной папке: перенести сессию нельзя.",
-      client_not_yet: "Перенос сессии Codex на другой аккаунт пока недоступен.",
+        "Текущий или выбранный аккаунт хранит сессии в своей папке: перенести сессию нельзя.",
+      client_not_yet:
+        "Продолжить сессию на другом аккаунте можно только из вкладки агента и при исчерпанном лимите.",
       move_in_progress: "Уже идёт перенос этой сессии.",
       history_conflict:
         "В выбранном аккаунте уже есть сессия с тем же идентификатором.",
@@ -676,6 +997,7 @@ export const ru: typeof en = {
       share_reached: "Проект израсходовал свою долю лимита этого аккаунта.",
       overflow_maximum_exceeded:
         "Выбранный аккаунт превысил порог для резервного списка.",
+      account_held: "Выбранный аккаунт на паузе.",
       unknown: "Продолжить сессию сейчас нельзя.",
     } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
     noteReasons: {
@@ -942,8 +1264,8 @@ export const ru: typeof en = {
     effort: "Усилие",
     default: "По умолчанию",
     namedDefault: (model: string) => `По умолчанию · ${model}`,
-    latestFamily: (family: string) => `всегда последняя ${family}`,
     other: "Другая модель…",
+    notListed: "нет в списке этого аккаунта",
     custom: "Идентификатор модели",
     samePrice: "Та же цена",
     free: "Бесплатно",
@@ -957,10 +1279,12 @@ export const ru: typeof en = {
     outputRate: (usd: number) =>
       `${usd.toLocaleString("ru-RU", { maximumFractionDigits: 6 })} $ за 1 млн токенов вывода`,
     listAsOf: (time: string) => `Список на ${time}`,
-    builtIn: (date: string) => `Список adehq от ${date}`,
     configured: "Из настроек клиента",
     cached: "Из кеша клиента",
+    provider: "От поставщика моделей",
+    client: "От клиента",
     unavailable: "Список моделей недоступен",
+    fallback: "Используйте модель по умолчанию или введите её идентификатор.",
     refresh: "Обновить",
     refreshing: "Обновляем…",
     refreshed: "Список моделей обновлён",
@@ -989,7 +1313,17 @@ export const ru: typeof en = {
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
       limitLine: (account: string | null, reset: string | null) =>
-        `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+      /** The role's state while its limit has reset and it stands (ADE-529). */
+      limitWasReset: "Лимит сброшен",
+      /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitReset: (account: string | null, restart: boolean) =>
+        `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      goOn: "Перезапустить и продолжить",
+      goOnWarning:
+        "Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.",
+      unsentHoldsMove:
+        "Возможно, в терминале неотправленный текст. Аккаунт сменится сам, когда вы его отправите.",
       limitStartRefused:
         "Запустить на этом аккаунте сейчас не получится: смените аккаунт.",
       closeOptions: "Закрыть параметры",
@@ -999,6 +1333,21 @@ export const ru: typeof en = {
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
       unreadMail: "Непрочитанные сообщения",
+      /** The mark by a role's name; its label names what is counted. */
+      unreadMailCount: (count: number) =>
+        counted(count, {
+          one: "непрочитанное",
+          few: "непрочитанных",
+          many: "непрочитанных",
+          other: "непрочитанных",
+        }),
+      unreadMailLabel: (count: number) =>
+        counted(count, {
+          one: "непрочитанное сообщение",
+          few: "непрочитанных сообщения",
+          many: "непрочитанных сообщений",
+          other: "непрочитанного сообщения",
+        }),
       remove: "Удалить роль",
       more: "Ещё действия",
       dialog: "Диалог",
@@ -1013,11 +1362,24 @@ export const ru: typeof en = {
       dash: "—",
       default: "По умолчанию",
       limitReached: "Достигнут",
+      /** Always after its label «Лимит». */
+      limitUnknown: "неизвестен",
+      limitUnread: `Лимит неизвестен: ${appName} не смог подключить к Claude Code свою строку состояния, а данные о лимите приходят через неё.`,
       lost: "Прерван",
       starting: "Агент запускается.",
       stopped: "Агент уже остановлен.",
       busy: "Дождитесь завершения операции.",
       disconnected: "Соединение с ядром прервано.",
+      /** Once above the greyed items of the agent's menu (ADE-483). */
+      menuBusy: {
+        disconnected:
+          "Соединение с ядром прервано. Эти действия станут доступны, когда оно вернётся.",
+        busy: "Идёт другая операция. Эти действия станут доступны, когда она закончится.",
+        handover:
+          "Идёт передача агента. Эти действия станут доступны, когда она закончится или вы остановите агента.",
+        starting:
+          "Агент запускается. Эти действия станут доступны, когда он запустится.",
+      },
       pending: "Агент ещё не подтвердил сессию.",
       unverified: "Сессия не подтверждена.",
       codexResumeUnavailable: "Продолжение сессии роли Codex пока недоступно.",
@@ -1037,7 +1399,13 @@ export const ru: typeof en = {
       moveAction: "Перенести на другой аккаунт",
       moveBlocked: (role: string) =>
         `${role}: лимит исчерпан. Нет подходящего аккаунта для автоматического переноса.`,
+      moveHeld: (role: string, until: string) =>
+        `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
+      moveHoldEnded: (role: string) =>
+        `${role}: пауза аккаунта закончилась, запустите агента снова`,
       moveTo: "Аккаунт",
+      moveUnsentLoss:
+        "Если в терминале остался неотправленный текст, он пропадёт.",
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
       moveApply: "Перенести",
       moveClient: "Antigravity поддерживает один аккаунт.",
@@ -1046,14 +1414,17 @@ export const ru: typeof en = {
       moveFallback: (reason: string) =>
         `${reason} Аккаунт сменится заменой агента с передачей контекста.`,
       /** What «Сменить аккаунт…» does, under it in the menu. */
-      accountNote: {
-        move: "Перенесёт сессию на другой аккаунт",
-        replace: "Откроет замену агента",
-      },
+      accountNote: "Перенесёт сессию на другой аккаунт",
       moveWaiting:
         "Сессия сама продолжит работу после сброса лимита. Чтобы перенести её, отмените ожидание клавишей Esc в терминале: продолжение тогда не сработает.",
       moveNoTarget: "Нет другого аккаунта без доплаты за превышение лимита.",
-      moveCodexTrustPending: `Откройте Codex в целевом аккаунте, подтвердите хуки ${appName} через /hooks и повторите перенос.`,
+      moveSignedOut:
+        "Перенести сессию пока некуда: в другие аккаунты без доплаты нужно сначала войти.",
+      /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
+      moveFromPlainHome: `Эту сессию нельзя перенести: её аккаунт создан не в ${appName} и хранит сессии в своей папке.`,
+      moveOnlyCreated: `Перенести сессию некуда: она переносится только между аккаунтами, созданными в ${appName}.`,
+      movePlainHome: `Перенести сессию нельзя: один из двух аккаунтов хранит сессии в своей папке, как аккаунт, созданный не в ${appName}. Чтобы сменить аккаунт, замените агента: новая сессия получит контекст.`,
+      moveCodexTrustPending: `Перенести сессию пока нельзя: в том аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента, подтвердите доверие хукам, когда Codex спросит, и повторите перенос. Если Codex не спросит, обновите его до версии 0.178 или новее либо включите хуки через /hooks.`,
       moveSkipped: {
         home: "Папка этого аккаунта недоступна.",
         signed_out: "В этом аккаунте не выполнен вход.",
@@ -1066,8 +1437,15 @@ export const ru: typeof en = {
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
+        codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
+        account_held: "Этот аккаунт на паузе.",
+        slowed: "Лимит этого аккаунта на исходе, остаток сохранён.",
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
+      moveSkippedHeld: (until: string) =>
+        `Этот аккаунт на паузе до ${moment(until)}.`,
+      moveSkippedSlowed: (until: string) =>
+        `Лимит этого аккаунта на исходе, остаток сохранён до ${moment(until)}.`,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
       moveStep: {
         waiting_turn_end: "Перенос: ждём конец хода",
@@ -1085,9 +1463,33 @@ export const ru: typeof en = {
       moveInterrupted: "Перенос прерван.",
       moveFailed:
         "Перенос не удался, агент остановлен. Запустите его кнопкой «Продолжить».",
-      idle: "Простаивает",
+      idle: "Свободен",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Ждёт первого сообщения",
+      /** ADE-413: сначала последствие, потом причина, потом что сделать. */
+      hookStatus: {
+        chip: "Работа не видна",
+        reported: (time: string | null) =>
+          time ? `Сессия подтверждена ${at(time)}` : "Сессия подтверждена",
+        offInSettings: `${appName} не видит, чем занят агент: в настройках Claude Code выключены хуки. Включите их и перезапустите агента.`,
+        off: (client: string) =>
+          `${appName} не видит, чем занят агент: ${client} работает без хуков ${appName}. Проверьте настройки ${client} и перезапустите агента.`,
+        tooOld: (client: string) =>
+          `${appName} не видит, чем занят агент: версия ${client} слишком старая или не определена. Обновите ${client} и перезапустите агента.`,
+        beforeStart: `При запуске Codex спросит о хуках ${appName}: подтвердите доверие, и ${appName} будет видеть, чем занят агент и когда он ждёт вас.`,
+        asks: `Агент ждёт вашего ответа: Codex спрашивает, доверять ли хукам ${appName}. Ответьте во вкладке агента: через хуки ${appName} видит, чем занят агент.`,
+        asksShort: `Ответить Codex о хуках ${appName}`,
+        notApproved: `${appName} не видит, чем занят агент: Codex не подтвердил хуки ${appName}. Введите /hooks в терминале агента, включите хуки и подтвердите доверие. Если сообщение уже отправлено, начните после этого новую сессию. Если хуков ${appName} нет в списке, обновите Codex до версии 0.178 или новее и перезапустите агента.`,
+        notRecognised: `${appName} не видит, чем занят агент: не удалось узнать, какой Codex запущен. Установите Codex с официального сайта или через npm и перезапустите агента.`,
+        unmatched: `${appName} не видит, чем занят агент: тот сообщает о другой сессии, а не о запущенной из ${appName}. Перезапустите агента с новой сессией.`,
+        silent: `${appName} не видит, чем занят агент: сообщений от него пока нет. Проверьте его вкладку.`,
+        causes: "Возможные причины",
+        causeList: (client: string) => [
+          "Агент ждёт ответа в диалоге доверия к папке.",
+          `Отчётам мешают правила организации или настройки ${client}, которые ${appName} не может прочитать.`,
+          "Не запустилась команда, через которую агент сообщает о работе.",
+        ],
+      },
       blocked: {
         missing: "Нет хуков Codex",
         approval_needed: "Хуки не подтверждены",
@@ -1099,9 +1501,9 @@ export const ru: typeof en = {
       state: {
         starting: "Запускается",
         running: "Работает",
-        waiting_input: "Ждёт вас",
+        waiting_input: "Свободен",
         waiting_approval: "Ждёт подтверждения",
-        at_limit: "Достигнут лимит",
+        at_limit: "Лимит исчерпан",
         ended: "Остановлен",
         unknown: "Состояние неизвестно",
       },
@@ -1164,9 +1566,12 @@ export const ru: typeof en = {
         "В проекте можно будет запускать несколько ролей. Запущенные агенты продолжат работу.",
       teamConfirm: "Перейти в командный режим",
       waiting: {
-        waiting_input: "Ответить агенту",
-        waiting_approval: "Подтвердить действие агента",
-        at_limit: "Агент упёрся в лимит",
+        permission: "Подтвердить действие агента",
+        question: "Ответить агенту",
+        limit: "Лимит агента исчерпан",
+        start_unconfirmed: "Запуск агента не подтверждён",
+        resumed_idle: "Сессия возобновлена, напишите агенту",
+        limit_reset: "Лимит сброшен, напишите агенту",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -1220,6 +1625,10 @@ export const ru: typeof en = {
       partial: "Неполный блок",
       hostFile: "Файл на вашем компьютере",
       hostAddress: "Адрес на вашем компьютере",
+      table: "Таблица",
+      taskDone: "Сделано",
+      taskOpen: "Не сделано",
+      image: "Картинка",
     },
     screenReader: "Экранный диктор в терминале",
     attach: "Подключить",
@@ -1256,6 +1665,8 @@ export const ru: typeof en = {
     dialogue: {
       composer: {
         enable: "Писать в диалоге",
+        enableHint:
+          "Сообщения команды будят агента, когда он запущен и свободен. Сжатие в простое в этом режиме не работает.",
         versionMismatch:
           "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале.",
         preparing: "Готовим Claude Code для диалога…",
@@ -1275,6 +1686,8 @@ export const ru: typeof en = {
           start: "копия не запустилась",
         },
         prepareAgain: "Повторить",
+        otherClient:
+          "Писать в диалоге можно только с Claude Code. Выберите аккаунт Claude Code или запустите роль в терминале.",
         startsInTerminal:
           "Копия Claude Code для диалога не готова: агент запустится в терминале.",
         label: "Сообщение агенту",
@@ -1285,6 +1698,46 @@ export const ru: typeof en = {
         message: "Сообщение",
         mail: "Уведомление о письме",
         permission: (tool: string) => `Разрешить ${tool}?`,
+        asksQuestion: "Агент задаёт вопрос",
+        requestMore: (fields: string) => `Ещё в запросе: ${fields}`,
+        requestWhole: "Показать запрос целиком",
+        requestLess: "Свернуть запрос",
+        emptyText: "пустой текст",
+        onlySpaces: "только пробелы и переносы строк",
+        showWhole: "Показать целиком",
+        requestSize: (size: string) => `Размер запроса: ${size}`,
+        startOf: (size: string) => `Показано только начало, всего ${size}`,
+        loadingWhole: (done: string, all: string) =>
+          `Загружаем запрос: ${done} из ${all}`,
+        wholeFailed:
+          "Не удалось загрузить запрос целиком. Нажмите «Показать целиком», чтобы продолжить.",
+        requestEnded: "Этот запрос уже закрыт.",
+        openFirst: "Чтобы разрешить запрос, сначала откройте его целиком.",
+        outsideSandbox: "Команда выполнится вне песочницы Claude Code.",
+        onlyBlanks: "только пробельные символы",
+        blankCount: {
+          space: (sign: string, count: number) => `${sign} пробелов: ${count}`,
+          tab: (sign: string, count: number) => `${sign} табуляций: ${count}`,
+          line: (sign: string, count: number) =>
+            `${sign} переносов строки: ${count}`,
+          return: (sign: string, count: number) =>
+            `${sign} возвратов каретки: ${count}`,
+          other: (sign: string, count: number) =>
+            `${sign} других невидимых знаков: ${count}`,
+        },
+        severalChoices: "Можно выбрать несколько вариантов.",
+        ownAnswer: "Свой ответ",
+        ownAnswerTo: (question: string) => `Свой ответ на вопрос «${question}»`,
+        answerAll:
+          "Ответьте на каждый вопрос: выберите вариант или напишите свой ответ.",
+        answer: "Ответить",
+        cannotAllow: {
+          cut: "Запрос слишком большой и показан не полностью, поэтому разрешить его здесь нельзя.",
+          large: "Запрос слишком большой, поэтому разрешить его здесь нельзя.",
+          limit: `Запрос больше 1 МБ, поэтому разрешить его здесь нельзя. Отклоните его и попросите агента сделать это по частям.`,
+          question:
+            "На вопрос агента здесь ответить нельзя: отклоните запрос и напишите ответ сообщением в диалоге, агент получит его после текущего хода.",
+        },
         allow: "Разрешить один раз",
         deny: "Отклонить",
         sendFailed: "Отправка прервана. Черновик сохранён.",
@@ -1319,6 +1772,8 @@ export const ru: typeof en = {
       newBelow: "Новые сообщения",
       gap: "Показана часть диалога: новые сообщения не добавляются, пока вы не вернётесь к последним.",
       user: "Вы",
+      fromRole: (title: string) => `Сообщение от роли «${title}»`,
+      fromSession: (name: string) => `Сообщение из сессии «${name}»`,
       agent: "Агент",
       call: "Вызов",
       callFailed: "Вызов завершился ошибкой",
@@ -1328,8 +1783,8 @@ export const ru: typeof en = {
       truncated: "Текст обрезан.",
       codexSetup: {
         missing: `В этом профиле Codex нет нужных хуков ${appName}.`,
-        missingManaged: `В этом профиле Codex нет нужных хуков ${appName}. Откройте проекцию аккаунта в разделе «Аккаунты» и проверьте, передан ли файл hooks.json под управление ${appName}.`,
-        approval_needed: `Откройте /hooks в Codex с этим аккаунтом, включите и подтвердите хуки ${appName}. Затем запустите новую сессию роли.`,
+        missingManaged: `${appName} не видит эту сессию: Codex работает здесь без хуков ${appName}. Обновите Codex до версии 0.178 или новее и перезапустите агента: такому Codex ${appName} передаёт хуки при запуске.`,
+        approval_needed: `${appName} может не видеть, чем занят агент: Codex выполняет не все хуки ${appName}. Запустите агента, если он остановлен, и подтвердите доверие, когда Codex спросит в терминале. Если вопроса нет, введите /hooks, включите хуки ${appName}, подтвердите доверие и начните новую сессию.`,
         approval_recorded: `Codex сохранил подтверждение хуков ${appName}.`,
         unreadable: "Не удалось проверить файл хуков этого профиля Codex.",
         stopped: `Роль остановлена. Диалог появится после запуска, когда ${appName} подтвердит сессию.`,
@@ -1360,6 +1815,14 @@ export const ru: typeof en = {
       },
     },
     inputError: "Терминал не принял ввод или изменение размера.",
+    /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
+    programCopy: {
+      offer: "Программа в терминале хочет скопировать текст.",
+      copied: "Скопировано",
+      failed: "Не удалось скопировать: браузер не разрешил.",
+      tooLarge:
+        "Программа хотела скопировать больше 1 МБ. Текст не скопирован.",
+    },
   },
 
   projects: {
@@ -1508,11 +1971,67 @@ export const ru: typeof en = {
     dismissResult: "Скрыть результат запуска",
     openOutput: "Открыть вывод последнего запуска",
   },
+  /** «Обзор»: what waits for the owner over all projects. */
+  waiting: {
+    kinds: {
+      proposals: "Предложения",
+      questions: "Вопросы",
+      permissions: "Агенты ждут вас",
+      approvals: "Разрешения: действия в adehq",
+      moves: "Остановленные переносы",
+      merges: "Готово к слиянию",
+      ci: "Проверки ждут вас",
+    },
+    /** Said where the kind's rows would stand. */
+    failed: {
+      proposals: (project: string) =>
+        `Не удалось прочитать предложения проекта «${project}».`,
+      questions: (project: string) =>
+        `Не удалось прочитать вопросы проекта «${project}».`,
+      permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
+      approvals: () => "Не удалось прочитать запросы на разрешение.",
+      moves: () => "Не удалось прочитать остановленные переносы.",
+      merges: (project: string) =>
+        `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
+    },
+    /** On the row a pressed notification opened. */
+    fromNotice: "Из уведомления",
+    retry: "Повторить",
+    loading: "Проверяем, что ждёт вас…",
+    away: "Ждём подключения к ядру adehq.",
+    asksPermission: (role: string) => `${role}: нужно ваше разрешение`,
+    asksAnswer: (role: string) => `${role} ждёт вашего ответа`,
+    atLimit: (role: string) => `${role}: лимит исчерпан`,
+    startUnconfirmed: (role: string) => `${role}: запуск не подтверждён`,
+    resumedIdle: (role: string) =>
+      `${role}: сессия возобновлена, напишите агенту`,
+    limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
+    asksAboutHooks: (role: string) =>
+      `${role}: Codex спрашивает о хуках ${appName}`,
+    answerInTerminal: "Ответьте в терминале",
+    openDialogue: "Открыть диалог",
+    requestUnread: "Не удалось прочитать запрос агента.",
+    openTask: "Открыть задачу",
+    /** Why a task's checks need the owner. */
+    ciNeeds: {
+      failed: "проверки не прошли, ни автор, ни ПМ не запущены",
+      not_started: "проверка не началась, ни автор, ни ПМ не запущены",
+      no_change: "проверка стоит без изменений, ни автор, ни ПМ не запущены",
+      approval: "прогон ждёт вашего одобрения",
+    },
+    /** The count in the left panel, as it is read out. */
+    count: (count: number) => `Ждёт вас: ${count}`,
+    countFailed: (count: number) =>
+      `Ждёт вас: ${count}. Прочитать удалось не всё.`,
+  },
+
   ownerPages: {
     sections: "Разделы агентов",
     roles: "Роли",
     proposals: "Предложения",
     decisions: "Решения",
+    /** An area of proposals and decisions that no role area names. */
+    product: "Продукт",
     status: "Статус",
     open: "Открытые предложения",
     answered: "Отвеченные предложения",
@@ -1645,7 +2164,7 @@ export const ru: typeof en = {
       starting: "Запускается",
       running: "Работает",
       waiting_approval: "Ждёт подтверждения",
-      at_limit: "Достигнут лимит",
+      at_limit: "Лимит исчерпан",
       ended: "Завершён",
       exited: "Завершён",
       lost: "Связь потеряна",
@@ -2088,6 +2607,9 @@ export const ru: typeof en = {
     task: {
       branch: "Ветка",
       holder: "Сейчас у",
+      folder: "Папка",
+      noFolder: "Отдельной папки нет",
+      folderDeleted: "Папка удалена",
       updated: "Изменена",
       path: "Путь задачи",
       history: "Кто кому передал",
@@ -2254,6 +2776,23 @@ export const ru: typeof en = {
         failed: "не прошли",
         unavailable: "GitHub не отвечает",
       } satisfies Record<NonNullable<Task["ci"]>, string>,
+      /** Beside the CI state while a check stands still (tasks.md 5.3). */
+      standing: {
+        short: {
+          not_started: "не началась",
+          no_change: "без изменений",
+          approval: "ждёт одобрения",
+        } satisfies Record<NonNullable<Task["ciStanding"]>["state"], string>,
+        not_started: (check: string, at: string) =>
+          `Проверка ${check} не началась. Последнее изменение: ${at}.`,
+        no_change: (check: string, at: string) =>
+          `Проверка ${check} началась, но стоит без изменений. Последнее изменение: ${at}.`,
+        approval: (check: string, at: string, yours: boolean) =>
+          yours
+            ? `GitHub ждёт вашего одобрения, чтобы запустить ${check}. Последнее изменение: ${at}.`
+            : `GitHub ждёт одобрения человека, чтобы запустить ${check}. Последнее изменение: ${at}.`,
+        open: "Открыть на GitHub",
+      },
       mergeItems: "Условия слияния",
       mergeWhole: "Условия для всего слияния",
       memberItems: (key: string) => `Условия задачи ${key}`,
@@ -2577,6 +3116,8 @@ export const ru: typeof en = {
       handStarted: "Запущен вручную",
       makeAgent: "Сделать агентом",
       startNewAgent: "Запустить нового агента",
+      makeAgentReason:
+        "Не нашли диалог этого агента в обычном терминале. Продолжить его не получится.",
       makeAgentAlternative: "Можно начать новую сессию с этим клиентом.",
       adoptionHint: "Терминал остановится, а агент проекта продолжит диалог.",
       adoptionFreshHint:
@@ -2986,6 +3527,7 @@ export const ru: typeof en = {
       create: "Да, создать",
       demo: "Это концепт: проект не создаётся. Создавать проекты adehq научится вместе с ядром.",
     },
+    introductions,
     core: {
       existingHint: "Папка с Git-репозиторием на этом компьютере",
       path: "Папка репозитория",
@@ -3113,6 +3655,19 @@ export const ru: typeof en = {
         approval: "согласования с вами",
       } satisfies Record<StandingReason, string>,
       firstPrompt: "с первым заданием",
+      introduction: "Вводная",
+      introductionHint: "Выбирает только текст ниже. Права роли не меняются.",
+      firstTaskHint:
+        "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
+      firstTaskNow: (name: string) =>
+        `${name} прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.`,
+      firstTaskNone: (name: string) =>
+        `${name} запустится без сообщения и будет ждать, пока вы напишете.`,
+      agentIntroduction: "Вводная для агента",
+      agentIntroductionHint:
+        "Агент прочитает этот текст вместе с вашим первым сообщением. До него агент ничего не делает и не тратит лимит. Текст можно изменить или очистить.",
+      agentIntroductionUnchecked:
+        "Мы ещё не проверили, читает ли Antigravity эту вводную. Важное напишите агенту первым сообщением.",
       repository: {
         branch: (branch: string, head: string) =>
           `Репозиторий: ветка ${branch}, коммит ${head}`,
@@ -3268,11 +3823,24 @@ export const ru: typeof en = {
       agentState: {
         starting: "запускается",
         running: "работает",
-        waiting_input: "ждёт вас",
+        waiting_input: "свободен",
         waiting_approval: "ждёт подтверждения",
-        at_limit: "упёрся в лимит",
+        at_limit: "лимит исчерпан",
         ended: "остановлен",
         unknown: "без статуса",
+      },
+      /** What a role waits for the owner with (docs/contracts/waiting.md). */
+      waits: {
+        permission: "ждёт подтверждения",
+        question: "ждёт ответа",
+        hooks_question: "ждёт ответа",
+        limit: "лимит исчерпан",
+        move_blocked: "лимит исчерпан",
+        account_held: "аккаунт на паузе",
+        hold_ended: "запустите снова",
+        start_unconfirmed: "запуск не подтверждён",
+        resumed_idle: "сессия возобновлена, нужно сообщение",
+        limit_reset: "лимит сброшен, нужно сообщение",
       },
     },
     badge: {
@@ -3338,11 +3906,6 @@ export const ru: typeof en = {
       } satisfies Record<WaitingKind, string>,
       questions: "Вопросы вам",
       openTerminal: "Открыть терминал",
-      pm: {
-        waiting_input: "ПМ ждёт вашего ответа",
-        waiting_approval: "ПМ ждёт подтверждения",
-        at_limit: "ПМ упёрся в лимит",
-      },
       question: (from: string, question: string) =>
         `Вопрос от ${from}: ${question}`,
       openTask: (key: string) => `Открыть задачу ${key}`,
@@ -3387,7 +3950,6 @@ export const ru: typeof en = {
       stagesLabel: "Этапы прогона",
       jobsEmpty: "Список проверок пока пуст.",
       jobsUnavailable: "Сведения о проверках недоступны.",
-      headline: (branch: string, run: string) => `${branch} ${run}`,
       state: {
         queued: "в очереди",
         running: "идёт",
@@ -3422,6 +3984,11 @@ export const ru: typeof en = {
       took: (duration: string) => `за ${duration}`,
       moreLive: (count: number) =>
         `ещё ${counted(count, { one: "идёт", few: "идут", many: "идут", other: "идут" })}`,
+      manual: "запущен вручную",
+      old: "старый, не учитывается",
+      more: (count: number) => `ещё ${numbers.format(count)}`,
+      sameState: (count: number) =>
+        `ещё ${counted(count, { one: "прогон", few: "прогона", many: "прогонов", other: "прогона" })} в этом состоянии`,
       liveTitle: "Идут сейчас",
       allRuns: "Все прогоны",
     },
@@ -3521,7 +4088,7 @@ export const ru: typeof en = {
     },
     ciTab: {
       title: "Прогоны CI",
-      latest: "Последний прогон",
+      latest: "Состояние ветки",
       history: "Прогоны основной ветки",
       duration: (value: string | null) => value ?? "идёт",
     },
@@ -3539,6 +4106,14 @@ export const ru: typeof en = {
       resetLayoutHint:
         "Порядок, размер и видимость блоков обзора станут как по умолчанию.",
       layoutReset: "Расположение блоков обзора сброшено.",
+      /** core-ipc 24.1: the terminal history of the project's terminals. */
+      terminals: "Терминалы",
+      historyHint: (fallback: number, most: number) =>
+        `По умолчанию ${numbers.format(fallback)}, не больше ${numbers.format(most)}: ядро хранит историю каждого терминала в памяти. Новое значение действует для терминалов, открытых после изменения.`,
+      historySave: "Сохранить",
+      historySaved: "Длина истории терминала сохранена.",
+      historyLines: (lines: number) => numbers.format(lines),
+      historyOwnerOnly: "Изменить её можно только на компьютере с adehq.",
       remove: "Убрать проект из adehq",
       removeTitle: "Проект в adehq",
       removeHint:
@@ -4458,6 +5033,7 @@ export const ru: typeof en = {
       noModel: "Модель или уровень усилий недоступны",
       clientUnavailable: "Клиент или действие на этой платформе недоступны",
       billing: "Не подтверждена работа по подписке",
+      held: "Аккаунт на паузе",
       noCandidate: "Нет доступного аккаунта",
       noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
       resume: "Продолжит сессию, если клиент подтвердит перенос",
@@ -4475,6 +5051,10 @@ export const ru: typeof en = {
     importRouter: {
       title: "Импорт настроек роутера",
       notImported: "Не переносится",
+      withoutEffect: `Эти правила в ${appName} не действуют`,
+      withoutEffectHelp: `В файлах заданы бюджеты, ограничения или запреты, которые ${appName} не применяет. Настройте нужные до перехода.`,
+      burstPlace: (section: string, json: string) =>
+        `${appName} ограничивает новые сессии для каждого аккаунта: Настройки → ${section} → «${json}», burst_max в account_rules.`,
       refreshed:
         "Предпросмотр обновлён. Выбор для неизменившихся строк сохранён.",
       removed: (rows: string) => `Больше нет в предпросмотре: ${rows}`,
@@ -4595,6 +5175,20 @@ export const ru: typeof en = {
         reviewer: "Ревьюер",
         agent: "Агент",
       },
+      language: {
+        copied: (language: string) => `Язык ответов: ${language}`,
+        kept: (language: string) =>
+          `Язык ответов: ${language}. Он уже задан у роли, импорт его не меняет.`,
+        unknown: (role: string) =>
+          `compact.json, sessions[].language, роль «${role}»: ${appName} не знает этот язык. Язык ответов роли не изменится.`,
+        clientUnavailable:
+          "Язык ответов: для этого клиента пока недоступно. Импорт его не сохранит.",
+        saved: "Язык ответов сохранён для ролей:",
+      },
+      permission: {
+        row: (permission: string) => `Права: ${permission}`,
+        saved: "Права этих ролей:",
+      },
       receipt: (accounts: number, pins: number, roles: number) =>
         `Сохранено аккаунтов: ${accounts}, настроек проектов: ${pins}, ролей: ${roles}.`,
       dispositions: {
@@ -4612,7 +5206,6 @@ export const ru: typeof en = {
           "Выберите обычный файл с указанным именем.",
         file_too_large: "Файл превышает допустимый размер.",
         malformed_json: "Некорректный JSON.",
-        unknown_field: "Неизвестное поле.",
         unsupported_version: "Версия источника не поддерживается.",
         duplicate_key: "Повторяющийся ключ.",
         duplicate_id: "Пустой или повторяющийся идентификатор.",
@@ -4684,6 +5277,128 @@ export const ru: typeof en = {
         read_path_not_absolute:
           "Путь для чтения должен быть абсолютным или начинаться с ~.",
       },
+    },
+    own: {
+      title: "Ваши навыки и правила",
+      lead: `Выберите одну папку, и ${appName} скопирует навыки и правила из неё во все аккаунты Claude Code и Codex, которые создал сам. Одного согласия хватит на все. Вашу папку ${appName} не меняет.`,
+      unavailable:
+        "Копировать ваши навыки и правила в аккаунты на Windows пока нельзя.",
+      dialog: "Папка с вашими навыками и правилами",
+      choose: "Выбрать папку",
+      chooseOther: "Выбрать другую папку",
+      inUse: (skills: number, rules: number) =>
+        `Подтверждено: ${skillsAndRules(skills, rules)} из папки`,
+      off: "Выключено. Последняя папка:",
+      folder: {
+        same: "Папка не менялась с тех пор, как вы её подтвердили.",
+        changed:
+          "Папка отличается от подтверждённой версии. В аккаунтах остаётся подтверждённая, пока вы не посмотрите изменения и не согласитесь с ними.",
+        gone: "Папки больше нет на месте. Для аккаунтов действует подтверждённая версия.",
+        unusable:
+          "Папку сейчас не удаётся прочитать. Для аккаунтов действует подтверждённая версия.",
+      },
+      review: "Посмотреть изменения",
+      back: "Вернуть прошлую версию",
+      again: "Включить снова",
+      turnOff: "Выключить",
+      askBack: (version: Common_OwnSkillsVersion) =>
+        `Во все аккаунты вернётся версия, которую вы подтвердили ${ownVersion(version)}. Вернуться к нынешней можно так же.`,
+      askAgain: (version: Common_OwnSkillsVersion) =>
+        `Все аккаунты получат версию, которую вы подтвердили ${ownVersion(version)}.`,
+      askOff: `${appName} уберёт из аккаунтов только то, что скопировал сам. Ваша папка останется как есть.`,
+      waits:
+        "Аккаунт с открытыми агентами получит изменение, когда все его агенты будут закрыты.",
+      working: "Выполняется…",
+      unread: "Не удалось узнать, какие навыки и правила стоят в аккаунтах.",
+      reviewTitle: "Что будет скопировано из папки",
+      changesTitle: "Что изменится в аккаунтах",
+      moved: "Пока вы смотрели, папка изменилась. Вот что в ней сейчас.",
+      nothing: "Здесь нет ничего, что можно скопировать.",
+      noChanges: "Навыки и правила те же, что в подтверждённой версии.",
+      copied: (count: number) => `Будет скопировано (${count})`,
+      change: {
+        added: (count: number) => `Добавлено (${count})`,
+        changed: (count: number) => `Изменено (${count})`,
+        removed: (count: number) => `Удалено (${count})`,
+      },
+      same: (count: number) => `Без изменений (${count})`,
+      leftOut: (count: number) => `Не копируется (${count})`,
+      kinds: {
+        skill: (count: number) => `Навыки (${count})`,
+        rule: (count: number) => `Правила (${count})`,
+      },
+      only: (client: string) => `только для ${client}`,
+      everywhere: {
+        all: "Действовало только для части файлов. В аккаунтах будет действовать везде.",
+        codex:
+          "Действует только для части файлов. В Codex будет действовать везде: таких ограничений там нет.",
+      },
+      dropped: "Эти настройки в копию не попадут:",
+      file: { added: "новый файл", changed: "изменён", removed: "удалён" },
+      inside: "Файл:",
+      setting: "Проверьте:",
+      stays: "Копируется навык из папки",
+      why: {
+        credential: "Есть файл с именем ключа, токена или файла входа.",
+        hooks: `Есть хуки. Хуки ${appName} не копирует.`,
+        mcp: `Есть MCP-серверы. ${appName} их не копирует.`,
+        link: `Это ссылка на другое место. По ссылкам ${appName} не ходит.`,
+        no_skill_file: "Нет файла SKILL.md.",
+        no_description: "В начале SKILL.md нет имени или описания.",
+        same_name:
+          "Такое же имя у другого навыка, а в аккаунте может быть только один.",
+        unreadable: "Не удаётся прочитать настройки в начале файла.",
+        too_large: "Слишком большой размер.",
+        unsupported: `Просит то, что ${appName} в аккаунтах не настраивает.`,
+        other_client: "Предназначено не для Claude Code и не для Codex.",
+        other: "Это не навык и не правило.",
+      },
+      never:
+        "Хуки и MCP-серверы не копируются никогда. Ключи, токены и файлы входа тоже.",
+      checked: `Такие файлы ${appName} узнаёт по имени. Ключ, вставленный в обычный текст, он не найдёт, поэтому просмотрите свои файлы сами.`,
+      goesTo: (accounts: readonly string[]) =>
+        `Копию получат все аккаунты, которые создал ${appName}: ${accounts.join(", ")}. Те, что вы создадите позже, тоже.`,
+      noAccounts: `Аккаунтов Claude Code и Codex, созданных в ${appName}, пока нет. Копию получит каждый новый.`,
+      adopted: "Аккаунты, которые вы добавили из своих папок, не меняются.",
+      download: `Для первой копии ${appName} скачает с официальных сайтов две программы, Node и Rulesync.`,
+      copy: "Скопировать во все аккаунты",
+      apply: "Применить во всех аккаунтах",
+      accounts: "Ваши навыки и правила в аккаунтах",
+      state: {
+        current: "Стоит подтверждённая версия",
+        applying: "Изменение записывается",
+        waiting: "Ждёт, пока вы закроете всех этих агентов:",
+        paused: `Скопированные файлы изменили в папке аккаунта. ${appName} ничего туда не пишет, пока вы не решите.`,
+      },
+      outside: (client: string) =>
+        `Ждёт: ${client} работает с этим аккаунтом вне ${appName}. Закройте его там.`,
+      unnamed: "Агент без имени",
+      removeFirst: `Это ${appName} не открывает и заменить не может. Уберите сами:`,
+      restore: `Вернуть копию ${appName}`,
+      askRestore: (label: string) =>
+        `Вернуть копию ${appName} в аккаунт «${label}»? Всё, что изменили в этих файлах и папках, пропадёт: ${appName} этого не сохраняет.`,
+      askRestoreAgain:
+        "Файлы снова изменились, поэтому копия не вернулась. Вот что изменено сейчас.",
+      restoreBusy:
+        "Копия не вернулась. Закройте всех агентов этого аккаунта и попробуйте снова.",
+      failed: (reason: string | null) =>
+        reason === "rulesync"
+          ? "Не удалось подготовить копию. Если скачивались Node и Rulesync, проверьте соединение."
+          : "Не удалось записать копию в папку аккаунта.",
+      retry: "Попробовать снова",
+      refusedFolder: "Папку",
+      refusedWhy: "выбрать нельзя:",
+      refused: {
+        gone: "её нет на месте.",
+        unreadable: "её не удаётся прочитать.",
+        client_home: `в ней работает программа агента или сам ${appName}. Выберите свою папку.`,
+        nothing_there:
+          "в ней нет навыков и правил, которые можно скопировать. Они ищутся внутри неё, в папках skills и rules.",
+        other_folders:
+          "настройки Rulesync в ней читают и другие папки. Выберите папку, в которой лежат сами навыки и правила.",
+      },
+      copyFailed: `${appName} не удалось прочитать или записать свою копию ваших навыков и правил.`,
+      noPrevious: "Более ранней версии нет.",
     },
     generator: {
       title: "Кто обновляет эту папку?",
@@ -4949,8 +5664,6 @@ export const ru: typeof en = {
       noAnswer: "Не ответил",
       toggle: (count: number) => `Найдено: ${count}`,
       about: "О найденных и новых папках",
-      codexWrites:
-        "Проверка запустит Codex в этой папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
       codexWritesAll:
         "«Проверить вход» запускает Codex в папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
       shared:
@@ -5611,7 +6324,7 @@ export const ru: typeof en = {
         `Согласие для «${account}» сохранено; разрешён ли запрос, пока неизвестно.`,
       keptDismiss: "Понятно",
       termsChanged: (account: string, overage: string) =>
-        `Условия изменились после запроса: у «${account}» теперь «${overage}». Согласие из этой карточки не даётся, и запуск по ней не пройдёт: агенту нужен новый запрос.`,
+        `Условия изменились после запроса: у «${account}» теперь «${overage}». По этому запросу запуск уже не пройдёт. Отклоните его. Если запуск ещё нужен, попросите отправить новый запрос: в нём будут текущие условия.`,
       now: (value: string) => `сейчас: ${value}`,
       unknownAccount: "аккаунт не найден",
       allProjects: "Все проекты",
@@ -5705,6 +6418,7 @@ export const ru: typeof en = {
         settling: "конца старого процесса",
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
+        account_held: "конца паузы аккаунта",
       } as Record<string, string>,
       nextCheck: (at: string) => `следующая проверка ${moment(at)}`,
       causes: {

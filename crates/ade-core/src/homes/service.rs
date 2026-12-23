@@ -7,11 +7,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ade_platform::{Paths, Platform};
+#[cfg(test)]
+use ade_platform::same_program;
+use ade_platform::{HostOs, Paths, Platform, host_os};
 
 use super::{
     Client, ProjectionError, Reason, Roots, StdFs,
     activate::Seam,
+    approved,
     catalogue::CatalogueRecord,
     generate::{AdoptionGenerator, EngineGenerator, SkillImporter},
     journal::JournalStore,
@@ -94,16 +97,41 @@ impl RulesyncFinder for Found {
 
 /// The launchers ADE's Codex entries name besides `ade-memory`: `hooks.json` runs `ade-hook`
 /// (3.2), a catalogue key `ade-mcp` (2.5).
-pub const LAUNCHERS: [&str; 2] = ["ade-hook", "ade-mcp"];
+pub const LAUNCHERS: [&str; 2] = [HOOK_LAUNCHER, "ade-mcp"];
+/// Windows starts a program from PowerShell or `cmd.exe` only by a name with its extension.
+pub(crate) const HOOK_LAUNCHER: &str = if matches!(host_os(), HostOs::Windows) {
+    "ade-hook.exe"
+} else {
+    "ade-hook"
+};
 
 /// Leave live launchers in place and repair dangling links. A role launch and a projection may
 /// both ask for the same launcher, so keep the existence check and repair together.
+///
+/// On Windows a launcher is a copy of the core and not a link to it, and follows the core by the
+/// rule of every such copy ([`ade_platform::refresh_copy`]).
 pub(crate) fn ensure_stable_launcher(data: &Path, core: &Path, name: &str) -> std::io::Result<()> {
+    ensure_launcher(host_os(), data, core, name, ade_platform::copy_executable)
+}
+
+/// [`ensure_stable_launcher`] for the platform `os`, with the step that puts the current core in
+/// place of a copy given as `replace(core, launcher)`, so a test on Linux covers the Windows rule.
+fn ensure_launcher(
+    os: HostOs,
+    data: &Path,
+    core: &Path,
+    name: &str,
+    replace: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let launcher = data.join("bin").join(name);
+    if os == HostOs::Windows {
+        return ade_platform::refresh_copy(core, &launcher, replace);
+    }
     let _install = INSTALL
         .lock()
         .expect("stable launcher install lock poisoned");
-    if data.join("bin").join(name).is_file() {
+    if launcher.is_file() {
         return Ok(());
     }
     ade_memory::launcher::install_link(data, core, name).map(|_| ())
@@ -246,6 +274,18 @@ fn run_with_owner_trees(
         ..Approvals::default()
     };
     let repo = SourceRepo::open(&*ctx.paths, ctx.git)?;
+    // A person's own skills and rules (1.6) go into the homes ADE created. Reading the state and the
+    // drift check need no approval.
+    let own = approved::Store::new(&data, Arc::clone(&ctx.paths));
+    let approval = if account.created
+        && approved::CLIENTS.contains(&account.client)
+        && owner_trees.is_empty()
+        && !matches!(action, Action::Get | Action::Drift)
+    {
+        own.read()?
+    } else {
+        None
+    };
     // Only a generation needs the runtime: reading the state, the drift check and recovery never
     // look for it (nor install it).
     let runtime = (!matches!(action, Action::Get | Action::Drift)).then(|| ctx.finder.find());
@@ -260,6 +300,7 @@ fn run_with_owner_trees(
         });
     let production = engine.as_ref().map(|engine| AdoptionGenerator {
         manifests: &manifests,
+        own: approval.is_some().then_some(&own),
         generator: EngineGenerator {
             engine,
             account_id: &account.account_id,
@@ -315,13 +356,20 @@ fn run_with_owner_trees(
         Action::Check => projector.check().map(Outcome::State),
         Action::Drift => projector.drift_check().map(Outcome::State),
         Action::Apply => {
-            let revision = repo.head()?;
+            let commit = repo.head()?;
+            let revision = match &approval {
+                Some(approval) => approval.revision(&commit),
+                None => commit,
+            };
             projector.apply(&revision).map(Outcome::State)
         }
         Action::Rollback(n) => projector.rollback(n).map(Outcome::State),
         Action::Resolve(pause, choice) => projector.resolve(pause, choice).map(Outcome::Resolved),
     }
 }
+
+#[cfg(test)]
+mod launcher_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,9 +1,14 @@
 //! Owner notifications follow recorded state for a live agent generation.
 
 mod agent;
+/// The writer of a Claude tab's hooks, for the reference test of its Linux and macOS output.
+#[cfg(test)]
+pub(crate) use agent::claude_hooks;
 mod telegram;
 #[cfg(test)]
 mod tests;
+mod turns;
+mod waiting;
 
 use std::{
     path::{Path, PathBuf},
@@ -29,6 +34,8 @@ use crate::{
 };
 
 pub(crate) use agent::Agent;
+pub(crate) use turns::Typed;
+pub(crate) use waiting::{Asks, Language};
 
 const TOKEN_ACCOUNT: &str = "notifications:telegram";
 const PAIR_LIFETIME: Duration = Duration::from_secs(300);
@@ -248,32 +255,18 @@ impl Notifications {
             ControlRequester::Role { title, .. } => title.clone(),
             ControlRequester::Cli { .. } => "CLI".into(),
         };
-        self.dispatch(
+        let message = Message {
+            project,
+            agent,
+            link: None,
+        };
+        self.deliver_labelled(
             service,
             Reason::Approval,
-            Message {
-                project,
-                agent,
-                link: None,
-            },
-        );
-    }
-
-    /// A role asked the owner something (tasks.md 3.1). The text stays in the
-    /// mailbox: a channel gets who asks and a link to the tab.
-    pub(crate) fn owner_question(
-        &self,
-        service: &Arc<Service>,
-        project: &str,
-        agent: &str,
-        link: Option<String>,
-    ) {
-        service.trace("notifications.owner_question");
-        self.deliver(
-            service,
-            Reason::Input,
-            (format!("{project} · {agent}"), "Asks you a question".into()),
-            link,
+            message.render(Reason::Approval),
+            None,
+            "Open the request",
+            Some(crate::remote::waiting_address(&card.id)),
         );
     }
 
@@ -324,14 +317,7 @@ impl Notifications {
                         3,
                         format!(
                             "started a new session: ADE cannot resume sessions with this version of {}",
-                            match entry.client {
-                                crate::wire::agents::AccountClient::ClaudeCode => "Claude Code",
-                                crate::wire::agents::AccountClient::Codex => "Codex",
-                                crate::wire::agents::AccountClient::QwenCode => "Qwen Code",
-                                crate::wire::agents::AccountClient::Antigravity =>
-                                    "Antigravity CLI",
-                                crate::wire::agents::AccountClient::OpenCode2 => "OpenCode 2",
-                            }
+                            agent::client_name(entry.client)
                         ),
                     ),
                     RestoreOutcome::Removed => (4, "role or project removed".into()),
@@ -388,6 +374,19 @@ impl Notifications {
         rendered: (String, String),
         link: Option<String>,
     ) {
+        self.deliver_labelled(service, reason, rendered, link, "Open terminal", None);
+    }
+
+    /// `address` is what a press on the desktop's notice opens in ADE's window.
+    fn deliver_labelled(
+        &self,
+        service: &Arc<Service>,
+        reason: Reason,
+        rendered: (String, String),
+        link: Option<String>,
+        label: &'static str,
+        address: Option<String>,
+    ) {
         let (channels, binding) = {
             let inner = self.inner.lock().expect("notifications poisoned");
             (inner.settings.channels, inner.settings.binding.clone())
@@ -414,13 +413,24 @@ impl Notifications {
             let service = service.clone();
             let (title, text) = rendered.clone();
             let link = link.clone();
+            let address = address.clone();
             let binding = binding.clone();
             tokio::spawn(async move {
                 let _permit = permit;
                 match channel {
                     Channel::Desktop => {
-                        if !ade_platform::desktop_notification(&title, &text, link.as_deref()).await
-                        {
+                        let link = link.as_deref();
+                        let shown = match &address {
+                            Some(address) => {
+                                let desktop = &service.platform.desktop;
+                                desktop.notify(&title, &text, link, label, address).await
+                            }
+                            None => {
+                                let link = link.map(|link| (link, label));
+                                ade_platform::desktop_notification(&title, &text, link).await
+                            }
+                        };
+                        if !shown {
                             service.trace("notifications.desktop_failed");
                         }
                     }

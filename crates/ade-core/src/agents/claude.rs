@@ -3,6 +3,9 @@
 pub mod carry;
 mod launch;
 pub(crate) mod managed_package;
+mod status_line;
+mod turn;
+pub use status_line::status_line_programs;
 mod usage;
 
 pub use super::memory::MemoryAttach;
@@ -10,19 +13,26 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
-pub(crate) use launch::{launch_home, random_uuid, version_at_least};
+pub(crate) use launch::{forbids_full_access, launch_home, random_uuid, version_at_least};
 pub use usage::{Transcript, UsageRecord};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
+use ade_platform::{CanonicalPath, FileId, Paths};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::{
+    managed::Permission,
+    turn_end::{Named, Turn, TurnOutcome},
+};
 use crate::{
     supervisor::timestamp,
     wire::agents::{
@@ -34,6 +44,125 @@ use crate::{
 
 pub const MOVE_CONFIRM_MS: u64 = 120_000;
 const IDLE_INPUT_GUARD: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProfileDirectory {
+    path: PathBuf,
+    canonical: CanonicalPath,
+    file_id: FileId,
+    codex_default: bool,
+}
+
+impl ProfileDirectory {
+    pub(crate) fn registered(row: &crate::store::AccountRecord) -> Self {
+        Self {
+            path: PathBuf::from(&row.account.home.path),
+            canonical: row.canonical.clone(),
+            file_id: row.file_id.clone(),
+            codex_default: row.account.client == AccountClient::Codex
+                && row.account.home.location == crate::wire::accounts::HomeLocation::ClientDefault,
+        }
+    }
+
+    pub(crate) fn capture(paths: &dyn Paths, path: &Path) -> Option<Self> {
+        let directory = Self {
+            path: path.into(),
+            canonical: paths.canonicalize(path).ok()?,
+            file_id: paths.file_id(path).ok()?,
+            codex_default: false,
+        };
+        directory.current(paths).then_some(directory)
+    }
+
+    pub(crate) fn canonical(&self) -> &Path {
+        self.canonical.as_path()
+    }
+
+    pub(crate) fn same_directory(&self, other: &Self) -> bool {
+        self.canonical == other.canonical && self.file_id == other.file_id
+    }
+
+    pub(crate) fn matches(&self, path: &Path, directory: Option<&Self>) -> bool {
+        self.path == path
+            || self.canonical.as_path() == path
+            || directory.is_some_and(|other| {
+                self.canonical == other.canonical || self.file_id == other.file_id
+            })
+    }
+
+    pub(crate) fn current(&self, paths: &dyn Paths) -> bool {
+        self.matches_on_disk(paths, &self.path)
+            && (!self.codex_default
+                || self
+                    .matches_on_disk(paths, &paths.home().join(AccountClient::Codex.plain_home())))
+    }
+
+    fn matches_on_disk(&self, paths: &dyn Paths, path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
+            && paths
+                .canonicalize(path)
+                .is_ok_and(|path| path == self.canonical)
+            && paths.file_id(path).is_ok_and(|id| id == self.file_id)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum ProfileScope {
+    #[default]
+    Unscoped,
+    Bound(Arc<dyn Paths>, ProfileDirectory),
+    Unavailable,
+}
+
+impl ProfileScope {
+    pub(crate) fn current(&self) -> bool {
+        match self {
+            Self::Unscoped => true,
+            Self::Bound(paths, directory) => directory.current(paths.as_ref()),
+            Self::Unavailable => false,
+        }
+    }
+
+    pub(crate) fn current_with(&self, registration: Option<&ProfileDirectory>) -> bool {
+        self.current()
+            && match (self, registration) {
+                (Self::Bound(paths, directory), Some(registration))
+                    if directory != registration =>
+                {
+                    registration.current(paths.as_ref())
+                }
+                _ => true,
+            }
+    }
+
+    pub(crate) fn require_current(&self) -> io::Result<()> {
+        self.current()
+            .then_some(())
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+impl fmt::Debug for ProfileScope {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Unscoped => "Unscoped",
+            Self::Bound(..) => "Bound",
+            Self::Unavailable => "Unavailable",
+        })
+    }
+}
+
+impl PartialEq for ProfileScope {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bound(_, left), Self::Bound(_, right)) => left == right,
+            (Self::Unscoped, Self::Unscoped) | (Self::Unavailable, Self::Unavailable) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ProfileScope {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +240,9 @@ pub struct Generation {
     #[serde(skip)]
     pub(crate) effects: Vec<QwenEffect>,
     pub(crate) home: PathBuf,
+    /// The launch's saved registration, resolved by ID when the generation is loaded.
+    #[serde(skip)]
+    pub(crate) profile: ProfileScope,
     /// Codex took ADE's hooks from its session flags at launch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) codex_scoped_hooks: bool,
@@ -137,6 +269,18 @@ pub struct Generation {
     /// When the latest turn ended with a `Stop` (control.md 7.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_stop: Option<i64>,
+    /// The last prompt and the last `Stop` from before the turns that the client began itself.
+    /// `None` when the latest turn was not one of those, and in a state an older core stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) before_notice: Option<(Option<i64>, Option<i64>)>,
+    /// The start and the reset of the limit that the session stood at when the client began a
+    /// turn itself. When that turn fails at the same limit, the limit keeps its start, and with it
+    /// the id of its wait (waiting.md 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice_limit: Option<(String, Option<String>)>,
+    /// What the client said at the end of the last turn (tasks.md 2.4).
+    #[serde(default, skip_serializing_if = "Turn::is_empty")]
+    pub(crate) turn: Turn,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
@@ -153,6 +297,13 @@ pub struct Generation {
     /// that comes first (accounts.md 5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) quota_mark: Option<i64>,
+    /// The state the generation ended in; `None` when an older core ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_in: Option<AdapterState>,
+    /// What a recovery's launch chose about the line that tells the agent to go on
+    /// (recovery.md, going on with the work); `None` for every other launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) continuation: Option<super::continuation::Choice>,
 }
 
 /// What a launch plan knows about a generation before its first report.
@@ -189,6 +340,7 @@ impl Generation {
             success_prompt: None,
             effects: Vec::new(),
             home,
+            profile: ProfileScope::default(),
             codex_scoped_hooks: false,
             codex_prompt_context_hook: false,
             client_version: None,
@@ -203,10 +355,15 @@ impl Generation {
             first_prompt_submit: None,
             last_prompt_submit: None,
             last_stop: None,
+            before_notice: None,
+            notice_limit: None,
+            turn: Default::default(),
             last_status: None,
             quota_reset: None,
             limit_input: None,
             quota_mark: None,
+            ended_in: None,
+            continuation: None,
         }
     }
 
@@ -241,6 +398,35 @@ impl Generation {
     /// When the agent last began or ended a turn.
     pub(crate) fn last_turn(&self) -> Option<i64> {
         self.last_prompt_submit.max(self.last_stop)
+    }
+
+    /// The last prompt and the last `Stop` of the turns that a person's line or the launch prompt
+    /// began.
+    pub(crate) fn own_turn(&self) -> (Option<i64>, Option<i64>) {
+        self.before_notice
+            .unwrap_or((self.last_prompt_submit, self.last_stop))
+    }
+
+    /// The later of the prompt and the `Stop` of `own_turn`.
+    pub(crate) fn last_own_turn(&self) -> Option<i64> {
+        let (prompt, stop) = self.own_turn();
+        prompt.max(stop)
+    }
+
+    /// Whether the client began the latest turn itself.
+    pub(crate) fn client_turn(&self) -> bool {
+        self.before_notice.is_some()
+    }
+
+    /// Whether the client reported a message or a turn of this generation. Codex reports its
+    /// start only with the first message.
+    pub(crate) fn began_turn(&self) -> bool {
+        self.last_turn().is_some()
+            || self.binding.client == AccountClient::Codex
+                && matches!(
+                    self.confirmation,
+                    Some(Confirmation::Confirmed(_) | Confirmation::Mismatch(_))
+                )
     }
 
     pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
@@ -281,6 +467,7 @@ impl Generation {
             || report.generation != self.generation
             || report.source.client() != self.binding.client
             || self.binding.state == AdapterState::Ended
+            || !self.profile.current()
         {
             return false;
         }
@@ -304,6 +491,12 @@ impl Generation {
         // a `Stop` down to its name, and the turn is over all the same.
         if hook && event == Some("Stop") {
             self.last_stop = Some(at);
+            if report.truncated
+                && self.binding.session.verification == AdapterVerification::Verified
+            {
+                self.turn
+                    .ended(at, TurnOutcome::Done, None, Named::default());
+            }
         }
         if self.binding.client == AccountClient::Antigravity {
             return self.antigravity_report(report, at);
@@ -372,6 +565,7 @@ impl Generation {
                             self.last_status = None;
                             self.binding.limit = None;
                             self.binding.last_error = None;
+                            self.turn.began();
                             self.state(AdapterState::WaitingInput, at);
                             return true;
                         }
@@ -415,16 +609,43 @@ impl Generation {
 
     fn hook(&mut self, event: Option<&str>, kind: Option<&str>, report: &ReportArgs, at: i64) {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
+        self.claude_turn(event, &report.payload, at);
         let state = match event {
             Some("UserPromptSubmit") => {
+                let notice = super::client_began(report);
+                // A notice that comes while a turn runs leaves that turn as it was.
+                let joins = notice && matches!(self.binding.state, Running | WaitingApproval);
+                if !notice {
+                    self.before_notice = None;
+                    self.notice_limit = None;
+                } else if !joins {
+                    self.before_notice = Some(self.own_turn());
+                    self.notice_limit = (self.binding.state == AtLimit).then(|| {
+                        let limit = self.binding.limit.as_ref();
+                        let reset = limit.and_then(|limit| limit.resets_at.clone());
+                        (self.binding.state_since.clone(), reset)
+                    });
+                }
                 self.first_prompt_submit
                     .get_or_insert(self.last_prompt_submit.unwrap_or(at));
-                self.last_prompt_submit = Some(at);
+                if !joins {
+                    self.last_prompt_submit = Some(at);
+                    // The error belongs to the turn before, and only a turn without one is told.
+                    self.binding.last_error = None;
+                }
                 Running
             }
             Some("PermissionRequest") => WaitingApproval,
             Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
             Some("Stop") => WaitingInput,
+            // Escape, or No on a request: the turn is over and no `Stop` follows. A managed
+            // dialogue knows its own turns, and a denial there does not end one.
+            Some("Interrupt")
+                if matches!(self.binding.state, Running | WaitingApproval)
+                    && !self.binding.notes.contains(&AdapterNote::ManagedDialogue) =>
+            {
+                WaitingInput
+            }
             Some("StopFailure") => {
                 let error = report.payload.get("error").and_then(Value::as_str);
                 if error == Some("rate_limit") {
@@ -443,6 +664,7 @@ impl Generation {
                 Some("elicitation_dialog" | "elicitation_url_dialog") => WaitingApproval,
                 Some("quota_auto_resume_fired") => {
                     self.binding.limit = None;
+                    self.notice_limit = None;
                     Running
                 }
                 Some("idle_prompt") => {
@@ -460,6 +682,11 @@ impl Generation {
             _ => return,
         };
         self.state(state, at);
+        if state == AtLimit
+            && let Some((since, _)) = &self.notice_limit
+        {
+            self.binding.state_since.clone_from(since);
+        }
     }
 
     fn statusline(&mut self, report: &ReportArgs, at: i64) {
@@ -506,9 +733,16 @@ impl Generation {
                 })
                 .max()
         {
+            let resets_at = Some(timestamp(resets_at));
+            // Only now is it known whether a turn of the client's own failed at another limit.
+            if let Some((_, reset)) = self.notice_limit.take()
+                && reset != resets_at
+            {
+                self.binding.state_since = timestamp(at);
+            }
             self.binding.limit = Some(AdapterLimit {
                 kind: AdapterLimitKind::UsageLimit,
-                resets_at: Some(timestamp(resets_at)),
+                resets_at,
                 source: AdapterLimitSource::Forwarder,
             });
         }
@@ -518,6 +752,7 @@ impl Generation {
         if self.binding.state == AdapterState::Ended {
             return;
         }
+        self.ended_in = Some(self.binding.state);
         // A Codex resume that ended before the expected id was reported (homes.md 3.3).
         let codex_resume = self.binding.client == AccountClient::Codex
             && self.binding.session_mode == AdapterSessionMode::Resume
@@ -581,6 +816,7 @@ impl Generation {
         self.binding.session.resumable = false;
         self.binding.idle_confirmed_at = None;
         self.binding.limit = None;
+        self.turn = Turn::default();
         self.binding.notes.retain(|note| {
             !matches!(
                 note,
@@ -591,7 +827,23 @@ impl Generation {
         self.state(AdapterState::Unknown, at);
     }
 
+    /// A managed dialogue holds the permission requests itself, so its state follows them. The
+    /// hooks alone keep `waiting_approval` after a denial and while an allowed tool runs, and
+    /// lose it when the first of two requests is answered.
+    pub(crate) fn permission(&mut self, permission: Permission, at: i64) {
+        match permission {
+            Permission::Asked | Permission::Waits => self.state(AdapterState::WaitingApproval, at),
+            Permission::Settled if self.binding.state == AdapterState::WaitingApproval => {
+                self.state(AdapterState::Running, at);
+            }
+            Permission::Settled => {}
+        }
+    }
+
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {
+        if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
+            self.turn.began();
+        }
         if self.binding.state != state {
             self.binding.state = state;
             self.binding.state_since = timestamp(at);

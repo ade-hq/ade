@@ -8,6 +8,7 @@ export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 cargo build --locked --release -p ade-desktop -p ade-core --target-dir "$target"
 binary="$target/release/ade-desktop"
+bash scripts/desktop-failed-start.sh "$binary"
 
 mkdir -p artifacts/desktop .tmp
 logs="$PWD/artifacts/desktop"

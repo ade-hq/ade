@@ -13,11 +13,23 @@ types describe the input profile, without sample account or role data.
 
 - Accept the unversioned profile below. Fields are optional unless the table requires them. Validate
   each value as its stated JSON type, including optional fields when present and values in keyed maps.
-  Parse both files before producing a preview. Any explicit source version, unknown key, wrong JSON
-  type, missing required field, duplicate key or source ID, or malformed JSON refuses the pair. Report
-  the file kind, row and known field, and the expected type or other reason. Never coerce the value.
-  Realistic event: the router adds or changes a field in a schema update, or someone pastes a duplicate
-  into the live file while editing it.
+  Parse both files before producing a preview. An explicit source version at the top of a file, a wrong
+  JSON type in a known field, a missing required field, a duplicate known key or source ID, or malformed
+  JSON refuses the pair. Report the file kind, row and known field, and the expected type or other
+  reason. Never coerce the value. Realistic event: someone pastes a duplicate into the live file while
+  editing it.
+- An unknown field does not refuse the pair. Skip its value without keeping it and name the field under
+  **Not imported** (`not_imported`) by its file and schema path, for example
+  `compact.json/duty/restoreWaitMin`. This holds at every depth, also inside a section that is not
+  imported itself. Realistic event: the router adds a field in an update.
+- Never skip a rule about money, a limit or a prohibition silently. The preview lists these fields
+  separately (`without_effect`, a part of `not_imported`) and says that they have no effect in ADE. A
+  short list of names in `crates/ade-core/src/accounts/import/input.rs` decides, for known and unknown
+  fields alike: `api`, `billing`, `burstMax`, `claudeReserve`, `claudeReserveFloorPct`,
+  `claudeReserveMinHours`, `claudeReserveStays`, `codexNewTaskMaxPct`, `credits`, `effortPair`,
+  `fableStopPct`, `fanoutGuard`, `grantRouting`, `groups`, `hours`, `limits`, `newWorkerRoomPct`,
+  `oneShot`, `overflow`, `ownerPolicy`, `priceUsd`, `workersPerDay` and `wtClean`. An unknown
+  name outside the list is an ordinary skipped field.
 - Read the two selected regular files with the expected leaf names. Realistic event: a router backup
   sits beside the live config and the owner picks the dated backup in the file picker.
 - Treat referenced paths as metadata. The importer opens no key files, auth stores, transcripts or
@@ -60,8 +72,10 @@ that path. See `crates/ade-core/src/wire/accounts.rs:216`, `crates/ade-core/src/
 | <code>accounts[].api</code> with <code>budgetNote</code>, <code>consoleNote</code>, <code>haltsResetNote</code>, <code>note</code>, <code>keyFile</code> | Members of the API object. String each. | Drop notes and key reference. |
 | <code>accounts[].api</code> with <code>haltsResetAt</code>, <code>refusalsResetAt</code>, optional <code>paused</code> | Members of the API object. String for both dates. String, null or false for the pause. | Defer dated reset and configured pause rules with the API account. The pause accepts a reason, null or the disabled flag. |
 | <code>claudeSwitchAtPct</code> | Number | Router switch threshold. Owner question for a Claude subscription ceiling. See below. |
+| <code>ownerPolicy</code> | Not read | Rule without effect in ADE. The policy file of [Pick](pick.md) has its own `owner` section. |
+| <code>burstMax</code> | Not read | Rule without effect in ADE. `burst_max` in `account_rules` of the policy file means the same, new sessions of an account in a rolling 20 minutes, but is set per account. The import does not write that file. The preview names the place: Settings → Model selection → Rules as JSON. |
 | <code>claudeReserve</code>, <code>claudeReserveStays[]</code> | Boolean for <code>claudeReserve</code>. Array of strings for <code>claudeReserveStays</code>. | Defer reserve and stay policy to R4–R5. |
-| <code>alertCommand[]</code>, <code>alertRoutes.info</code> | Array of strings for <code>alertCommand</code>. Object with string <code>info</code> for <code>alertRoutes</code>. | Drop the executable and delivery override. Use ADE notification settings separately. |
+| <code>alertCommand[]</code>, <code>alertRoutes.info</code> | Array of strings for <code>alertCommand</code>. Object with <code>info</code>, a string or an array of strings, for <code>alertRoutes</code>. | Drop the executable and delivery override. Use ADE notification settings separately. |
 | <code>modelArm</code> with <code>control</code>, <code>enabled</code>, <code>start</code>, <code>variant</code> | Object. String: <code>control</code>, <code>start</code>, <code>variant</code>. Boolean: <code>enabled</code>. | Drop the experiment. |
 | <code>effortPair</code> with <code>arms[]</code>, <code>budgetUsd</code>, <code>client</code>, <code>enabled</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>pairs</code>, <code>start</code> | Object. String: <code>client</code>, <code>kind</code>, <code>model</code>, <code>ownerWord</code>, <code>start</code>. Number: <code>budgetUsd</code>, <code>pairs</code>. Boolean: <code>enabled</code>. Array of strings: <code>arms</code>. | Drop the experiment. |
 | <code>limits</code> | Object. Safe integers: <code>journalBytes</code>, <code>journalRows</code>, <code>archiveManifestBytes</code>, <code>etaSnapshotBytes</code>, <code>limitsSummaryBytes</code>, <code>waitReportBytes</code>, <code>waitReportLineChars</code>, <code>failoverScanBytes</code>, <code>failoverLineBytes</code>, <code>failoverRanScanBytes</code>, <code>failoverRanLineChars</code>, <code>failoverPrecloseBytes</code>, <code>failoverStopTailBytes</code>, <code>citeReportBytes</code>, <code>mergeGuardFlagBytes</code>, <code>taskFileBytes</code>, <code>taskIssuesBytes</code>, <code>ownerStateBytes</code>, <code>digestLineBytes</code>. <code>unitMemory</code> is a map of service names to size strings. | Drop router runtime bounds. These settings have no ADE target. |
@@ -148,15 +162,18 @@ the role's preference for that client. See [Control §4.1](control.md#41-fields-
 | <code>sessions[].project</code> | String | If set, resolve through a single <code>projects[].root</code> and the same canonical live ADE project match as pins. A missing field needs an explicit project selection. |
 | <code>sessions[].sessionId</code> | String | Required unique full vendor session ID. Store as a pending resume candidate tied to the role, chosen client, and account in new core-only import metadata. The current native session field carries a binding and verification status, and native Resume requires a verified binding and a transcript in the selected home. C1 leaves the active session and history alone. Adoption of that candidate belongs to R6 or a separate owner-confirmed resume card, including same-ID proof and one active holder. `crates/ade-core/src/wire/agents.rs:123`, `crates/ade-core/src/pty/lifecycle/roles.rs:1842` |
 | <code>sessions[].read[]</code> (path string or object with <code>path</code> and optional <code>note</code>) | Array of strings or objects. Object members <code>path</code> and <code>note</code> are strings. | Save the ordered absolute paths in core-only import metadata for R6 and R7. Paths are inert until a later native recovery or compaction action applies its own read approvals and limits. Drop descriptions in `note`. |
-| <code>sessions[].language</code> | String | Save a role language preference in import metadata. The role record has no language field. Apply the preference when a later role-context card adds native language handling. It has no effect on ADE's interface locale. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>sessions[].language</code> | String or null | Save the value in import metadata, as before, and also copy a recognised value into the role's answer language (control.md 4.1) when the role has none. The spellings that are recognised, the warning for any other, and the rules for a repeat import are in **Answer language** below. It has no effect on ADE's interface locale. `crates/ade-core/src/wire/agents.rs:175` |
 | <code>sessions[].effort</code> | String | Suggest the native saved role effort after client/model validation. If the owner has yet to choose a model that supports it, defer the source effort with a warning and leave the native setting alone. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>sessions[].model</code> | Not read | Skipped and named. A role in ADE has a model, but no check of a model against an account can run here: the Codex catalogue may start the client to read its version, the Claude Code one covers only accounts already in ADE and reads the key of an API account, and Qwen Code subscriptions and Antigravity have none. The owner chooses the role's model in ADE. |
+| <code>sessions[].client</code>, <code>account</code> | Not read | Skipped and named. The owner confirms the account of each role, and the account sets the client. |
 | <code>sessions[].minTokens</code>, <code>autocompactWindow</code>, top-level <code>minTokens</code>, <code>cacheAgeFromMin</code>, <code>cacheAgeToMin</code> | Number each | Skip. [R7](control.md#74-idle-compaction-and-reread-r7) follows the client's native settings. |
 | <code>projects</code>, <code>projects[].root</code> | Array of objects for <code>projects</code>, string for <code>root</code>. | Optional project lookup list. Each root used in a session must resolve to one row. Other project rows never create ADE projects. |
 | <code>projects[].rules[]</code> with <code>path</code> and <code>headings[]</code>, and <code>projects[].decisions</code> | Array of objects for <code>rules</code>. String for <code>path</code>, array of strings for <code>headings</code>. String or false for <code>decisions</code>. | Defer context-source rules and the optional decisions file (or disabled flag) to R6/R7. C1 stores only role-level read paths. |
 | <code>projects[].idleWithRoom</code> with <code>backlog.command[]</code>, <code>backlog.timeoutSec</code>, <code>lead.role</code>, <code>pm.role</code> | Object. Objects <code>backlog</code>, <code>lead</code>, and <code>pm</code>. Array of strings: <code>command</code>. Number: <code>timeoutSec</code>. String: both <code>role</code> members. | Defer the wake policy and role references to R6. Drop the command and its timeout. |
 | <code>projects[].watchers[]</code> with <code>argv[]</code>, <code>name</code>, <code>stoppedMin</code> | Array of objects. String: <code>name</code>. Array of strings: <code>argv</code>. Number: <code>stoppedMin</code>. | Defer watcher policy to R6. Drop the executable arguments. |
 | <code>duty</code> with <code>effort</code>, <code>kind</code>, <code>raiseStopped</code>, <code>waitBusyMin</code> | Object. String: <code>effort</code>, <code>kind</code>. Boolean: <code>raiseStopped</code>. Number: <code>waitBusyMin</code>. | Defer duty policy to R6. |
-| <code>duty</code> with <code>workspace</code>, <code>rolesWorkspaces</code> (root-to-selector map), <code>notes[]</code> | Members of the duty object. String: <code>workspace</code>. Map of string keys to string values: <code>rolesWorkspaces</code>. Array of strings: <code>notes</code>. | Drop workspace selectors and notes. The native project and role record provide placement. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>duty</code> with <code>workspace</code>, <code>rolesWorkspaces</code> (root-to-selector map), <code>notes[]</code> | Members of the duty object. String: <code>workspace</code>. Map of string keys to string values: <code>rolesWorkspaces</code>. String or array of strings: <code>notes</code>. | Drop workspace selectors and notes. The native project and role record provide placement. `crates/ade-core/src/wire/agents.rs:175` |
+| <code>duty.restoreWaitMin</code> | Not read | Skipped and named. It holds back a role while another program restores its tabs. ADE restores its own tabs and has no such wait. |
 | <code>hungChild</code> with <code>quietMin</code>, <code>waitQuietMin</code>, <code>waits[]</code> | Object. Number: <code>quietMin</code>, <code>waitQuietMin</code>. Array of strings: <code>waits</code>. | Defer detection policy to R6. Drop command fragments. |
 | <code>fanoutGuard</code> with <code>mode</code> | Object with string <code>mode</code>. | Defer client fan-out behavior to the native routing/control policy card. C1 grants no capabilities. |
 
@@ -171,11 +188,32 @@ insertion. Realistic event: a project-qualified PM or lead title becomes a longe
 the worker set, losing its grants. `crates/ade-core/src/wire/control.rs:133`,
 `crates/ade-core/src/store/creations.rs:254`
 
+**Answer language.** The router writes the language of a role as free text. After trimming spaces and ignoring case, ADE recognises these spellings and no others:
+
+| Value of `sessions[].language` | Answer language |
+| --- | --- |
+| `ru`, `russian`, `русский` | `ru` |
+| `en`, `english` | `en` |
+| `null`, absent, or an empty string | unset, no warning |
+
+The router writes the full English name of the language, for example `Russian`, so that spelling must be recognised. Each further spelling is one more row of the table and nothing else.
+
+- The preview's row of the role has `language: {status, answer_language}` when the file names one: `copied`, `kept`, `unknown` or `client_unavailable`, with the language the role gets or keeps. `unknown` and `client_unavailable` carry the language a reused role already has, and `null` when it has none. The result has `languages`, one entry for each role that got its language from the file. Both leave the key out when there is nothing to say.
+- A value that is not in the table gives a preview warning on that role, named by its schema path and role and never by the value (as the other field errors here). It changes no profile: the role is created with no answer language, or, for a reused role, keeps the language it has. An unknown spelling never blocks the import, never makes a row a conflict and never changes another field.
+- The language is copied only when the role has no answer language when the import commits. A role that already has one keeps it, on first import and on a repeat, so a language the owner chose after the import survives a second import of the same file. Equality is judged per field: a recognised value equal to the role's language writes nothing to the profile, even when the source spelling changed (`Russian` to `ru`). The saved import text is not a profile field and follows the file as written, so a changed spelling is stored as the file has it. The row as a whole is judged by the rules below, with one exception that the next bullet states.
+- The role's source revision still includes the `language` text, so a change of the file makes an old preview stale (**Source recheck**). The saved text stays in `account_import_roles.language`, stored as the file wrote it, as evidence; nothing reads it at launch.
+- A reuse that is otherwise equal still gets the language. The role matches as reuse (same client and set, no conflict), its saved text, source revision and pending metadata equal the file, so the importer would write nothing, its client is not OpenCode, the value is recognised and the role has no answer language. This happens when the file was imported before native role profiles existed and the same file is imported again. The confirmation then writes one thing, the role's profile row, and no other row, import metadata, timestamp or additional receipt. It comes after the checks that already apply, which stay as they are: a conflict, a changed input (**Source recheck**) or a changed destination row (**Destination recheck**) stops it as they stop any row. A second confirmation finds the language set and writes nothing.
+- The copy sets the role's profile (control.md 4.1) and writes one row if the value is recognised. The language copy never sets a permission, and the file holds none. The delivery is staged as the profile is (control.md 12.3):
+  - ADE-417 normalizes, saves and reports the language only. The preview and the result carry the language and no permission, the store's permission column is not written, and a role that the import creates has `default`, because the file names no permission.
+  - ADE-418 adds the permission to the preview and to the result, as what a role has or would get. Until the next stage that is `default` for a created role and the saved value for a reused one. A preview row has `permission: default | full`, left out for a skipped row and one without a project. The result has `permissions`, one `{role_id, title, permission}` for each role the import wrote, read in the commit's own transaction and left out when it wrote none; a role that only got its language is named in `languages`.
+  - ADE-419 adds the copy of the app-wide setting: a role that this import creates takes `permission` from the app-wide setting for new roles (control.md 4.1) at the moment of the commit, as every other role creation does. A reused role keeps the permission it has: the setting is not read for it, and the profile-only update above writes the language alone. The preview shows the value it read. Only the owner changes that setting, and the import does not freeze it, so if the owner changes it while a preview is open, the roles get the new value. The result lists, for each role, the permission and language it got, so the owner reads what was applied and not what was previewed.
+- The language applies from the role's next start, whichever client the owner confirms. ADE never sets a language or `full` on an OpenCode role, which does not apply them until OpenCode is qualified on a real client (control.md 4.1), so the preview says "not available for this client yet" and the language is not saved in the role's profile. The original text stays in the import data (`account_import_roles.language`). Eligibility is judged against the client the owner confirms for the role. A role that the import creates on OpenCode has no language and `default`, at every stage above and whatever the app-wide setting is. A reused OpenCode role that already carries saved values keeps them, and the import changes nothing on it.
+
 Match existing roles by the resolved project and approved key. Preview a same-client, same-set match
 as reuse. A client or set mismatch, an occupied role or a different native binding or pending session
 on the match is a conflict. Resolve it outside C1 or skip it. For an ordinary standing role the owner
 can also choose a different valid key. Matching imported settings return an unchanged row even if the
-role has since started. Realistic event: the project already has a PM added through ADE and that role
+role has since started, apart from the profile-only language update above. Realistic event: the project already has a PM added through ADE and that role
 is running or bound to a different session.
 
 ## Preview, confirmation and retries
@@ -185,9 +223,10 @@ is running or bound to a different session.
    defaults and privileged team roles.
 2. **Preview.** Read both files, match existing records and build the plan in memory for the selected
    projects. Show each account, pin and standing role, including the full candidate session ID for its
-   owner, proposed changes, dependency conflicts and deferred policies. List recognized inactive
+   owner, proposed changes, dependency conflicts and deferred policies. List inactive and unknown
    fields present in the files under **Not imported**, using schema paths without values, indexes or
-   dynamic map keys. Existing settings are kept by
+   dynamic map keys. Rules about money, limits and prohibitions stand in their own open list, with the
+   statement that they have no effect in ADE. Existing settings are kept by
    default. Preview and cancellation make zero writes to the core store, journal, sources or homes.
    Realistic event: the owner opens the preview to see how many pins would change and cancels.
 3. **Source recheck.** Bind confirmation to the current owner's preview, its displayed decisions,
@@ -209,7 +248,8 @@ is running or bound to a different session.
    confirmation of a now-stale plan requires a new preview. Realistic event: the owner double-clicks
    Confirm or confirms in two windows. A fresh preview reuses the same canonical account and project
    identities and the same project/key pair. If the proposed records and import metadata are equal to
-   the saved values, confirmation writes nothing, including timestamps and an additional receipt.
+   the saved values, confirmation writes nothing, including timestamps and an additional receipt,
+   except the profile-only update of an unset answer language (**Answer language**).
    Realistic event: the owner opens the import a second time to check whether the first attempt saved.
 
 ## Implementation acceptance
@@ -217,9 +257,22 @@ is running or bound to a different session.
 - Import one synthetic fixture pair using the source profiles above. Show the matched and
   proposed accounts, ordered pins, explicit quota choices, and stopped role records. Verify
   that session candidates, language and ordered read paths survive a core restart.
-- Cover a legacy pair with absent optional settings. Refuse changed versions, unknown types, duplicate
-  keys and IDs, and malformed nested fields. Verify the paid results are deferred and active native
-  settings are protected. Check that field errors contain no input values.
+- Cover the answer language: `Russian`, `ru`, `English` and `en` give the role `ru` or `en`; `null`
+  and an absent value give none and no warning; an unknown spelling gives a warning with no
+  value in it, an import that goes through and no change to the role's profile, also on a reused
+  role that has a language; a role that already has a language keeps it on a repeat import, and a
+  changed spelling of the same language writes nothing to the profile, and the saved import text
+  follows the file as written; an otherwise equal reuse of a role with no language, imported again
+  after the feature ships, gets the language in its profile and no other write, a conflict or a
+  stale preview stops it, and OpenCode gets none; the result names the language each role got
+  (ADE-417). From ADE-418 the preview and the result name the permission too, `default` for a
+  created role until ADE-419 and then the app-wide setting at the commit, and `default` for a role
+  created on OpenCode.
+- Cover a legacy pair with absent optional settings. Accept unknown fields at
+  the top and deep in a file, name them, and list rules apart from ordinary fields. Refuse changed
+  versions, wrong types, duplicate known keys, duplicate IDs and malformed nested fields. Verify the
+  paid results are deferred and active native settings are protected. Check that field errors contain
+  no input values.
 - Check both paths for pins and roles that refer to a skipped or held account. A reduced pin
   and a different role account must be visible owner choices before confirmation.
 - Use project-qualified titles with the role word in different positions. Assert that owner-confirmed

@@ -633,6 +633,54 @@ fn dispatcher_is_whoever_gave_the_caller_its_assignment() {
     });
 }
 
+#[test]
+fn a_role_that_never_started_shows_its_unread_mail() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let idle = seed_seated_role(&db, &project, "sleeper", "worker");
+        let read = json!({"project_id":project});
+        let role_of = |response: &Value| {
+            response["result"]["roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|role| role["id"] == idle)
+                .unwrap()
+                .clone()
+        };
+        let marked = |response: &Value| role_of(response)["unread_mail"] == true;
+        assert!(!marked(
+            &owner.request("role.list", read.clone(), None).await
+        ));
+        send(
+            &core,
+            &pm,
+            &project,
+            json!({"kind":"role","role_id":idle}),
+            "Before the first start",
+        )
+        .unwrap();
+        assert!(marked(
+            &owner.request("role.list", read.clone(), None).await
+        ));
+        send(
+            &core,
+            &pm,
+            &project,
+            json!({"kind":"role","role_id":idle}),
+            "The second one",
+        )
+        .unwrap();
+        let counted = role_of(&owner.request("role.list", read, None).await);
+        assert_eq!(counted["unread_mail_count"], 2);
+    });
+}
+
 /// A wait of `caller` that is open and not yet answered.
 fn begin(
     core: &Core,
@@ -1083,6 +1131,7 @@ fn a_generation_with_an_open_wait_has_not_ended_and_its_quiet_time_starts_after_
                 usage: None,
                 notes: Vec::new(),
                 gate_stop: None,
+                profile: None,
             },
             1,
             core.root.path().into(),
@@ -1222,6 +1271,7 @@ impl WorkerRelaunch {
                 usage: None,
                 notes: Vec::new(),
                 gate_stop: None,
+                profile: None,
             },
             row.generation,
             core.root.path().into(),

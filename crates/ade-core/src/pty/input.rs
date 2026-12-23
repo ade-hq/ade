@@ -20,7 +20,7 @@ use crate::{
     wire::{common::ErrorCode, terminals::State},
 };
 
-use super::{Failure, InputCompletion};
+use super::{Failure, InputCompletion, line::Line};
 
 type Result = std::result::Result<u32, Failure>;
 
@@ -46,6 +46,8 @@ struct Queue {
     owner: OwnerInput,
     draft: Sha256,
     edited: bool,
+    entered: Option<i64>,
+    line: Line,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -59,6 +61,11 @@ impl Queue {
     fn owner_input(&mut self, data: &[u8]) {
         self.owner.position += 1;
         self.owner.submitted = None;
+        self.line.typed(data);
+        // Escape and Enter together make a new line, not a message.
+        if data.ends_with(b"\r") && !data.ends_with(b"\x1b\r") {
+            self.entered = Some(crate::supervisor::now());
+        }
         for (index, &byte) in data.iter().enumerate() {
             match byte {
                 b'\r' | b'\n' => {
@@ -242,6 +249,21 @@ impl Writer {
 
     pub fn owner_input(&self) -> OwnerInput {
         self.state.lock().expect("PTY input poisoned").owner
+    }
+
+    /// When the person last pressed Enter, also after a line edited beyond `submitted`.
+    pub fn entered(&self) -> Option<i64> {
+        self.state.lock().expect("PTY input poisoned").entered
+    }
+
+    /// Whether an unsent line may stand in the agent's input (control.md 7.1).
+    pub fn line_stands(&self) -> bool {
+        self.state.lock().expect("PTY input poisoned").line.stands()
+    }
+
+    pub fn line_report(&self, report: &crate::wire::agents::ReportArgs) {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        queue.line.report(report);
     }
 
     pub fn stop_after_return(&self, position: u64) -> bool {

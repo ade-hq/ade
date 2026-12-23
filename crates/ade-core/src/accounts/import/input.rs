@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -73,7 +73,7 @@ const PIN: Shape = fields!(
 const ACCOUNTS: Shape = fields!(
     accounts ! true: Array(&ACCOUNT, true), projects: Array(&PIN, false),
     claudeSwitchAtPct: Number, claudeReserve: NotImported(&Bool), claudeReserveStays: NotImported(&STRINGS),
-    alertCommand: NotImported(&STRINGS), alertRoutes: NotImported(&fields!(info: Text)),
+    alertCommand: NotImported(&STRINGS), alertRoutes: NotImported(&fields!(info: Either(&Text, &STRINGS))),
     modelArm: NotImported(&fields!(control: Text, enabled: Bool, start: Text, variant: Text)),
     effortPair: NotImported(&fields!(
         arms: STRINGS, budgetUsd: Number, client: Text, enabled: Bool,
@@ -108,7 +108,7 @@ const COMPACT_PROJECT: Shape = fields!(
 const SESSION: Shape = fields!(
     role ! true: Text, sessionId ! true: Text, project: Text,
     read: Array(&Either(&Text, &fields!(path ! true: Text, note: NotImported(&Text))), false),
-    language: Text, effort: Text,
+    language: Either(&Text, &Null), effort: Text,
     minTokens: NotImported(&Number), autocompactWindow: NotImported(&Number),
 );
 const COMPACT: Shape = fields!(
@@ -116,22 +116,54 @@ const COMPACT: Shape = fields!(
     minTokens: NotImported(&Number), cacheAgeFromMin: NotImported(&Number), cacheAgeToMin: NotImported(&Number),
     duty: NotImported(&fields!(
         effort: Text, kind: Text, raiseStopped: Bool, waitBusyMin: Number,
-        workspace: Text, rolesWorkspaces: Map(&Text), notes: STRINGS,
+        workspace: Text, rolesWorkspaces: Map(&Text), notes: Either(&Text, &STRINGS),
     )),
     hungChild: NotImported(&fields!(quietMin: Number, waitQuietMin: Number, waits: STRINGS)),
     fanoutGuard: NotImported(&fields!(mode: Text)),
 );
 
+/// Fields about money, limits and prohibitions. ADE does not apply them, and the preview says so.
+/// A name that is not here is an ordinary field that is not imported.
+const RULES: &[&str] = &[
+    "api",
+    "billing",
+    "burstMax",
+    "claudeReserve",
+    "claudeReserveFloorPct",
+    "claudeReserveMinHours",
+    "claudeReserveStays",
+    "codexNewTaskMaxPct",
+    "credits",
+    "effortPair",
+    "fableStopPct",
+    "fanoutGuard",
+    "grantRouting",
+    "groups",
+    "hours",
+    "limits",
+    "newWorkerRoomPct",
+    "oneShot",
+    "overflow",
+    "ownerPolicy",
+    "priceUsd",
+    "workersPerDay",
+    "wtClean",
+];
+
 pub(super) struct Inputs {
     pub accounts: Value,
     pub compact: Value,
     pub digest: [[u8; 32]; 2],
+    /// Schema paths of what the import leaves out, unknown fields included.
     pub not_imported: Vec<String>,
+    /// Those of `not_imported` that are rules.
+    pub without_effect: Vec<String>,
 }
 
 pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
-    let (accounts_hash, accounts) = load(accounts, "accounts.json", ACCOUNTS)?;
-    let (compact_hash, compact) = load(compact, "compact.json", COMPACT)?;
+    let mut not_imported = BTreeSet::new();
+    let (accounts_hash, accounts) = load(accounts, "accounts.json", ACCOUNTS, &mut not_imported)?;
+    let (compact_hash, compact) = load(compact, "compact.json", COMPACT, &mut not_imported)?;
     for (file, value, array, key) in [
         ("accounts.json", &accounts, "accounts", "id"),
         ("compact.json", &compact, "sessions", "sessionId"),
@@ -148,13 +180,22 @@ pub(super) fn read(accounts: &str, compact: &str) -> ImportResult<Inputs> {
             }
         }
     }
-    let mut not_imported = BTreeSet::new();
     collect_not_imported(ACCOUNTS, &accounts, "accounts.json", &mut not_imported);
     collect_not_imported(COMPACT, &compact, "compact.json", &mut not_imported);
+    let without_effect = not_imported
+        .iter()
+        .filter(|path| {
+            path.rsplit('/')
+                .next()
+                .is_some_and(|name| RULES.contains(&name))
+        })
+        .cloned()
+        .collect();
     Ok(Inputs {
         accounts,
         compact,
         digest: [accounts_hash, compact_hash],
+        without_effect,
         not_imported: not_imported.into_iter().collect(),
     })
 }
@@ -191,7 +232,12 @@ pub(super) fn rows<'a>(value: &'a Value, array: &str) -> &'a [Value] {
     value[array].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn load(path: &str, file: &'static str, shape: Shape) -> ImportResult<([u8; 32], Value)> {
+fn load(
+    path: &str,
+    file: &'static str,
+    shape: Shape,
+    not_imported: &mut BTreeSet<String>,
+) -> ImportResult<([u8; 32], Value)> {
     let bad_file = || ImportError::source(file, String::new(), "expected_readable_regular_file");
     let path = Path::new(path);
     if !path.is_absolute() || path.file_name().and_then(|name| name.to_str()) != Some(file) {
@@ -206,40 +252,65 @@ fn load(path: &str, file: &'static str, shape: Shape) -> ImportResult<([u8; 32],
     if bytes.len() as u64 > MAX_BYTES {
         return Err(ImportError::source(file, String::new(), "file_too_large"));
     }
-    let value =
+    let (value, unknown) =
         parse(&bytes, shape).map_err(|(path, reason)| ImportError::source(file, path, reason))?;
+    not_imported.extend(unknown.into_iter().map(|path| format!("{file}{path}")));
     Ok((Sha256::digest(bytes).into(), value))
 }
 
 /// One document without repeated keys, or the pointer and reason of what is wrong.
 pub(crate) fn parse_any(bytes: &[u8]) -> Result<Value, (String, &'static str)> {
-    parse(bytes, Any)
+    parse(bytes, Any).map(|(value, _)| value)
 }
 
-fn parse(bytes: &[u8], shape: Shape) -> Result<Value, (String, &'static str)> {
-    let mut diagnostic = None;
+/// The document and the schema paths of its unknown fields. Their values are not kept.
+fn parse(bytes: &[u8], shape: Shape) -> Result<(Value, BTreeSet<String>), (String, &'static str)> {
+    let mut notes = Notes::default();
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let value = Node {
         shape,
         path: String::new(),
-        diagnostic: &mut diagnostic,
+        notes: &mut notes,
     }
     .deserialize(&mut decoder)
     .and_then(|value| decoder.end().map(|()| value));
-    value.map_err(|_| diagnostic.unwrap_or((String::new(), "malformed_json")))
+    match value {
+        Ok(value) => Ok((value, notes.unknown)),
+        Err(_) => Err(notes
+            .diagnostic
+            .unwrap_or((String::new(), "malformed_json"))),
+    }
 }
 
-type Diagnostic = Option<(String, &'static str)>;
+#[derive(Default)]
+struct Notes {
+    diagnostic: Option<(String, &'static str)>,
+    unknown: BTreeSet<String>,
+}
+
+/// `/accounts/0/api` as `/accounts[]/api`.
+fn schema_path(pointer: &str) -> String {
+    let mut path = String::new();
+    for part in pointer.split('/').skip(1) {
+        if part.bytes().all(|byte| byte.is_ascii_digit()) {
+            path.push_str("[]");
+        } else {
+            path.push('/');
+            path.push_str(part);
+        }
+    }
+    path
+}
 
 struct Node<'a> {
     shape: Shape,
     path: String,
-    diagnostic: &'a mut Diagnostic,
+    notes: &'a mut Notes,
 }
 
 impl Node<'_> {
     fn fail<E: Error>(&mut self, reason: &'static str) -> E {
-        *self.diagnostic = Some((self.path.clone(), reason));
+        self.notes.diagnostic = Some((self.path.clone(), reason));
         E::custom(reason)
     }
 }
@@ -357,7 +428,7 @@ impl<'de> Visitor<'de> for Node<'_> {
         while let Some(value) = seq.next_element_seed(Node {
             shape: *item,
             path: format!("{}/{}", self.path, values.len()),
-            diagnostic: self.diagnostic,
+            notes: self.notes,
         })? {
             values.push(value);
         }
@@ -389,18 +460,19 @@ impl<'de> Visitor<'de> for Node<'_> {
                 ("*", shape)
             } else if let Some((field, shape, _)) = fields.iter().find(|field| field.0 == key) {
                 (*field, *shape)
+            } else if self.path.is_empty() && matches!(key.as_str(), "version" | "schemaVersion") {
+                return Err(self.fail("unsupported_version"));
             } else {
-                let reason = if matches!(key.as_str(), "version" | "schemaVersion") {
-                    "unsupported_version"
-                } else {
-                    "unknown_field"
-                };
-                return Err(self.fail(reason));
+                map.next_value::<IgnoredAny>()?;
+                self.notes
+                    .unknown
+                    .insert(format!("{}/{key}", schema_path(&self.path)));
+                continue;
             };
             let mut node = Node {
                 shape,
                 path: format!("{}/{field}", self.path),
-                diagnostic: self.diagnostic,
+                notes: self.notes,
             };
             if values.contains_key(&key) {
                 return Err(node.fail("duplicate_key"));

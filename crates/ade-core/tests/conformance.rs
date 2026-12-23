@@ -305,6 +305,15 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/list_response" => {
             round_trip::<Success<accounts::ListResult>>(example)
         }
+        "accounts.schema.json#/$defs/profile_review_response" => {
+            round_trip::<Success<accounts::ProfileReview>>(example)
+        }
+        "accounts.schema.json#/$defs/profile_confirm_response" => {
+            round_trip::<Success<accounts::ProfileRegistration>>(example)
+        }
+        "accounts.schema.json#/$defs/profile_cancel_response" => {
+            round_trip::<Success<accounts::ProfileCancellation>>(example)
+        }
         "accounts.schema.json#/$defs/import_preview_response" => {
             round_trip::<Success<accounts::ImportPreview>>(example)
         }
@@ -313,6 +322,15 @@ fn response(example: &Example) -> Value {
         }
         "accounts.schema.json#/$defs/import_cancel_response" => {
             round_trip::<Success<EmptyArgs>>(example)
+        }
+        "accounts.schema.json#/$defs/own_skills_get_response" => {
+            round_trip::<Success<accounts::OwnSkills>>(example)
+        }
+        "accounts.schema.json#/$defs/own_skills_preview_response" => {
+            round_trip::<Success<accounts::OwnSkillsPreview>>(example)
+        }
+        "accounts.schema.json#/$defs/own_skills_set_response" => {
+            round_trip::<Success<accounts::OwnSkills>>(example)
         }
         "accounts.schema.json#/$defs/register_response" => {
             round_trip::<Success<accounts::RegisterResult>>(example)
@@ -396,6 +414,13 @@ fn response(example: &Example) -> Value {
         }
         "agents.schema.json#/$defs/handover_confirm_response" => {
             round_trip::<agents::HandoverConfirmResponse>(example)
+        }
+        "agents.schema.json#/$defs/role_set_sandbox_response"
+        | "agents.schema.json#/$defs/role_set_profile_response" => {
+            round_trip::<Success<control::RoleResult>>(example)
+        }
+        "agents.schema.json#/$defs/role_apply_permission_default_response" => {
+            round_trip::<Success<agents::ApplyPermissionDefaultResult>>(example)
         }
         "agents.schema.json#/$defs/role_list_response" => {
             round_trip::<agents::RoleListResponse>(example)
@@ -520,6 +545,12 @@ fn response(example: &Example) -> Value {
         }
         "worktrees.schema.json#/$defs/remove_response" => {
             round_trip::<worktrees::RemoveResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/pin_response" => {
+            round_trip::<worktrees::PinResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/cleanup_plan_response" => {
+            round_trip::<worktrees::CleanupPlanResponse>(example)
         }
         "terminals.schema.json#/$defs/list_response" => {
             round_trip::<terminals::ListResponse>(example)

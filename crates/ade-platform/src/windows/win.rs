@@ -12,7 +12,11 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE,
     INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, OpenEventW, ResetEvent, SYNCHRONIZATION_ACCESS_RIGHTS, SetEvent,
+    WaitForSingleObject,
+};
 use windows_sys::core::BOOL;
 
 use crate::PlatformError;
@@ -123,6 +127,26 @@ impl Event {
             )
         };
         owned(handle).map(Event)
+    }
+
+    /// The manual-reset event `name`: a new one with `attributes`, or the one that already has the
+    /// name, whoever made it.
+    pub(super) fn named(name: &str, attributes: &SECURITY_ATTRIBUTES) -> io::Result<Self> {
+        let name = wide(name.as_ref());
+        // SAFETY: a NUL-terminated name and attributes that outlive the call; checked below.
+        owned(unsafe { CreateEventW(attributes, 1, 0, name.as_ptr()) }).map(Event)
+    }
+
+    /// The existing event `name`.
+    pub(super) fn open(name: &str, access: SYNCHRONIZATION_ACCESS_RIGHTS) -> io::Result<Self> {
+        let name = wide(name.as_ref());
+        // SAFETY: a NUL-terminated name; the result is checked.
+        owned(unsafe { OpenEventW(access, 0, name.as_ptr()) }).map(Event)
+    }
+
+    pub(super) fn reset(&self) {
+        // SAFETY: a valid event handle.
+        unsafe { ResetEvent(self.raw()) };
     }
 
     pub(super) fn raw(&self) -> HANDLE {

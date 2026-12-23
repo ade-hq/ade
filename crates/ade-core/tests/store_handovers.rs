@@ -72,6 +72,9 @@ impl Fixture {
 
 fn role(id: &str, key: &str) -> AdapterRole {
     AdapterRole {
+        sandbox: None,
+        sandbox_by: None,
+        profile: None,
         id: id.into(),
         project_id: "project-id".into(),
         key: key.into(),
@@ -93,6 +96,8 @@ fn role(id: &str, key: &str) -> AdapterRole {
         handover: None,
         control: None,
         recovery: None,
+        unread_mail: false,
+        unread_mail_count: None,
     }
 }
 
@@ -273,6 +278,8 @@ fn a_failed_and_a_cancelled_handover_keep_what_stopped_them() {
         code: "timeout".into(),
         phase: AdapterHandoverPhase::Stopping,
         what: Some("stop".into()),
+        reason: Some("stop".into()),
+        message: Some("The handover step timed out".into()),
     });
     failed.ended_at = Some(NOW + 5);
     let mut cancelled = record("handover-cancelled", "role-b", &plain_request());
@@ -286,6 +293,8 @@ fn a_failed_and_a_cancelled_handover_keep_what_stopped_them() {
         code: "not_idle".into(),
         phase: AdapterHandoverPhase::WaitingIdle,
         what: None,
+        reason: None,
+        message: None,
     });
     busy.ended_at = Some(NOW + 7);
     store
@@ -705,8 +714,8 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 27);
-    assert_eq!(store.status().unwrap().schema_version, Some(27));
+    assert_eq!(version, 34);
+    assert_eq!(store.status().unwrap().schema_version, Some(34));
 
     // What v7 wrote is still there.
     assert_eq!(
@@ -755,7 +764,7 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(backups.len(), 20, "{backups:?}");
+    assert_eq!(backups.len(), 27, "{backups:?}");
     assert_eq!((backups[0].0, backups[0].1), (7, 8));
     assert_eq!((backups[1].0, backups[1].1), (8, 9));
     assert_eq!((backups[2].0, backups[2].1), (9, 10));
@@ -776,6 +785,13 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     assert_eq!((backups[17].0, backups[17].1), (24, 25));
     assert_eq!((backups[18].0, backups[18].1), (25, 26));
     assert_eq!((backups[19].0, backups[19].1), (26, 27));
+    assert_eq!((backups[20].0, backups[20].1), (27, 28));
+    assert_eq!((backups[21].0, backups[21].1), (28, 29));
+    assert_eq!((backups[22].0, backups[22].1), (29, 30));
+    assert_eq!((backups[23].0, backups[23].1), (30, 31));
+    assert_eq!((backups[24].0, backups[24].1), (31, 32));
+    assert_eq!((backups[25].0, backups[25].1), (32, 33));
+    assert_eq!((backups[26].0, backups[26].1), (33, 34));
     // The row holds the file's name; the file is in the backups folder.
     let backup_path = fixture
         .platform

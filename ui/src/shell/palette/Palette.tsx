@@ -11,6 +11,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { aboveKeyboard } from "../keyboard";
 import { beginArrival } from "../../actions/arrival";
 import type { ActionContext } from "../../actions/context";
 import { recentId } from "../../actions/recent";
@@ -155,26 +156,7 @@ export function Palette(props: {
 
   // A phone's keyboard takes the lower part of the screen: the sheet sits
   // above it, so the field and the chosen row stay in view.
-  onSettled(() => {
-    const viewport = window.visualViewport;
-    if (!viewport) return;
-    const place = () => {
-      if (!dialog) return;
-      const bottom = Math.max(
-        0,
-        window.innerHeight - viewport.height - viewport.offsetTop,
-      );
-      dialog.style.setProperty("--palette-viewport", `${viewport.height}px`);
-      dialog.style.setProperty("--palette-keyboard", `${bottom}px`);
-    };
-    place();
-    viewport.addEventListener("resize", place);
-    viewport.addEventListener("scroll", place);
-    return () => {
-      viewport.removeEventListener("resize", place);
-      viewport.removeEventListener("scroll", place);
-    };
-  });
+  onSettled(() => aboveKeyboard(() => dialog));
 
   const close = () => {
     dialog?.close();

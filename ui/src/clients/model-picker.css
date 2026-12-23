@@ -27,6 +27,9 @@
 
 .dropdown[data-has-footer]:not([data-open]) .dropdown-popup {
   position: static;
+  /* A flex item keeps its z-index without a position: the closed list's line
+     would stand over the bars of the form around it. */
+  z-index: auto;
   min-inline-size: 0;
   max-inline-size: none;
   max-block-size: none;
@@ -54,6 +57,11 @@
   gap: 0 var(--space-1);
 }
 
+.model-catalog-status > [role="status"] {
+  min-inline-size: 0;
+  overflow-wrap: normal;
+}
+
 .model-catalog-refresh {
   border: none;
   padding: 0;
@@ -69,7 +77,8 @@
 }
 
 .dropdown[data-has-footer] .dropdown-option-label,
-.dropdown[data-has-footer] .dropdown-option-hint {
+.dropdown[data-has-footer] .dropdown-option-hint,
+.model-effort-picker .dropdown-option-label {
   overflow: hidden;
   overflow-wrap: normal;
   text-overflow: ellipsis;

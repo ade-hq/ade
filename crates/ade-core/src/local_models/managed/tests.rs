@@ -41,6 +41,8 @@ fn serve_fixture() {
 fn fixture_response(socket: std::net::TcpStream, version: &str) {
     use std::io::{BufRead, Write};
 
+    // Windows and macOS sockets inherit the listener's non-blocking mode.
+    socket.set_nonblocking(false).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();

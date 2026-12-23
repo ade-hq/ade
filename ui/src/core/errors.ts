@@ -4,8 +4,29 @@ import { BridgeEnded, BridgeError } from "../ipc/carriers";
 import { CoreBye, CoreError } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
 import { strings } from "../strings";
+import { heldText } from "./holds";
 
 const text = strings.core;
+
+export function sandboxReason(reason: unknown) {
+  const words = strings.worktreeSandbox;
+  switch (reason) {
+    case "sandbox_launcher_pending":
+      return words.linux;
+    case "sandbox_windows_unavailable":
+      return words.windows;
+    case "sandbox_macos_unavailable":
+      return words.macos;
+    case "sandbox_platform_unavailable":
+      return words.platform;
+    case "sandbox_linked_worktree_required":
+      return words.linked;
+    case "bubblewrap_missing":
+      return words.bubblewrap;
+    case "sandbox_setup_failed":
+      return words.setupFailed;
+  }
+}
 
 export interface ErrorText {
   /** The Russian line. */
@@ -29,6 +50,36 @@ function unusableText(
     : undefined;
 }
 
+/** What an error's reason code says in words, where the app has them. */
+export function reasonText(
+  code: string,
+  details: Record<string, unknown>,
+): string | undefined {
+  if (details.reason === "core_replaced") return text.build.replaced;
+  if (details.reason === "wait_over") return text.waitOver;
+  return (
+    sandboxReason(details.platform_code ?? details.what) ??
+    heldText(code, details) ??
+    unusableText(code, details) ??
+    (details.what === "role_profile_client"
+      ? strings.answerLanguage.unavailable
+      : details.what === "permission_profile_blocked"
+        ? strings.rolePermission.blocked
+        : details.what === "permission_profile_launcher"
+          ? strings.rolePermission.launcher
+          : undefined)
+  );
+}
+
+/** The code, the core's own message and the reason code under a line. */
+export function coreDetail(
+  code: string,
+  message?: string | null,
+  reason?: string | null,
+): string {
+  return [text.errorCode(code), message, reason].filter(Boolean).join(" · ");
+}
+
 /** A screen's own line for a code, before the general ones. */
 export type ErrorTexts = (
   code: string,
@@ -44,7 +95,12 @@ export function describeError(
     error instanceof CoreError ? error.payload.details : {};
   const byCode = (code: string) =>
     texts?.(code, details) ??
-    unusableText(code, details) ??
+    reasonText(code, details) ??
+    (code === "unsupported" &&
+    details.what === "managed_dialogue" &&
+    details.reason === undefined
+      ? strings.terminal.dialogue.composer.otherClient
+      : undefined) ??
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));
 
@@ -73,9 +129,7 @@ export function describeError(
       text: sandboxPaths
         ? text.sandbox.inspectPaths(sandboxPaths)
         : byCode(error.code),
-      detail: [text.errorCode(error.code), error.message, named]
-        .filter(Boolean)
-        .join(" · "),
+      detail: coreDetail(error.code, error.message, named),
     };
   }
   if (error instanceof BridgeError)

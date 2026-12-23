@@ -610,6 +610,16 @@ async fn an_assigned_duty_recovers_only_through_the_recovery_admission() {
         .unwrap()
         .clone();
     assert_eq!(attempt["source"], "duty");
+    // The duty speaks for itself: adehq adds no line of its own.
+    assert!(!launch.args.iter().any(|arg| arg == "--"));
+    let line: Vec<&Value> = ok(&history)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "continuation")
+        .map(|entry| &entry["reason"])
+        .collect();
+    assert_eq!(line, ["duty"]);
     assert_eq!(attempt["op_id"], json!(op));
 
     // Taken back by ADE, the duty's requests are refused.

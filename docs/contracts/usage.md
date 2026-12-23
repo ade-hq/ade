@@ -53,7 +53,7 @@ For a Qwen subscription, the console state of 2.6 supplies `why` when neither th
 
 1. `signed_out`: the account's `sign_in.state` is `signed_out` or `expired`. A changed sign-in deletes the reading (accounts 4.3).
 2. `quota_only`: a Qwen Code account outside the console subscription path. The CLI quota error is its available source (accounts 4.1).
-3. For Claude Code without a live session on Windows, `claude_platform_unsupported` describes the missing piped process support (accounts 4.1). On supported platforms the last idle probe failure holds the reason from accounts 4.1. The codes are `claude_client_missing`, `claude_version_unsupported`, `claude_auth_unverified`, `claude_plan_unsupported`, `claude_output_unrecognised`, `claude_probe_failed`, `claude_model_call`, and `claude_capture_incomplete`. A legacy block without a saved reason gives `probe_blocked` until the next idle attempt checks the installed version. A live session is a terminal with a role in `starting` or `running` bound to the account in its current launch.
+3. For Claude Code without a live session on Windows, `claude_platform_unsupported` says that the reader is not built there (accounts 4.1). On supported platforms the last idle probe failure holds the reason from accounts 4.1. The codes are `claude_client_missing`, `claude_version_unsupported`, `claude_auth_unverified`, `claude_plan_unsupported`, `claude_output_unrecognised`, `claude_probe_failed`, `claude_model_call`, and `claude_capture_incomplete`. A legacy block without a saved reason gives `probe_blocked` until the next idle attempt checks the installed version. A live session is a terminal with a role in `starting` or `running` bound to the account in its current launch.
 4. `probe_not_eligible`: a Claude Code account with no live session on Linux or macOS for which the idle reader requires a subscription signed in through `claude.ai`, a usable home, and no managed settings files (accounts 4.1). The core runs the same check; it reads file existence and nothing else. The reader deletes the stored reading in this case too.
 5. `agy_no_windows`: an Antigravity account whose `sign_in.state` is `unknown` with a `checked_at`. Its sign-in check tries `agy usage --json` and sets `signed_in` and stores the windows only when that gives a complete report; anything else sets `unknown` with `checked_at` and deletes the reading (`accounts/sign_in.rs` `agy_probe`, `agy_usage::read`, accounts 1.5). So a check was tried at `checked_at` and no usable window came back. That covers a client that is missing or older than the reader's minimum, a home the reader does not accept, a run that did not start or failed, and an incomplete report; in several of these `agy usage` never ran. The store does not tell them apart. `checked_at` is returned, and the source is `agy_usage` by the client.
 6. `no_reading`: the account is waiting for a limits reading and the core has no specific failure reason.
@@ -100,7 +100,7 @@ ADE retains up to 512 local account readings from the last 24 hours in the accou
 
 A fresh, current window may carry `forecast`. Its `verdict` is `lasts_until_reset`, `runs_out_before_reset` or `not_enough_data`. To estimate, the core requires at least three observations spanning at least 30 minutes in the latest uninterrupted segment. Each observation needs an explicit reset and belongs to the same continuous cycle under the rules above. The latest reset must be in the future. A reset inferred from window length, a missing percentage, or a reached window gives `not_enough_data`. For a stale or ended window the field is absent. The Qwen console uses the same sampling rules in memory and keeps history across refreshes. Closing the console, requiring sign-in, an unavailable console reading or restarting the core clears that history. Console history belongs to the display path and supplies no CLI quota evidence.
 
-An estimate carries `rate_pp_per_hour` (percentage points per hour), `sample_span_ms` and `runs_out_at` (UTC timestamp, null for zero burn or exhaustion at or beyond the reset). It projects from the last sample. Exhaustion at the reset counts as lasting until reset. `uncertainty` is `approximate`, or `variable` when the sample intervals' rates disagree on whether the quota lasts to the reset. Either estimate or `not_enough_data` can carry `boundary` when there is evidence of a `reset`, a `gap` or another `discontinuity` just before the sampled segment. These values describe past observations under a constant-rate assumption. They never change a launch gate.
+An estimate carries `rate_pp_per_hour` (percentage points per hour), `sample_span_ms` and `runs_out_at` (UTC timestamp, null for zero burn or exhaustion at or beyond the reset). It projects from the last sample. Exhaustion at the reset counts as lasting until reset. `uncertainty` is `approximate`, or `variable` when the sample intervals' rates disagree on whether the quota lasts to the reset. Either estimate or `not_enough_data` can carry `boundary` when there is evidence of a `reset`, a `gap` or another `discontinuity` just before the sampled segment. These values describe past observations under a constant-rate assumption. They never change a launch gate. The pick's own weekly projection (pick.md, step 6) uses the same history with a span of its own.
 
 ### 2.4 Relations and order
 
@@ -153,6 +153,7 @@ Qwen subscriptions use the desktop console scheduler in accounts 4.3. A `qwen_co
 - the deadline of each live Qwen console report and, for its monthly reading, `read_at + 70 minutes + 1 ms`;
 - `read_at + limit_fresh_ms + 1 ms` of each `fresh` reading other than a Qwen quota error: a reading is still `fresh` at exactly `read_at + limit_fresh_ms` and `stale` 1 ms later;
 - `ends_at` of each `current` window whose `ends_by` is `reset` or `length`: the window becomes `reset` or `ended` and its gates drop it;
+- `pace.until` of each account at `full` pace (2.8);
 - for each `used` relation the result shows, whatever other relations the pair has, the end of the 720-hour span of the pair's newest bucket (`hour + 720 h`), when the flag disappears from the account's `projects` (and the `place` may change).
 
 Every candidate is after `as_of`, so a response never repeats a passed deadline. The view asks again at `next_change_at`.
@@ -165,6 +166,53 @@ The view subscribes to the topics `accounts`, `roles`, `terminals`, `projects` a
 - on `project.added`, `project.updated` and `project.removed`;
 - on `usage.changed` whose `account_ids` name an account of the result;
 - at `next_change_at`.
+
+### 2.8 Pace near the limit
+
+Near its limits an account slows down for new starts ([pick.md](pick.md#the-pace-of-an-account)). Limits shows whether it does now, why, what that changes and until when, and has the person's switch. A subscription row carries `pace`. It is omitted on other kinds and by an older core.
+
+| Field | Value |
+| --- | --- |
+| `pace.mode` | `slowed` (default) or `full` |
+| `pace.until` | with `full` only: when the slowdown comes back by itself |
+| `pace.reasons` | why the account is slowed now, each `{reason, window, used_percent, until}`. `weekly_pace` adds `runs_out_at`. Empty when nothing holds yet, and with `full` |
+| `room_percent` on a window | percentage points left for a new worker |
+
+The account is slowed now when `reasons` is not empty. The core derives the reasons from this account's current windows and the pick policy, for a new worker at medium risk, plus `high_risk_margin`. `until` is the reset of the window, null when unknown. A reason that stops every start in a window hides the weaker ones for it. `claude_week_spare` is given from 90% of the week whether or not a project has another Claude account, and its words say on what it depends. `weekly_pace` is given for a client that the policy marks `while_lasts`. The Claude reserve compares the accounts of one project, so it appears at the agent and not here.
+
+`room_percent` counts to the bound in force. With `slowed` that is the lowest of the start bound (98 by default, or the saved `limit_room_percent`, [pick.md](pick.md#the-two-bounds-of-room)), the stop that `reserve_pct` and `new_worker_room_pct` leave, and the ceiling. The move bound is not shown: an account can have room for new agents and none for a move. With `full` it is the lower of the vendor's 100% and the ceiling. It never goes below 0, and it is omitted without a percent or a current window. Project shares stay on their own lines (2.5).
+
+The row shows a chip while the account is slowed now or runs at `full`. The detail has the room beside each window, one line per reason and the switch with its two choices. Before a choice of `full` it says what changes, what stays and when it ends. The switch shows a new value only after the core's answer.
+
+| Place | Russian | English |
+| --- | --- | --- |
+| switch | «Когда лимит на исходе» | “When the limit runs low” |
+| choices | «С замедлением», «Без замедления» | “Slow down”, “No slowdown” |
+| under `slowed` | «adehq бережёт остаток лимита: новые агенты выбирают другой аккаунт или ждут сброса. Начатая работа продолжается.» | “adehq keeps the rest of the limit: new agents choose another account or wait for the reset. Work already started goes on.” |
+| under `full` | «Новые агенты берут этот аккаунт первым и расходуют лимит до конца. Агент может остановиться на лимите посреди работы. После недельного сброса замедление вернётся само. Паузы, потолок, доли проектов и запрет доплат действуют как обычно.» | “New agents take this account first and use the limit to the end. An agent may stop at the limit in the middle of its work. After the weekly reset the slowdown comes back by itself. Holds, the ceiling, project shares and the ban on extra charges apply as usual.” |
+| chip | «Замедлен»; «Без замедления до {время}» | “Slowed down”; “No slowdown until {time}” |
+| room | «Новым агентам осталось {N}%»; at 0 «Новым агентам места нет» | “{N}% left for new agents”; at 0 “No room for new agents” |
+| `no_room` | «{окно}: занято {M}%. Новые агенты здесь не запускаются до {время}.» | “{window}: {M}% used. New agents do not start here until {time}.” |
+| `reserve_reached` | «{окно}: занято {M}%, остальное вы оставили в запас. Новые агенты здесь не запускаются до {время}.» | “{window}: {M}% used, and you keep the rest in reserve. New agents do not start here until {time}.” |
+| `new_worker_room` | «{окно}: занято {M}%, остаток оставлен начатой работе. Новые агенты здесь не запускаются до {время}.» | “{window}: {M}% used, and the rest is kept for work already started. New agents do not start here until {time}.” |
+| `high_risk_margin` | «{окно}: занято {M}%. Важные задачи здесь не начинаются до {время}: лимита может не хватить, чтобы их закончить.» | “{window}: {M}% used. Important tasks do not start here until {time}: the limit may not be enough to finish them.” |
+| `claude_week_spare` | «Неделя: занято {M}%. Если на другом аккаунте Claude занято меньше 50%, новые агенты до {время} сначала берут его.» | “Week: {M}% used. If another Claude account has used less than 50%, new agents take that one first until {time}.” |
+| `weekly_pace` | «При таком расходе недельный лимит кончится {когда}, раньше сброса {время}. Новые агенты сначала берут другую подходящую модель, если она есть.» | “At this rate the weekly limit runs out {when}, before its reset {time}. New agents take another suitable model first if there is one.” |
+| no known reset | «до сброса лимита» in place of «до {время}» | “until the limit resets” in place of “until {time}” |
+| `pace_reset_unknown` | «Замедление не снято: неизвестно, когда сбросится недельный лимит этого аккаунта. Обновите лимиты и попробуйте ещё раз.» | “The slowdown is still on: it is not known when this account's weekly limit resets. Refresh the limits and try again.” |
+| the same, `no_weekly_window` | «Замедление не снято: для этого аккаунта клиент не сообщает недельный лимит, поэтому неизвестно, когда вернуть замедление.» | “The slowdown is still on: the client reports no weekly limit for this account, so there is no known time to bring the slowdown back.” |
+| the same, `signed_out` | «Замедление не снято: сначала войдите в этот аккаунт.» | “The slowdown is still on: sign in to this account first.” |
+
+At an agent the same reason lines follow these, from `slowed_from` of its decision (pick.md, "Decision history"):
+
+| Place | Russian | English |
+| --- | --- | --- |
+| started elsewhere | «Агент работает на «{куда}»: аккаунт «{откуда}» замедлен до {время}.» | “The agent runs on “{to}”: account “{from}” is slowed down until {time}.” |
+| start refused, or a task waits | «Агент не запущен: лимит подходящего аккаунта на исходе. Запустить можно будет {время}. Замедление снимается в разделе «Лимиты».» | “The agent did not start: the suitable account is close to its limit. A start is possible {time}. You can turn the slowdown off in Limits.” |
+| skipped account of a role that waits | «Лимит этого аккаунта на исходе, остаток сохранён до {время}.» | “This account is close to its limit, and the rest is kept until {time}.” |
+| `claude_reserve` | «На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.» | “Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.” |
+
+The offer to turn the slowdown off appears only for an agent whose start `full` pace covers, and only to a person. Without a known time the sentence with {время} is left out.
 
 ## 3. «Расход»
 
@@ -360,7 +408,7 @@ Errors, beyond those any operation returns (core-ipc 4.1): `not_found` with `det
 
 ### 5.3 `usage.limits`
 
-Args: `project_id` (optional). Result: `as_of`, `fresh_ms` (`limit_fresh_ms` in force), `next_change_at` (2.7), and `accounts`: one `UsageLimitsAccount` per live account in the order of 2.4. Each carries `account_id`, `client`, `label`, `kind`, `is_default`, `sign_in` (the state of `Account.sign_in`), `place` (exactly when `project_id` was given), `reading` (2.2, 2.3), `ceiling` (2.5, omitted without one) and `projects` (2.4, 2.5). New cores include `metered`, and a project with a saved spend cap includes `spend_cap` (10).
+Args: `project_id` (optional). Result: `as_of`, `fresh_ms` (`limit_fresh_ms` in force), `next_change_at` (2.7), and `accounts`: one `UsageLimitsAccount` per live account in the order of 2.4. Each carries `account_id`, `client`, `label`, `kind`, `is_default`, `sign_in` (the state of `Account.sign_in`), `place` (exactly when `project_id` was given), `reading` (2.2, 2.3), `ceiling` (2.5, omitted without one) and `projects` (2.4, 2.5). New cores include `metered`, and a project with a saved spend cap includes `spend_cap` (10). A subscription carries `pace`, and its windows `room_percent` (2.8).
 
 Reads: `accounts`, `account_readings`, `claude_usage_probe_blocks`, `projects`, `project_accounts`, `project_account_settings`, `roles`, `role_accounts`, `terminals` and `generations` (the `bound` relation and the live-session test of `store/accounts.rs` `has_live_claude_account`), `usage_buckets` (the `used` relation, and the shares through `account_usage_weights`), and for `probe_not_eligible` the files the Claude idle probe checks for existence.
 
@@ -1033,7 +1081,7 @@ The demo source keeps working: the stand and the developer's demo data get match
 
 At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); then at most five account rows in the order of 2.4, without group headers; then «Ещё N аккаунтов» when more exist. A row is one line: the client's mark, the label (ellipsis, full label in `title`), the headline window as a bar with its percent or the text of 2.3, then «сброс HH:MM», «не позже HH:MM» or the reason of 2.2 in muted text, and a «устарело» chip for `stale`. With a `scope`: at most five of the project's accounts (`place` not `other`), «Ещё N аккаунтов проекта» when it has more, then one row «Другие аккаунты · N».
 
-Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; «Прочитаны не все окна» for a reading marked `incomplete`; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
+Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; «Прочитаны не все окна» for a reading marked `incomplete`; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the pace near the limit with its switch (2.8); the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
 A window's detail shows a forecast verdict in plain language. A risk verdict names the local exhaustion and reset times. The smaller line gives the pace and sample duration, with a separate wording for a flat rate. A variable pace note is visible, as is the boundary reason for `not_enough_data` when the core supplies one. Other uncertainty and boundary notes are in the tooltip and accessible text. A window without a reported percent shows one line explaining that. The overview retains the reset countdown except for `runs_out_before_reset`, which uses the line to say when the window runs out in local time. Its tooltip and accessible text give the full forecast and reset.
 

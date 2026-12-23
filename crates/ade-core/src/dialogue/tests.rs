@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde_json::json;
+
 use super::{ReadError, Source, Watch, claude::Claude, codex::Codex, page, read};
 use crate::{
     claude::{Confirmation, Generation, SessionStartEvidence, StartSource},
@@ -67,6 +69,7 @@ fn generation(
         usage: None,
         notes: Vec::new(),
         gate_stop: None,
+        profile: None,
     };
     Generation::new_unbound(binding, 1, home.into())
 }
@@ -86,6 +89,27 @@ fn text_of(item: &DialogueItem) -> &str {
         | DialogueItem::ToolResult { text, .. }
         | DialogueItem::Error { text, .. } => text,
         DialogueItem::ToolCall { summary, .. } => summary,
+    }
+}
+
+#[test]
+fn a_user_message_names_the_sender_its_record_belongs_to() {
+    use crate::wire::agents::DialogueSender;
+    let lead = DialogueSender::Role {
+        title: "Lead".into(),
+    };
+    let senders = super::Senders::from([("sent-by-lead".to_owned(), lead.clone())]);
+    let options = super::ReadOptions {
+        senders: Some(&senders),
+        ..Default::default()
+    };
+    for (id, expected) in [("sent-by-lead", Some(lead)), ("typed-by-the-person", None)] {
+        let line = json!({"type":"user","uuid":id,"message":{"role":"user","content":"Go on"}});
+        let items = Claude.decode_with(line.to_string().as_bytes(), 0, options);
+        let [DialogueItem::Message { from, .. }] = items.as_slice() else {
+            panic!("one message");
+        };
+        assert_eq!(*from, expected);
     }
 }
 

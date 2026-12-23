@@ -113,6 +113,9 @@ impl Fixture {
             ..from.clone()
         };
         let role = AdapterRole {
+            sandbox: None,
+            sandbox_by: None,
+            profile: None,
             id: Uuid::now_v7().to_string(),
             project_id: Uuid::now_v7().to_string(),
             key: "worker".into(),
@@ -134,6 +137,8 @@ impl Fixture {
             handover: None,
             control: None,
             recovery: None,
+            unread_mail: false,
+            unread_mail_count: None,
         };
         Self {
             _temporary: temporary,

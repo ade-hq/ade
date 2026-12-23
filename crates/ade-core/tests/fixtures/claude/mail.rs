@@ -333,3 +333,41 @@ fn a_handover_packs_unread_messages_and_leaves_them_in_the_inbox() {
         assert_eq!(message["delivery"]["deliveries"], 0, "{message}");
     }
 }
+
+#[test]
+fn a_stopped_role_shows_its_unread_mail() {
+    let mut tab = Tab::start();
+    tab.report("Stop", json!({}));
+    tab.report("idle_prompt", json!({}));
+    ok(tab.fixture.write("agent.stop", target(&tab.launch)));
+    assert!(tab.fixture.listed()[0].get("unread_mail").is_none());
+    assert!(tab.fixture.listed()[0].get("unread_mail_count").is_none());
+
+    let mut subscriber = tab.fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents"]);
+    tab.fixture.core.write(&mut *subscriber, &greeting);
+    assert_eq!(tab.fixture.core.read(&mut *subscriber)["t"], "welcome");
+    ok(tab.fixture.core.request(
+        &mut *subscriber,
+        20,
+        "events.subscribe",
+        json!({"topics":["terminals"],"project_id":tab.fixture.project}),
+    ));
+
+    assert_eq!(tab.send(TEXT)["delivery"]["reach"], "stopped");
+    // Each read is bounded, so a missing event fails here.
+    let marked = loop {
+        let event = tab.fixture.core.read(&mut *subscriber);
+        if event["data"]["terminal"]["unread_mail"] == true {
+            break event;
+        }
+    };
+    assert_eq!(marked["name"], "terminal.updated", "{marked}");
+    assert_eq!(marked["data"]["terminal"]["state"], "exited");
+    assert_eq!(marked["data"]["terminal"]["unread_mail_count"], 1);
+    tab.send(TEXT);
+    let listed = tab.fixture.listed();
+    assert_eq!(listed[0]["unread_mail"], true);
+    assert_eq!(listed[0]["unread_mail_count"], 2);
+}

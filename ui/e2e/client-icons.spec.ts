@@ -543,6 +543,13 @@ for (const width of [390, 1440]) {
     ).toBeEnabled();
     await page.keyboard.press("Control+K");
     const palette = page.getByRole("dialog", { name: "Палитра команд" });
+    await expect(palette).toBeVisible();
+    // The palette slides in: its boxes are exact once its own movement ends.
+    await palette.evaluate(async (sheet) => {
+      await Promise.allSettled(
+        sheet.getAnimations().map((animation) => animation.finished),
+      );
+    });
     const option = (name: string) =>
       palette.getByRole("option", { name, exact: true });
     const claude = await mark(option("Запустить Claude"));

@@ -229,18 +229,36 @@ pub fn secrets_canary_not_in_errors_or_traces(env: &Env) {
 }
 
 pub fn sandbox_none_in_s1(env: &Env) {
+    let spec = env.spec(&["--exit", "0"]);
+    let profile = ade_platform::SandboxProfile {
+        mounts: Vec::new(),
+        network: ade_platform::NetworkPolicy::None,
+        die_with_parent: true,
+    };
+    // Linux now implements the hook. The S1 fake and unsupported platforms
+    // still have to reject the same request.
+    #[cfg(target_os = "linux")]
+    if env.fake_handle().is_none() {
+        let SandboxCapability::Bubblewrap { program, .. } = env.platform.sandbox.capability()
+        else {
+            panic!("Linux runner requires Bubblewrap");
+        };
+        let wrapped = env
+            .platform
+            .sandbox
+            .wrap(&spec, &profile)
+            .expect("wrap the native spec");
+        assert_eq!(wrapped.program, program);
+        assert!(wrapped.args.iter().any(|arg| arg == "--unshare-net"));
+        assert!(wrapped.args.iter().any(|arg| arg == "--die-with-parent"));
+        assert_eq!(wrapped.cwd, spec.cwd);
+        assert_eq!(wrapped.tag, spec.tag);
+        return;
+    }
     assert!(matches!(
         env.platform.sandbox.capability(),
         SandboxCapability::None { .. }
     ));
-    let spec = env.spec(&["--exit", "0"]);
-    let profile = ade_platform::SandboxProfile {
-        read_only: Vec::new(),
-        read_write: Vec::new(),
-        hidden: Vec::new(),
-        network: ade_platform::NetworkPolicy::None,
-        die_with_parent: true,
-    };
     assert_eq!(
         env.platform
             .sandbox

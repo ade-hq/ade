@@ -2,6 +2,8 @@
 
 pub(crate) mod owner_pages;
 mod pick_calls;
+#[cfg(test)]
+mod profile_visibility_tests;
 pub(crate) use pick_calls::recover_policy;
 
 mod codex_setup;
@@ -32,7 +34,7 @@ use crate::{
     supervisor::{Service, snapshot},
     wire::{
         DecodeError, JsonObject,
-        accounts::ClientIconsResult,
+        accounts::{ClientIconsResult, ResolveArgs},
         agents::{
             AccountClient, AdapterVerification, DialogueUnavailable, REPORT_OP, RoleListResult,
         },
@@ -146,9 +148,15 @@ impl Call {
                 | Request::AccountPlanPreview(_)
                 | Request::AccountModelOptionsRefresh(_)
                 | Request::AccountCreate(_)
+                | Request::AccountProfileReview(_)
+                | Request::AccountProfileConfirm(_)
+                | Request::AccountProfileCancel(_)
                 | Request::AccountRegister(_)
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
+                | Request::AccountOwnSkillsGet(_)
+                | Request::AccountOwnSkillsPreview(_)
+                | Request::AccountOwnSkillsSet(_)
                 | Request::OwnerPagesImportPreview(_)
                 | Request::OwnerPagesImportConfirm(_)
                 | Request::AccountUpdate(_)
@@ -179,6 +187,8 @@ impl Call {
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
+                | Request::WorktreePin(_)
+                | Request::WorktreeCleanupPlan(_)
                 | Request::EventWait(_)
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
@@ -195,6 +205,9 @@ impl Call {
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
                 | Request::ProjectSetAgentMode(_)
+                | Request::RoleSetSandbox(_)
+                | Request::RoleSetProfile(_)
+                | Request::RoleApplyPermissionDefault(_)
                 | Request::RoleSetControl(_)
                 | Request::RoleRecoverySet(_)
                 | Request::RoleKeep(_)
@@ -277,8 +290,12 @@ impl Service {
             .unwrap_or_default();
         let decoded = if (op == crate::wire::accounts::MODEL_CATALOG_REFRESH
             && !features.account_model_catalog)
+            || (crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&op.as_str())
+                && !features.account_profile_recovery)
             || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
             || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
+            || (crate::wire::worktrees::CLEANUP_OPS.contains(&op.as_str())
+                && !features.worktree_cleanup)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -309,6 +326,16 @@ impl Service {
                         )
                     {
                         return Err(DecodeError::UnknownOp { id, op: op.clone() });
+                    }
+                    if let Request::AccountModelOptions(call) = &request
+                        && call.args.passive.is_some()
+                        && (!features.account_model_catalog_passive
+                            || call.args.client != AccountClient::Codex)
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/passive".into(),
+                        });
                     }
                     if let Request::EventsSubscribe(call) = &request
                         && let Some(index) = call.args.topics.iter().position(|topic| {
@@ -544,6 +571,9 @@ impl Service {
                 if !call.accounts {
                     crate::wire::accounts::strip_terminal_bindings(&mut result);
                 }
+                if !call.features.worktree_cleanup {
+                    crate::wire::worktrees::strip_pins(&mut result);
+                }
                 if !call.agents
                     && let Some(terminal) =
                         result.get_mut("terminal").and_then(Value::as_object_mut)
@@ -553,7 +583,16 @@ impl Service {
                 Ok(Some(result))
             }
             Ok(Execution::Replied) => Ok(None),
-            Err(error) => Err(error),
+            Err(mut error) => {
+                if !call.features.worktree_cleanup {
+                    crate::wire::worktrees::hide_kept(
+                        &mut error,
+                        ErrorCode::WorktreeKept,
+                        ErrorCode::WorktreeLocked,
+                    );
+                }
+                Err(error)
+            }
         };
         if effects.return_stop && matches!(result, Ok(Some(_))) {
             let (written, response) = tokio::sync::oneshot::channel();
@@ -669,6 +708,7 @@ impl Service {
     ) -> Result<Execution, Error<ErrorCode>> {
         let (id, op) = (call.id, call.trace.op.as_str());
         let accounts = call.accounts;
+        let profile_recovery = call.features.account_profile_recovery;
         let call_control = call.control;
         if !accounts
             && (matches!(request, Request::TerminalCreate(call) if call.args.accounts.is_some())
@@ -692,6 +732,7 @@ impl Service {
         let create_project = call.create_project;
         let tasks = call.tasks;
         let window_close = call.features.window_close;
+        let worktree_cleanup = call.features.worktree_cleanup;
         if crate::wire::project_run::OPS.contains(&op) && !call.features.project_run {
             return Err(unsupported(op));
         }
@@ -776,7 +817,13 @@ impl Service {
                 | Request::MeetingDelete(_)
                 | Request::AccountImportPreview(_)
                 | Request::AccountImportConfirm(_)
+                | Request::AccountProfileReview(_)
+                | Request::AccountProfileConfirm(_)
+                | Request::AccountProfileCancel(_)
                 | Request::AccountImportCancel(_)
+                | Request::AccountOwnSkillsGet(_)
+                | Request::AccountOwnSkillsPreview(_)
+                | Request::AccountOwnSkillsSet(_)
                 | Request::MeetingEdit(_)
         ) && (principal.kind != PrincipalKind::Owner
             || principal.via != crate::wire::common::AuthScheme::Peer)
@@ -884,6 +931,9 @@ impl Service {
                 state,
                 limits: self.limits.clone(),
                 control: Some(self.control_availability.clone()),
+                sandbox: Some(crate::wire::session::SandboxAvailability {
+                    worktree: crate::pty::worktree_sandbox_availability(self),
+                }),
             }),
             Request::CoreAutostart(_) => autostart_result(self.platform.lifetime.autostart())?,
             Request::CoreSetAutostart(call) => {
@@ -925,13 +975,7 @@ impl Service {
             | Request::PickExceptionRecord(_)
             | Request::PickHistory(_) => {
                 let store = self.store_handle().ok_or_else(internal)?;
-                let result = pick_calls::dispatch(
-                    self,
-                    &mut store.lock().expect("store poisoned"),
-                    caller,
-                    request,
-                    receipt.as_ref(),
-                );
+                let result = pick_calls::dispatch(self, &store, caller, request, receipt.as_ref());
                 self.trace_control_refusal(principal, op, result)?
             }
             Request::SettingsList(_) => object(json!({"settings": &*crate::settings::REGISTRY})),
@@ -990,7 +1034,13 @@ impl Service {
                             self,
                             &call.args,
                             store.as_deref(),
-                            (agents, accounts, create_project, window_close),
+                            (
+                                agents,
+                                accounts,
+                                create_project,
+                                window_close,
+                                profile_recovery,
+                            ),
                         )
                         .map_err(|_| internal())?,
                     )
@@ -1018,6 +1068,14 @@ impl Service {
                             call_control,
                             local_owner,
                         );
+                    }
+                }
+                if !worktree_cleanup && let Some(snapshot) = &mut snapshot {
+                    for worktree in snapshot.worktrees.iter_mut().flatten() {
+                        worktree.pinned_at = None;
+                    }
+                    for operation in snapshot.operations.iter_mut().flatten() {
+                        crate::wire::worktrees::hide_cleanup(operation);
                     }
                 }
                 self.subscribe_at_core_cut(connection, id, &call.args, |state| {
@@ -1065,6 +1123,7 @@ impl Service {
                     agents,
                     accounts,
                     create_project,
+                    profile_recovery,
                 );
                 drop(store);
                 drop(slot);
@@ -1074,6 +1133,9 @@ impl Service {
                     call_control,
                     principal.kind == PrincipalKind::Owner,
                 );
+                if !worktree_cleanup {
+                    crate::wire::worktrees::hide_cleanup(&mut operation);
+                }
                 if !tasks && crate::wire::tasks::OPS.contains(&operation.op.as_str()) {
                     return Err(not_found("operation", op_id));
                 }
@@ -1133,14 +1195,42 @@ impl Service {
                 icons: self.client_icons.clone(),
             }),
             Request::AccountModelOptions(request) => {
+                let args = &request.args;
+                let selection = ResolveArgs {
+                    client: args.client,
+                    account_id: args.account_id.clone(),
+                    role_id: args.role_id.clone(),
+                    project_id: args.project_id.clone(),
+                };
                 if call.features.account_model_catalog {
-                    object(self.read_model_catalog(&request.args)?)
+                    object(self.model_catalog_with_profile_status(
+                        call.features.account_profile_status,
+                        &selection,
+                        || {
+                            if args.passive == Some(true) {
+                                self.read_model_catalog_passive(&selection)
+                            } else {
+                                self.read_model_catalog(&selection)
+                            }
+                        },
+                    )?)
                 } else {
-                    object(self.account_model_options(&request.args)?)
+                    object(self.account_model_options(&selection)?)
                 }
             }
-            Request::AccountModelOptionsRefresh(call) => {
-                object(self.refresh_model_catalog(principal, &call.args)?)
+            Request::AccountModelOptionsRefresh(request) => {
+                let args = &request.args;
+                let selection = ResolveArgs {
+                    client: args.client,
+                    account_id: Some(args.account_id.clone()),
+                    role_id: None,
+                    project_id: None,
+                };
+                object(self.model_catalog_with_profile_status(
+                    call.features.account_profile_status,
+                    &selection,
+                    || self.refresh_model_catalog(principal, args),
+                )?)
             }
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {
@@ -1455,7 +1545,15 @@ impl Service {
                 .ok_or_else(|| not_found("role_tab", &args.terminal_id))?
                 .map_err(read_error);
         };
-        let mut result = crate::dialogue::read(&generation, args).map_err(read_error)?;
+        let senders = self
+            .pty
+            .dialogue_senders(self, &args.terminal_id, &generation)?;
+        let options = crate::dialogue::ReadOptions {
+            senders: Some(&senders),
+            ..Default::default()
+        };
+        let mut result =
+            crate::dialogue::read_with(&generation, args, options).map_err(read_error)?;
         if owner
             && result.client == AccountClient::Codex
             && result.reason == Some(DialogueUnavailable::SessionPending)
@@ -1536,6 +1634,16 @@ impl Service {
         restricted: bool,
     ) {
         if message.get("op").and_then(Value::as_str) == Some(REPORT_OP) {
+            let mut message = message;
+            if let Some(terminal) = translate_codex_hook(
+                &mut message,
+                peer,
+                generation,
+                |key| self.control_roles.sandboxed(key),
+                |pid| self.platform.sandbox.namespace_pid(pid),
+            ) {
+                self.pty.wait_for_sandbox_launch(&terminal);
+            }
             self.adapter_report(message, agents, peer, generation);
             return;
         }
@@ -1552,6 +1660,35 @@ impl Service {
             ),
         }
     }
+}
+
+// Session containment has no capability binding. The reported generation only
+// selects a sandbox, never a process. Admission still requires the peer's parent
+// and the recorded native process to match the translated stamp exactly.
+fn translate_codex_hook(
+    message: &mut Value,
+    peer: Option<crate::homes::codex_process::ProcessStamp>,
+    generation: Option<&(String, u64)>,
+    sandboxed: impl FnOnce(&(String, u64)) -> bool,
+    namespace_pid: impl FnOnce(u32) -> Option<u32>,
+) -> Option<String> {
+    let parent = peer?;
+    let args = &message["args"];
+    if args["source"] != "codex_hook" || args["host"]["start"].as_u64()? != parent.start {
+        return None;
+    }
+    let key = (
+        args["terminal_id"].as_str()?.to_owned(),
+        args["generation"].as_u64()?,
+    );
+    if generation.is_some_and(|bound| bound != &key)
+        || !sandboxed(&key)
+        || args["host"]["pid"].as_u64()? != u64::from(namespace_pid(parent.pid)?)
+    {
+        return None;
+    }
+    message["args"]["host"]["pid"] = Value::from(parent.pid);
+    Some(key.0)
 }
 
 impl CallTrace {
@@ -1652,6 +1789,13 @@ fn dispatch_module(
                 );
                 object(result)
             }),
+        Request::AccountProfileReview(call) => service.profile_review(&call.args.account_id),
+        Request::AccountProfileConfirm(call) => service.profile_confirm(
+            receipt.ok_or_else(internal)?,
+            &call.args.review_id,
+            call.args.accept_new_registration,
+        ),
+        Request::AccountProfileCancel(call) => service.profile_cancel(&call.args.review_id),
         Request::AccountImportPreview(call) => service.import_preview(&call.args).map(object),
         Request::AccountImportConfirm(call) => {
             service.import_confirm(&call.args.preview_id).map(object)
@@ -1660,6 +1804,11 @@ fn dispatch_module(
             service.import_cancel(&call.args.preview_id);
             Ok(JsonObject::new())
         }
+        Request::AccountOwnSkillsGet(_) => service.own_skills_get().map(object),
+        Request::AccountOwnSkillsPreview(call) => {
+            service.own_skills_preview(&call.args).map(object)
+        }
+        Request::AccountOwnSkillsSet(call) => service.own_skills_set(&call.args).map(object),
         Request::AccountRegister(call) => {
             service.register_account(receipt.ok_or_else(internal)?, &call.args)
         }
@@ -1716,6 +1865,12 @@ fn dispatch_module(
             } else {
                 git::list_worktrees(context, call.args.clone())
             })
+        }),
+        Request::WorktreePin(call) => service.with_git_context(store, |context| {
+            git_response(git::pin_worktree(context, &call.args))
+        }),
+        Request::WorktreeCleanupPlan(call) => service.with_git_context(store, |context| {
+            git_response(git::cleanup_plan(context, &call.args))
         }),
         Request::WorktreeCreate(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
@@ -1819,6 +1974,22 @@ fn dispatch_module(
                 service, context, principal, &call.args,
             ))
         }),
+        Request::RoleSetSandbox(call) => service.trace_control_refusal(
+            principal,
+            "role.set_sandbox",
+            service
+                .pty
+                .set_role_sandbox(service, store, principal, &call.args)
+                .map(object),
+        ),
+        Request::RoleSetProfile(call) => service
+            .pty
+            .set_role_profile(service, store, principal, &call.args)
+            .map(object),
+        Request::RoleApplyPermissionDefault(call) => service
+            .pty
+            .apply_permission_default(service, store, principal, &call.args)
+            .map(object),
         Request::RoleSetControl(call) => service
             .pty
             .set_role_control(service, store, principal, &call.args)
@@ -2019,4 +2190,55 @@ pub(crate) fn module_error(cause: Error) -> Error<ErrorCode> {
         admitted: cause.admitted,
         details: cause.details,
     }
+}
+
+#[test]
+fn codex_translation_requires_the_exact_sandbox_and_kernel_stamp() {
+    use crate::homes::codex_process::{Admission, ProcessStamp, Recorded, admit_report};
+    let parent = ProcessStamp {
+        pid: 428,
+        start: 91,
+    };
+    let key = ("tab".to_owned(), 3);
+    let report = json!({"args": {
+        "terminal_id": "tab", "generation": 3, "source": "codex_hook",
+        "host": {"pid": 2, "start": 91}
+    }});
+    let translate = |mut message: Value, peer, binding: Option<&(String, u64)>| {
+        let _ = translate_codex_hook(
+            &mut message,
+            peer,
+            binding,
+            |k| k == &key,
+            |pid| (pid == parent.pid).then_some(2),
+        );
+        message["args"]["host"]["pid"].as_u64().unwrap() as u32
+    };
+    for binding in [None, Some(&key)] {
+        let pid = translate(report.clone(), Some(parent), binding);
+        assert_eq!(pid, parent.pid);
+        let recorded = Some(Recorded::Native(parent));
+        let host = Some(ProcessStamp { pid, ..parent });
+        assert_eq!(
+            admit_report(recorded, Some(parent), host),
+            Admission::Admitted
+        );
+        assert_eq!(admit_report(recorded, None, host), Admission::Dropped);
+        assert_eq!(translate(report.clone(), None, binding), 2);
+        let stale = ProcessStamp {
+            start: 92,
+            ..parent
+        };
+        assert_eq!(translate(report.clone(), Some(stale), binding), 2);
+        let mut wrong = report.clone();
+        wrong["args"]["host"]["pid"] = json!(8);
+        assert_eq!(translate(wrong, Some(parent), binding), 8);
+    }
+    assert_eq!(
+        translate(report.clone(), Some(parent), Some(&("other".into(), 3))),
+        2
+    );
+    let mut stale = report;
+    stale["args"]["generation"] = json!(2);
+    assert_eq!(translate(stale, Some(parent), None), 2);
 }

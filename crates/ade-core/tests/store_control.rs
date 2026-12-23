@@ -34,7 +34,7 @@ fn migrating_v8_assigns_owner_sets_and_keeps_the_v8_backup() {
 
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(27));
+    assert_eq!(status.schema_version, Some(34));
     let db = Connection::open(&database).unwrap();
     let v8_backup: String = db
         .query_row(
@@ -71,6 +71,15 @@ fn migrating_v8_assigns_owner_sets_and_keeps_the_v8_backup() {
             json!({"kind":"owner"})
         );
         assert!(keep.is_none());
+        assert_eq!(
+            db.query_row(
+                "SELECT sandbox, sandbox_by FROM roles WHERE key = ?1",
+                [key],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            )
+            .unwrap(),
+            ("off".into(), None),
+        );
     }
     assert_eq!(
         db.query_row(

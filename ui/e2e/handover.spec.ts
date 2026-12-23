@@ -12,6 +12,7 @@ import type {
   Common_AdapterHandoverPart,
   Common_Project,
   Common_Terminal,
+  Session_SandboxAvailability,
 } from "../src/ipc/wire.generated";
 
 const projectId = "01a254bc-f780-7001-8001-5eed00000101";
@@ -330,6 +331,13 @@ function handover(
 }
 
 type Estimates = "answer" | "hold" | "refuse";
+/** What the core answers a replacement it refuses before it admits it. */
+type Refusal = {
+  code: string;
+  message: string;
+  details: Record<string, unknown>;
+};
+type WorktreeSandbox = Session_SandboxAvailability["worktree"];
 
 type Setup = FixtureBuild & {
   projects: Common_Project[];
@@ -342,6 +350,11 @@ type Setup = FixtureBuild & {
   handovers: Record<string, Common_AdapterHandover>;
   handoverId: string;
   excerptOnly: boolean;
+  refusal?: Refusal;
+  worktreeSandbox?: WorktreeSandbox;
+  liveCatalog?: boolean;
+  passiveCodexCatalog?: boolean;
+  legacyClaudeCatalog?: boolean;
 };
 
 function handoverBridge({
@@ -355,6 +368,11 @@ function handoverBridge({
   handovers: initialHandovers,
   handoverId,
   excerptOnly,
+  refusal,
+  worktreeSandbox,
+  liveCatalog,
+  passiveCodexCatalog,
+  legacyClaudeCatalog,
   build,
   desktop,
 }: Setup) {
@@ -447,6 +465,52 @@ function handoverBridge({
     });
   const terminalOf = (role: string) =>
     state.terminals.find((each) => each.agent?.role_id === role);
+  // Opt-in catalogue for the picker regression. A partial replacement is
+  // visible to reads until the fixture publishes a complete result.
+  let catalogState: "initial" | "partial" | "updated" = "initial";
+  function switchCatalogDefault() {
+    catalogState = "partial";
+    for (const [index, row] of accounts.entries()) {
+      if (row.client !== "claude_code") continue;
+      const updated = { ...row, is_default: index === 1 };
+      accounts[index] = updated;
+      send({
+        t: "evt",
+        sub: 1,
+        ev: ++ev,
+        name: "account.updated",
+        data: { account: updated },
+      });
+    }
+  }
+  function readLiveCatalog() {
+    const own = accounts.find(
+      (row) => row.client === "claude_code" && row.is_default,
+    );
+    const model =
+      catalogState === "initial" ? "claude-opus-5-5" : "fixture-new-model";
+    const efforts =
+      catalogState === "initial" ? ["high"] : ["fixture-new-effort"];
+    const valid = catalogState !== "partial";
+    return {
+      default_model: valid ? model : null,
+      models: valid
+        ? [{ id: model, output_micros_per_mtok: null, efforts }]
+        : [],
+      efforts: [],
+      catalog: {
+        account_id: own?.id ?? null,
+        account_kind: "subscription",
+        source: valid ? "vendor_cache" : null,
+        fetched_at: null,
+        stale_at: null,
+        published_on: null,
+        refreshable: false,
+        status: valid ? "ready" : "unavailable",
+        error: valid ? null : "invalid_catalog",
+      },
+    };
+  }
   const roleOf = (terminal: Common_Terminal) => ({
     id: terminal.agent!.role_id,
     project_id: terminal.project_id,
@@ -488,6 +552,7 @@ function handoverBridge({
       terminal?: Partial<Common_Terminal>;
       agent?: Partial<NonNullable<Common_Terminal["agent"]>>;
       reply?: boolean;
+      refusal?: Refusal;
     },
   ) => {
     const current = state.handovers[role];
@@ -501,6 +566,16 @@ function handoverBridge({
         ...change.terminal,
         agent: { ...terminal.agent!, ...change.agent },
       });
+    if (change.refusal && waiting?.roleId === role) {
+      send({
+        t: "res",
+        id: waiting.id,
+        ev,
+        ok: false,
+        error: { ...change.refusal, retryable: false, admitted: true },
+      });
+      waiting = undefined;
+    }
     if (change.reply && waiting?.roleId === role) {
       const answered = terminalOf(role)!;
       if (waiting.refusal)
@@ -572,6 +647,33 @@ function handoverBridge({
     };
   };
 
+  const passiveFeature = "account_model_catalog_passive";
+  let passiveNegotiated = false;
+  let codexCacheReplaced = false;
+  const codexCatalogueReads: Record<string, unknown>[] = [];
+  let codexRefreshes = 0;
+  if (passiveCodexCatalog) {
+    Object.assign(window, {
+      ADE_HANDOVER_REPLACE_CODEX_CACHE: () => {
+        codexCacheReplaced = true;
+      },
+      ADE_HANDOVER_CODEX_CATALOGUE_CALLS: () => ({
+        foreground: codexCatalogueReads.filter((args) => args.passive !== true),
+        passive: codexCatalogueReads.filter((args) => args.passive === true),
+        refreshes: codexRefreshes,
+      }),
+    });
+  }
+
+  if (liveCatalog) {
+    Object.assign(window, {
+      ADE_HANDOVER_SWITCH_CATALOG: switchCatalogDefault,
+      ADE_HANDOVER_COMPLETE_CATALOG: () => {
+        catalogState = "updated";
+      },
+    });
+  }
+
   Object.assign(window, {
     isTauri: true,
     ADE_HANDOVER_REQUESTS: () => requests,
@@ -611,11 +713,21 @@ function handoverBridge({
               args: Record<string, unknown>;
             };
             if (frame.t === "hello") {
+              const requested: unknown = Reflect.get(frame, "features");
+              passiveNegotiated =
+                passiveCodexCatalog === true &&
+                Array.isArray(requested) &&
+                requested.includes(passiveFeature);
               send({
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["agents", "accounts", "account_model_catalog"],
+                features: [
+                  "agents",
+                  "accounts",
+                  "account_model_catalog",
+                  ...(passiveNegotiated ? [passiveFeature] : []),
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -625,7 +737,13 @@ function handoverBridge({
             const project = frame.args?.project_id as string | undefined;
             switch (frame.op) {
               case "core.status":
-                reply(frame.id, { ...status, limits });
+                reply(frame.id, {
+                  ...status,
+                  limits,
+                  ...(worktreeSandbox
+                    ? { sandbox: { worktree: worktreeSandbox } }
+                    : {}),
+                });
                 break;
               case "events.subscribe":
                 reply(frame.id, {
@@ -697,7 +815,88 @@ function handoverBridge({
                 });
                 break;
               case "account.model_options": {
+                if (passiveCodexCatalog && frame.args.client === "codex") {
+                  codexCatalogueReads.push(frame.args);
+                  const passive = frame.args.passive === true;
+                  if (passive && !passiveNegotiated) {
+                    refuse(frame.id, "invalid_argument");
+                    break;
+                  }
+                  const updated = passive && codexCacheReplaced;
+                  const model = updated
+                    ? "fixture-codex-new-model"
+                    : "gpt-5.5-codex";
+                  reply(frame.id, {
+                    default_model: model,
+                    models: [
+                      {
+                        id: model,
+                        output_micros_per_mtok: null,
+                        efforts: updated
+                          ? ["fixture-codex-new-effort"]
+                          : ["high"],
+                      },
+                    ],
+                    efforts: [],
+                    catalog: {
+                      account_id: frame.args.account_id,
+                      account_kind: "subscription",
+                      source: "vendor_cache",
+                      fetched_at: at,
+                      stale_at: null,
+                      published_on: null,
+                      refreshable: true,
+                      status: updated ? "stale" : "ready",
+                      error: null,
+                    },
+                  });
+                  break;
+                }
+                if (liveCatalog && frame.args.client === "claude_code") {
+                  reply(frame.id, readLiveCatalog());
+                  break;
+                }
                 const codex = frame.args.client === "codex";
+                let catalogueAccountId = frame.args.account_id ?? null;
+                let catalogueAccountKind: Common_Account["kind"] =
+                  "subscription";
+                if (!codex) {
+                  const role = frame.args.role_id;
+                  const terminal = state.terminals.find(
+                    (each) =>
+                      role !== undefined &&
+                      each.agent?.role_id === role &&
+                      each.project_id === project,
+                  );
+                  if (
+                    frame.args.client !== "claude_code" ||
+                    (project &&
+                      !projects.some((each) => each.id === project)) ||
+                    (role !== undefined && !terminal)
+                  ) {
+                    refuse(frame.id, "no_account");
+                    break;
+                  }
+                  const selected =
+                    frame.args.account_id ??
+                    terminal?.accounts?.find(
+                      (binding) => binding.client === "claude_code",
+                    )?.account_id;
+                  const own = accounts.find(
+                    (each) =>
+                      each.client === "claude_code" &&
+                      (selected === undefined
+                        ? each.is_default
+                        : each.id === selected),
+                  );
+                  if (!own) {
+                    refuse(frame.id, "no_account");
+                    break;
+                  }
+                  catalogueAccountId = own.id;
+                  catalogueAccountKind = own.kind;
+                }
+                const legacy = !codex && legacyClaudeCatalog;
                 reply(frame.id, {
                   default_model: codex ? "gpt-5.5-codex" : "claude-opus-5-5",
                   models: codex
@@ -722,12 +921,16 @@ function handoverBridge({
                       ],
                   efforts: ["low", "medium", "high", "xhigh", "max"],
                   catalog: {
-                    account_id: frame.args.account_id ?? null,
-                    account_kind: "subscription",
-                    source: codex ? "vendor_cache" : "ade_builtin",
+                    account_id: catalogueAccountId,
+                    account_kind: catalogueAccountKind,
+                    source: codex
+                      ? "vendor_cache"
+                      : legacy
+                        ? "ade_builtin"
+                        : "configured",
                     fetched_at: null,
                     stale_at: null,
-                    published_on: codex ? null : "2026-12-17",
+                    published_on: legacy ? "2026-12-17" : null,
                     refreshable: false,
                     status: codex ? "stale" : "ready",
                     error: null,
@@ -790,6 +993,16 @@ function handoverBridge({
                   reply(frame.id, {
                     role: roleOf(terminalOf(role)!),
                     terminal: terminalOf(role),
+                  });
+                  break;
+                }
+                if (refusal) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: { ...refusal, retryable: false, admitted: false },
                   });
                   break;
                 }
@@ -898,6 +1111,12 @@ function handoverBridge({
                 break;
               }
               default:
+                if (
+                  passiveCodexCatalog &&
+                  frame.op === "account.model_options_refresh" &&
+                  frame.args.client === "codex"
+                )
+                  codexRefreshes++;
                 refuse(frame.id, "unsupported");
             }
             return null;
@@ -915,6 +1134,8 @@ type Step = {
   terminal?: Partial<Common_Terminal>;
   agent?: Partial<NonNullable<Common_Terminal["agent"]>>;
   reply?: boolean;
+  /** Ends the admitted operation with this error. */
+  refusal?: Refusal;
 };
 
 async function stepTo(page: Page, role: string, change: Step) {
@@ -942,6 +1163,32 @@ async function estimates(page: Page, mode: Estimates) {
   );
 }
 
+async function packAsks(page: Page) {
+  return page.evaluate(() =>
+    (Reflect.get(window, "ADE_HANDOVER_PACK_ASKS") as () => unknown[])(),
+  );
+}
+
+/** Puts the pointer down on the control; the answer lifts it in place. */
+async function pressDown(page: Page, control: Locator) {
+  await control.scrollIntoViewIfNeeded();
+  const box = await control.boundingBox();
+  if (!box) throw new Error("Nothing to press");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  return () => page.mouse.up();
+}
+
+/** What the page has been told is on the screen. */
+async function drawn(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
 async function requests(page: Page) {
   return page.evaluate(() =>
     (
@@ -960,6 +1207,12 @@ async function start(
     terminals?: Common_Terminal[];
     handovers?: Record<string, Common_AdapterHandover>;
     excerptOnly?: boolean;
+    refusal?: Refusal;
+    worktreeSandbox?: WorktreeSandbox;
+    accounts?: Common_Account[];
+    liveCatalog?: boolean;
+    passiveCodexCatalog?: boolean;
+    legacyClaudeCatalog?: boolean;
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -967,7 +1220,7 @@ async function start(
   await addCoreBridge(page, handoverBridge, {
     projects: [project, sandbox],
     terminals: options.terminals ?? [working, sandboxTerminal],
-    accounts,
+    accounts: options.accounts ?? accounts,
     epoch,
     at,
     parts,
@@ -975,6 +1228,11 @@ async function start(
     handovers: options.handovers ?? {},
     handoverId,
     excerptOnly: options.excerptOnly ?? false,
+    refusal: options.refusal,
+    worktreeSandbox: options.worktreeSandbox,
+    liveCatalog: options.liveCatalog,
+    passiveCodexCatalog: options.passiveCodexCatalog,
+    legacyClaudeCatalog: options.legacyClaudeCatalog,
   });
 }
 
@@ -1108,9 +1366,11 @@ for (const width of [390, 1440]) {
     // Each shot waits for the core's estimate of its choice.
     const submit = form.getByRole("button", { name: "Заменить", exact: true });
 
+    const model = form.getByRole("combobox", { name: "Модель" });
     // Case A: the session continues on another model.
     await expect(resume).toBeChecked();
     await choose(form, "Модель", /^Claude Sonnet 5\.5/);
+    await expect(model).toHaveAttribute("title", "claude-sonnet-5-5");
     await expect(
       form.getByText(
         "Первый ответ на новой модели перечитает весь разговор без кэша",
@@ -1123,6 +1383,7 @@ for (const width of [390, 1440]) {
 
     // Case B: the session moves to another account of the same client.
     await choose(form, "Модель", /^Claude Opus 5\.5/);
+    await expect(model).toHaveAttribute("title", "claude-opus-5-5");
     await choose(form, "Аккаунт", /^Вторая подписка/);
     await expect(resume).toBeChecked();
     await expect(
@@ -1365,9 +1626,16 @@ for (const width of [390, 1440]) {
     await expectStep("Агент пишет записку…", "0:42 из 5:00");
     await expect(stop).toBeEnabled();
     await more.click();
+    // ADE-483: in its place, grey, with the reason above the items.
     await expect(
       header.getByRole("button", { name: "Заменить агента…", exact: true }),
-    ).toHaveCount(0);
+    ).toBeDisabled();
+    await expect(
+      header.getByText(
+        "Идёт передача агента. Эти действия станут доступны, когда она закончится или вы остановите агента.",
+        { exact: true },
+      ),
+    ).toBeVisible();
     await more.click();
 
     for (const [phase, label, name, started] of [
@@ -1554,6 +1822,126 @@ for (const width of [390, 1440]) {
           wait_ms: 600_000,
         },
       });
+  });
+
+  // ADE-511: the browser drops a click when the form moves between the press
+  // and the release, and the replacement then waits instead of stopping.
+  test(`a press lasts while the estimate arrives at ${width}px`, async ({
+    page,
+  }) => {
+    await start(page, width);
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
+    const stopNow = form.getByRole("radio", {
+      name: "Остановить и применить сейчас",
+    });
+    const bar = form.locator(".handover-actions");
+    await expect(submit).toBeEnabled();
+
+    const asked = (await packAsks(page)).length;
+    await estimates(page, "hold");
+    await choose(form, "Аккаунт", /^Вторая подписка/);
+    await expect
+      .poll(async () => (await packAsks(page)).length)
+      .toBeGreaterThan(asked);
+    await expect(submit).toBeDisabled();
+    const barBefore = await bar.boundingBox();
+    const release = await pressDown(page, stopNow);
+    const before = await stopNow.boundingBox();
+    await estimates(page, "answer");
+    await drawn(page);
+    expect(await stopNow.boundingBox()).toEqual(before);
+    await release();
+    await expect(stopNow).toBeChecked();
+    await expect(submit).toBeEnabled();
+    await expect(stopNow).toBeChecked();
+    expect((await bar.boundingBox())?.height).toBe(barBefore?.height);
+    await submit.click();
+    await header.getByRole("button", { name: "Да, заменить" }).click();
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toMatchObject({
+        op: "agent.relaunch",
+        args: { session: "resume", account_id: secondAccountId, wait_ms: 0 },
+      });
+  });
+
+  test(`a press lasts while the estimate takes the session away at ${width}px`, async ({
+    page,
+  }) => {
+    await start(page, width, { terminals: [idle, sandboxTerminal] });
+    const header = await singleAgent(page);
+    const form = await openPanel(header);
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
+    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
+    const stopNow = form.getByRole("radio", {
+      name: "Остановить и применить сейчас",
+    });
+    await expect(submit).toBeEnabled();
+
+    const asked = (await packAsks(page)).length;
+    await estimates(page, "hold");
+    await stepTo(page, roleId, {
+      agent: {
+        idle_confirmed_at: later(0),
+        session: { ...idle.agent!.session, resumable: false },
+      },
+    });
+    await expect
+      .poll(async () => (await packAsks(page)).length)
+      .toBeGreaterThan(asked);
+    await expect(submit).toBeDisabled();
+    const release = await pressDown(page, stopNow);
+    const before = await stopNow.boundingBox();
+    await estimates(page, "answer");
+    await drawn(page);
+    expect(await stopNow.boundingBox()).toEqual(before);
+    await release();
+    // The answer is drawn once the press is over.
+    await expect(resume).toBeDisabled();
+    await expect(submit).toBeEnabled();
+    await expect(stopNow).toBeChecked();
+    await submit.click();
+    await header.getByRole("button", { name: "Да, заменить" }).click();
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toMatchObject({
+        op: "agent.relaunch",
+        args: { session: "new", wait_ms: 0 },
+      });
+  });
+
+  test(`a new session pressed before the estimate stays chosen at ${width}px`, async ({
+    page,
+  }) => {
+    // The header holds the session back until the core's answer frees it, so
+    // the new session is already checked when it is pressed.
+    await start(page, width, {
+      terminals: [
+        { ...idle, agent: { ...idle.agent!, notes: ["lease_held"] } },
+        sandboxTerminal,
+      ],
+    });
+    const header = await singleAgent(page);
+    await estimates(page, "hold");
+    const form = await openPanel(header);
+    const submit = form.getByRole("button", { name: "Заменить", exact: true });
+    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
+    const fresh = form.getByRole("radio", {
+      name: "Новая сессия с передачей контекста",
+    });
+    await expect(resume).toBeDisabled();
+    await expect(fresh).toBeChecked();
+    await fresh.click();
+    await estimates(page, "answer");
+    await expect(submit).toBeEnabled();
+    await expect(resume).toBeEnabled();
+    await expect(fresh).toBeChecked();
+    await submit.click();
+    await expect
+      .poll(async () => (await requests(page)).at(-1))
+      .toMatchObject({ op: "agent.relaunch", args: { session: "new" } });
   });
 
   test(`«Заменить» stays closed after a refused estimate until one arrives at ${width}px`, async ({
@@ -1884,3 +2272,1067 @@ test("the pack's check keeps the keyboard inside it on a phone", async ({
   await expect(review).toBeFocused();
   expect(await requests(page)).toEqual([]);
 });
+
+// ADE-431: a refused replacement says why, at once and after the core
+// admitted it, with the core's own message and what became of the old agent.
+const refusals = {
+  "bubblewrap-missing": {
+    reason: "bubblewrap_missing",
+    message: "Install Bubblewrap to use the worktree sandbox",
+    ru: "Для запуска в песочнице нужен Bubblewrap (bwrap). Установите Bubblewrap или выключите песочницу.",
+    en: "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
+  },
+  "setup-failed": {
+    reason: "sandbox_setup_failed",
+    message:
+      "Bubblewrap could not open a PTY in a private namespace. Check user namespaces and mount permissions",
+    ru: "Песочница не запустилась: обычно её не разрешает система этого компьютера. Найдите в справке системы, как разрешить «user namespaces» для bwrap, или попросите администратора. Песочницу можно и выключить.",
+    en: "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
+  },
+  "no-own-text": {
+    reason: "not_found",
+    message: "The terminal could not start",
+    ru: undefined,
+    en: undefined,
+  },
+} as const;
+const refusalWords = {
+  ru: {
+    card: "Агент проекта",
+    more: "Ещё действия",
+    menu: "Заменить агента…",
+    title: "Заменить агента",
+    fresh: "Новая сессия с передачей контекста",
+    submit: "Заменить",
+    sandbox: "Песочница рабочей копии",
+    off: "Выключено",
+    on: "Включено",
+    code: "Код ответа: spawn_failed",
+    unknown: "adehq ответил ошибкой spawn_failed.",
+    stopping:
+      "Передача не удалась на шаге «остановка агента»: новый агент не запустился.",
+    starting:
+      "Передача не удалась на шаге «запуск нового агента»: новый агент не запустился.",
+    outgoing: "Прежний агент продолжает работать.",
+    none: "Агент остановлен, новый не запущен",
+    steps: {
+      waiting_idle: "Ждём паузы агента…",
+      stopping: "Останавливаем агента…",
+    },
+  },
+  en: {
+    card: "Project agent",
+    more: "More actions",
+    menu: "Replace agent…",
+    title: "Replace agent",
+    fresh: "New session with the context handed over",
+    submit: "Replace",
+    sandbox: "Worktree sandbox",
+    off: "Off",
+    on: "On",
+    code: "Response code: spawn_failed",
+    unknown: "adehq answered with error spawn_failed.",
+    stopping:
+      "The handover failed at “stopping the agent”: the new agent did not start.",
+    starting:
+      "The handover failed at “starting the new agent”: the new agent did not start.",
+    outgoing: "The previous agent keeps working.",
+    none: "The agent is stopped, and no new one started",
+    steps: {
+      waiting_idle: "Waiting for the agent to pause…",
+      stopping: "Stopping the agent…",
+    },
+  },
+};
+
+/** The single agent's card; the terminals tab holds a folded header too. */
+async function roleHeader(page: Page, language: "ru" | "en") {
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    language,
+  );
+  await page.goto(`/?project=${projectId}`);
+  const header = page
+    .getByRole("region", { name: refusalWords[language].card })
+    .getByRole("region", { name: "Агент", exact: true });
+  await expect(header).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  return header;
+}
+
+async function openReplace(header: Locator, language: "ru" | "en") {
+  const words = refusalWords[language];
+  await header.getByRole("button", { name: words.more, exact: true }).click();
+  await header.getByRole("button", { name: words.menu, exact: true }).click();
+  const form = header.getByRole("form", { name: words.title });
+  await expect(form).toBeVisible();
+  return form;
+}
+
+/** Frames of the header at each width; its lines stay inside their block. */
+async function refusalFrames(
+  page: Page,
+  header: Locator,
+  block: Locator,
+  lines: readonly string[],
+  path: (width: number) => string,
+) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    await expect(block).toBeVisible();
+    await expect(block.locator("p")).toHaveText(lines);
+    await fitsWidth(page, width);
+    expect(
+      await block.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+    await capture(header, path(width), true);
+  }
+}
+
+for (const language of ["ru", "en"] as const) {
+  const words = refusalWords[language];
+  for (const [name, refused] of Object.entries(refusals)) {
+    test(`a replacement refused at once with ${name} says why in ${language}`, async ({
+      page,
+    }, info) => {
+      await start(page, 390, {
+        terminals: [idle, sandboxTerminal],
+        refusal: {
+          code: "spawn_failed",
+          message: refused.message,
+          details: { platform_code: refused.reason },
+        },
+      });
+      const header = await roleHeader(page, language);
+      const form = await openReplace(header, language);
+      await form.getByRole("radio", { name: words.fresh }).check();
+      const submit = form.getByRole("button", {
+        name: words.submit,
+        exact: true,
+      });
+      await expect(submit).toBeEnabled();
+      await submit.click();
+      const block = header.locator(".core-error");
+      const lines = [
+        refused[language] ?? words.unknown,
+        words.outgoing,
+        `${words.code} · ${refused.message}`,
+      ];
+      await refusalFrames(page, header, block, lines, (width) =>
+        info.outputPath(`ade-431-${name}-now-${language}-${width}.png`),
+      );
+    });
+
+    test(`a handover that failed later with ${name} says why in ${language}`, async ({
+      page,
+    }, info) => {
+      // Bubblewrap is checked again before the stop, so that agent still runs.
+      const before = refused.reason === "bubblewrap_missing";
+      await start(page, 390, {
+        terminals: [before ? idle : exited, sandboxTerminal],
+        handovers: {
+          [roleId]: handover("failed", {
+            failure: {
+              code: "spawn_failed",
+              phase: before ? "stopping" : "starting",
+              reason: refused.reason,
+              message: refused.message,
+            },
+            running: before ? "outgoing" : "none",
+            ended_at: later(-5),
+          }),
+        },
+      });
+      const header = await roleHeader(page, language);
+      const block = header.locator(".handover-result-lines");
+      const reason = refused[language];
+      const lines = [
+        before ? words.stopping : words.starting,
+        ...(reason ? [reason] : []),
+        before ? words.outgoing : words.none,
+        `${words.code} · ${refused.message} · ${refused.reason}`,
+      ];
+      await refusalFrames(page, header, block, lines, (width) =>
+        info.outputPath(`ade-431-${name}-later-${language}-${width}.png`),
+      );
+    });
+  }
+
+  for (const name of ["bubblewrap-missing", "setup-failed"] as const) {
+    const refused = refusals[name];
+    test(`an admitted replacement that fails with ${name} says why without a reload in ${language}`, async ({
+      page,
+    }, info) => {
+      const before = name === "bubblewrap-missing";
+      await start(page, 390, { terminals: [idle, sandboxTerminal] });
+      const header = await roleHeader(page, language);
+      const form = await openReplace(header, language);
+      await form.getByRole("radio", { name: words.fresh }).check();
+      const submit = form.getByRole("button", {
+        name: words.submit,
+        exact: true,
+      });
+      await expect(submit).toBeEnabled();
+      await submit.click();
+      await expect(form).toHaveCount(0);
+
+      // The core admitted it: the steps run and nothing has failed.
+      const line = header.locator(".handover-step").getByRole("status");
+      const block = header.locator(".handover-result-lines");
+      await expect(line).toHaveText(words.steps.waiting_idle);
+      await expect(block).toHaveCount(0);
+      await page.evaluate(() => Reflect.set(window, "ADE_SAME_PAGE", true));
+      await stepTo(page, roleId, {
+        handover: {
+          phase: "stopping",
+          phase_started_at: later(1),
+          deadline_at: null,
+        },
+      });
+      await expect(line).toHaveText(words.steps.stopping);
+
+      // The failed record arrives before the operation's own answer, so the
+      // lines come from the live update alone. After the stop the same update
+      // is the first to say that nothing runs.
+      await stepTo(page, roleId, {
+        handover: {
+          phase: "failed",
+          phase_started_at: later(2),
+          ended_at: later(2),
+          failure: {
+            code: "spawn_failed",
+            phase: before ? "stopping" : "starting",
+            reason: refused.reason,
+            message: refused.message,
+          },
+          running: before ? "outgoing" : "none",
+        },
+        ...(before
+          ? {}
+          : {
+              terminal: { state: "exited", exit: exited.exit },
+              agent: { state: "ended" },
+            }),
+      });
+      const lines = [
+        before ? words.stopping : words.starting,
+        refused[language],
+        before ? words.outgoing : words.none,
+        `${words.code} · ${refused.message} · ${refused.reason}`,
+      ];
+      await expect(block.locator("p")).toHaveText(lines);
+      await expect(line).toHaveCount(0);
+
+      // The answer says the same of an admitted operation: no second alert.
+      await stepTo(page, roleId, {
+        refusal: {
+          code: "spawn_failed",
+          message: refused.message,
+          details: { platform_code: refused.reason },
+        },
+      });
+      await refusalFrames(page, header, block, lines, (width) =>
+        info.outputPath(`ade-431-${name}-live-${language}-${width}.png`),
+      );
+      await expect(header.locator(".core-error")).toHaveCount(0);
+      expect(
+        await page.evaluate(() => Reflect.get(window, "ADE_SAME_PAGE")),
+      ).toBe(true);
+      expect((await requests(page)).map(({ op }) => op)).toEqual([
+        "agent.relaunch",
+      ]);
+    });
+  }
+
+  for (const available of [true, false]) {
+    const state = available ? "available" : "unavailable";
+    test(`the replacement's sandbox field, ${state}, in ${language}`, async ({
+      page,
+    }, info) => {
+      await start(page, 390, {
+        terminals: [idle, sandboxTerminal],
+        worktreeSandbox: available
+          ? { available }
+          : { available, reason: "bubblewrap_missing" },
+      });
+      const header = await roleHeader(page, language);
+      await openReplace(header, language);
+      const field = header.locator(".worktree-sandbox-field");
+      const sandbox = field.getByRole("combobox", { name: words.sandbox });
+      await expect(sandbox).toHaveText(words.off);
+      await sandbox.click();
+      const on = field.getByRole("option", { name: words.on, exact: true });
+      if (available) await expect(on).toBeEnabled();
+      else await expect(on).toBeDisabled();
+      await sandbox.press("Escape");
+      await expect(sandbox).toHaveAttribute("aria-expanded", "false");
+      const hint = field.getByText(refusals["bubblewrap-missing"][language]);
+      await expect(hint).toHaveCount(available ? 0 : 1);
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await field.scrollIntoViewIfNeeded();
+        await expect(sandbox).toBeInViewport();
+        if (!available) await expect(hint).toBeInViewport();
+        await fitsWidth(page, width);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-431-sandbox-${state}-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+      }
+    });
+  }
+}
+
+test("the core's longest message wraps on a phone in both blocks", async ({
+  page,
+}) => {
+  // One word as long as a stored message may be.
+  const message = "m".repeat(200);
+  await start(page, 390, {
+    terminals: [idle, sandboxTerminal],
+    refusal: {
+      code: "spawn_failed",
+      message,
+      details: { platform_code: "not_found" },
+    },
+    handovers: {
+      [roleId]: handover("failed", {
+        failure: {
+          code: "spawn_failed",
+          phase: "stopping",
+          reason: "not_found",
+          message,
+        },
+        running: "outgoing",
+        ended_at: later(-5),
+      }),
+    },
+  });
+  const header = await roleHeader(page, "ru");
+  const form = await openReplace(header, "ru");
+  await form.getByRole("radio", { name: refusalWords.ru.fresh }).check();
+  await form
+    .getByRole("button", { name: refusalWords.ru.submit, exact: true })
+    .click();
+  for (const block of [".core-error", ".handover-result-lines"]) {
+    const detail = header.locator(`${block} .core-error-detail`);
+    await expect(detail).toContainText(message);
+    expect(
+      await detail.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+  }
+  await fitsWidth(page, 390);
+});
+
+// ADE-453: the panel's bar covers what scrolls under it, and «Песочница рабочей
+// копии» stands among the fields. The longest texts are on the page. On a phone
+// the fields scroll in their own region above the bar (ADE-383).
+const fieldNames = {
+  ru: [
+    "Клиент",
+    "Аккаунт",
+    "Модель",
+    "Усилие",
+    "Песочница рабочей копии",
+    "Язык ответов",
+    "Права",
+  ],
+  en: [
+    "Client",
+    "Account",
+    "Model",
+    "Effort",
+    "Worktree sandbox",
+    "Answer language",
+    "Permissions",
+  ],
+};
+const listLine = { ru: "Из настроек клиента", en: "From client settings" };
+
+for (const language of ["ru", "en"] as const) {
+  const words = refusalWords[language];
+  /** The panel with a sandbox that cannot start and a new session chosen. */
+  const longest = async (page: Page, width: number) => {
+    await start(page, width, {
+      terminals: [idle, sandboxTerminal],
+      worktreeSandbox: { available: false, reason: "sandbox_setup_failed" },
+    });
+    const header = await roleHeader(page, language);
+    const form = await openReplace(header, language);
+    await form.getByRole("radio", { name: words.fresh }).check();
+    await expect(
+      form.getByRole("button", { name: words.submit, exact: true }),
+    ).toBeEnabled();
+    // The list's line under «Модель» comes with the account's models.
+    await expect(form.locator(".model-catalog-footer")).toContainText(
+      listLine[language],
+    );
+    const panel = header.locator(".role-options-popover");
+    return { form, panel };
+  };
+
+  test(`the replacement's bar covers what scrolls under it in ${language}`, async ({
+    page,
+  }, info) => {
+    const { form, panel } = await longest(page, 390);
+    // At every step of the scroll the bar reaches the panel's edges and
+    // nothing of the form is drawn over it.
+    const sweep = () =>
+      panel.evaluate(async (element) => {
+        const bar = element.querySelector<HTMLElement>(".handover-actions")!;
+        const fields = element.querySelector(".handover-columns")!;
+        const drawn = () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+        const seen = new Set<string>();
+        const last = fields.scrollHeight - fields.clientHeight;
+        for (let top = 0; top < last + 40; top += 40) {
+          fields.scrollTop = Math.min(top, last);
+          await drawn();
+          const box = bar.getBoundingClientRect();
+          const frame = element.getBoundingClientRect();
+          const left = frame.left + element.clientLeft;
+          const bottom = frame.top + element.clientTop + element.clientHeight;
+          if (
+            Math.abs(box.bottom - bottom) > 1 ||
+            Math.abs(box.left - left) > 1 ||
+            Math.abs(box.right - left - element.clientWidth) > 1
+          )
+            seen.add(`${String(top)}: the bar ends before the panel's edge`);
+          // Clear of the panel's round corners.
+          for (let y = box.top + 4; y < box.bottom - 3; y += 6)
+            for (let x = box.left + 20; x < box.right - 20; x += 10) {
+              const hit = document.elementFromPoint(x, y);
+              if (!hit || !bar.contains(hit))
+                seen.add(`${String(top)}: ${hit?.className ?? "nothing"}`);
+            }
+        }
+        return { scrolls: last > 0, seen: [...seen] };
+      });
+    expect(await sweep()).toEqual({ scrolls: true, seen: [] });
+    await form.locator(".handover-columns").evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(form.locator(".handover-receives")).toBeInViewport();
+    await fitsWidth(page, 390);
+    await shot(page, {
+      path: info.outputPath(`ade-453-1-end-${language}-390.png`),
+      animations: "disabled",
+    });
+
+    // In a short window the first fields pass under the bar as well, the
+    // line under «Модель» among them.
+    await page.setViewportSize({ width: 390, height: 320 });
+    await expect
+      .poll(() => panel.evaluate((element) => element.clientHeight))
+      .toBeLessThan(320);
+    expect(await sweep()).toEqual({ scrolls: true, seen: [] });
+    for (const [name, target] of [
+      ["model-list", form.locator(".model-catalog-footer")],
+      ["effort", form.getByRole("combobox", { name: fieldNames[language][3] })],
+    ] as const) {
+      const under = await target.evaluate((element) => {
+        const panel = element.closest<HTMLElement>(".role-options-popover")!;
+        const bar = panel.querySelector(".handover-actions")!;
+        const fields = panel.querySelector(".handover-columns")!;
+        fields.scrollTop = 0;
+        fields.scrollTop +=
+          element.getBoundingClientRect().top -
+          bar.getBoundingClientRect().top -
+          8;
+        const line = element.getBoundingClientRect();
+        const box = bar.getBoundingClientRect();
+        return line.top < box.bottom && line.bottom > box.top;
+      });
+      expect(under, `${name} is where the bar stands`).toBe(true);
+      await fitsWidth(page, 390);
+      await shot(page, {
+        path: info.outputPath(`ade-453-1-${name}-${language}-390.png`),
+        animations: "disabled",
+      });
+    }
+  });
+
+  test(`the replacement's bar ends the form on a desktop in ${language}`, async ({
+    page,
+  }, info) => {
+    const { form } = await longest(page, 1440);
+    await form.locator(".handover-columns").evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(form.locator(".handover-actions")).toBeInViewport({
+      ratio: 1,
+    });
+    await shot(page, {
+      path: info.outputPath(`ade-453-1-end-${language}-1440.png`),
+      animations: "disabled",
+    });
+  });
+
+  for (const width of [390, 1440]) {
+    test(`the sandbox is one of the replacement's fields in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const { form, panel } = await longest(page, width);
+      const order = () =>
+        panel
+          .getByRole("combobox")
+          .evaluateAll((fields) =>
+            fields.map((field) => field.getAttribute("aria-label")),
+          );
+      expect(await order()).toEqual(fieldNames[language]);
+      // Nothing stands over the panel's title.
+      expect(
+        await panel.evaluate(
+          (element) =>
+            element.firstElementChild?.matches("form.handover-panel") ?? false,
+        ),
+      ).toBe(true);
+      const field = form.locator(".worktree-sandbox-field");
+      await expect(field).toContainText(refusals["setup-failed"][language]);
+      await field.evaluate((element) =>
+        element.scrollIntoView({ block: "center", behavior: "instant" }),
+      );
+      await expect(field.getByRole("combobox")).toBeInViewport();
+      await fitsWidth(page, width);
+      await shot(page, {
+        path: info.outputPath(
+          `ade-453-2-sandbox-field-${language}-${width}.png`,
+        ),
+        animations: "disabled",
+      });
+    });
+  }
+}
+
+// ADE-478: the title and the actions stay in view and the fields scroll between
+// them, at every height and with the longest names.
+const longNames = accounts.map((each, index) => ({
+  ...each,
+  label: `${each.label} для длинных ночных прогонов и проверок ${String(index + 1)}`,
+}));
+const notListed = {
+  ru: "нет в списке этого аккаунта",
+  en: "not in this account's list",
+};
+const cancelName = { ru: "Отмена", en: "Cancel" };
+
+for (const language of ["ru", "en"] as const) {
+  const words = refusalWords[language];
+  for (const content of ["short", "longest"] as const)
+    for (const [width, height] of [
+      [390, 844],
+      [1440, 900],
+      [1440, 700],
+    ] as const) {
+      test(`the ${content} replacement keeps its actions in view in ${language} at ${width}x${height}`, async ({
+        page,
+      }, info) => {
+        await start(page, width, {
+          terminals: [idle, sandboxTerminal],
+          worktreeSandbox:
+            content === "short"
+              ? { available: true }
+              : { available: false, reason: "sandbox_setup_failed" },
+          accounts: content === "short" ? accounts : longNames,
+        });
+        await page.setViewportSize({ width, height });
+        const header = await roleHeader(page, language);
+        const form = await openReplace(header, language);
+        if (content === "longest")
+          await form.getByRole("radio", { name: words.fresh }).check();
+        await expect(form.locator(".model-catalog-footer")).toContainText(
+          listLine[language],
+        );
+        const panel = header.locator(".role-options-popover");
+        const fields = form.locator(".handover-columns");
+        const inView = async () => {
+          for (const target of [
+            form.getByRole("heading", { name: words.title }),
+            form.getByRole("button", { name: words.submit, exact: true }),
+            form.getByRole("button", {
+              name: cancelName[language],
+              exact: true,
+            }),
+          ])
+            await expect(target).toBeInViewport({ ratio: 1 });
+        };
+        await inView();
+        if (content === "longest" && height !== 900)
+          expect(
+            await fields.evaluate(
+              (element) => element.scrollHeight - element.clientHeight,
+            ),
+          ).toBeGreaterThan(0);
+        if (width === 390) {
+          const sheet = await panel.boundingBox();
+          if (!sheet) throw new Error("No replacement panel");
+          expect(Math.abs(sheet.y + sheet.height - height)).toBeLessThan(1);
+          // The longest form takes the window but for the strip above it.
+          if (content === "longest") expect(sheet.y).toBeLessThan(9);
+        }
+        await fitsWidth(page, width);
+        const frame = (at: string) =>
+          shot(page, {
+            path: info.outputPath(
+              `ade-478-panel-${content}-${at}-${language}-${width}x${height}.png`,
+            ),
+            animations: "disabled",
+          });
+        await frame("start");
+        await fields.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        await inView();
+        await frame("end");
+      });
+    }
+
+  for (const width of [390, 1440]) {
+    test(`a model missing from the account's list says so in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      await start(page, width, {
+        terminals: [
+          { ...idle, agent: { ...idle.agent!, model: "claude-opus-4-8" } },
+          sandboxTerminal,
+        ],
+      });
+      const header = await roleHeader(page, language);
+      const form = await openReplace(header, language);
+      const name = fieldNames[language][2];
+      const model = form.getByRole("combobox", { name });
+      await expect(form.locator(".model-catalog-footer")).toContainText(
+        listLine[language],
+      );
+      await model.click();
+      const list = form.getByRole("listbox", { name });
+      const present = list.getByRole("option", { name: /^Claude Opus 4\.8/ });
+      await expect(present).toHaveAttribute("aria-selected", "true");
+      await expect(present).toHaveAttribute("aria-disabled", "true");
+      const line = list.getByText(notListed[language], { exact: true });
+      await expect(line).toHaveCount(1);
+      await expect(line).toBeInViewport();
+      await expect(present).toHaveAccessibleName(
+        new RegExp(`${notListed[language]}$`),
+      );
+      await fitsWidth(page, width);
+      await shot(page, {
+        path: info.outputPath(`ade-478-model-${language}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`an open picker follows the implicit account and keeps the draft at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width, {
+      liveCatalog: true,
+      terminals: [{ ...idle, accounts: [] }, sandboxTerminal],
+    });
+    const header = await singleAgent(page);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    const form = await openPanel(header);
+    await form
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+      .check();
+    const note = form.getByRole("textbox", {
+      name: "Что передать дополнительно",
+    });
+    await note.fill("Keep the draft");
+    const model = form.getByRole("combobox", { name: "Модель" });
+    const menu = form.getByRole("listbox", { name: "Модель" });
+    await model.click();
+    const namedDefault = menu.getByRole("option", {
+      name: /По умолчанию · Claude Opus/,
+    });
+    // Its second line says when the account's list lacks it (ADE-478).
+    const savedModel = menu.getByRole("option", { name: /^Claude Opus 5\.5/ });
+    const absent = savedModel.getByText("нет в списке этого аккаунта", {
+      exact: true,
+    });
+    await expect(namedDefault).toBeVisible();
+    await expect(savedModel).toHaveAttribute("aria-selected", "true");
+
+    await page.evaluate(() => {
+      (Reflect.get(window, "ADE_HANDOVER_SWITCH_CATALOG") as () => void)();
+    });
+    await expect(namedDefault).toHaveCount(0);
+    await expect(savedModel).toHaveAttribute("aria-disabled", "true");
+    await expect(form.getByText("Список моделей недоступен")).toBeVisible();
+    await expect(absent).toHaveCount(0);
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+
+    await page.evaluate(() => {
+      (Reflect.get(window, "ADE_HANDOVER_COMPLETE_CATALOG") as () => void)();
+    });
+    await expect(
+      menu.getByRole("option", { name: "fixture-new-model", exact: true }),
+    ).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await expect(savedModel).toHaveAttribute("aria-disabled", "true");
+    await expect(absent).toBeVisible();
+    await expect(note).toHaveValue("Keep the draft");
+    await expect
+      .poll(async () => {
+        const button = await model.boundingBox();
+        const popup = await menu.boundingBox();
+        return (
+          button &&
+          popup &&
+          Math.abs(button.x - popup.x) < 1 &&
+          Math.abs(button.width - popup.width) < 1
+        );
+      })
+      .toBe(true);
+    await fitsWidth(page, width);
+    await shot(page, {
+      path: info.outputPath(`ade-357-open-model-picker-${width}.png`),
+      animations: "disabled",
+    });
+
+    await model.press("Escape");
+    const effort = form.getByRole("combobox", { name: "Усилие" });
+    await effort.click();
+    const savedEffort = form
+      .getByRole("listbox", { name: "Усилие" })
+      .getByRole("option", { name: "Высокое" });
+    await expect(savedEffort).toHaveAttribute("aria-selected", "true");
+    await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+    await effort.press("Escape");
+    await choose(form, "Модель", /^fixture-new-model$/);
+    await choose(form, "Усилие", /^fixture-new-effort$/);
+    await expect(note).toHaveValue("Keep the draft");
+    expect(await requests(page)).toEqual([]);
+  });
+}
+
+test("legacy bundled Claude models leave the handover draft and explicit fallbacks available", async ({
+  page,
+}) => {
+  await start(page, 1440, {
+    legacyClaudeCatalog: true,
+    terminals: [idle, sandboxTerminal],
+  });
+  const header = await singleAgent(page);
+  const form = await openPanel(header);
+  const fresh = form.getByRole("radio", {
+    name: "Новая сессия с передачей контекста",
+  });
+  await fresh.check();
+  const note = form.getByRole("textbox", {
+    name: "Что передать дополнительно",
+  });
+  await note.fill("Keep this handover draft");
+  const lastEstimate = () =>
+    page.evaluate(() => {
+      const read: unknown = Reflect.get(window, "ADE_HANDOVER_PACK_ASKS");
+      if (typeof read !== "function") throw new Error("Missing estimate log");
+      const asks: unknown = read();
+      if (!Array.isArray(asks)) throw new Error("Invalid estimate log");
+      const last: unknown = asks.at(-1);
+      return last;
+    });
+  const scope = {
+    session: "new",
+    client: "claude_code",
+    account_id: accountId,
+  };
+
+  const model = form.getByRole("combobox", { name: "Модель" });
+  await model.click();
+  const list = form.getByRole("listbox", { name: "Модель" });
+  await expect(
+    form.getByText("Список моделей недоступен", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    form.getByText(
+      /Используйте модель по умолчанию или введите её идентификатор/,
+    ),
+  ).toBeVisible();
+  const saved = list.getByRole("option", {
+    name: "Claude Opus 5.5",
+    exact: true,
+  });
+  await expect(saved).toHaveAttribute("title", "claude-opus-5-5");
+  await expect(saved).toHaveAttribute("aria-selected", "true");
+  await expect(saved).toHaveAttribute("aria-disabled", "true");
+  await expect(list.getByRole("option")).toHaveCount(3);
+  await expect(list.getByRole("option", { name: /Claude Sonnet/ })).toHaveCount(
+    0,
+  );
+  const plainDefault = list.getByRole("option", {
+    name: "По умолчанию",
+    exact: true,
+  });
+  await expect(plainDefault).toBeVisible();
+  await expect(
+    list.getByRole("option", { name: "Другая модель…" }),
+  ).toBeVisible();
+  await expect(
+    form.getByText(
+      /Список adehq от|Список на |Из кеша клиента|От поставщика моделей|Из настроек клиента|От клиента/,
+    ),
+  ).toHaveCount(0);
+  await expect(
+    form.getByRole("button", { name: "Обновить", exact: true }),
+  ).toHaveCount(0);
+  await model.press("Escape");
+  await expect(model).toHaveAttribute("title", "claude-opus-5-5");
+
+  const effort = form.getByRole("combobox", { name: "Усилие" });
+  await effort.click();
+  const savedEffort = form
+    .getByRole("listbox", { name: "Усилие" })
+    .getByRole("option", { name: "Высокое", exact: true });
+  await expect(savedEffort).toHaveAttribute("aria-selected", "true");
+  await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+  await effort.press("Escape");
+  await expect(fresh).toBeChecked();
+  await expect(note).toHaveValue("Keep this handover draft");
+  await expect.poll(lastEstimate).toEqual({
+    role_id: roleId,
+    target: { ...scope, model: "claude-opus-5-5", effort: "high" },
+  });
+
+  await choose(form, "Модель", /^Другая модель…$/);
+  const manual = form.getByRole("textbox", { name: "Идентификатор модели" });
+  await manual.fill("fixture-manual-model");
+  await expect(manual).toHaveValue("fixture-manual-model");
+  await expect.poll(lastEstimate).toEqual({
+    role_id: roleId,
+    target: { ...scope, model: "fixture-manual-model" },
+  });
+  await choose(form, "Модель", /^По умолчанию$/);
+  await expect(model).toHaveText("По умолчанию");
+  await expect(manual).toHaveCount(0);
+  await expect.poll(lastEstimate).toEqual({ role_id: roleId, target: scope });
+  await expect(note).toHaveValue("Keep this handover draft");
+  expect(await requests(page)).toEqual([]);
+});
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`open Codex Model discovers a cache replacement through negotiated passive reads at ${width}px`, async ({
+    page,
+  }, info) => {
+    if (!idle.agent) throw new Error("Expected the fixture's running agent");
+    const codex: Common_Terminal = {
+      ...idle,
+      shell: { program: "/usr/bin/codex", args: [] },
+      accounts: [
+        { client: "codex", account_id: codexAccountId, resolved_by: "role" },
+      ],
+      agent: {
+        ...idle.agent,
+        client: "codex",
+        model: "gpt-5.5-codex",
+        session: { ...idle.agent.session, client: "codex" },
+      },
+    };
+    await start(page, width, {
+      passiveCodexCatalog: true,
+      terminals: [codex, sandboxTerminal],
+    });
+    const header = await singleAgent(page);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    const form = await openPanel(header);
+    await form
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+      .check();
+    const note = form.getByRole("textbox", {
+      name: "Что передать дополнительно",
+    });
+    await note.fill("Keep the Codex draft");
+    const model = form.getByRole("combobox", { name: "Модель" });
+    await model.click();
+    const menu = form.getByRole("listbox", { name: "Модель" });
+    const saved = menu.getByRole("option", { name: /^GPT-5\.5-Codex/ });
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(saved).not.toHaveAttribute("aria-disabled", "true");
+    await page.evaluate(() => {
+      const replace: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_REPLACE_CODEX_CACHE",
+      );
+      if (typeof replace !== "function")
+        throw new Error("Missing Codex cache fixture");
+      replace();
+    });
+
+    const added = menu.getByRole("option", {
+      name: "fixture-codex-new-model",
+      exact: true,
+    });
+    await expect(added).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await expect(saved).toHaveAttribute("aria-disabled", "true");
+    await expect(saved).toHaveAccessibleName(/нет в списке этого аккаунта$/);
+    await expect(note).toHaveValue("Keep the Codex draft");
+    await fitsWidth(page, width);
+    await shot(page, {
+      path: info.outputPath(`ade-357-passive-codex-picker-${width}.png`),
+      animations: "disabled",
+    });
+
+    await added.click();
+    await choose(form, "Усилие", /^fixture-codex-new-effort$/);
+    await expect(note).toHaveValue("Keep the Codex draft");
+    const calls = await page.evaluate(() => {
+      const read: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_CODEX_CATALOGUE_CALLS",
+      );
+      if (typeof read !== "function") throw new Error("Missing Codex call log");
+      const calls: unknown = read();
+      return calls;
+    });
+    const selection = {
+      client: "codex",
+      account_id: codexAccountId,
+      project_id: projectId,
+      role_id: roleId,
+    };
+    expect(calls).toEqual({
+      foreground: [selection, selection],
+      passive: expect.arrayContaining([{ ...selection, passive: true }]),
+      refreshes: 0,
+    });
+    expect(await requests(page)).toEqual([]);
+  });
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`open Codex Model discovers a cache replacement through negotiated passive reads in English at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "en");
+    });
+    if (!idle.agent) throw new Error("Expected the fixture's running agent");
+    const codex: Common_Terminal = {
+      ...idle,
+      title: "Agent",
+      title_user: "Agent",
+      shell: { program: "/usr/bin/codex", args: [] },
+      accounts: [
+        { client: "codex", account_id: codexAccountId, resolved_by: "role" },
+      ],
+      agent: {
+        ...idle.agent,
+        client: "codex",
+        model: "gpt-5.5-codex",
+        session: { ...idle.agent.session, client: "codex" },
+      },
+    };
+    await start(page, width, {
+      passiveCodexCatalog: true,
+      terminals: [codex, sandboxTerminal],
+    });
+    await page.goto(`/?project=${projectId}`);
+    const header = page
+      .getByRole("region", { name: "Project agent", exact: true })
+      .getByRole("region", { name: "Agent", exact: true });
+    await expect(header).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    await header.getByRole("button", { name: "More actions" }).click();
+    await header
+      .getByRole("button", { name: "Replace agent…", exact: true })
+      .click();
+    const form = header.getByRole("form", {
+      name: "Replace agent",
+      exact: true,
+    });
+    await expect(form).toBeVisible();
+    await form
+      .getByRole("radio", { name: "New session with the context handed over" })
+      .check();
+    const note = form.getByRole("textbox", {
+      name: "Anything else to pass on",
+    });
+    await note.fill("Keep the Codex draft");
+
+    const model = form.getByRole("combobox", { name: "Model", exact: true });
+    await model.click();
+    const menu = form.getByRole("listbox", { name: "Model", exact: true });
+    const saved = menu.getByRole("option", { name: /^GPT-5\.5-Codex/ });
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(saved).not.toHaveAttribute("aria-disabled", "true");
+    await page.evaluate(() => {
+      const replace: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_REPLACE_CODEX_CACHE",
+      );
+      if (typeof replace !== "function")
+        throw new Error("Missing Codex cache fixture");
+      replace();
+    });
+
+    const added = menu.getByRole("option", {
+      name: "fixture-codex-new-model",
+      exact: true,
+    });
+    await expect(added).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await expect(saved).toHaveAttribute("title", "gpt-5.5-codex");
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(saved).toHaveAttribute("aria-disabled", "true");
+    await expect(saved).toHaveAccessibleName(/not in this account's list$/);
+    await expect(note).toHaveValue("Keep the Codex draft");
+    await fitsWidth(page, width);
+    await expect(menu).toBeInViewport();
+    await expect(added).toBeInViewport();
+    await expect(saved).toBeInViewport();
+    await shot(page, {
+      path: info.outputPath(`ade-357-passive-codex-picker-en-${width}.png`),
+      animations: "disabled",
+    });
+
+    await added.click();
+    await expect(model).toHaveAttribute("title", "fixture-codex-new-model");
+    await choose(form, "Effort", /^fixture-codex-new-effort$/);
+    await expect(form.getByRole("combobox", { name: "Effort" })).toHaveText(
+      "fixture-codex-new-effort",
+    );
+    await expect(note).toHaveValue("Keep the Codex draft");
+    const calls = await page.evaluate(() => {
+      const read: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_CODEX_CATALOGUE_CALLS",
+      );
+      if (typeof read !== "function") throw new Error("Missing Codex call log");
+      const calls: unknown = read();
+      return calls;
+    });
+    const selection = {
+      client: "codex",
+      account_id: codexAccountId,
+      project_id: projectId,
+      role_id: roleId,
+    };
+    expect(calls).toEqual({
+      foreground: [selection, selection],
+      passive: expect.arrayContaining([{ ...selection, passive: true }]),
+      refreshes: 0,
+    });
+    expect(await requests(page)).toEqual([]);
+  });
+}

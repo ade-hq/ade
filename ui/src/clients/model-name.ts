@@ -16,24 +16,6 @@ const qwenId =
 const geminiId =
   /^gemini-(\d+(?:\.\d+)?)-(pro|flash(?:-lite)?|carbon|hydrogen|neon)(?:-(preview|low|medium|high))?(?:-\d{2}-\d{2})?$/;
 
-export function resolveClaudeAlias(value: string, ids: readonly string[]) {
-  const [, key = "", context] = claudeAlias.exec(value) ?? [];
-  const family = claudeFamilies.get(key);
-  if (!family) return;
-  const versions = ids.flatMap((id) => {
-    const [, model, major, minor = "0", modelContext] = claudeId.exec(id) ?? [];
-    if (model !== key || modelContext !== context) return [];
-    return [{ id, version: `${major}.${minor}` }];
-  });
-  versions.sort(
-    (a, b) =>
-      b.version.localeCompare(a.version, "en", { numeric: true }) ||
-      b.id.localeCompare(a.id),
-  );
-  const latest = versions[0];
-  if (latest) return { id: latest.id, family };
-}
-
 function capitalize(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
 }

@@ -74,7 +74,7 @@ impl LocalIpc for LinuxIpc {
             let mut delay = Duration::from_millis(10);
             loop {
                 match timeout_at(deadline, UnixStream::connect(&path)).await {
-                    Ok(Ok(stream)) => return socket::connection(stream, &self.user),
+                    Ok(Ok(stream)) => return socket::client_connection(stream, &self.user),
                     Ok(Err(e))
                         if matches!(
                             e.kind(),

@@ -19,6 +19,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ade_platform::PlatformConfig;
+use ade_platform::fake::notices::{NoticeDesktop, ShownNotice};
 use tauri::Manager;
 
 fn var(name: &str) -> Option<String> {
@@ -228,6 +229,38 @@ pub fn e2e_note(name: String, text: String) -> Result<(), String> {
     let temporary = directory.join(format!(".{name}.tmp"));
     std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
     std::fs::rename(&temporary, directory.join(name)).map_err(|error| error.to_string())
+}
+
+/// The desktop's notification service of the notices run (ADE-452), on the session bus the script
+/// gives this window.
+static NOTICES: tokio::sync::OnceCell<NoticeDesktop> = tokio::sync::OnceCell::const_new();
+
+fn notice_desktop() -> Result<&'static NoticeDesktop, String> {
+    NOTICES
+        .get()
+        .ok_or_else(|| "the notification service is not started".to_owned())
+}
+
+#[tauri::command]
+pub async fn e2e_notices_start() -> Result<(), String> {
+    NOTICES
+        .get_or_try_init(|| NoticeDesktop::start(None, &["actions", "body"]))
+        .await
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn e2e_notices() -> Result<Vec<ShownNotice>, String> {
+    Ok(notice_desktop()?.shown())
+}
+
+#[tauri::command]
+pub async fn e2e_press_notice(id: u32, token: Option<String>) -> Result<(), String> {
+    notice_desktop()?
+        .press(id, token.as_deref())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Waits up to `timeout_ms` for `<ADE_E2E_OUT>/lan/<name>` and returns its text.

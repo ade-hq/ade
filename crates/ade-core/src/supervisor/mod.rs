@@ -1,11 +1,12 @@
 //! Owns the service lifetime, one store connection, and the recovery/shutdown order.
 
+mod continuation;
 #[cfg(test)]
 pub(crate) mod dispatch_tests;
 pub(crate) mod duty;
 mod machine;
 mod recovery;
-mod settings;
+pub(crate) mod settings;
 mod views;
 mod window_close;
 
@@ -37,6 +38,7 @@ use crate::{
     pty::Manager,
     store::{Store, StoreError, UnitKind, daily},
     wire::{
+        agents::RolePermission,
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
         events::{CoreData, SubscriptionData},
         session::Limits,
@@ -172,7 +174,7 @@ pub(crate) struct Service {
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(feature = "test-loopback")]
     pub(crate) claude_test_registry: std::sync::OnceLock<url::Url>,
-    #[cfg(feature = "test-loopback")]
+    #[cfg(any(test, feature = "test-loopback"))]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
     pub(crate) approvals: crate::control::approvals::Approvals,
     pub(crate) approval_pending_ms: i64,
@@ -193,11 +195,19 @@ impl Service {
     pub(crate) fn codex_processes(
         &self,
     ) -> Arc<dyn crate::homes::codex_process::Procs + Send + Sync> {
-        #[cfg(feature = "test-loopback")]
+        #[cfg(any(test, feature = "test-loopback"))]
         if let Some(processes) = self.codex_processes.get() {
             return processes.clone();
         }
         Arc::new(crate::homes::codex_process::ProcProcs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_codex_processes(
+        &self,
+        processes: Arc<dyn crate::homes::codex_process::Procs + Send + Sync>,
+    ) {
+        assert!(self.codex_processes.set(processes).is_ok(), "new service");
     }
 
     /// The core's Git runner, for the source repository's reads (homes.md 1.6).
@@ -256,6 +266,7 @@ impl Service {
             },
             projects_root: Some(projects_root),
             skip_folder_trust: Some(true),
+            new_roles_permission: Some(RolePermission::Default),
         };
         let decoder = Decoder::new().map_err(|_| StartError::internal())?;
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
@@ -328,7 +339,7 @@ impl Service {
             hook_test_instance: std::sync::OnceLock::new(),
             #[cfg(feature = "test-loopback")]
             claude_test_registry: std::sync::OnceLock::new(),
-            #[cfg(feature = "test-loopback")]
+            #[cfg(any(test, feature = "test-loopback"))]
             codex_processes: std::sync::OnceLock::new(),
             unit_kind,
             recovery: duty::Duty::default(),
@@ -373,6 +384,11 @@ impl Service {
 
     pub(crate) fn skip_folder_trust(&self) -> bool {
         self.with_core_state(|state| state.skip_folder_trust == Some(true))
+    }
+
+    /// The app-wide setting for new roles. It is read once, where a role is created.
+    pub(crate) fn new_roles_permission(&self) -> RolePermission {
+        self.with_core_state(|state| state.new_roles_permission.unwrap_or_default())
     }
 
     pub(crate) fn with_core_state<T>(&self, read: impl FnOnce(&CoreData) -> T) -> T {
@@ -423,7 +439,7 @@ impl Service {
                             "The login-shell probe exited unsuccessfully"
                         }
                         ade_platform::EnvWarning::ProbeOutputMissing => {
-                            "The login-shell probe did not return an environment"
+                            "The user's environment could not be read"
                         }
                         ade_platform::EnvWarning::ProbeNoise { .. } => {
                             "The login-shell profile wrote output"
@@ -517,12 +533,15 @@ impl Service {
         let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
         let _ = self.reload_environment(false);
         let opened = opened.and_then(|mut store| {
+            store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
             let status = store.status()?;
             let installation_id = store.installation_id();
             let backup = store.daily_backup();
             // Store recovery observes the same opened connection later lent to the dispatcher.
+            // Project terminal histories, before recovery restores a terminal (core-ipc 24.2).
+            self.pty.set_histories(store.terminal_histories()?);
             let store = Arc::new(Mutex::new(store));
             recovery::recover(self, &store)?;
             store.lock().expect("store poisoned").retain(now())?;
@@ -573,7 +592,7 @@ struct Config {
     skip_folder_trust: bool,
     stop_grace: Duration,
     vendor_timeout: Duration,
-    limit_room_percent: u8,
+    limit_room_percent: crate::pick::Room,
     limit_fresh_ms: i64,
     reading_min_interval_ms: i64,
     usage_event_ms: i64,
@@ -742,20 +761,26 @@ impl Config {
                 1,
                 15_000,
             )? as u64),
-            limit_room_percent: number("limit_room_percent", 90, 0, 100)? as u8,
+            // An absent key stays absent: only then the two bounds of room differ (pick.md).
+            limit_room_percent: crate::pick::Room(
+                file.contains_key("limit_room_percent")
+                    .then(|| number("limit_room_percent", 0, 0, 100))
+                    .transpose()?
+                    .map(|percent| percent as u8),
+            ),
             limit_fresh_ms: number("limit_fresh_ms", 300_000, 1, i64::MAX)?,
             reading_min_interval_ms: number("reading_min_interval_ms", 60_000, 1, i64::MAX)?,
             usage_event_ms: number("usage_event_ms", 10_000, 1, i64::MAX)?,
             move_turn_wait_ms: number("move_turn_wait_ms", 600_000, 1, i64::MAX)?,
             move_confirm_ms: number("move_confirm_ms", 120_000, 1, i64::MAX)?,
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
-            // One terminal history (core-ipc 5.1, ADE-39): a snapshot carries
-            // at most the lines the emulator keeps, and by default all of them.
+            // A snapshot carries at most the lines the terminal's emulator
+            // keeps, and by default all of them (core-ipc 5.2, 24.1).
             snapshot_lines: number(
                 "snapshot_lines",
-                crate::pty::HISTORY as i64,
+                crate::pty::MAX_HISTORY as i64,
                 0,
-                crate::pty::HISTORY as i64,
+                crate::pty::MAX_HISTORY as i64,
             )? as usize,
             worker_ended_quiet_ms: number("worker_ended_quiet_ms", 300_000, 1, i64::MAX)?,
             approval_pending_ms: number(
@@ -907,6 +932,8 @@ pub(crate) fn run_service(
     lan_addresses: Option<Vec<Ipv4Addr>>,
     serving: impl FnOnce(&Arc<Service>),
 ) -> Result<(), StartError> {
+    // Reads and keeps the path while the file is certainly the one this core runs from.
+    let _ = ade_platform::own_exe();
     let guard = platform
         .lifetime
         .acquire_instance()
@@ -953,6 +980,7 @@ pub(crate) fn run_service(
         .get_mut()
         .expect("core state poisoned")
         .skip_folder_trust = Some(config.skip_folder_trust);
+    service.load_new_roles_permission();
     if crate::cli::install(&service.platform.paths.dirs().data).is_err() {
         service.trace("cli.install_failed");
     }
@@ -1096,7 +1124,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                     Ok(peer) if peer.peer.user == io.user => {
                         clients.spawn(connection(service.clone(), Local::new(peer.stream), Authentication::LocalPeer {
                             pid: peer.peer.pid,
-                            parent: peer.peer.pid.and_then(crate::homes::codex_process::parent_of),
+                            parent: peer.peer.pid.and_then(crate::homes::codex_process::hook_host_of),
                         },
                             Duration::from_millis(service.limits.hello_timeout_ms)));
                     }
@@ -1158,8 +1186,14 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 clients.spawn_blocking(move || service.mail_tick());
             }
             _ = recovery_tick.tick(), if initialized => {
+                // On a thread of its own: a vendor's reader can take seconds.
+                let standing = service.clone();
+                clients.spawn_blocking(move || standing.pty.look_at_limits(&standing));
                 let service = service.clone();
-                clients.spawn_blocking(move || duty::tick(&service));
+                clients.spawn_blocking(move || {
+                    crate::pty::lifecycle::managed_plan::follow_holds(&service);
+                    duty::tick(&service);
+                });
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

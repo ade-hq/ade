@@ -68,6 +68,11 @@ impl RecoveryPolicy {
         }
     }
 
+    /// Whether adehq itself may write to the role after a stop of this cause.
+    pub(crate) fn writes_after(&self, cause: RecoveryCause) -> bool {
+        self.authority == RecoveryAuthority::Ade && self.switch(cause)
+    }
+
     /// Who may ask for this role's recovery: ADE's own writer, the assigned
     /// integrated duty, or nobody. Episodes open only under one of the first two.
     pub fn writer(&self) -> Option<RecoverySource> {
@@ -403,6 +408,81 @@ impl Store {
         Ok(())
     }
 
+    /// The newest decision about the line that tells a recovered generation to go on: when and
+    /// which reason (recovery.md, going on with the work).
+    pub(crate) fn continuation(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<Option<(Millis, String)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT at, reason FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'continuation' AND to_generation = ?2
+             ORDER BY seq DESC LIMIT 1",
+            params![role, sqlite_integer(generation)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// The last launch of an episode that carried the line: its generation, when, and whether
+    /// the line is known to have arrived.
+    pub(crate) fn carried_line(
+        &self,
+        role: &str,
+        episode: &str,
+    ) -> Result<Option<(u64, Millis, bool)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT s.to_generation, s.at, EXISTS (SELECT 1 FROM recovery_history d
+                 WHERE d.role_id = s.role_id AND d.episode_id = s.episode_id
+                   AND d.kind = 'continuation' AND d.reason = 'delivered')
+             FROM recovery_history s
+             WHERE s.role_id = ?1 AND s.episode_id = ?2
+               AND s.kind = 'continuation' AND s.reason = 'sent'
+             ORDER BY s.seq DESC LIMIT 1",
+            params![role, episode],
+            |row| Ok((unsigned(row.get(0)?)?, row.get(1)?, row.get(2)?)),
+        )
+    }
+
+    /// The reset for which a standing role was last given the line (recovery.md, a role that
+    /// stands at its limit). Its rows belong to no episode.
+    pub(crate) fn told_reset(&self, role: &str) -> Result<Option<Millis>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT due_at FROM recovery_history
+             WHERE role_id = ?1 AND episode_id IS NULL
+               AND kind = 'continuation' AND reason = 'sent'
+             ORDER BY seq DESC LIMIT 1",
+            params![role],
+            |row| Ok(row.get(0)?),
+        )?
+        .flatten())
+    }
+
+    /// Such a line when the core stopped before it wrote down what became of it, for a generation
+    /// in `from..=to`: its generation, when, and its turn id.
+    pub(crate) fn undecided_line(
+        &self,
+        role: &str,
+        (from, to): (u64, u64),
+    ) -> Result<Option<(u64, Millis, Option<String>)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT s.to_generation, s.at, s.op_id FROM recovery_history s
+             WHERE s.role_id = ?1 AND s.episode_id IS NULL
+               AND s.kind = 'continuation' AND s.reason = 'sent'
+               AND s.to_generation BETWEEN ?2 AND ?3
+               AND NOT EXISTS (SELECT 1 FROM recovery_history d
+                   WHERE d.role_id = s.role_id AND d.op_id = s.op_id
+                     AND d.kind = 'continuation' AND d.seq > s.seq)
+             ORDER BY s.seq DESC LIMIT 1",
+            params![role, sqlite_integer(from)?, sqlite_integer(to)?],
+            |row| Ok((unsigned(row.get(0)?)?, row.get(1)?, row.get(2)?)),
+        )
+    }
+
     pub(crate) fn recovery_history(
         &self,
         role: &str,
@@ -648,6 +728,7 @@ fn put_mail(connection: &Connection, mail: &RecoveryMail) -> Result<(), StoreErr
         assignment_id: None,
         receipt_id: None,
         result: None,
+        run: None,
     };
     connection.execute(
         "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,

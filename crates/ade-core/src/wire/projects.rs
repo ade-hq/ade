@@ -61,6 +61,10 @@ pub struct Project {
     /// Feature `create_project`: the project's creation while it is not done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creation: Option<ProjectCreationRef>,
+    /// The terminal history of the project's terminals (core-ipc 5.1, 24.1);
+    /// a core of an older build does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_history_lines: Option<u32>,
     pub summary: ProjectSummary,
     pub added_at: String,
 }
@@ -254,6 +258,9 @@ pub struct CreateRole {
     pub standing: Option<CreateStanding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The single agent's additional instructions, passed at every launch (adapters.md 4.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introduction: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,6 +348,8 @@ pub struct PlanRole {
     pub standing: Option<CreateStanding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introduction_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

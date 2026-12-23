@@ -4,20 +4,306 @@
 // owner's change of the set from the role's menu (`role.set_control`).
 import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import type {
+  Common_AccountClient,
   Common_AdapterAgentMode,
   Common_ControlLaunch,
   Common_ControlRole,
   Common_ControlSet,
+  Common_RolePermission,
+  Common_SandboxMode,
+  Common_Terminal,
+  Session_SandboxAvailability,
 } from "../ipc/wire.generated";
 import { focusQuietly } from "../actions/arrival";
 import type { ControlActions } from "../data/projects-source";
+import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
+import {
+  languageName,
+  takesLanguage,
+  type RoleLanguage,
+} from "./answer-language";
+import { sandboxReason } from "./errors";
+import {
+  fullAccessLines,
+  openCodeNote,
+  permissionName,
+  takesPermission,
+} from "./role-permission";
 import { ErrorMessage } from "./parts";
 import "./control.css";
 
 const text = strings.control.role;
+
+/**
+ * Whether the agent starts in its worktree's sandbox. Where the sandbox is
+ * unavailable the field looks muted and gives the reason under it, but it
+ * still opens: a role that has it on must be able to choose «Выключено».
+ */
+export function WorktreeSandboxField(props: {
+  value: Common_SandboxMode;
+  capability?: Session_SandboxAvailability["worktree"];
+  busy?: boolean;
+  linked?: boolean;
+  fixedCheckout?: boolean;
+  /** Open the list at the field, as the other fields of a role's panel do. */
+  anchored?: boolean;
+  change: (value: Common_SandboxMode) => void;
+}) {
+  const words = strings.worktreeSandbox;
+  const id = createUniqueId();
+  const available = () => props.capability?.available === true;
+  const hint = () =>
+    !available()
+      ? (sandboxReason(props.capability?.reason) ?? words.unavailable)
+      : props.value === "worktree" && props.linked === false
+        ? props.fixedCheckout
+          ? words.sessionCheckout
+          : words.linked
+        : undefined;
+  return (
+    <div
+      class="single-agent-field worktree-sandbox-field"
+      data-unavailable={available() ? undefined : ""}
+    >
+      <label for={id}>{words.label}</label>
+      <Dropdown
+        id={id}
+        label={words.label}
+        anchored={props.anchored}
+        value={props.value}
+        busy={props.busy}
+        describedBy={hint() ? `${id}-hint` : undefined}
+        options={[
+          { value: "off", label: words.off },
+          {
+            value: "worktree",
+            label: words.worktree,
+            disabled: !available(),
+          },
+        ]}
+        onChange={props.change}
+      />
+      <Show when={hint()}>
+        <span id={`${id}-hint`} class="worktree-sandbox-hint">
+          {hint()}
+        </span>
+      </Show>
+    </div>
+  );
+}
+
+/**
+ * The language the role answers in. For OpenCode the field still opens on the
+ * saved value, and only «Как у клиента» can be chosen: it clears the value.
+ */
+export function AnswerLanguageField(props: {
+  client: Common_AccountClient;
+  value: RoleLanguage;
+  busy?: boolean;
+  /** Open the list at the field, as the other fields of a role's panel do. */
+  anchored?: boolean;
+  /** What the saved value does on this role, where the caller knows it. */
+  note?: string;
+  /** The note on what OpenCode leaves out, where it is not about the language alone. */
+  openCodeNote?: string;
+  change: (value: RoleLanguage) => void;
+}) {
+  const words = strings.answerLanguage;
+  const id = createUniqueId();
+  const taken = () => takesLanguage(props.client);
+  const note = () =>
+    taken()
+      ? props.note
+      : props.value
+        ? (props.openCodeNote ?? words.openCode)
+        : undefined;
+  const describedBy = () =>
+    [taken() ? undefined : `${id}-why`, note() ? `${id}-note` : undefined]
+      .filter(Boolean)
+      .join(" ") || undefined;
+  return (
+    <div
+      class="single-agent-field answer-language-field"
+      data-unavailable={taken() ? undefined : ""}
+    >
+      <label for={id}>{words.label}</label>
+      <Dropdown
+        id={id}
+        label={words.label}
+        anchored={props.anchored}
+        value={props.value ?? "client"}
+        busy={props.busy}
+        describedBy={describedBy()}
+        options={[
+          { value: "client", label: languageName(null) },
+          ...(["ru", "en"] as const).map((value) => ({
+            value,
+            label: languageName(value),
+            disabled: !taken(),
+          })),
+        ]}
+        onChange={(value) => props.change(value === "client" ? null : value)}
+      />
+      <Show when={!taken()}>
+        <span id={`${id}-why`} class="worktree-sandbox-hint">
+          {words.unavailable}
+        </span>
+      </Show>
+      <Show when={note()}>
+        <span id={`${id}-note`} class="worktree-sandbox-hint">
+          {note()}
+        </span>
+      </Show>
+    </div>
+  );
+}
+
+const accessWarnings = (
+  client: Common_AccountClient,
+  value: Common_RolePermission,
+  folderTrustOff: boolean,
+) =>
+  value === "full" && takesPermission(client)
+    ? fullAccessLines(client, folderTrustOff)
+    : [];
+
+/**
+ * What full access reaches. A form with several fields in a row draws it under
+ * the row, as wide as the row, and gives the fields its id.
+ */
+export function PermissionWarning(props: {
+  id: string;
+  client: Common_AccountClient;
+  value: Common_RolePermission;
+  folderTrustOff: boolean;
+}) {
+  const lines = () =>
+    accessWarnings(props.client, props.value, props.folderTrustOff);
+  return (
+    <Show when={lines().length}>
+      <div id={props.id} class="role-permission-warning">
+        <For each={lines()}>{(line) => <span>{line}</span>}</For>
+      </div>
+    </Show>
+  );
+}
+
+/**
+ * Whether the client asks before it acts. Under full access the field says what
+ * that reaches. For OpenCode it opens as the language does: a saved full access
+ * stays in view, and only «Как у клиента» can be chosen.
+ */
+export function PermissionField(props: {
+  client: Common_AccountClient;
+  value: Common_RolePermission;
+  busy?: boolean;
+  /** Open the list at the field, as the other fields of a role's panel do. */
+  anchored?: boolean;
+  /** What the saved value does on this role, where the caller knows it. */
+  note?: string;
+  folderTrustOff: boolean;
+  /** The form draws the warning itself, with this id. */
+  warningId?: string;
+  change: (value: Common_RolePermission) => void;
+}) {
+  const words = strings.rolePermission;
+  const id = createUniqueId();
+  const warningId = () => props.warningId ?? `${id}-warning`;
+  const warned = () =>
+    accessWarnings(props.client, props.value, props.folderTrustOff).length > 0;
+  const hints = () => {
+    const own = takesPermission(props.client) ? [] : [words.unavailable];
+    return props.note && !own.includes(props.note) ? [...own, props.note] : own;
+  };
+  return (
+    <div
+      class="single-agent-field role-permission-field"
+      data-unavailable={takesPermission(props.client) ? undefined : ""}
+    >
+      <label for={id}>{words.label}</label>
+      <Dropdown
+        id={id}
+        label={words.label}
+        anchored={props.anchored}
+        value={props.value}
+        busy={props.busy}
+        describedBy={
+          [
+            ...(warned() ? [warningId()] : []),
+            ...hints().map((_, index) => `${id}-${String(index)}`),
+          ].join(" ") || undefined
+        }
+        options={(["default", "full"] as const).map((value) => ({
+          value,
+          label: permissionName(value),
+          disabled: value === "full" && !takesPermission(props.client),
+        }))}
+        onChange={props.change}
+      />
+      <Show when={!props.warningId}>
+        <PermissionWarning
+          id={warningId()}
+          client={props.client}
+          value={props.value}
+          folderTrustOff={props.folderTrustOff}
+        />
+      </Show>
+      <For each={hints()}>
+        {(line, index) => (
+          <span id={`${id}-${String(index())}`} class="worktree-sandbox-hint">
+            {line}
+          </span>
+        )}
+      </For>
+    </div>
+  );
+}
+
+/** Both values of a role's profile, in the forms that start or replace an agent. */
+export function RoleProfileFields(props: {
+  client: Common_AccountClient;
+  language: RoleLanguage;
+  permission: Common_RolePermission;
+  busy?: boolean;
+  anchored?: boolean;
+  folderTrustOff: boolean;
+  /** The form draws the warning of full access itself, with this id. */
+  warningId?: string;
+  changeLanguage: (value: RoleLanguage) => void;
+  changePermission: (value: Common_RolePermission) => void;
+}) {
+  const full = () => props.permission === "full";
+  return (
+    <>
+      <AnswerLanguageField
+        client={props.client}
+        value={props.language}
+        busy={props.busy}
+        anchored={props.anchored}
+        // One note for both values stands under the permission.
+        openCodeNote={full() ? "" : undefined}
+        change={props.changeLanguage}
+      />
+      <PermissionField
+        client={props.client}
+        value={props.permission}
+        busy={props.busy}
+        anchored={props.anchored}
+        note={
+          full() && !takesPermission(props.client)
+            ? openCodeNote(props)
+            : undefined
+        }
+        folderTrustOff={props.folderTrustOff}
+        warningId={props.warningId}
+        change={props.changePermission}
+      />
+    </>
+  );
+}
 
 /** The role's control fields, where the core offers role control. */
 export function useRoleControl(
@@ -30,13 +316,20 @@ export function useRoleControl(
   };
 }
 
-/** control.md 6.4: the launch of this generation that nothing confirmed. */
+/**
+ * control.md 6.4: the launch of this generation that nothing confirmed. An agent
+ * at its limit has started, whatever its client reported: Codex reports only a
+ * finished turn, and its first one may end at the limit. The state stays
+ * `at_limit` after the reset, until the agent goes on.
+ */
 export function unverifiedLaunch(
   control: Common_ControlRole | undefined,
-  generation: number,
+  terminal: Pick<Common_Terminal, "generation" | "agent">,
 ): Common_ControlLaunch | null {
   const launch = control?.launch;
-  return launch?.state === "unverified" && launch.generation === generation
+  return launch?.state === "unverified" &&
+    launch.generation === terminal.generation &&
+    terminal.agent?.state !== "at_limit"
     ? launch
     : null;
 }

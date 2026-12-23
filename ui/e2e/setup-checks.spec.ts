@@ -91,6 +91,7 @@ type Options = {
   refresh?: "stale" | "fail" | "profile-output" | "fallback";
   windowsStub?: boolean;
   registrationPath?: string;
+  client?: { installed: boolean; program: string };
 };
 
 const profileOutput = "The login-shell profile wrote output";
@@ -226,6 +227,7 @@ function fixture(options: Options = {}) {
               default_home: "/synthetic/client-home",
               multi_account: true,
               checked_at: readAt,
+              ...options.client,
             },
           ],
           candidates: [],
@@ -824,6 +826,12 @@ test.describe("setup behavior", () => {
       });
       await expect(refresh).toBeEnabled();
       await expect(check).toBeDisabled();
+      // The pressed button springs back past its place: wait until it rests.
+      await check.evaluate(async (button) => {
+        await Promise.allSettled(
+          button.getAnimations().map((animation) => animation.finished),
+        );
+      });
       expect((await check.boundingBox())?.y).toBe(before?.y);
       expect((await refresh.boundingBox())?.y).toBeGreaterThan(before?.y ?? 0);
       core.release();
@@ -1141,3 +1149,88 @@ test.describe("setup behavior", () => {
     },
   );
 });
+
+for (const [language, width] of [
+  ["en", 390],
+  ["en", 1440],
+  ["ru", 390],
+  ["ru", 1440],
+] as const) {
+  const ru = language === "ru";
+  const program = String.raw`C:\Users\me\AppData\Local\Programs\nodejs\npm-global\codex.cmd`;
+  const cannotStart = ru
+    ? "Программа есть, но не запускается. Выполните node.exe --version в PowerShell на компьютере с adehq. Если ответа нет, установите Node.js. Если он есть, установите клиент заново через npm или установщиком поставщика."
+    : "The program is there but cannot start. Run node.exe --version in PowerShell on the computer running adehq. If there is no answer, install Node.js. Otherwise install the client again with npm or the vendor’s installer.";
+  const missingAdvice = ru
+    ? "Установите Codex, Claude Code или другой поддерживаемый клиент"
+    : "Install a client such as Codex or Claude Code";
+
+  test.describe(`a client npm installed on Windows at ${width}px in ${language}`, () => {
+    test.use({
+      locale: ru ? "ru-RU" : "en-US",
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      hasTouch: width === 390,
+      isMobile: width === 390,
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    });
+
+    for (const { name, installed, result, state, lines } of [
+      {
+        name: "found",
+        installed: true,
+        result: "ready",
+        state: ru ? "Найдено" : "Found",
+        lines: [`Codex: ${program}`],
+      },
+      {
+        name: "cannot-start",
+        installed: false,
+        result: "cannotStart",
+        state: ru ? "Не запускается" : "Does not start",
+        lines: [`Codex: ${program}`, cannotStart],
+      },
+    ]) {
+      test(`names its program: ${name}`, async ({ page }, info) => {
+        const core = await openDesktop(page, {
+          client: { installed, program },
+        });
+        // Git and an account are there, so the client's row is the only news.
+        core.fix();
+        const setup = panel(page);
+        await setup
+          .getByRole("button", { name: ru ? "Проверить" : "Check setup" })
+          .click();
+        const row = setup.locator(".setup-check-row").filter({
+          has: page.getByText(ru ? "Клиенты агентов" : "Agent clients", {
+            exact: true,
+          }),
+        });
+        await expect(row.locator(`[data-setup-result="${result}"]`)).toHaveText(
+          state,
+        );
+        await expect(row.locator("p")).toHaveText(lines);
+        await expect(row.locator("code")).toHaveText(program);
+        await expect(setup).not.toContainText(missingAdvice);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        expect(
+          await setup.evaluate(
+            (element) => element.scrollWidth - element.clientWidth,
+          ),
+        ).toBe(0);
+
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await row.evaluate((element) =>
+          element.scrollIntoView({ block: "center" }),
+        );
+        for (const line of await row.locator("p").all())
+          await expect(line).toBeInViewport({ ratio: 0.99 });
+        await shot(page, {
+          path: info.outputPath(`ade-454-${name}-${language}-${width}.png`),
+          animations: "disabled",
+        });
+      });
+    }
+  });
+}

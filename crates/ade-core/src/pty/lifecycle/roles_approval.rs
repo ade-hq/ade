@@ -45,15 +45,35 @@ pub(in crate::pty::lifecycle) fn resume_source(
 }
 
 /// The selection read by the planner is checked again under the store lock at admission.
+#[derive(Clone)]
 pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub request: Request,
+    pub principal: crate::wire::common::Principal,
+    pub op: String,
+    pub sandbox_override: Option<crate::wire::agents::SandboxMode>,
     pub selection: Option<ResolveArgs>,
     pub new_role: bool,
+    pub managed: bool,
     pub prompt: Option<String>,
     pub checked: Option<Checked>,
 }
 
 impl LaunchApproval {
+    pub(in crate::pty::lifecycle) fn sandbox(
+        &self,
+        store: &Store,
+        role: &AdapterRole,
+    ) -> Result<crate::wire::agents::SandboxPreference> {
+        let saved = store.role_record(&role.id, false).map_err(store_failure)?;
+        crate::ipc::control::grants::sandbox_preference(
+            store,
+            &self.principal,
+            &self.op,
+            saved.as_ref().unwrap_or(role),
+            self.sandbox_override,
+        )
+    }
+
     pub(in crate::pty::lifecycle) fn terms(
         &self,
         store: &Store,
@@ -62,7 +82,11 @@ impl LaunchApproval {
     ) -> Result<Terms> {
         let mut terms = self.request.role_terms(role);
         let subject = &mut terms.subject;
+        let sandbox = self.sandbox(store, role)?;
+        subject.terms.sandbox = Some(sandbox.mode);
+        subject.terms.sandbox_by = sandbox.by;
         subject.terms.client = Some(role.client);
+        subject.terms.managed = self.managed.then_some(true);
         subject.terms.model = Some(role.model.clone());
         subject.terms.effort = Some(role.effort.clone());
         subject.terms.worktree_id.clone_from(&row.worktree_id);

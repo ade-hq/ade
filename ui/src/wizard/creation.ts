@@ -21,7 +21,7 @@ import { describeError } from "../core/errors";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
 import { roleAreas, type RoleArea } from "../team/team-source";
-import type { AddedRole, AgentKey, Draft } from "./draft";
+import type { AddedRole, AgentKey, Draft, Introduced } from "./draft";
 import { folderFor } from "./folder";
 
 const text = strings.wizard.core;
@@ -101,8 +101,49 @@ export function addedKeys(added: readonly AddedRole[]): string[] {
   });
 }
 
-/** The answers as `project.plan` and `project.create` take them (projects.md 1). */
-export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
+/**
+ * The introduction a kind of role starts from (projects.md 1.1), in the
+ * interface's language. A role with a language of its own would choose its
+ * catalog here. Without role control every `ade` command is refused, so there
+ * is no introduction.
+ */
+export function introduction(kind: Introduced, control: boolean): string {
+  return control ? strings.wizard.introductions[kind] : "";
+}
+
+/**
+ * The introduction the single agent starts from (projects.md 1.2). Without
+ * role control it leaves out the `ade` commands, which such a core refuses.
+ */
+export function agentIntroduction(control: boolean): string {
+  const { agent, agentPlain } = strings.wizard.introductions;
+  return control ? agent : agentPlain;
+}
+
+/** A role's first message: the person's own text, else the introduction. */
+function firstMessage(
+  kind: Introduced,
+  prompt: string | null,
+  control: boolean,
+) {
+  const message = (prompt ?? introduction(kind, control)).trim();
+  return message ? { prompt: message } : {};
+}
+
+/** The single agent's introduction; the core refuses a blank one. */
+function ownIntroduction(prompt: string | null, control: boolean) {
+  const own = (prompt ?? agentIntroduction(control)).trim();
+  return own ? { introduction: own } : {};
+}
+
+/**
+ * The answers as `project.plan` and `project.create` take them (projects.md 1);
+ * `control` says whether the core offers role control.
+ */
+export function draftArgs(
+  draft: Draft,
+  control: boolean,
+): Common_ProjectCreateDraftArgs {
   const role = (key: AgentKey, title: string, start: "now" | "later") => {
     const pick = draft.agents[key];
     const model = pick.model.trim();
@@ -114,12 +155,14 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
       ...(pick.effort ? { effort: pick.effort } : {}),
       ...(pick.account ? { account_id: pick.account } : {}),
       start,
+      ...(key === "agent"
+        ? ownIntroduction(pick.prompt, control)
+        : firstMessage(key, pick.prompt, control)),
     };
   };
   const keys = addedKeys(draft.added);
   const added = draft.added.map((choice, index) => {
     const model = choice.pick.model.trim();
-    const prompt = choice.prompt.trim();
     return {
       key: keys[index] ?? `role-${index + 1}`,
       title: addedTitle(choice),
@@ -129,7 +172,7 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
       ...(choice.pick.account ? { account_id: choice.pick.account } : {}),
       start: "later" as const,
       standing: { area: choice.area, reason: choice.reason },
-      ...(prompt ? { prompt } : {}),
+      ...firstMessage(choice.introduction, choice.pick.prompt, control),
     };
   });
   return {
@@ -172,10 +215,11 @@ export function roleDetail(
     accountName(accounts, role.account_id),
     role.start === "now" ? text.startsNow : text.waits,
   ].join(", ");
-  if (!role.standing) return line;
   return [
     line,
-    text.standing(text.reasons[role.standing.reason]),
+    ...(role.standing
+      ? [text.standing(text.reasons[role.standing.reason])]
+      : []),
     ...(role.prompt_sha256 ? [text.firstPrompt] : []),
   ].join("; ");
 }

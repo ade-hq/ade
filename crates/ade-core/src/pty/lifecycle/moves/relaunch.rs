@@ -9,7 +9,7 @@ use crate::{
     pty::lifecycle::roles::roles_approval::LaunchApproval,
     wire::{
         accounts::ResolveArgs,
-        agents::{AdapterRole, RelaunchArgs},
+        agents::{AdapterRole, RelaunchArgs, RoleProfileInput},
     },
 };
 
@@ -20,6 +20,15 @@ pub(in crate::pty::lifecycle) struct RelaunchSource {
     pub account: String,
 }
 
+/// The account a relaunch goes to, and what it leaves of the role's saved account.
+pub(in crate::pty::lifecycle) struct RelaunchTarget<'a> {
+    pub account: &'a str,
+    /// The plan chose it. Without one the request or the person's choice names it.
+    pub pick: Option<Arc<managed_plan::Pick>>,
+    pub choice: managed_plan::route::Choice,
+    pub saves: bool,
+}
+
 pub(super) struct Launch {
     pub receipt: Receipt,
     pub approval: Option<LaunchApproval>,
@@ -27,9 +36,13 @@ pub(super) struct Launch {
     pub grace_ms: Option<u32>,
     model: Option<Option<String>>,
     effort: Option<Option<String>>,
+    pub profile: Option<RoleProfileInput>,
     source_model: Option<String>,
     source_effort: Option<String>,
     pub lost: Vec<MoveLoss>,
+    /// What the finished move writes about the role's saved account (accounts.md 3.4).
+    pub saved: (managed_plan::route::Choice, bool),
+    pick: Option<Arc<managed_plan::Pick>>,
 }
 
 impl Launch {
@@ -44,6 +57,7 @@ impl Launch {
             if let Some(effort) = &self.effort {
                 role.effort.clone_from(effort);
             }
+            role.patch_profile(self.profile);
         }
     }
 
@@ -103,10 +117,16 @@ impl Manager {
         (service, store): (&Arc<Service>, &SharedStore),
         (receipt, args, approval_id): (&Receipt, &RelaunchArgs, Option<&str>),
         source: RelaunchSource,
-        target: &str,
+        to: RelaunchTarget<'_>,
         order: MutexGuard<'_, ()>,
     ) -> Result<JsonObject> {
         let src = &source;
+        let target = to.account;
+        let picked = to.pick.as_ref().map(|pick| {
+            let mut role = source.role.clone();
+            pick.apply(&mut role);
+            (role.model, role.effort)
+        });
         let id = src
             .binding
             .id
@@ -164,16 +184,28 @@ impl Manager {
                 approval: None,
                 prompt: args.prompt.clone(),
                 grace_ms: args.grace_ms,
-                model: args.model.clone(),
-                effort: args.effort.clone(),
+                model: picked
+                    .as_ref()
+                    .map(|(model, _)| model.clone())
+                    .or_else(|| args.model.clone()),
+                effort: picked
+                    .as_ref()
+                    .map(|(_, effort)| effort.clone())
+                    .or_else(|| args.effort.clone()),
+                profile: args.profile,
                 source_model: adapter.binding.model.clone(),
                 source_effort: adapter.binding.effort.clone(),
                 lost: Vec::new(),
+                saved: (to.choice, to.saves),
+                pick: to.pick.clone(),
             };
             let mut role = src.role.clone();
             launch.preferences(&mut role, false);
             let mut approval = LaunchApproval {
                 request: ApprovalRequest::for_receipt(&launch.receipt.request, approval_id),
+                principal: launch.receipt.request.principal.clone(),
+                op: launch.receipt.request.op.clone(),
+                sandbox_override: args.sandbox,
                 selection: Some(ResolveArgs {
                     client: src.binding.client,
                     account_id: Some(target.into()),
@@ -181,6 +213,7 @@ impl Manager {
                     project_id: Some(role.project_id.clone()),
                 }),
                 new_role: false,
+                managed: crate::pty::managed::writes_in_dialogue(&adapter),
                 prompt: args.prompt.clone(),
                 checked: None,
             };
@@ -191,17 +224,32 @@ impl Manager {
                 return Err(refusal);
             }
             let terms = approval.terms(&db, &role, &src.row)?;
-            let checked = service
-                .approvals
-                .check(service, &db, &approval.request, terms)?;
-            if let Some(result) = launch.receipt.admit(&mut db, &phase, &[])? {
+            let checked =
+                service
+                    .approvals
+                    .check(service, &db, &approval.request, terms.clone())?;
+            super::super::roles::sandbox_preflight(
+                service,
+                terms.subject.terms.sandbox.unwrap_or_default(),
+                &db,
+                src.row.worktree_id.as_deref(),
+            )?;
+            super::super::roles::sandbox_account_preflight(
+                service,
+                terms.subject.terms.sandbox.unwrap_or_default(),
+                &db,
+                src.binding.client,
+                Some(target),
+            )?;
+            let decision =
+                (to.pick.as_ref()).and_then(|pick| pick.admitted(None, src.row.generation + 1));
+            let changes = managed_plan::history::changes(decision.as_ref());
+            if let Some(result) = launch.receipt.admit(&mut db, &phase, &changes)? {
                 return Ok(result);
             }
             service.approvals.consume(service, &checked);
-            if approval_id.is_some() {
-                approval.checked = Some(checked);
-                launch.approval = Some(approval);
-            }
+            approval.checked = Some(checked);
+            launch.approval = Some(approval);
             publish_receipt(service, &db, &launch.receipt)?;
             launch
         };
@@ -246,7 +294,7 @@ impl Manager {
             stopped_source: false,
             relaunch: Some(launch),
             automatic: None,
-            plan_pick: None,
+            plan_pick: to.pick,
         }
         .drive_with_hold(hold);
         receipt
@@ -308,12 +356,12 @@ impl Pending<'_> {
                 let Some(process) = process else {
                     return self.admit_ready(launch, &adapter, None);
                 };
+                let last_write = process.writer.last_write();
                 let held = if wait_ms == 0 {
                     process.writer.hold_for_handover();
                     true
                 } else {
-                    let last_write = process.writer.last_write();
-                    adapter.confirmed_idle(last_write)
+                    crate::pty::rest::stands(&adapter, &process.writer, last_write)
                         && process.writer.check_handover_idle(last_write, true)
                 };
                 if held {
@@ -321,12 +369,7 @@ impl Pending<'_> {
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return Err(error(
-                        ErrorCode::NotIdle,
-                        "The agent did not confirm idle",
-                        true,
-                        json!({}),
-                    ));
+                    return Err(crate::pty::rest::not_idle(&adapter, &process.writer));
                 }
                 remaining
             };
@@ -343,7 +386,12 @@ impl Pending<'_> {
         hold: Option<InputHold>,
     ) -> Result<(MoveRecord, Option<i64>, Option<InputHold>)> {
         let src = self.source;
-        self.service.admit_move_target(&TargetRequest {
+        let permission = {
+            let mut role = live_role(&self.store.lock().expect("store poisoned"), &src.role.id)?;
+            launch.preferences(&mut role, false);
+            role.permission()
+        };
+        let request = TargetRequest {
             role_key: &src.role.id,
             source: &src.account,
             target: self.target,
@@ -352,7 +400,18 @@ impl Pending<'_> {
             project: Some(&src.role.project_id),
             confirm_spend: false,
             billing: None,
-        })?;
+            permission,
+        };
+        if let Some(pick) = &launch.pick {
+            self.service.admit_managed_move_target(&request)?;
+            pick.recheck(
+                self.service,
+                &self.store.lock().expect("store poisoned"),
+                None,
+            )?;
+        } else {
+            self.service.admit_move_target(&request)?;
+        }
         let mut db = self.store.lock().expect("store poisoned");
         if let Some(approval) = &launch.approval {
             let mut role = live_role(&db, &src.role.id)?;
@@ -376,11 +435,9 @@ impl Pending<'_> {
         if evidence == Err("continuation_pending") {
             launch.lost.push(MoveLoss::PendingContinuation);
         }
-        if last_write.is_some_and(|write| {
-            adapter
-                .last_prompt_submit
-                .is_none_or(|submitted| write > submitted)
-        }) || hold.as_ref().is_some_and(|hold| hold.0.writer.unsettled())
+        if hold
+            .as_ref()
+            .is_some_and(|hold| hold.0.writer.line_stands() || hold.0.writer.unsettled())
         {
             launch.lost.push(MoveLoss::PromptInput);
         }

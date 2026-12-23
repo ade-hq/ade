@@ -19,6 +19,7 @@ import {
   shot as checkedShot,
   type FixtureBuild,
 } from "./support/core-build";
+import { expectColumns } from "./support/columns";
 import type {
   Common_CodexDialogueSetup,
   Common_DialogueItem,
@@ -1371,7 +1372,7 @@ const outputLabels = {
 const linkTarget = "https://destination.example/guide";
 const setupTarget = "https://destination.example/setup";
 const bareTarget = "https://destination.example/run";
-const inlineExample = "`[Example](https://destination.example/example)`";
+const inlineExample = "[Example](https://destination.example/example)";
 const hostTarget = "http://127.0.0.1:8800/guide";
 const literalHtml = "<strong data-fixture-html>Raw HTML</strong>";
 const unsafeLink = "[Unsafe](javascript:void(0))";
@@ -1422,7 +1423,7 @@ function outputDialogue(): Line[] {
             "```",
             `Here's the [Guide](${linkTarget}) when it's ready.`,
             `Open "[Setup](${setupTarget})" or «${bareTarget}».`,
-            `Local preview: \`${hostTarget}\`. Example: ${inlineExample}`,
+            `Local preview: \`${hostTarget}\`. Example: \`${inlineExample}\``,
             `${literalHtml} ${unsafeLink}`,
             "```sh",
             partialCommand,
@@ -1483,18 +1484,7 @@ for (const locale of ["ru", "en"] as const) {
         phone,
       });
       if (!phone) {
-        if (width === 1024) {
-          // Show the desktop rail beside the content for the reference capture.
-          await page.addStyleTag({
-            content: `
-              .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-              .sections { grid-row: 2; grid-column: 1; display: flex; }
-              .shell { grid-row: 2; grid-column: 2; }
-              .topbar-menu { display: none; }
-            `,
-          });
-        }
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        await expectColumns(page);
         await expect(page.locator("nav.rail .project-list")).toBeVisible();
       }
       const terminal = page.locator(".role-view-terminal");
@@ -1519,6 +1509,7 @@ for (const locale of ["ru", "en"] as const) {
       ).toBeVisible();
       await actions.scrollIntoViewIfNeeded();
       if (phone) await guide.scrollIntoViewIfNeeded();
+      await expectColumns(page);
       await shot(page, info, `ade-249-${locale}-${width}-terminal`);
 
       const copyLink = guide.getByRole("button", {
@@ -1720,7 +1711,9 @@ for (const locale of ["ru", "en"] as const) {
       await expect(reply).toContainText(literalHtml);
       await expect(reply.locator("[data-fixture-html]")).toHaveCount(0);
       await expect(reply).toContainText(unsafeLink);
-      await expect(reply).toContainText(inlineExample);
+      await expect(reply.locator("code.markdown-code")).toHaveText(
+        inlineExample,
+      );
       const inline = reply.getByRole("link", { name: "Guide", exact: true });
       await expect(reply.getByRole("link")).toHaveCount(phone ? 3 : 4);
       const setup = reply.getByRole("link", { name: "Setup", exact: true });

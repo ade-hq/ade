@@ -1338,7 +1338,7 @@ test("offers the sign-ins found in other folders before a new empty folder", asy
     exact: true,
   });
   await expect(codexCheck).toHaveAccessibleDescription(
-    "Проверка запустит Codex в этой папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
+    "«Проверить вход» запускает Codex в папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
   );
   await expect(
     codexRow.getByText("work-codex@example.invalid, plus"),

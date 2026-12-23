@@ -32,15 +32,40 @@ Arguments are `ProjectCreateArgs` (section 2.1). Client names map `claude` to `c
 | Код | `code: "existing"` with `source` a folder path (`:218-221`, `:445-472`) | `code: {kind: "folder", path}` | yes; the field takes a folder path only |
 | Код | «Клонировать по ссылке», with the repository URL | `code: {kind: "clone", url}` | yes, card S5a-3 (section 11) |
 | Агенты | new choice «Команда» or «Один агент» **[owner]** | `agent_mode`: `team` or `single` | yes; the UI's default is `team` |
-| Агенты, team | ПМ, fixed (`fixedRoles`, `:606-633`): client, model, account | `roles[]`: `{key: "pm", title: «ПМ», client, model?, account_id?, start: "now"}` | yes |
-| Агенты, team | Разработка, fixed (`:625-631`) | `{key: "lead", title: «Разработка», client, model?, account_id?, start: "later"}` **[owner]** | yes |
-| Агенты, team | each added `RoleChoice` (`roles.ts:35-43`): `area`, `name`, `client`, `model`, `account`, `reason`, `instruction` | `{key, title: name, client, model?, account_id?, start: "later", standing: {area, reason}, prompt?: instruction}`. `key` is the area (`design`, `marketing`, `content`, `outreach`, `devops`); for `other` it is `folderFor(name)`, or `role-<n>` when that is empty or not a key the core takes on every platform (a title in another script, or a Windows device name such as `aux`); a key already taken in the list gets `-2`, `-3` | yes; `reason` and `area` are kept for the roster (section 9), `instruction` becomes the role's first prompt at its first start |
-| Агенты, single | client, account and model, as the single-agent start form asks them (`ui/src/core/SingleAgent.tsx:380-410`) | `roles: [{key: "agent", title, client, model?, account_id?, start: "now"}]`, the title as that form sets it | yes |
+| Агенты, team | ПМ, fixed (`fixedRoles`, `:606-633`): client, model, account | `roles[]`: `{key: "pm", title: «ПМ», client, model?, account_id?, start: "now", prompt?}`, the prompt being its first message (1.1) | yes |
+| Агенты, team | Разработка, fixed (`:625-631`) | `{key: "lead", title: «Разработка», client, model?, account_id?, start: "later", prompt?}` **[owner]**, the prompt being its first message (1.1) | yes |
+| Агенты, team | each added `RoleChoice` (`roles.ts:35-43`): `area`, `name`, `client`, `model`, `account`, `reason`, `instruction` | `{key, title: name, client, model?, account_id?, start: "later", standing: {area, reason}, prompt?: instruction}`, the instruction starting from an introduction (1.1). `key` is the area (`design`, `marketing`, `content`, `outreach`, `devops`); for `other` it is `folderFor(name)`, or `role-<n>` when that is empty or not a key the core takes on every platform (a title in another script, or a Windows device name such as `aux`); a key already taken in the list gets `-2`, `-3` | yes; `reason` and `area` are kept for the roster (section 9), `instruction` becomes the role's first prompt at its first start |
+| Агенты, single | client, account and model, as the single-agent start form asks them (`ui/src/core/SingleAgent.tsx:380-410`) | `roles: [{key: "agent", title, client, model?, account_id?, start: "now", introduction?}]`, the title as that form sets it, the introduction from 1.2 | yes |
 | Агенты | effort | not asked: `effort` omitted, the client's own default | |
 | Агенты | account on demo data is a name (`team-source.ts:220-223`) | on the real core the UI offers `account.list` entries and sends `account_id` | yes |
 | План | cost per role and in total (`teamCost`, `:635-640`) | none: not part of the plan | hidden on the real core until S4's spend ledger gives costs; never shown as zero |
 | План | plan lines (`:851-864`): folder, PM "and its files", roles, readiness | none | the UI shows the steps of section 7; "its files" and readiness are S5b and leave the S5a plan |
 | План | «Да, создать» | `project.create` with `plan_hash` from `project.plan` and the client's `op_id` (section 6) | yes |
+
+### 1.1 The introductions
+
+Each role of a team starts from an introduction, its first message: who the role is, the `ade` commands for tasks, roles, mail, proposals and decisions, and where the project's rules are. There is one text per kind of role: PM, lead, worker and reviewer (`ui/src/i18n/introductions/`), each under 250 words, since it is sent once and stays in the role's context.
+
+- The PM gets the PM's text and the lead the lead's. For an added role the person picks the worker's or the reviewer's text. The pick chooses the text only: the role's control set stays the one its key gives it.
+- The agents step shows the text in «Первое задание», where the person can change or empty it. An emptied text sends no `prompt`, and the role starts with no first message. Beside the text of a role that starts with the creation, the step says that the role reads it at once and answers, which uses the account's limit; with the field emptied it says that the role waits for the person to write. The plan step shows each text that will be sent under its role; the plan itself holds only the `prompt_sha256`.
+- The PM's text asks for one first step: look at the project read-only, greet the owner, ask one question and wait. Before the owner answers, the PM is told to start no roles and to create or change nothing.
+- The text goes out as `roles[].prompt` and in no other way. The start of a role that starts now carries it, and a role that waits keeps it for its first start from the «Агенты» tab (section 5: `ade role start` brings a brief or a task in its place). A repeated or continued creation sends it once.
+- The text is in the interface's language at the time of the plan. `introduction()` in `ui/src/wizard/creation.ts` is the one place that chooses it; a language of the role's own belongs there.
+- Every command in the texts stands between backticks, and a unit test of `crates/ade-core/src/cli` runs each through the parser of `ade`, so a renamed command or flag fails it.
+- Where the core does not offer the feature `control` (control.md 3.3), it refuses every `ade` command, so no introduction is used: the field starts empty, nothing is sent unless the person types a text, and the choice between the worker's and the reviewer's text is not shown. The last `welcome` decides; a dropped connection changes nothing.
+- A role added after the creation has no introduction. The single agent's is another kind of text (1.2).
+
+### 1.2 The introduction of a single agent
+
+A project's one agent is introduced without a turn: it does nothing and uses nothing of the account's limits before the person writes. Its text is therefore no `prompt`. It goes out as `roles[].introduction` and reaches the client as additional instructions, in the client's own way, at every launch of the role (adapters.md 4.6). The person's first message is the first turn, and the model reads the text with it.
+
+- The core takes the field with `agent_mode: "single"` only. A role of a team that has one is a problem of the plan: `invalid_argument` at `/roles/<n>/introduction` with `reason: "single_only"`. A text that is blank or longer than 4,000 characters has `reason: "length"`, and one with a NUL character `reason: "characters"`. Without the field nothing is passed.
+- The plan holds `introduction_sha256` and never the text, as with a prompt, so the person's yes binds to it. A launch record has `<introduction>` in its place.
+- The text belongs to the role and is no brief: a handover pack does not carry it, and the launch that takes the handover over gets it as every launch does.
+- It is passed while the project's mode is `single`. In a project that becomes a team the stored text stays and is not passed, since it says that the agent is the only one. When the project goes back to one agent, the next launch passes it again. It is deleted with the role.
+- The default text names only commands the core takes from a single agent (control.md 4.3); an agent without a team has no task commands of its own. Where the core does not offer the feature `control` (control.md 3.3), it refuses every `ade` command, and the field starts with the same text without the commands: who runs the agent, how it asks the owner, and where the project's rules are. The feature decides and never the name of the system. Both variants are `agent` and `agentPlain` in `ui/src/i18n/introductions/`, and `agentIntroduction()` in `ui/src/wizard/creation.ts` chooses between them. Both have the agent ask with the tool `AskUserQuestion` if it is available, since Claude Code's tool tells ADE at once that a person is needed and a question at the end of a turn does not, and else in its terminal.
+- The agents step shows the text in «Вводная для агента» under the agent's account and model, where the person can change or empty it. An emptied or blank text sends no `introduction`. The step says that the agent reads it with the person's first message and does nothing before that. For Antigravity it says instead that nobody has checked yet whether the client reads it. The plan step shows the text under the agent when its plan has `introduction_sha256`. A team sends none.
+- Projects that exist already have no text, and no operation changes it after the creation.
 
 ## 2. Operations
 
@@ -66,7 +91,7 @@ ProjectCreateRole = {
   start: "now" | "later",
   standing?: {area: "development"|"design"|"marketing"|"content"|"outreach"|"devops"|"other",
               reason: "account"|"channel"|"schedule"|"queue"|"approval"},
-  prompt?: AdapterPrompt
+  prompt?: AdapterPrompt, introduction?: AdapterIntroduction
 }
 ```
 
@@ -77,11 +102,11 @@ Rules: `single` has exactly one role, key `agent`. `team` has a role with key `p
 - `root` and `target` (display and canonical), `root_missing` (the root will be created, section 4), `kind`, and `found`: for `new` or `clone` `none` or `empty_dir`, and for a continue also `own_leftover` (section 7.2); for `folder` `repository`.
 - For `new`: `branch` `main` **[owner]** and `identity`, the author and committer of the first commit (section 3). For `folder`: the repository's evidence that the register step checks again (section 7.1): the canonical top level and its file id, the canonical common directory and its file id, the checked-out branch (null when detached) and the `HEAD` commit (null before the first commit). A `clone` plan gives `clone_url` after validation and has `branch: null`. An invalid URL is omitted from the plan and gives `invalid_argument` at `/code/url` with `reason: "clone_url"`.
 - `key`, `name`, `agent_mode`.
-- `roles`: each role as given, with `prompt` replaced by `prompt_sha256`. For each role with `start: "now"`, `account_id` is the account the start will use: the role's own `account_id` when given, else the account `account.resolve` names now (accounts.md 3.1); the start passes exactly that id (section 5). For a role with `start: "later"`, `account_id` is the given one or null.
+- `roles`: each role as given, with `prompt` replaced by `prompt_sha256` and `introduction` by `introduction_sha256`. For each role with `start: "now"`, `account_id` is the account the start will use: the role's own `account_id` when given, else the account `account.resolve` names now (accounts.md 3.1); the start passes exactly that id (section 5). For a role with `start: "later"`, `account_id` is the given one or null.
 - `writes`: every write in order, each `{step, what, path?, key?}`: `root` (only when the root is missing), `dir`, `git_init` and `commit` (with its message) for `new`, or `clone` for `clone`, then `register`, `role` per key, `start` per key with `start: "now"`. ADE writes nothing outside this list (section 4).
 - `problems`: `[{code, pointer?, details}]`, the refusals of section 2.2, in the order of the checks.
 
-`plan_hash` is SHA-256 in hex of the plan without `problems`, canonicalised by RFC 8785 as core-ipc 2.8 does. It covers the target and base, the declared writes and the roles with their accounts, so «Да» binds to all of them (ADE-1b S5). A prompt is covered by its hash only.
+`plan_hash` is SHA-256 in hex of the plan without `problems`, canonicalised by RFC 8785 as core-ipc 2.8 does. It covers the target and base, the declared writes and the roles with their accounts, so «Да» binds to all of them (ADE-1b S5). A prompt and an introduction are covered by their hashes only.
 
 ### 2.2 `project.create` (`op_id`)
 
@@ -142,8 +167,8 @@ Checks 2 to 4 and the admission run inside one core-wide creation lock, so two c
 
 - Mode. `project.create` writes `projects.agent_mode` from `agent_mode` in the registration's transaction, and the record reader and the views read the column instead of deriving the mode from the origin. The sandbox's registration keeps writing `team`; `project.register` keeps writing `single`. `agent.start` checks the stored mode instead of the sandbox origin: in `single` only the key `agent` (`single_agent_project` otherwise, adapters.md 9), in `team` any key.
 - Roles. The `roles` step writes, per role and in the order given, one transaction each: the `roles` row in `never_started` with `key`, `title`, `client`, `model`, `effort`, the main worktree (`worktree_id` null), `standing` and `first_prompt` (section 9), and, when the plan names an `account_id` for the role, the `role_accounts` row `(role, client, account)`: the role rule of accounts.md 3.1 and 3.4. Without one no row is written and a later start resolves by the project and default rules (3.1 rules 3 and 4). The project's own settings (`account.project.set`: allowed list, shares) are not written; account pinning per project is not in the wizard.
-- First start. The `start` step calls `agent.start` for each role with `start: "now"`, in order: `{project_id, role: {key, title}, client, cwd: {kind: "project"}, account_id, model?, effort?, prompt?}`, where `account_id` is exactly the approved account (2.1), passed as the explicit account of accounts.md 3.1 rule 1. The creation row keeps the approved account of each role that starts now in its stored plan (`plan.roles[].account_id`); every start that has not happened yet, in `project.create`, in a continue and in `project.create_choose_account`, takes it from there and never resolves again. The start never resolves another account by itself, so the PM never runs on an account the owner did not see in the plan (realistic event: the default account changes, or an account signs out, between «Да» and the start). The ceiling and share gate (accounts.md 4.4), the launch per client (adapters.md 4) and the role tab (adapters.md 1.2) are those of `agent.start`. The PM gets no prompt written by ADE in S5a; the setup brief that would make it ask the owner questions is S5b **[owner]**.
-- Roles that wait (`start: "later"`) stay `never_started`. The «Агенты» tab lists them from `role.list` with «Запустить», which is `agent.start` for the role's key; the start of a `never_started` role with a `first_prompt` and no `prompt` in the request uses it. The column is kept after that start as the role's brief, the source of a handover pack's task (`docs/contracts/handover.md` 2.1, ADE-107), and deleted when the role is removed.
+- First start. The `start` step calls `agent.start` for each role with `start: "now"`, in order: `{project_id, role: {key, title}, client, cwd: {kind: "project"}, account_id, model?, effort?, prompt?}`, where `account_id` is exactly the approved account (2.1), passed as the explicit account of accounts.md 3.1 rule 1. The creation row keeps the approved account of each role that starts now in its stored plan (`plan.roles[].account_id`); every start that has not happened yet, in `project.create`, in a continue and in `project.create_choose_account`, takes it from there and never resolves again. The start never resolves another account by itself, so the PM never runs on an account the owner did not see in the plan (realistic event: the default account changes, or an account signs out, between «Да» and the start). The ceiling and share gate (accounts.md 4.4), the launch per client (adapters.md 4) and the role tab (adapters.md 1.2) are those of `agent.start`. The PM's `prompt` is its introduction (1.1); the setup brief that would make it ask the owner questions about the project is S5b **[owner]**.
+- Roles that wait (`start: "later"`) stay `never_started`. The «Агенты» tab lists them from `role.list` with «Запустить», which is `agent.start` for the role's key; the start of a `never_started` role with a `first_prompt` and no `prompt` in the request uses it. `ade role start` always brings a prompt, the brief or the task, so a waiting role that is first started that way gets that prompt and not its introduction. The column is kept after that start as the role's brief, the source of a handover pack's task (`docs/contracts/handover.md` 2.1, ADE-107), and deleted when the role is removed.
 - Which start at once: team, the PM; single, the agent. Development and added roles wait until the owner starts them, or until the PM starts them through S3's role controls **[owner]**. Reasons: a standing session spends tokens while idle (the wizard says so, `ui/src/i18n/ru.ts` `plan.cost`), a lead without a task has nothing to do, and one start keeps the first failure easy to read.
 - Single-agent mode. Written: the project with `agent_mode: "single"`, one role `agent` with its account row, its start. Hidden in the wizard: the team list, «Разработка», the role form, the standing fields and the team cost. The project opens on «Обзор» with the single-agent view of adapters.md 9. Switching to `team` later is S3's (adapters.md 9).
 
@@ -253,13 +278,21 @@ Readiness beyond "folder, repository, registered, roles written, first role star
 
 One migration step to the next schema version (core-ipc 6.4); section 15 of core-ipc gives the SQL: a table `project_creations` with the fields of section 8 plus the journal with its evidence (substep states, the first commit, the child `op_id`s and the undo items), the plan, its hash, the arguments with their prompts (deleted when the creation ends `done`, is cancelled or dismissed), and `dismissed_at`; a unique index on the target among creations in `running`, `cancelling` and `failed`; and two columns on `roles`: `first_prompt` (kept after the role's first start as its brief for the handover pack, handover.md 2.1; deleted when the role is removed) and `standing` (JSON `{area, reason}`). `AdapterRole` gains `standing` and `first_prompt_set` (a boolean, never the text). The `AdapterPrompt` rule "never stored after the launch" still holds for every other prompt: the creation's copy of the text is kept only until the launch that uses it, or until the creation ends; the role's `first_prompt` is the one kept text, as the role's brief.
 
+Schema version 31 adds the introduction of a single agent (1.2):
+
+```sql
+ALTER TABLE roles ADD COLUMN introduction TEXT;  -- NULL: none
+```
+
+Existing roles have none. The creation writes the text in the transaction that writes its role, a launch reads it only while the project's `agent_mode` is `single`, and the removal of the role sets it to NULL, as with `first_prompt`. No view and no event carries it. An older core that meets version 31 reports `store_too_new` and leaves the store as it is (core-ipc 6.2, 6.4).
+
 The S5a-3 migration adds `clone` to the stored creation kinds. It preserves existing `new` and `folder` rows and the unique index for live creation targets.
 
 Retention: a `done` or `cancelled` row is deleted 30 days after it ended, as receipts are (core-ipc 2.8); a `failed` row stays until it is continued, cancelled or dismissed.
 
 ## 10. S5b: what S5a leaves out
 
-- The PM's own setup plan: its first prompt (the setup brief), the team files it writes, a task board and labels, a GitHub repository, its remote and first push. Creating a GitHub repository or App only through an integration the owner approves (ADE-1b S5); nothing purchased by default.
+- The PM's own setup plan: the setup brief that follows its introduction (1.1), the team files it writes, a task board and labels, a GitHub repository, its remote and first push. Creating a GitHub repository or App only through an integration the owner approves (ADE-1b S5); nothing purchased by default.
 - The readiness checklist: a live list after the five steps, red until each check passes, stale after a day: the remote and its push target, CI found by `project.ci`, the gate command, the board, the team files, each standing role's account with room in its limits (accounts.md 4), the first task worktree.
 - Recovery UI beyond section 7: a page per creation with each write and its own undo, the owner's steps («нужны вы») and «Я сделал, продолжайте».
 - S11's offers in onboarding: skills, memory, import of existing skills, optional tools, each by consent.
@@ -293,7 +326,7 @@ Card S5a-3, clone from a URL:
 | A «Команда» or «Один агент» choice, and its default | the choice in the agents step, default `team` | UI default; `agent_mode` exists |
 | PM and Разработка always in a team | both fixed | UI; the `pm` rule of 2.1 if the PM becomes optional |
 | Which roles start at once | the PM, or the single agent | UI default; `roles[].start` exists |
-| What the PM is told at its start | nothing | S5b's setup brief; `roles[].prompt` exists |
+| What the PM is told at its start | its introduction (1.1), through `roles[].prompt` | S5b's setup brief |
 | Clone from a URL | «Клонировать по ссылке» in the code step | sections 3 and 11 |
 | Branch `main`, an empty first commit with ADE's trailer, his identity or ADE's | as section 3 | this contract, section 3 |
 | Cancel deletes nothing on disk | as section 7.4 | this contract, section 7.4 |

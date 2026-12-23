@@ -1,5 +1,6 @@
 //! Supervised Git and the worktree registry (core-ipc.md §4.4).
 
+mod cleanup;
 mod create;
 mod holders;
 mod merge;
@@ -28,6 +29,7 @@ use crate::wire::common::{Error, Timestamp};
 use crate::wire::events::SubscriptionData;
 use crate::wire::worktrees::Lock;
 
+pub use cleanup::{cleanup_plan, pin_worktree};
 pub use create::create_worktree;
 pub(crate) use create::create_worktree_with_approval;
 pub use holders::project_holders;
@@ -36,7 +38,7 @@ pub(crate) use operation::CREATE_PROJECT_OPERATION;
 pub use porcelain::read_git_worktrees;
 pub use queue::{RepositoryQueue, RepositoryTurn};
 pub use recovery::{recover_worktrees_at_startup, settle_git_step};
-pub(crate) use registry::listed_path;
+pub(crate) use registry::{is_recorded_repository, listed_path};
 pub use registry::{
     list_worktrees, probe_registration, read_worktrees, reconcile_project, verify_identity,
 };

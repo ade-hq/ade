@@ -106,7 +106,9 @@ fn reaper(mut child: Child) {
 }
 
 fn run_control(args: &[&str], bound: Duration) -> Result<(ExitStatus, String), PlatformError> {
-    let mut child = Command::new("systemctl")
+    let mut command = Command::new("systemctl");
+    process::inherit_files(&mut command, None);
+    let mut child = command
         .args(["--user", "--no-ask-password", "--no-pager"])
         .args(args)
         .env("LC_ALL", "C")
@@ -374,7 +376,7 @@ impl LinuxLifetime {
                 command.env(TEST_PATHS_ENV, "1");
             }
         }
-        process::session(&mut command, false, || Ok(()))?;
+        process::detached_session(&mut command)?;
         let mut child = command
             .spawn()
             .map_err(|e| PlatformError::io("start detached core", e))?;

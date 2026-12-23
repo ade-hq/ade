@@ -345,6 +345,21 @@
       "properties": { "op": { "const": "core.status" }, "args": { "$ref": "#/$defs/Empty" }, "op_id": false },
       "unevaluatedProperties": false
     },
+    "SandboxAvailability": {
+      "type": "object",
+      "required": ["worktree"],
+      "properties": {
+        "worktree": {
+          "type": "object",
+          "required": ["available"],
+          "properties": { "available": { "type": "boolean" }, "reason": { "type": "string", "minLength": 1 } },
+          "if": { "properties": { "available": { "const": false } } },
+          "then": { "required": ["reason"] },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "status_result": {
       "type": "object",
       "required": ["core", "store", "git", "environment", "projects_root", "limits"],
@@ -355,7 +370,9 @@
         "environment": { "$ref": "common.schema.json#/$defs/EnvInfo" },
         "projects_root": { "$ref": "common.schema.json#/$defs/AbsPath" },
         "skip_folder_trust": { "type": "boolean" },
+        "new_roles_permission": { "$ref": "common.schema.json#/$defs/RolePermission" },
         "limits": { "$ref": "#/$defs/Limits" },
+        "sandbox": { "$ref": "#/$defs/SandboxAvailability" },
         "close_behavior": { "$ref": "#/$defs/CloseBehavior" },
         "restore_summary": { "type": "array", "items": { "$ref": "#/$defs/RestoreEntry" } },
         "control": { "$ref": "common.schema.json#/$defs/ControlAvailability" }

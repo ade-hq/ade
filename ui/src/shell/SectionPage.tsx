@@ -2,24 +2,25 @@
 // and «Ресурсы», «Настройки» in sections, and «Обзор» with what waits.
 import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { useControlActions } from "../core/ApprovalRows";
-import { ApprovalsOverview } from "../core/ApprovalsOverview";
 import { CurrentRestoreSummary } from "../core/RestoreSummary";
 import { useCore } from "../core/parts";
 import { strings } from "../strings";
 import { GlobalRoster } from "../team/GlobalRoster";
 import { LocalModelsPage } from "../usage/LocalModelsPage";
 import { UsagePage } from "../usage/UsagePages";
+import { useWaiting } from "../waiting/waiting";
+import { WaitingOverview } from "../waiting/WaitingOverview";
+import type { WaitingOpeners } from "../waiting/WaitingRows";
 import type { RailEntry } from "./section-list";
 import { SettingsPage } from "./Settings";
 
 const text = strings.shell;
 
-/** What a section without data yet will show. */
-function LaterNote(props: { said: string }) {
+/** What a section will show, while it has nothing. */
+function LaterNote(props: { said: string; title: string }) {
   return (
     <p class="section-empty">
-      <span class="section-empty-title">{text.sectionLater}</span>
+      <span class="section-empty-title">{props.title}</span>
       <span>{props.said}</span>
     </p>
   );
@@ -27,6 +28,8 @@ function LaterNote(props: { said: string }) {
 
 export function SectionPage(props: {
   entry: RailEntry;
+  /** Where a row of «Обзор» leads that opens another place. */
+  open: WaitingOpeners;
   /** The developer tools for «Настройки», where the build has them. */
   developer?: JSX.Element;
   developerShown?: boolean;
@@ -35,18 +38,13 @@ export function SectionPage(props: {
   const hasRestore = () =>
     props.entry.id === "overview" && Boolean(core?.restoreSummary().length);
   const title = () => text.sections[props.entry.titleKey];
-  // control.md section 10: «Обзор» lists what waits in every project.
-  const control = useControlActions();
-  const waiting = () => (props.entry.id === "overview" ? control() : null);
+  // «Обзор» lists what waits in every project.
+  const list = useWaiting();
+  const waiting = () => (props.entry.id === "overview" ? list : null);
   const usage = () => {
     const { id } = props.entry;
     return id === "limits" || id === "resources" ? id : null;
   };
-  /** What «Обзор» shows without role control and a restore. */
-  const later = () =>
-    props.entry.id === "overview" && !waiting() && !hasRestore()
-      ? text.sectionText.overview
-      : null;
   return (
     <section
       class="section-page"
@@ -78,18 +76,25 @@ export function SectionPage(props: {
             />
           </Show>
           <Show when={waiting()}>
-            {(actions) => (
-              <ApprovalsOverview
-                actions={actions()}
+            {(known) => (
+              <WaitingOverview
+                waiting={known()}
+                open={props.open}
                 empty={
                   <Show when={!hasRestore()}>
-                    <LaterNote said={text.sectionText.overview} />
+                    <LaterNote
+                      title={
+                        core
+                          ? strings.overview.waiting.empty
+                          : text.sectionLater
+                      }
+                      said={text.sectionText.overview}
+                    />
                   </Show>
                 }
               />
             )}
           </Show>
-          <Show when={later()}>{(said) => <LaterNote said={said()} />}</Show>
         </Match>
       </Switch>
     </section>

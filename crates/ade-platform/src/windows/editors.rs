@@ -17,6 +17,7 @@ use windows_sys::Win32::UI::Shell::{
 use super::paths::known_folder;
 use super::win::{from_wide_ptr, wide};
 use crate::desktop::editors::{EDITORS, Editor, absolute_dirs, custom_editor};
+use crate::portable::win_search;
 
 pub(crate) struct Discovery {
     path: Vec<PathBuf>,
@@ -56,7 +57,7 @@ impl Discovery {
                 .flat_map(|value| absolute_dirs(value))
                 .collect(),
             extensions: native_extensions(
-                &env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()),
+                &env::var("PATHEXT").unwrap_or_else(|_| win_search::DEFAULT_PATHEXT.into()),
             ),
             installations: user_programs.chain(user_jetbrains).chain(machine).collect(),
             explorer: known_folder(&FOLDERID_Windows)
@@ -114,25 +115,7 @@ impl Discovery {
     }
 
     fn executable(&self, program: &OsStr) -> Option<PathBuf> {
-        let path = Path::new(program);
-        if path.is_absolute() {
-            return self.with_extension(path);
-        }
-        if path.file_name()? != program {
-            return None;
-        }
-        self.path
-            .iter()
-            .find_map(|root| self.with_extension(&root.join(path)))
-    }
-
-    fn with_extension(&self, path: &Path) -> Option<PathBuf> {
-        if path.extension().is_some() {
-            return native_executable(path).then(|| path.to_owned());
-        }
-        self.extensions
-            .iter()
-            .map(|ext| path.with_extension(ext))
+        win_search::matches(program, &self.path, &self.extensions)
             .find(|path| native_executable(path))
     }
 
@@ -148,19 +131,11 @@ impl Discovery {
     }
 }
 
+/// An editor starts by its program, never through a command file.
 fn native_extensions(pathext: &str) -> Vec<String> {
-    // Prefer an .exe over any shim in the same PATH directory.
-    ["exe", "com"]
-        .into_iter()
-        .filter(|ext| {
-            pathext.split(';').any(|item| {
-                item.trim()
-                    .strip_prefix('.')
-                    .is_some_and(|item| item.eq_ignore_ascii_case(ext))
-            })
-        })
-        .map(str::to_owned)
-        .collect()
+    let mut extensions = win_search::extensions(pathext);
+    extensions.retain(|ext| matches!(ext.as_str(), "exe" | "com"));
+    extensions
 }
 
 fn native_executable(path: &Path) -> bool {

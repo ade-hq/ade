@@ -460,6 +460,23 @@
   line-clamp: 2;
 }
 
+/* A name that leads to the role's terminal: one line, whole in its tooltip.
+   The holder stops clipping, so the focus ring shows. */
+.stepper-holder:has(> .team-link) {
+  display: block;
+  overflow: visible;
+}
+
+.stepper-holder > .team-link {
+  display: block;
+  max-inline-size: 100%;
+  margin-inline: 0;
+  overflow: hidden;
+  text-align: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Merged tasks reuse the shell's collapsible row. */
 
 .merged-tasks .row-panel {
@@ -500,13 +517,27 @@
   grid-area: mark;
 }
 
+/* What stands beside the name goes under it where the two do not fit. */
+.agent-row-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem var(--space-2);
+  min-inline-size: 0;
+}
+
 .agent-row-name {
   display: flex;
   align-items: flex-end;
   min-inline-size: 0;
+  max-inline-size: 100%;
   overflow: hidden;
   font-weight: 650;
   line-height: 1.35;
+}
+
+.agent-row-name:only-child {
+  flex: 1 1 auto;
 }
 
 .agent-row-name-text {
@@ -521,7 +552,7 @@
   white-space: nowrap;
 }
 
-.agent-row > .agent-row-name {
+.agent-row > .agent-row-title {
   grid-area: name;
 }
 
@@ -985,9 +1016,6 @@
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--canvas);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 
 .finding-severities {
@@ -1824,7 +1852,7 @@
   }
 
   .agent-row > .agent-mark,
-  .agent-row > .agent-row-name,
+  .agent-row > .agent-row-title,
   .agent-row-open {
     grid-area: auto;
   }
@@ -1926,6 +1954,14 @@
 
 .core-role-form .role-form-live {
   max-inline-size: 48rem;
+}
+
+.core-role-form > .managed-notice {
+  margin-block-start: var(--space-4);
+}
+
+.core-role-refusal {
+  scroll-margin-block: var(--space-3);
 }
 
 .roster-item {
@@ -2521,6 +2557,15 @@ textarea.role-input {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+
+/* It waits for its account's name: drawn as a disabled button, and still
+   takes the focus. */
+.agent-row-actions > .ov-button[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
+  color: var(--text-muted);
+  cursor: not-allowed;
+  transform: none;
 }
 
 /* A phone's width, 390 px included: the buttons go under the role. */

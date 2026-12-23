@@ -7,9 +7,10 @@ import type {
   Common_AdapterHandoverNoteReason,
   Common_AdapterHandoverPart,
   Common_AdapterHandoverResumeReason,
+  Common_AdapterHandoverRunning,
   Common_AdapterHandoverUnavailable,
 } from "../ipc/wire.generated";
-import type { ErrorTexts } from "./errors";
+import { coreDetail, reasonText, type ErrorTexts } from "./errors";
 import { moveErrorText } from "./moves";
 import { strings } from "../strings";
 
@@ -288,7 +289,23 @@ export function missingNoteLine(
   return text.result.noNote(noteReason(handover.note.reason), excerpt);
 }
 
-/** «Передача не удалась на шаге …» and what runs now (handover.md 5.3). */
+/** What runs now, as the core says it. */
+export function runningLine(running: Common_AdapterHandoverRunning): string {
+  switch (running) {
+    case "none":
+      return text.result.stoppedNone;
+    case "outgoing":
+      return text.result.outgoingRuns;
+    case "incoming":
+      return text.result.incomingRuns;
+  }
+}
+
+/**
+ * «Передача не удалась на шаге …», the reason in the words of a refused start
+ * and what runs now (handover.md 5.3). A record from before the reason has the
+ * other two.
+ */
 export function failureLines(handover: Common_AdapterHandover): string[] {
   const failure = handover.failure;
   if (!failure) return [text.result.failedUnknown];
@@ -305,11 +322,24 @@ export function failureLines(handover: Common_AdapterHandover): string[] {
         strings.core.errors[failure.code] ??
         text.failure.unknown(failure.code));
   const lines = [text.result.failed(text.phases[failure.phase], reason)];
-  if (handover.running === "none") lines.push(text.result.stoppedNone);
-  else if (handover.running === "outgoing")
-    lines.push(text.result.outgoingRuns);
-  else lines.push(text.result.incomingRuns);
+  const why = reasonText(failure.code, {
+    platform_code: failure.reason,
+    what: failure.reason,
+    reason: failure.reason,
+  });
+  if (why) lines.push(why);
+  lines.push(runningLine(handover.running));
   return lines;
+}
+
+/** The core's own words on a failed handover, when its record holds them. */
+export function failureDetail(
+  handover: Common_AdapterHandover,
+): string | undefined {
+  const failure = handover.failure;
+  return failure && (failure.message || failure.reason)
+    ? coreDetail(failure.code, failure.message, failure.reason)
+    : undefined;
 }
 
 /** The company a client's pack goes to, for the confirmation's line. */
@@ -319,8 +349,9 @@ export function vendor(client: Common_AccountClient): string {
 
 /**
  * The core's refusals of a handover's operations, in the panel's words. A
- * shared error that names the core, or a code the app does not know, gets the
- * handover's own line (ADE-191 B1); the other shared errors keep theirs.
+ * reason the app has words for reads as at a start (ADE-431). A shared error
+ * that names the core, or a code the app does not know, gets the handover's
+ * own line (ADE-191 B1); the other shared errors keep theirs.
  */
 export const handoverErrorText: ErrorTexts = (code, details) => {
   if (code === "conflict") {
@@ -332,6 +363,7 @@ export const handoverErrorText: ErrorTexts = (code, details) => {
   if (code === "not_idle") return text.result.notIdle;
   return (
     moveErrorText(code, details) ??
+    reasonText(code, details) ??
     text.errors.shared[code] ??
     (strings.core.errors[code] ? undefined : text.errors.unknown(code))
   );

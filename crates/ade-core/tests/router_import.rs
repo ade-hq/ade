@@ -195,6 +195,26 @@ impl Fixture {
         )
     }
 
+    fn role(&mut self, key: &str) -> Value {
+        let roles = self.request("role.list", json!({"project_id":self.project_id}));
+        let rows = roles["result"]["roles"].as_array().unwrap();
+        rows.iter().find(|row| row["key"] == key).unwrap().clone()
+    }
+
+    /// Give the source's first sessions these languages, `null` for a value of null.
+    fn languages(&self, languages: &[&Value]) {
+        let mut source: Value = serde_json::from_slice(&fs::read(&self.compact).unwrap()).unwrap();
+        for (session, language) in source["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(languages)
+        {
+            session["language"] = (*language).clone();
+        }
+        fs::write(&self.compact, source.to_string()).unwrap();
+    }
+
     fn database(&self) -> Connection {
         Connection::open(&self.db).unwrap()
     }
@@ -312,9 +332,16 @@ fn previews_and_commits_confirmed_choices_once() {
     fixture.core.write(second.as_mut(), &request);
     let first = fixture.confirm(&plan);
     let parallel = fixture.core.read(second.as_mut());
+    let pm = fixture.role("pm");
+    let permissions = ["pm", "lead", "fixture-design"].map(|key| {
+        let role = fixture.role(key);
+        json!({"role_id":role["id"],"title":role["title"],"permission":"default"})
+    });
     assert_eq!(
         first["result"],
-        json!({"accounts":1,"pins":1,"roles":3}),
+        json!({"accounts":1,"pins":1,"roles":3,
+               "languages":[{"role_id":pm["id"],"title":pm["title"],"answer_language":"en"}],
+               "permissions":permissions}),
         "{first}"
     );
     assert_eq!(parallel["result"], first["result"]);
@@ -373,6 +400,311 @@ fn previews_and_commits_confirmed_choices_once() {
 }
 
 #[test]
+fn the_import_copies_a_language_it_knows_and_warns_about_another() {
+    let mut fixture = Fixture::new();
+    fixture.languages(&[&json!(" Russian "), &json!("English"), &json!("Klingon")]);
+    let plan = fixture.preview(fixture.choices());
+    assert_eq!(plan["ready"], true, "{plan}");
+    let language = |plan: &Value, role: usize| plan["roles"][role]["language"].clone();
+    let copied = |code: &str| json!({"status":"copied","answer_language":code});
+    assert_eq!(language(&plan, 0), copied("ru"));
+    assert_eq!(language(&plan, 1), copied("en"));
+    // The word itself stays in the file.
+    assert_eq!(
+        language(&plan, 2),
+        json!({"status":"unknown","answer_language":null})
+    );
+    assert!(!plan.to_string().contains("Klingon"));
+
+    let reply = fixture.confirm(&plan);
+    let written: Vec<_> = reply["result"]["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["answer_language"].as_str().unwrap())
+        .collect();
+    assert_eq!(written, ["ru", "en"], "{reply}");
+    assert_eq!(
+        fixture.role("pm")["profile"],
+        json!({"answer_language":"ru"})
+    );
+    assert_eq!(
+        fixture.role("lead")["profile"],
+        json!({"answer_language":"en"})
+    );
+    assert!(fixture.role("fixture-design").get("profile").is_none());
+}
+
+#[test]
+fn every_spelling_of_the_two_languages_is_known() {
+    let mut fixture = Fixture::new();
+    for (word, code) in [
+        ("ru", Some("ru")),
+        ("RUSSIAN", Some("ru")),
+        ("Русский", Some("ru")),
+        ("en", Some("en")),
+        ("english", Some("en")),
+        ("de", None),
+    ] {
+        fixture.languages(&[&json!(word)]);
+        let plan = fixture.preview(fixture.choices());
+        assert_eq!(plan["ready"], true, "{word}");
+        assert_eq!(
+            plan["roles"][0]["language"]["answer_language"].as_str(),
+            code,
+            "{word}"
+        );
+    }
+    // A role without the key, and one whose key is empty, have nothing to say.
+    for nothing in [json!(null), json!("")] {
+        fixture.languages(&[&nothing]);
+        let plan = fixture.preview(fixture.choices());
+        assert_eq!(plan["ready"], true, "{plan}");
+        assert!(plan["roles"][0].get("language").is_none(), "{plan}");
+    }
+}
+
+#[test]
+fn another_import_fills_a_missing_language_and_keeps_a_set_one() {
+    let mut fixture = Fixture::new();
+    let plan = fixture.preview(fixture.choices());
+    assert_eq!(fixture.confirm(&plan)["ok"], true);
+    let lead = fixture.role("lead")["id"].clone();
+    let set = json!({"role_id":lead,"answer_language":"ru"});
+    assert_eq!(fixture.request("role.set_profile", set)["ok"], true);
+    let design = fixture.role("fixture-design")["id"].clone();
+    let clear = json!({"role_id":fixture.role("pm")["id"],"answer_language":null});
+    assert_eq!(fixture.request("role.set_profile", clear)["ok"], true);
+
+    fixture.languages(&[&json!("en"), &json!("en"), &json!("ru")]);
+    let again = fixture.preview(fixture.choices());
+    assert_eq!(again["ready"], true, "{again}");
+    assert_eq!(
+        again["roles"][1]["language"],
+        json!({"status":"kept","answer_language":"ru"})
+    );
+    let reply = fixture.confirm(&again);
+    let written = reply["result"]["languages"].as_array().unwrap();
+    let ids: Vec<_> = written.iter().map(|row| row["role_id"].clone()).collect();
+    assert_eq!(ids, [fixture.role("pm")["id"].clone(), design], "{reply}");
+    assert_eq!(
+        fixture.role("lead")["profile"],
+        json!({"answer_language":"ru"})
+    );
+    // The same confirmation answers the same again.
+    assert_eq!(fixture.confirm(&again)["result"], reply["result"]);
+}
+
+/// The file holds no permission: a new role works as its client does, and one that already has
+/// full access keeps it, also when the import writes its language.
+#[test]
+fn the_import_names_the_permission_each_role_has() {
+    let mut fixture = Fixture::new();
+    let plan = fixture.preview(fixture.choices());
+    let shown = |plan: &Value| -> Vec<Value> {
+        let rows = plan["roles"].as_array().unwrap().iter();
+        rows.map(|row| row["permission"].clone()).collect()
+    };
+    assert_eq!(shown(&plan), ["default", "default", "default"], "{plan}");
+    let reply = fixture.confirm(&plan);
+    let got = |reply: &Value| -> Vec<(Value, Value)> {
+        let rows = reply["result"]["permissions"].as_array().unwrap().iter();
+        rows.map(|row| (row["role_id"].clone(), row["permission"].clone()))
+            .collect()
+    };
+    let ids = ["pm", "lead", "fixture-design"].map(|key| fixture.role(key)["id"].clone());
+    let named = ids.clone().map(|id| (id, json!("default")));
+    assert_eq!(got(&reply), named, "{reply}");
+
+    let full = json!({"role_id":ids[1],"permission":"full"});
+    assert_eq!(fixture.request("role.set_profile", full)["ok"], true);
+    fixture.languages(&[&json!("en"), &json!("ru")]);
+    let again = fixture.preview(fixture.choices());
+    assert_eq!(shown(&again), ["default", "full", "default"], "{again}");
+    let reply = fixture.confirm(&again);
+    assert!(
+        got(&reply).contains(&(ids[1].clone(), json!("full"))),
+        "{reply}"
+    );
+    assert_eq!(
+        fixture.role("lead")["profile"],
+        json!({"answer_language":"ru","permission":"full"})
+    );
+}
+
+/// Event: the source's own setup starts a session without prompts. Only the owner gives a role that
+/// here, so the import leaves the source's words out, by name, and says what the role got.
+#[test]
+fn a_source_that_allows_a_role_more_still_gives_it_the_default() {
+    let mut fixture = Fixture::new();
+    let mut source: Value = serde_json::from_slice(&fs::read(&fixture.compact).unwrap()).unwrap();
+    let words = [
+        ("permission", json!("full")),
+        ("permissionMode", json!("bypassPermissions")),
+        ("args", json!(["--dangerously-skip-permissions"])),
+    ];
+    for session in source["sessions"].as_array_mut().unwrap() {
+        for (key, value) in &words {
+            session[*key] = value.clone();
+        }
+    }
+    fs::write(&fixture.compact, source.to_string()).unwrap();
+
+    let plan = fixture.preview(fixture.choices());
+    assert_eq!(plan["ready"], true, "{plan}");
+    let left_out = plan["not_imported"].as_array().unwrap();
+    for (key, _) in &words {
+        let name = json!(format!("compact.json/sessions[]/{key}"));
+        assert!(left_out.contains(&name), "{plan}");
+    }
+    let rows = plan["roles"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["permission"] == "default"));
+
+    let reply = fixture.confirm(&plan);
+    let written = reply["result"]["permissions"].as_array().unwrap();
+    assert_eq!(written.len(), 3, "{reply}");
+    assert!(written.iter().all(|row| row["permission"] == "default"));
+    for key in ["pm", "lead", "fixture-design"] {
+        let role = fixture.role(key);
+        assert!(role["profile"].get("permission").is_none(), "{role}");
+    }
+}
+
+#[test]
+fn a_word_the_import_does_not_know_shows_the_language_the_role_keeps() {
+    let mut fixture = Fixture::new();
+    let plan = fixture.preview(fixture.choices());
+    assert_eq!(fixture.confirm(&plan)["ok"], true);
+    let en = json!({"answer_language":"en"});
+    assert_eq!(fixture.role("pm")["profile"], en);
+
+    fixture.languages(&[&json!("Klingon"), &json!("Klingon")]);
+    let again = fixture.preview(fixture.choices());
+    assert_eq!(again["ready"], true, "{again}");
+    let unknown = |kept: Value| json!({"status":"unknown","answer_language":kept});
+    assert_eq!(again["roles"][0]["language"], unknown(json!("en")));
+    assert_eq!(again["roles"][1]["language"], unknown(json!(null)));
+    let reply = fixture.confirm(&again);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["result"].get("languages").is_none(), "{reply}");
+    assert_eq!(fixture.role("pm")["profile"], en);
+    assert!(fixture.role("lead").get("profile").is_none());
+}
+
+#[test]
+fn an_opencode_role_shows_the_language_it_keeps_and_gets_none() {
+    let mut fixture = Fixture::new();
+    let home = fixture._root.path().join("opencode-home");
+    fs::create_dir(&home).unwrap();
+    let paths = fixture.machine.another_instance().paths;
+    let canonical = paths.canonicalize(&home).unwrap();
+    let file_id = paths.file_id(canonical.as_path()).unwrap();
+    let account = Uuid::now_v7().to_string();
+    let role = Uuid::now_v7().to_string();
+    let database = fixture.database();
+    database
+        .execute(
+            "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical, home_file_id,
+               home_location, home_origin, projection, sign_in, created_at, updated_at)
+             VALUES (?1, 'open_code2', 'OpenCode', 'subscription', ?2, ?3, ?4,
+               'elsewhere', 'adopted', 'none', '{\"state\":\"unknown\",\"source\":\"none\"}', 1, 1)",
+            params![
+                account,
+                lossy(&home),
+                canonical.as_str(),
+                file_id.as_str()
+            ],
+        )
+        .unwrap();
+    database
+        .execute(
+            "INSERT INTO roles (id, project_id, key, title, client, state, seat, created_at, updated_at)
+             VALUES (?1, ?2, 'pm', 'Existing PM', 'open_code2', 'never_started', 'pm', 1, 1)",
+            params![role, fixture.project_id],
+        )
+        .unwrap();
+    database
+        .execute(
+            "INSERT INTO role_profiles (role_id, answer_language) VALUES (?1, 'ru')",
+            [&role],
+        )
+        .unwrap();
+
+    fixture.languages(&[&json!("en"), &json!("en")]);
+    let mut choices = fixture.choices();
+    for index in [0, 1] {
+        choices["choices"]["roles"][index]["account"] = json!(account);
+    }
+    let plan = fixture.preview(choices);
+    assert_eq!(plan["ready"], true, "{plan}");
+    let unavailable = |kept: Value| json!({"status":"client_unavailable","answer_language":kept});
+    assert_eq!(plan["roles"][0]["language"], unavailable(json!("ru")));
+    assert_eq!(plan["roles"][1]["language"], unavailable(json!(null)));
+    let reply = fixture.confirm(&plan);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["result"].get("languages").is_none(), "{reply}");
+    assert_eq!(
+        fixture.role("pm")["profile"],
+        json!({"answer_language":"ru"})
+    );
+    assert!(fixture.role("lead").get("profile").is_none());
+}
+
+/// The value of the moment of the commit, not the one the owner read in the preview.
+#[test]
+fn a_role_the_import_creates_takes_the_setting_at_the_commit() {
+    let mut fixture = Fixture::new();
+    let home = fixture._root.path().join("opencode-home");
+    fs::create_dir(&home).unwrap();
+    let paths = fixture.machine.another_instance().paths;
+    let canonical = paths.canonicalize(&home).unwrap();
+    let file_id = paths.file_id(canonical.as_path()).unwrap();
+    let account = Uuid::now_v7().to_string();
+    fixture
+        .database()
+        .execute(
+            "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical, home_file_id,
+               home_location, home_origin, projection, sign_in, created_at, updated_at)
+             VALUES (?1, 'open_code2', 'OpenCode', 'subscription', ?2, ?3, ?4,
+               'elsewhere', 'adopted', 'none', '{\"state\":\"unknown\",\"source\":\"none\"}', 1, 1)",
+            params![account, lossy(&home), canonical.as_str(), file_id.as_str()],
+        )
+        .unwrap();
+    fixture.languages(&[&json!("en"), &json!("en")]);
+    let mut choices = fixture.choices();
+    choices["choices"]["roles"][1]["account"] = json!(account);
+    let shown = |plan: &Value| -> Vec<Value> {
+        let rows = plan["roles"].as_array().unwrap().iter();
+        rows.map(|row| row["permission"].clone()).collect()
+    };
+    let plan = fixture.preview(choices.clone());
+    assert_eq!(plan["ready"], true, "{plan}");
+    assert_eq!(shown(&plan), ["default", "default", "default"], "{plan}");
+
+    let full = json!({"id":"new_roles_permission","value":"full"});
+    assert_eq!(fixture.request("settings.set", full)["ok"], true);
+    // A preview made now shows the new value, and OpenCode's own.
+    let fresh = fixture.preview(choices.clone());
+    assert_eq!(shown(&fresh), ["full", "default", "full"], "{fresh}");
+    let reply = fixture.confirm(&plan);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let written = reply["result"]["permissions"].as_array().unwrap().iter();
+    let got: Vec<_> = written.map(|row| row["permission"].clone()).collect();
+    assert_eq!(got, ["full", "default", "full"], "{reply}");
+    assert_eq!(
+        fixture.role("pm")["profile"],
+        json!({"answer_language":"en","permission":"full"})
+    );
+    assert!(fixture.role("lead").get("profile").is_none());
+
+    // A role the import finds keeps its own value, whatever the setting is by then.
+    let back = json!({"id":"new_roles_permission","value":"default"});
+    assert_eq!(fixture.request("settings.set", back)["ok"], true);
+    let again = fixture.preview(choices);
+    assert_eq!(shown(&again), ["full", "default", "full"], "{again}");
+}
+
+#[test]
 fn runtime_timestamps_do_not_invalidate_the_reviewed_import() {
     let mut fixture = Fixture::new();
     let initial = fixture.preview(fixture.choices());
@@ -402,7 +734,7 @@ fn rejects_bad_profiles_and_stale_previews_and_rolls_back() {
     for (source, reason) in [
         (
             format!(r#"{{"{PRIVATE_MARKER}":"{PRIVATE_MARKER}"}}"#),
-            "unknown_field",
+            "required_field",
         ),
         (
             r#"{"version":2,"accounts":[]}"#.into(),
@@ -434,6 +766,27 @@ fn rejects_bad_profiles_and_stale_previews_and_rolls_back() {
         assert_eq!(reply["error"]["details"]["reason"], reason, "{reply}");
         assert!(!reply.to_string().contains(PRIVATE_MARKER));
     }
+    let mut unknown: Value = serde_json::from_slice(&initial).unwrap();
+    unknown["futureSetting"] = json!(PRIVATE_MARKER);
+    fs::write(&fixture.accounts, unknown.to_string()).unwrap();
+    let accepted = fixture.preview(fixture.choices());
+    assert_eq!(accepted["ready"], true, "{accepted}");
+    assert!(
+        accepted["not_imported"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("accounts.json/futureSetting"))
+    );
+    assert!(
+        !accepted["without_effect"]
+            .to_string()
+            .contains("futureSetting")
+    );
+    assert!(
+        !fs::read_to_string(&fixture.trace)
+            .unwrap()
+            .contains(PRIVATE_MARKER)
+    );
     fs::write(&fixture.accounts, &initial).unwrap();
     let plan = fixture.preview(fixture.choices());
     let mut changed = initial.clone();
@@ -465,6 +818,167 @@ fn rejects_bad_profiles_and_stale_previews_and_rolls_back() {
     db.execute_batch("DROP TRIGGER fixture_rollback").unwrap();
     assert_eq!(fixture.confirm(&plan)["ok"], true);
     assert_eq!(fixture.counts(), (1, 1, 3, 3, 1));
+}
+
+#[test]
+fn imports_the_documented_shape_and_names_what_it_leaves_out() {
+    let mut fixture = Fixture::new();
+    fs::write(
+        &fixture.accounts,
+        json!({
+            "ownerPolicy": {"fable": false, "maxEffort": {"default": "high"}, "note": PRIVATE_MARKER},
+            "burstMax": 6,
+            "limits": {"journalBytes": 1048576},
+            "wtClean": {"otherTeams": false},
+            "claudeSwitchAtPct": 98,
+            "claudeReserveStays": ["critical"],
+            "newWorkerRoomPct": 2,
+            "claudePointer": PRIVATE_MARKER,
+            "alertRoutes": {"info": ["never-run-source-command"], "needs-pm": [PRIVATE_MARKER]},
+            "accounts": [
+                {"id": "work", "client": "codex", "codexHome": fixture.home,
+                 "usageConfigDir": PRIVATE_MARKER, "credits": {"weeklyMax": 10},
+                 "priceUsd": 200, "oneShot": false},
+                {"id": "metered", "client": "openai-api", "api": {
+                    "keyFile": PRIVATE_MARKER, "budgetUsd": 10, "cycleEnd": "", "paused": null,
+                    "projectCaps": {PRIVATE_MARKER: 5},
+                    "billing": {"keyFile": PRIVATE_MARKER, "grantUsd": 10}
+                }}
+            ],
+            "projects": [
+                {"root": fixture.project, "name": "Fixture", "accounts": ["work"], "overflow": "auto"},
+                {"name": "*", "accounts": ["work"]}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &fixture.compact,
+        json!({
+            "focus": PRIVATE_MARKER,
+            "sessions": [{
+                "role": "Fixture PM seat", "project": fixture.project, "sessionId": FIRST_SESSION,
+                "client": "codex", "account": "work", "model": PRIVATE_MARKER, "effort": "high",
+                "read": [fixture.read_path]
+            }],
+            "projects": [{"root": fixture.project, "decisions": false, "workers": false}],
+            "duty": {"workspace": PRIVATE_MARKER, "restoreWaitMin": 8, "notes": PRIVATE_MARKER,
+                     "rolesWorkspaces": {PRIVATE_MARKER: PRIVATE_MARKER}},
+            "watch": {"pmTell": true}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut args = fixture.args();
+    args["choices"] = json!({
+        "holds_reviewed": true,
+        "accounts": [{"kind": "subscription", "overage": "none", "reviewed": true}],
+        "pins": [{"apply": true}],
+        "roles": [{"key": "pm", "account": "source:0"}],
+    });
+    let plan = fixture.preview(args);
+    assert_eq!(plan["ready"], true, "{plan}");
+    assert!(!plan.to_string().contains(PRIVATE_MARKER));
+    let rules = plan["without_effect"].as_array().unwrap();
+    assert_eq!(
+        plan["without_effect"],
+        json!([
+            "accounts.json/accounts[]/api",
+            "accounts.json/accounts[]/api/billing",
+            "accounts.json/accounts[]/credits",
+            "accounts.json/accounts[]/oneShot",
+            "accounts.json/accounts[]/priceUsd",
+            "accounts.json/burstMax",
+            "accounts.json/claudeReserveStays",
+            "accounts.json/limits",
+            "accounts.json/newWorkerRoomPct",
+            "accounts.json/ownerPolicy",
+            "accounts.json/projects[]/overflow",
+            "accounts.json/wtClean",
+        ])
+    );
+    let left_out = plan["not_imported"].as_array().unwrap();
+    assert!(rules.iter().all(|rule| left_out.contains(rule)));
+    let ordinary: Vec<_> = left_out
+        .iter()
+        .filter(|field| !rules.contains(field))
+        .collect();
+    assert_eq!(
+        json!(ordinary),
+        json!([
+            "accounts.json/accounts[]/usageConfigDir",
+            "accounts.json/alertRoutes",
+            "accounts.json/alertRoutes/needs-pm",
+            "accounts.json/claudePointer",
+            "compact.json/duty",
+            "compact.json/duty/restoreWaitMin",
+            "compact.json/focus",
+            "compact.json/projects[]/decisions",
+            "compact.json/projects[]/workers",
+            "compact.json/sessions[]/account",
+            "compact.json/sessions[]/client",
+            "compact.json/sessions[]/model",
+            "compact.json/watch",
+        ])
+    );
+    assert_eq!(fixture.counts(), (0, 0, 0, 0, 0));
+    let confirmed = fixture.confirm(&plan);
+    assert_eq!(
+        confirmed["result"],
+        json!({"accounts": 1, "pins": 1, "roles": 1,
+               "permissions": [{"role_id": fixture.role("pm")["id"], "title": "Fixture PM seat", "permission": "default"}]})
+    );
+    assert!(!confirmed.to_string().contains(PRIVATE_MARKER));
+    let roles = fixture.request("role.list", json!({"project_id": fixture.project_id}));
+    assert!(!roles.to_string().contains(PRIVATE_MARKER));
+    assert_eq!(roles["result"]["roles"][0]["model"], Value::Null);
+    assert_eq!(fixture.invocations.load(Ordering::SeqCst), 0);
+    assert!(
+        !fs::read_to_string(&fixture.trace)
+            .unwrap()
+            .contains(PRIVATE_MARKER)
+    );
+}
+
+#[test]
+fn unknown_fields_do_not_hide_a_damaged_file() {
+    let mut fixture = Fixture::new();
+    for (source, field, reason) in [
+        (
+            r#"{"futureSetting":"MARKER","accounts":[{"id":"one","client":"codex","reservePct":"MARKER"}]}"#,
+            "/accounts/0/reservePct",
+            "expected_number",
+        ),
+        (
+            r#"{"accounts":[{"futureSetting":"MARKER","client":"codex"}]}"#,
+            "/accounts/0/id",
+            "required_field",
+        ),
+        (
+            r#"{"futureSetting":{"MARKER":"MARKER"},"projects":[]}"#,
+            "/accounts",
+            "required_field",
+        ),
+        (
+            r#"{"futureSetting":{"MARKER":"MARKER""#,
+            "",
+            "malformed_json",
+        ),
+    ] {
+        fs::write(&fixture.accounts, source.replace("MARKER", PRIVATE_MARKER)).unwrap();
+        let reply = fixture.request("account.import.preview", fixture.args());
+        assert_eq!(
+            reply["error"]["details"],
+            json!({"file": "accounts.json", "field": field, "reason": reason}),
+            "{reply}"
+        );
+        assert!(!reply.to_string().contains(PRIVATE_MARKER));
+        assert!(!reply.to_string().contains(&lossy(&fixture.accounts)));
+    }
+    let trace = fs::read_to_string(&fixture.trace).unwrap();
+    assert!(!trace.contains(PRIVATE_MARKER));
+    assert!(!trace.contains(&lossy(&fixture.accounts)));
 }
 
 #[test]

@@ -7,7 +7,7 @@ use super::{
     accounts::{AccountGateStop, AccountMove},
     common::{Seq, Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
-    present_nullable,
+    present, present_nullable,
     terminals::Terminal,
 };
 
@@ -20,6 +20,9 @@ pub(crate) const OPS: &[&str] = &[
     "agent.stop",
     "agent.usage",
     "role.list",
+    "role.set_sandbox",
+    "role.set_profile",
+    "role.apply_permission_default",
     "role.remove",
     "dialogue.read",
     "dialogue.configure_codex",
@@ -107,7 +110,9 @@ wire_enum!(AdapterNote {
     ResumeFailed,
     LeaseHeld,
     UsageUnreadable,
-    ManagedDialogue
+    ManagedDialogue,
+    StatuslineUnavailable,
+    LanguageNotApplied
 });
 wire_enum!(AdapterErrorCode {
     RoleRunning,
@@ -191,10 +196,163 @@ pub struct AdapterBinding {
     /// Omitted unless a ceiling or a project share stopped this generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_stop: Option<AccountGateStop>,
+    /// What ADE asked the client for at this launch, not what the client did with it. Omitted
+    /// when it asked for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfile>,
+}
+
+wire_enum!(AnswerLanguage { Ru, En });
+
+/// What the client may do without asking the person.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RolePermission {
+    /// As the client's own settings say.
+    #[default]
+    Default,
+    /// The client runs commands and edits files without asking.
+    Full,
+}
+
+impl RolePermission {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+}
+
+/// What a role's launches ask of its client (control.md 4.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleProfile {
+    /// `None`: as the client's own settings say.
+    pub answer_language: Option<AnswerLanguage>,
+    /// Omitted while it is `default`, as a core before this member answered.
+    #[serde(default, skip_serializing_if = "RolePermission::is_default")]
+    pub permission: RolePermission,
+}
+
+/// A patch over the saved profile: a member left out keeps its value, `null` clears it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleProfileInput {
+    #[serde(
+        default,
+        deserialize_with = "present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub answer_language: Option<Option<AnswerLanguage>>,
+    /// `default` clears it, so `null` is no value here.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permission: Option<RolePermission>,
+}
+
+impl RoleProfile {
+    /// A role that asks for nothing carries no profile.
+    pub(crate) fn kept(self) -> Option<Self> {
+        (self != Self::default()).then_some(self)
+    }
+}
+
+impl RoleProfileInput {
+    pub(crate) fn over(self, saved: Option<RoleProfile>) -> RoleProfile {
+        let saved = saved.unwrap_or_default();
+        RoleProfile {
+            answer_language: self.answer_language.unwrap_or(saved.answer_language),
+            permission: self.permission.unwrap_or(saved.permission),
+        }
+    }
+
+    /// Whether the patch asks for something a client has to apply. A clear asks for nothing.
+    pub(crate) fn sets_a_value(self) -> bool {
+        self.answer_language.flatten().is_some() || self.permission == Some(RolePermission::Full)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetProfileArgs {
+    pub role_id: Uuid7,
+    #[serde(
+        default,
+        deserialize_with = "present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub answer_language: Option<Option<AnswerLanguage>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permission: Option<RolePermission>,
+}
+
+impl SetProfileArgs {
+    pub(crate) fn patch(&self) -> RoleProfileInput {
+        RoleProfileInput {
+            answer_language: self.answer_language,
+            permission: self.permission,
+        }
+    }
+}
+
+/// The app-wide permission put on the roles that exist. `permission` is the setting as the
+/// person saw it, so a setting that has changed since is a conflict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyPermissionDefaultArgs {
+    pub permission: RolePermission,
+}
+
+/// Counts of live roles. OpenCode roles are `unsupported` and keep what they have.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyPermissionDefaultResult {
+    pub changed: usize,
+    pub unchanged: usize,
+    pub unsupported: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxMode {
+    #[default]
+    Off,
+    Worktree,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SandboxAuthority {
+    Owner,
+    Role { role_id: Uuid7 },
+    Session { project_id: Uuid7, name: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxPreference {
+    pub mode: SandboxMode,
+    pub by: Option<SandboxAuthority>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetSandboxArgs {
+    pub role_id: Uuid7,
+    pub sandbox: SandboxMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterRole {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxMode>,
+    #[serde(skip)]
+    pub sandbox_by: Option<SandboxAuthority>,
+    /// Omitted while the role has nothing saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfile>,
     pub id: Uuid7,
     pub project_id: Uuid7,
     pub key: String,
@@ -227,9 +385,35 @@ pub struct AdapterRole {
     /// switch off and no recovery authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RoleRecovery>,
+    /// Unread mail of a role that never started. Once it has a tab, the tab carries the mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_mail: bool,
+    /// How many messages `unread_mail` stands for. Absent without unread mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_mail_count: Option<u64>,
 }
 
 impl AdapterRole {
+    pub(crate) fn sandbox_preference(&self) -> SandboxPreference {
+        SandboxPreference {
+            mode: self.sandbox.unwrap_or_default(),
+            by: self.sandbox_by.clone(),
+        }
+    }
+
+    /// The permission of this launch, or the saved one before a request's patch.
+    pub(crate) fn permission(&self) -> RolePermission {
+        self.profile.unwrap_or_default().permission
+    }
+
+    /// Put a request's patch over the profile of this launch. Returns what to save once the
+    /// client has launched.
+    pub(crate) fn patch_profile(&mut self, patch: Option<RoleProfileInput>) -> Option<RoleProfile> {
+        let profile = patch?.over(self.profile);
+        self.profile = profile.kept();
+        Some(profile)
+    }
+
     pub(crate) fn filter_control(&mut self, control: bool, local_owner: bool) {
         if !control {
             self.control = None;
@@ -274,7 +458,8 @@ wire_enum!(RecoveryHistoryKind {
     PmNotice,
     OwnerNotice,
     Authority,
-    Policy
+    Policy,
+    Continuation
 });
 wire_enum!(RecoverySource { Core, Owner, Duty });
 
@@ -402,6 +587,10 @@ pub struct PastSessionRef {
 #[serde(deny_unknown_fields)]
 pub struct StartArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfileInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_past: Option<PastSessionRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
@@ -414,6 +603,12 @@ pub struct StartArgs {
     pub cwd: Option<AdapterCwd>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<Uuid7>,
+    /// Start by the project's plan and forget the account the person chose (accounts.md 3.4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_plan: bool,
+    /// The account the form showed: another one starts nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect_account_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -432,6 +627,10 @@ pub struct StartArgs {
 #[serde(deny_unknown_fields)]
 pub struct RelaunchArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfileInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
     pub role_id: Uuid7,
     pub expect_generation: u64,
@@ -440,6 +639,11 @@ pub struct RelaunchArgs {
     pub client: Option<AccountClient>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<Uuid7>,
+    /// As in `agent.start`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_plan: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect_account_id: Option<Uuid7>,
     #[serde(
         default,
         deserialize_with = "present_nullable",
@@ -464,6 +668,10 @@ pub struct RelaunchArgs {
     /// (recovery.md, one recovery authority).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_revision: Option<u64>,
+    /// The id of the `limit_reset` wait this restart answers: the resumed session gets adehq's
+    /// line to go on (recovery.md, a role that stands at its limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go_on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,12 +737,12 @@ pub struct ReportArgs {
     pub payload: JsonObject,
     pub truncated: bool,
     pub payload_bytes: u64,
-    /// `codex_hook`: the forwarder's parent, the Codex process that ran the hook (homes.md 3.3).
+    /// `codex_hook`: the Codex process that ran the hook (homes.md 3.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<ReportHost>,
 }
 
-/// A process by id and start time (`/proc/<pid>/stat` field 22).
+/// A process by id and start time (`ade_platform::ProcessFacts::start`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportHost {
@@ -622,6 +830,15 @@ wire_enum!(DialogueState {
 });
 wire_enum!(DialogueRole { User, Assistant });
 
+/// Who sent a user message that the person did not write (adapters.md 13.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DialogueSender {
+    Role { title: String },
+    Session { session: String },
+    Core,
+}
+
 /// One thing the agent CLI's own record says (adapters.md 13.1). `offset` is the
 /// byte offset of the record's line and `n` the item's index within that line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -633,6 +850,8 @@ pub enum DialogueItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Timestamp>,
         role: DialogueRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<DialogueSender>,
         text: String,
         truncated: bool,
     },
@@ -903,7 +1122,8 @@ wire_enum!(AdapterHandoverResumeReason {
     ReadingFull,
     CeilingReached,
     ShareReached,
-    OverflowMaximumExceeded
+    OverflowMaximumExceeded,
+    AccountHeld
 });
 wire_enum!(AdapterHandoverResumeVia { Relaunch, Move });
 wire_enum!(AdapterHandoverChecked {
@@ -957,6 +1177,9 @@ pub struct AdapterHandoverTo {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub account_id: Option<Uuid7>,
+    /// The request's patch; absent when it left the role's saved profile alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfileInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -972,6 +1195,12 @@ pub struct AdapterHandoverFailure {
     pub phase: AdapterHandoverPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
+    /// The reason code of the error's details; absent in records from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The core's own message, never what a library or a client answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1295,13 +1524,36 @@ pub enum DialogueTurnAction {
         id: uuid::Uuid,
         text: String,
     },
+    /// Reads the waiting request's whole input in parts; it changes nothing.
+    Input {
+        request_id: String,
+        offset: usize,
+    },
     Decide {
         request_id: String,
         allow: bool,
     },
+    /// Allows a request that `can_allow` does not cover, once `allow_after` is met.
+    Allow {
+        request_id: String,
+        /// How much of the input the reader holds.
+        input_bytes: usize,
+        /// One answer per question of `AskUserQuestion`, in their order.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answers: Option<Vec<ManagedAnswer>>,
+    },
     Dismiss {
         id: uuid::Uuid,
     },
+}
+
+/// Choices by their place in the question, and the person's own words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedAnswer {
+    pub choices: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own: Option<String>,
 }
 
 wire_enum!(ManagedTurnState {
@@ -1321,12 +1573,39 @@ pub struct ManagedTurnView {
     pub mail: bool,
 }
 
+wire_enum!(ManagedAllowAfter { Whole, Answers });
+
 #[derive(Serialize, Deserialize)]
 pub struct ManagedApprovalView {
     pub request_id: String,
     pub tool: String,
     pub input: String,
     pub can_allow: bool,
+    /// What an allow still needs; absent with `can_allow` false: only a denial is possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_after: Option<ManagedAllowAfter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_bytes: Option<usize>,
+    /// The start of every field, where `input` is cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<ManagedApprovalField>>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ManagedApprovalField {
+    pub name: String,
+    pub text: String,
+    /// The size of the whole text.
+    pub bytes: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ManagedInputPart {
+    pub request_id: String,
+    pub offset: usize,
+    pub text: String,
+    /// Where the next part begins; null after the last one.
+    pub next: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1336,4 +1615,6 @@ pub struct DialogueTurnResult {
     pub current: Option<ManagedTurnView>,
     pub submission: Option<ManagedTurnView>,
     pub approval: Option<ManagedApprovalView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_part: Option<ManagedInputPart>,
 }

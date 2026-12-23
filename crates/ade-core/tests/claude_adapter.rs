@@ -27,6 +27,35 @@ fn account(root: &Path, version: Option<&str>) -> LaunchAccount {
     }
 }
 
+fn seed_external_registration(
+    db: &rusqlite::Connection,
+    paths: &dyn ade_platform::Paths,
+    id: &str,
+    client: ade_core::wire::agents::AccountClient,
+    home: &Path,
+) {
+    let canonical = paths.canonicalize(home).unwrap();
+    let file_id = paths.file_id(canonical.as_path()).unwrap();
+    let sign_in =
+        serde_json::to_string(&ade_core::wire::accounts::AccountSignIn::default()).unwrap();
+    db.execute(
+        "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical, home_file_id,
+          home_location, home_origin, is_default, projection, sign_in, created_at, updated_at, adapter_version)
+         VALUES (?1, ?2, 'Fixture', 'subscription', ?3, ?4, ?5,
+                 'elsewhere', 'adopted', 1, 'none', ?6, 0, 0, ?7)",
+        rusqlite::params![
+            id,
+            client.slug(),
+            home.to_str().unwrap(),
+            canonical.as_str(),
+            file_id.as_str(),
+            sign_in,
+            client.definition().adapter.version(),
+        ],
+    )
+    .unwrap();
+}
+
 fn plan(
     root: &Path,
     account: &LaunchAccount,
@@ -546,6 +575,15 @@ mod local_forwarder {
                 params![ROLE, project],
             )
             .unwrap();
+            let profile = root.join(".claude");
+            fs::create_dir_all(&profile).unwrap();
+            seed_external_registration(
+                &db,
+                platform.paths.as_ref(),
+                &account(&root, Some("2.1.341")).account_id,
+                ade_core::wire::agents::AccountClient::ClaudeCode,
+                &profile,
+            );
             db
         };
         let mut core = Core::start(platform, client);
@@ -1013,6 +1051,22 @@ mod compaction {
         serde_json::from_slice(&fs::read(&settings[1]).unwrap()).unwrap()
     }
 
+    /// The compaction hook of `event`. The shape comes from the platform: on Linux and macOS one
+    /// string that ends with the event and `compact`, as it always did; on Windows the exec form,
+    /// with the whole argument list.
+    fn is_compaction_hook(hook: &Value, event: &str) -> bool {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            hook["command"].is_string()
+                && hook["args"]
+                    == serde_json::json!(["--ade-hook", "claude_hook", event, "compact"])
+        } else {
+            hook["command"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("{event} compact"))
+        }
+    }
+
     fn assert_overlay(settings: &Value, enabled: bool) {
         let hooks = &settings["hooks"];
         let compact = hooks["SessionStart"]
@@ -1023,19 +1077,12 @@ mod compaction {
         assert_eq!(compact.is_some(), enabled);
         assert_eq!(hooks.get("PreCompact").is_some(), enabled);
         if let Some(compact) = compact {
-            assert!(
-                compact["hooks"][0]["command"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with("SessionStart compact")
-            );
+            assert!(is_compaction_hook(&compact["hooks"][0], "SessionStart"));
             assert_eq!(hooks["PreCompact"][0]["matcher"], "auto|manual");
-            assert!(
-                hooks["PreCompact"][0]["hooks"][0]["command"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with("PreCompact compact")
-            );
+            assert!(is_compaction_hook(
+                &hooks["PreCompact"][0]["hooks"][0],
+                "PreCompact"
+            ));
         }
     }
 

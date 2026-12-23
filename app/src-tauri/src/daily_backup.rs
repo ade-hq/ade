@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ade_platform::portable::names::CORE_EXE;
-use ade_platform::{HostOs, Platform, build_id, host_os};
+use ade_platform::{HostOs, Platform, build_id, host_os, without_console};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, Webview};
 use tokio::sync::oneshot;
@@ -309,7 +309,7 @@ fn capture(
     if !gate.open() || !allowed() {
         return None;
     }
-    let child = command
+    let child = without_console(&mut command)
         .stdin(Stdio::null())
         .stdout(Stdio::from(writer))
         .stderr(Stdio::null())

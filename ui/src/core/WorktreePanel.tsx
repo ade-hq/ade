@@ -4,6 +4,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
 } from "solid-js";
@@ -18,7 +19,15 @@ import { integer } from "../ipc/wire";
 import { strings } from "../strings";
 import { TabPanel } from "../overview/TabPanel";
 import { BranchIcon, FolderIcon, PlusIcon } from "../shell/icons";
+import { createdStillListed } from "./created-worktree";
 import { ErrorMessage, Progress, createAction } from "./parts";
+import {
+  WorktreePeople,
+  createFolderPeople,
+  type FolderLinks,
+  type FolderPeople,
+  type FolderTaskRead,
+} from "./WorktreePeople";
 
 const text = strings.core.worktrees;
 const states = strings.page.worktrees.state;
@@ -67,7 +76,21 @@ interface RemovalConfirmation {
   ignored?: IgnoredFiles;
 }
 
-function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
+/**
+ * ADE-529: without a connection nothing here starts, and the message above the
+ * page has already said why, so no error repeats it.
+ */
+const connected = (core: CoreActions) => core.terminalClient() !== undefined;
+
+/** ADE-486: what every row shows of its people and tasks. */
+interface RowPeople {
+  people: FolderPeople;
+  links: FolderLinks;
+}
+
+function WorktreeRow(
+  props: { core: CoreActions; worktree: Worktree } & RowPeople,
+) {
   const action = createAction(props.core);
   const [confirmation, setConfirmation] = createSignal<RemovalConfirmation>();
   const [checking, setChecking] = createSignal(false);
@@ -123,6 +146,7 @@ function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
       data-task={props.worktree.task ?? undefined}
       data-location={props.worktree.location}
       data-path={props.worktree.path}
+      data-worktree={props.worktree.id}
     >
       <span class="wt-folder" translate="no">
         <FolderIcon />
@@ -155,12 +179,17 @@ function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
       <span class="wt-path" translate="no">
         {props.worktree.path}
       </span>
+      <WorktreePeople
+        worktree={props.worktree}
+        people={props.people}
+        links={props.links}
+      />
       <Show when={removable() && !confirmation()}>
         <button
           type="button"
           class="quiet"
           aria-label={text.removeLabel(folder())}
-          disabled={action.running()}
+          disabled={action.running() || !connected(props.core)}
           ref={(button) => (removeButton = button)}
           onClick={() => void review()}
         >
@@ -219,7 +248,7 @@ function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
             </Show>
             <button
               type="button"
-              disabled={action.running()}
+              disabled={action.running() || !connected(props.core)}
               onClick={() => void remove(draft())}
             >
               {text.confirmRemove}
@@ -241,7 +270,7 @@ function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
         action={action}
         what={checking() ? text.reconciling : text.removing}
       />
-      <Show when={action.error()}>
+      <Show when={connected(props.core) && action.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
     </li>
@@ -252,12 +281,14 @@ function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
  * The list as the core last published it, read at once. Only before the
  * core's first snapshot is there nothing known to show.
  */
-function WorktreeList(props: {
-  core: CoreActions;
-  projectId: string;
-  /** The Git reading in the background; not an error, not a spinner. */
-  refreshing: boolean;
-}) {
+function WorktreeList(
+  props: {
+    core: CoreActions;
+    projectId: string;
+    /** The Git reading in the background; not an error, not a spinner. */
+    refreshing: boolean;
+  } & RowPeople,
+) {
   const worktrees = () => props.core.worktrees(props.projectId);
   return (
     <Show
@@ -276,7 +307,12 @@ function WorktreeList(props: {
           {/* The same row keeps its confirmation across the core's state updates. */}
           <For each={list()} keyed={(worktree) => worktree.id}>
             {(worktree) => (
-              <WorktreeRow core={props.core} worktree={worktree()} />
+              <WorktreeRow
+                core={props.core}
+                worktree={worktree()}
+                people={props.people}
+                links={props.links}
+              />
             )}
           </For>
         </ul>
@@ -296,6 +332,8 @@ function CreateWorktree(props: {
   const [branch, setBranch] = createSignal("");
   const [base, setBase] = createSignal("");
   const [created, setCreated] = createSignal<string | null>(null);
+  const listed = () =>
+    createdStillListed(created(), props.core.worktrees(props.project.id));
   const titleId = createUniqueId();
   const ids = {
     task: createUniqueId(),
@@ -391,18 +429,22 @@ function CreateWorktree(props: {
         onInput={(event) => setBase(event.currentTarget.value)}
       />
       <Progress action={action} what={text.creating} />
-      <Show when={created()}>
+      <Show when={listed()}>
         {(name) => (
           <p class="muted" role="status">
             {text.created(name())}
           </p>
         )}
       </Show>
-      <Show when={action.error()}>
+      <Show when={connected(props.core) && action.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
       <div class="core-form-actions">
-        <button type="submit" class="primary" disabled={action.running()}>
+        <button
+          type="submit"
+          class="primary"
+          disabled={action.running() || !connected(props.core)}
+        >
           {text.create}
         </button>
       </div>
@@ -412,37 +454,54 @@ function CreateWorktree(props: {
 
 /**
  * The Worktree tab's body on the real source. It shows the last list the
- * core published at once. Each time the tab opens, the core reads Git again
- * (`worktree.list`) in the background, so a checkout added or removed outside
- * ADE shows in place; the subscription carries every later change. Only a
- * failed reading is shown; a running one is not.
+ * core published at once. Each time the tab opens or the connection comes
+ * back, the core reads Git again (`worktree.list`) in the background, so a
+ * checkout added or removed outside ADE shows in place; the subscription
+ * carries every later change. Only a failed reading is shown; a running one
+ * is not.
  */
 export function CoreWorktreeTab(props: {
   core: CoreActions;
   project: Project;
   open: boolean;
+  tasks: FolderTaskRead;
+  links: FolderLinks;
 }) {
   const reconcile = createAction(props.core);
+  const people = createFolderPeople(
+    props.core,
+    () => props.project.id,
+    () => props.open,
+    () => props.tasks,
+  );
   // ADE-73: the new worktree form opens from one button, out of the way of
   // the terminals.
   const [creating, setCreating] = createSignal(false);
   const createId = createUniqueId();
+  const projectId = createMemo(() => props.project.id);
+  const reader = createMemo(() =>
+    props.open ? props.core.terminalClient() : undefined,
+  );
   createEffect(
-    () => (props.open ? props.project.id : null),
-    (projectId) => {
-      if (projectId)
-        void reconcile.run(() => props.core.reconcileWorktrees(projectId));
+    () => ({ projectId: projectId(), live: reader() !== undefined }),
+    ({ projectId, live }) => {
+      if (live)
+        void reconcile.run(async () =>
+          people.listed(await props.core.reconcileWorktrees(projectId)),
+        );
     },
   );
   return (
     <TabPanel title={strings.overview.worktreeTab.title}>
-      <Show when={reconcile.error()}>
+      <Show when={connected(props.core) && reconcile.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
       <WorktreeList
         core={props.core}
         projectId={props.project.id}
         refreshing={reconcile.running()}
+        people={people}
+        links={props.links}
       />
       <Show when={!props.project.sandbox}>
         <div class="wt-create-bar">

@@ -2,7 +2,7 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use crate::wire::{
-    accounts::{AccountBinding, ImportReceipt},
+    accounts::{AccountBinding, ImportReceipt, ImportedLanguage, ImportedPermission},
     agents::{AccountClient, AdapterRole},
 };
 
@@ -40,7 +40,7 @@ impl Store {
         file_id: &str,
     ) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM accounts WHERE removed_at IS NOT NULL
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE (removed_at IS NOT NULL OR profile_retired = 1)
              AND (home_canonical = ?1 OR home_file_id = ?2))",
             [canonical, file_id],
             |row| row.get(0),
@@ -99,7 +99,7 @@ impl Store {
         let mut digest = Sha256::new();
         for sql in [
             "SELECT id, client, label, kind, overage, home_path, home_canonical, home_file_id,
-                    is_default, limit_ceiling_percent, removed_at IS NOT NULL FROM accounts ORDER BY id",
+                    is_default, limit_ceiling_percent, removed_at IS NOT NULL, profile_retired FROM accounts ORDER BY id",
             "SELECT id, name, path, canonical_path, file_id, state FROM projects
              WHERE removed_at IS NULL ORDER BY id",
             "SELECT * FROM project_account_settings ORDER BY project_id",
@@ -147,16 +147,16 @@ pub(crate) fn apply(
     account_rows: &[(AccountRecord, bool)],
     pins: &[PinWrite],
     roles: &[RoleWrite],
+    languages: &[ImportedLanguage],
     at: i64,
 ) -> Result<ImportReceipt, StoreError> {
-    let result = ImportReceipt {
+    let mut result = ImportReceipt {
         accounts: account_rows.len(),
         pins: pins.len(),
         roles: roles.len(),
+        languages: languages.to_vec(),
+        permissions: Vec::with_capacity(roles.len()),
     };
-    if result == ImportReceipt::default() {
-        return Ok(result);
-    }
     for (row, _) in account_rows {
         accounts::put(connection, row)?;
     }
@@ -194,6 +194,26 @@ pub(crate) fn apply(
             params![row.id, enum_text(pending.client)?, pending.account_id,
                 pending.session_id, pending.language, to_json(&pending.read_paths)?],
         )?;
+    }
+    for language in languages {
+        // The language alone: the permission the owner chose for the role stays.
+        connection.execute(
+            "INSERT INTO role_profiles (role_id, answer_language) VALUES (?1, ?2)
+             ON CONFLICT(role_id) DO UPDATE SET answer_language = excluded.answer_language",
+            params![language.role_id, enum_text(language.answer_language)?],
+        )?;
+    }
+    for role in roles {
+        let profile = entities::role_profile(connection, &role.row.id)?;
+        result.permissions.push(ImportedPermission {
+            role_id: role.row.id.clone(),
+            title: role.row.title.clone(),
+            permission: profile.unwrap_or_default().permission,
+        });
+    }
+    // A language that a role lacked is its profile alone: no receipt goes with it.
+    if account_rows.is_empty() && pins.is_empty() && roles.is_empty() {
+        return Ok(result);
     }
     connection.execute(
         "INSERT INTO account_import_receipts (preview_id, result) VALUES (?1, ?2)",

@@ -31,6 +31,14 @@ const PLAN_SET: &str = "account.plan.set";
 const PLAN_PREVIEW: &str = "account.plan.preview";
 pub(crate) const PLAN_OPS: &[&str] = &[PLAN_GET, PLAN_SET, PLAN_PREVIEW];
 pub(crate) const MODEL_CATALOG_FEATURE: &str = "account_model_catalog";
+pub(crate) const PASSIVE_CATALOG_FEATURE: &str = "account_model_catalog_passive";
+pub(crate) const PROFILE_STATUS_FEATURE: &str = "account_profile_status";
+pub(crate) const PROFILE_RECOVERY_FEATURE: &str = "account_profile_recovery";
+pub(crate) const PROFILE_RECOVERY_OPS: &[&str] = &[
+    "account.profile.review",
+    "account.profile.confirm",
+    "account.profile.cancel",
+];
 pub(crate) const MODEL_CATALOG_REFRESH: &str = "account.model_options_refresh";
 pub(crate) const OPS: &[&str] = &[
     "account.detect",
@@ -189,7 +197,8 @@ wire_enum!(MoveSignal {
     ClaudeUsageLimitLine,
     CodexUsageLimitExceeded,
     CodexUsageLimitLine,
-    QwenQuotaExhausted
+    QwenQuotaExhausted,
+    AccountHeld
 });
 wire_enum!(MoveTrigger {
     Manual,
@@ -223,6 +232,9 @@ wire_enum!(MoveSkipReason {
     ReadingUnknown,
     Metered,
     BillingRouteUnknown,
+    CodexTrustPending,
+    AccountHeld,
+    Slowed,
     Unavailable
 });
 
@@ -375,6 +387,10 @@ pub struct AccountLimitReading {
     pub codex_credits: Option<CodexCredits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_reset_grants: Option<CodexResetGrants>,
+    /// The source reported a window that is not here or could not be read whole. The verdict does
+    /// not show it: one window above the move bound already makes that `full`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -569,6 +585,10 @@ pub struct AccountMove {
 pub struct AccountMoveSkip {
     pub account_id: Uuid7,
     pub reason: MoveSkipReason,
+    /// The end of the hold, for `account_held`. Absent once that hold is over. For `slowed`, when
+    /// a start is possible there again, if that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -814,6 +834,9 @@ pub struct ModelOptionsResult {
     pub catalog: Option<ModelCatalog>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_throttled: Option<bool>,
+    /// The next start on the resolved account opens Codex's question about ADE's hooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_hooks_question: Option<bool>,
 }
 
 wire_enum!(ModelCatalogSource {
@@ -837,7 +860,11 @@ wire_enum!(ModelCatalogError {
     AccessDenied,
     Unsupported,
     InvalidCatalog,
-    SourceFailed
+    SourceFailed,
+    ProfileChanged,
+    ProfileMissing,
+    ProfileNotDirectory,
+    ProfileUnreadable
 });
 wire_enum!(ModelRefreshMode { IfStale, Force });
 
@@ -853,6 +880,10 @@ pub struct ModelCatalog {
     pub status: ModelCatalogStatus,
     pub error: Option<ModelCatalogError>,
 }
+
+args!(ModelOptionsArgs { client: AccountClient } optional {
+    account_id: Uuid7, role_id: Uuid7, project_id: Uuid7, passive: bool,
+});
 
 args!(ModelOptionsRefreshArgs {
     account_id: Uuid7, client: AccountClient, mode: ModelRefreshMode
@@ -941,6 +972,148 @@ pub struct AccountPausedTarget {
     /// «Взять изменения в источник» can take this target (a skill folder of the home); otherwise
     /// only «Вернуть версию adehq» is offered.
     pub take_changes: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnSkillsPreviewArgs {
+    /// Absent: the folder approved before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// Each decision takes its own arguments and no others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OwnSkillsSetArgs {
+    /// The folder and the content the person was shown.
+    Apply {
+        folder: String,
+        hash: String,
+    },
+    Back {},
+    Off {},
+    /// One account that failed, once more.
+    Retry {
+        account_id: Uuid7,
+    },
+}
+
+wire_enum!(OwnSkillsFolder {
+    Same,
+    Changed,
+    Gone,
+    Unusable
+});
+
+wire_enum!(OwnSkillsAccountState {
+    Current,
+    Applying,
+    Waiting,
+    Paused,
+    Failed
+});
+
+/// A person's own skills and rules (2.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkills {
+    /// False where ADE cannot copy yet (Windows).
+    pub available: bool,
+    pub on: bool,
+    /// The approved folder, or the last one after it was switched off.
+    pub folder: Option<String>,
+    /// How the folder compares with the copy; `None` while it is off.
+    pub folder_state: Option<OwnSkillsFolder>,
+    /// The version `back` returns; `None` without one.
+    pub previous: Option<OwnSkillsVersion>,
+    pub skills: usize,
+    pub rules: usize,
+    pub accounts: Vec<OwnSkillsAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsVersion {
+    pub skills: usize,
+    pub rules: usize,
+    pub approved_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsAccount {
+    pub account_id: Uuid7,
+    pub label: String,
+    pub client: AccountClient,
+    pub state: OwnSkillsAccountState,
+    /// The agents whose end a waiting account waits for.
+    pub agents: Vec<OwnSkillsAgent>,
+    /// The client also runs outside ADE.
+    pub outside: bool,
+    pub projection: AccountProjectionState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsAgent {
+    pub name: Option<String>,
+    pub project: Option<String>,
+}
+
+wire_enum!(OwnSkillsKind { Skill, Rule });
+wire_enum!(OwnSkillsChange {
+    Added,
+    Changed,
+    Removed,
+    Same
+});
+wire_enum!(OwnSkillsEverywhere { All, Codex });
+wire_enum!(OwnSkillsWhy {
+    Credential,
+    Hooks,
+    Mcp,
+    Link,
+    NoSkillFile,
+    NoDescription,
+    SameName,
+    Unreadable,
+    TooLarge,
+    Unsupported,
+    OtherClient,
+    Other
+});
+
+/// What the folder holds now, against the copy in use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsPreview {
+    pub folder: String,
+    pub hash: String,
+    pub items: Vec<OwnSkillsItem>,
+    pub left_out: Vec<OwnSkillsLeftOut>,
+    /// The first copy downloads Node and Rulesync.
+    pub needs_download: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsItem {
+    pub kind: OwnSkillsKind,
+    pub name: String,
+    pub change: OwnSkillsChange,
+    /// The files that differ, for a changed item.
+    pub files: Vec<OwnSkillsFile>,
+    pub everywhere: Option<OwnSkillsEverywhere>,
+    pub dropped: Vec<String>,
+    pub only: Option<AccountClient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsFile {
+    pub path: String,
+    pub change: OwnSkillsChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSkillsLeftOut {
+    pub item: String,
+    pub why: OwnSkillsWhy,
+    pub detail: Option<String>,
 }
 
 args!(ProjectionRollbackArgs { account_id: Uuid7, manifest: u64 } optional {});
@@ -1074,6 +1247,47 @@ pub struct ImportPreviewArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ProfileConfirmArgs {
+    pub review_id: Uuid7,
+    pub accept_new_registration: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileCancelArgs {
+    pub review_id: Uuid7,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileChoice {
+    pub id: Uuid7,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileReview {
+    pub review_id: Uuid7,
+    pub account_id: Uuid7,
+    pub expires_at: Timestamp,
+    pub was_default: bool,
+    pub projects: Vec<ProfileChoice>,
+    pub roles: Vec<ProfileChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRegistration {
+    pub account_id: Uuid7,
+    pub new_account_id: Uuid7,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCancellation {
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImportTokenArgs {
     pub preview_id: Uuid7,
 }
@@ -1088,6 +1302,9 @@ pub struct ImportPreview {
     pub projects: Vec<ImportProject>,
     pub account_options: Vec<ImportAccountOption>,
     pub not_imported: Vec<String>,
+    /// Entries of `not_imported` about money, limits and prohibitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without_effect: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1180,6 +1397,45 @@ pub struct ImportRoleRow {
     pub suggested_account: Option<String>,
     pub selected_account: Option<String>,
     pub effort_deferred: bool,
+    /// Omitted when the file names no language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<ImportRoleLanguage>,
+    /// What the role has now, or gets when the import creates it. The file never names one.
+    /// Omitted while no role is settled for the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<super::agents::RolePermission>,
+}
+
+wire_enum!(ImportLanguageStatus {
+    Copied,
+    Kept,
+    Unknown,
+    ClientUnavailable
+});
+
+/// What becomes of the file's language for one role (import.md, Answer language). Never the
+/// file's own word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRoleLanguage {
+    pub status: ImportLanguageStatus,
+    /// The language the role gets or keeps.
+    pub answer_language: Option<super::agents::AnswerLanguage>,
+}
+
+/// A role that got its language from the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedLanguage {
+    pub role_id: Uuid7,
+    pub title: String,
+    pub answer_language: super::agents::AnswerLanguage,
+}
+
+/// The permission of a role the import wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedPermission {
+    pub role_id: Uuid7,
+    pub title: String,
+    pub permission: super::agents::RolePermission,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1187,6 +1443,12 @@ pub struct ImportReceipt {
     pub accounts: usize,
     pub pins: usize,
     pub roles: usize,
+    /// Omitted when no role got one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<ImportedLanguage>,
+    /// Omitted when the import wrote no role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<ImportedPermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1201,9 +1463,26 @@ pub enum AccountPlanPreviewTarget {
     NewAgent,
 }
 
+/// The account the next press on a role starts on (accounts.md 3.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPlanLaunchPreview {
+    pub project_id: Uuid7,
+    pub role_id: Uuid7,
+    pub session: super::agents::AdapterSessionMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<AccountClient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum AccountPlanPreviewArgs {
+    /// Before the others: its `session` is what tells it from a role's preview.
+    Launch(AccountPlanLaunchPreview),
     Role {
         project_id: Uuid7,
         role_id: Uuid7,

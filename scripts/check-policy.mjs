@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { parseSync } from "vite";
-import { verifyBrowserShards } from "./ci/browser-shards.mjs";
+import {
+  browserShards,
+  shardNumbers,
+  verifyBrowserShards,
+} from "./ci/browser-shards.mjs";
 import {
   chooseLane,
   diagnosticJobs,
   isFullPush,
   passedGate,
 } from "./ci/lane.mjs";
+import { unitJobNames } from "./ci/quick-evidence.mjs";
 
 const policy = process.argv[2];
 const checks = ["product", "workflows"];
@@ -664,10 +669,10 @@ function checkPermissions(file, where, permissions, required) {
     fail(file, `${where} permissions must be read or none for each scope`);
 }
 
-// The job's own `if` requires the repository, as a conjunct at the top:
-// then no output of another job can make it run in a copy.
-function namesRepository(condition) {
-  if (typeof condition !== "string") return false;
+// The parts that `&&` joins at the top of a condition, without white space.
+// Each of them must hold; none when `||` stands at the top.
+function conjuncts(condition) {
+  if (typeof condition !== "string") return [];
   const wrapped = condition.trim().match(/^\$\{\{([\s\S]*)\}\}$/);
   const source = wrapped ? wrapped[1] : condition;
   const parts = [""];
@@ -678,7 +683,7 @@ function namesRepository(condition) {
     if (char === "'") quoted = !quoted;
     else if (!quoted && char === "(") depth++;
     else if (!quoted && char === ")") depth--;
-    else if (!quoted && depth === 0 && source.startsWith("||", i)) return false;
+    else if (!quoted && depth === 0 && source.startsWith("||", i)) return [];
     else if (!quoted && depth === 0 && source.startsWith("&&", i)) {
       parts.push("");
       i++;
@@ -686,10 +691,13 @@ function namesRepository(condition) {
     }
     parts[parts.length - 1] += char;
   }
-  return parts.some(
-    (part) =>
-      part.replace(/\s+/g, "") === `github.repository=='${ownRepository}'`,
-  );
+  return parts.map((part) => part.replace(/\s+/g, ""));
+}
+
+// The job's own `if` requires the repository, as a conjunct at the top:
+// then no output of another job can make it run in a copy.
+function namesRepository(condition) {
+  return conjuncts(condition).includes(`github.repository=='${ownRepository}'`);
 }
 
 function checkGuard(file, name, condition) {
@@ -921,14 +929,14 @@ function checkGateName(file, workflow, jobs) {
     );
 }
 
-function browserMatrixShards(matrix, lane) {
+function browserMatrixShards(matrix, lane, shards = '["all"]') {
   const expression =
     typeof matrix?.shard === "string" &&
     matrix.shard.trim().match(/^\$\{\{\s*fromJSON\(([\s\S]*)\)\s*\}\}$/)?.[1];
   if (!expression || Object.keys(matrix).length !== 1) return;
   try {
     return JSON.parse(
-      evaluate(expression, { needs: { plan: { outputs: { lane } } } }),
+      evaluate(expression, { needs: { plan: { outputs: { lane, shards } } } }),
     );
   } catch {
     return undefined;
@@ -937,17 +945,33 @@ function browserMatrixShards(matrix, lane) {
 
 function requireBrowserShardGate(jobs) {
   const gate = jobs.gate;
-  for (const id of ["browser-webkit", "browser-chromium"]) {
+  for (const engine of ["webkit", "chromium"]) {
+    const id = `browser-${engine}`;
+    const total = browserShards[engine];
     const matrix = jobs[id]?.strategy?.matrix;
     assert.deepEqual(
       browserMatrixShards(matrix, "full"),
-      ["1", "2", "3"],
-      `${id} must use three shards in the full lane`,
+      shardNumbers(engine),
+      `${id} must use ${total} shards in the full lane`,
     );
     assert.deepEqual(
       browserMatrixShards(matrix, "dispatch"),
       ["all"],
       `${id} must use one job outside the full lane`,
+    );
+    assert.deepEqual(
+      browserMatrixShards(matrix, "dispatch", '["2"]'),
+      ["2"],
+      `${id} must run the shard that a manual run chose`,
+    );
+    assert.ok(
+      jobs[id].name?.includes(`format(' shard {0}/${total}', matrix.shard)`),
+      `${id} must name its shards out of ${total}`,
+    );
+    assert.equal(
+      jobs[id].env?.ADE_BROWSER_SHARD_TOTAL,
+      String(total),
+      `${id} must split the tests into ${total} shards`,
     );
     assert.ok(gate?.needs?.includes(id), `gate must need ${id}`);
   }
@@ -996,14 +1020,29 @@ function checkBrowserShardGate(file, jobs) {
     /must verify browser test selections/,
   );
 
-  const oneShard = structuredClone(jobs);
-  oneShard["browser-webkit"].strategy.matrix = {
-    shard:
-      "${{ fromJSON(needs.plan.outputs.lane == 'full' && '[\"1\"]' || '[\"all\"]') }}",
-  };
+  for (const shards of ['["1"]', '["1","2","3"]']) {
+    const tooFew = structuredClone(jobs);
+    tooFew["browser-webkit"].strategy.matrix = {
+      shard: `\${{ fromJSON(needs.plan.outputs.lane == 'full' && '${shards}' || needs.plan.outputs.shards) }}`,
+    };
+    assert.throws(
+      () => requireBrowserShardGate(tooFew),
+      /browser-webkit must use 4 shards/,
+    );
+  }
+
+  const wrongName = structuredClone(jobs);
+  wrongName["browser-webkit"].name = jobs["browser-chromium"].name;
   assert.throws(
-    () => requireBrowserShardGate(oneShard),
-    /browser-webkit must use three shards/,
+    () => requireBrowserShardGate(wrongName),
+    /browser-webkit must name its shards out of 4/,
+  );
+
+  const wrongTotal = structuredClone(jobs);
+  wrongTotal["browser-webkit"].env.ADE_BROWSER_SHARD_TOTAL = "3";
+  assert.throws(
+    () => requireBrowserShardGate(wrongTotal),
+    /browser-webkit must split the tests into 4 shards/,
   );
 
   const missingDownload = structuredClone(jobs);
@@ -1016,15 +1055,288 @@ function checkBrowserShardGate(file, jobs) {
   );
 }
 
+// `quick` and `gate` see the unit matrix as one result, and a row or a step that is gone leaves
+// that result green. The merge guard finds the jobs by name, and takes a run with none of the names
+// for an intended skip. So the rows, their names and the tests each of them runs are fixed here.
+const unitSuites = {
+  "core-library": ["bun run test:rust:library"],
+  workspace: ["bun run test:ui", "bun run test:rust:rest"],
+  "loopback-library": ["bun run test:rust:loopback:library"],
+  features: ["bun run test:rust:loopback:rest\nbun run test:rust:desktop-e2e"],
+};
+
+function requireUnitSuites(jobs, aggregate) {
+  const { unit } = jobs;
+  const { include, ...axes } = unit?.strategy?.matrix ?? {};
+  assert.deepEqual(
+    [Object.keys(axes), include?.map(({ suite }) => suite)],
+    [[], Object.keys(unitSuites)],
+    `the unit matrix must have exactly the suites ${Object.keys(unitSuites).join(", ")}`,
+  );
+  assert.deepEqual(
+    [unit.name, ...include.map(({ name }) => name)],
+    ["${{ matrix.name }}", ...unitJobNames],
+    `the unit jobs must be named ${unitJobNames.join("; ")}, as the merge guard knows them`,
+  );
+  assert.ok(
+    !unit["continue-on-error"],
+    "the unit job must not continue on error",
+  );
+  const tests = unit.steps.filter((step) => /\btest:/.test(step.run ?? ""));
+  for (const [suite, expected] of Object.entries(unitSuites))
+    assert.deepEqual(
+      tests
+        .filter(
+          (step) =>
+            step.if === `matrix.suite == '${suite}'` &&
+            !step["continue-on-error"],
+        )
+        .map((step) => step.run.trim()),
+      expected,
+      `the unit suite ${suite} must run exactly its own tests`,
+    );
+  assert.equal(
+    tests.length,
+    Object.values(unitSuites).flat().length,
+    "every test step of the unit job must belong to one suite",
+  );
+  assert.ok(
+    jobs[aggregate]?.needs?.includes("unit"),
+    `${aggregate} must need the unit jobs`,
+  );
+}
+
+function checkUnitSuites(file, jobs, aggregate) {
+  try {
+    requireUnitSuites(jobs, aggregate);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  const changes = [
+    [
+      (changed) => {
+        changed[aggregate].needs = ["plan", "check"];
+      },
+      /must need the unit jobs/,
+    ],
+    [
+      ({ unit }) => {
+        for (const row of unit.strategy.matrix.include) row.name += " (Linux)";
+      },
+      /the unit jobs must be named/,
+    ],
+  ];
+  for (const suite of ["core-library", "loopback-library"]) {
+    const own = (step) => step.run === unitSuites[suite][0];
+    const lost = new RegExp(`suite ${suite} must run exactly its own tests`);
+    changes.push(
+      [
+        ({ unit }) => {
+          const { matrix } = unit.strategy;
+          matrix.include = matrix.include.filter((row) => row.suite !== suite);
+        },
+        /must have exactly the suites/,
+      ],
+      [
+        ({ unit }) => {
+          unit.steps = unit.steps.filter((step) => !own(step));
+        },
+        lost,
+      ],
+      [
+        ({ unit }) => {
+          unit.steps.find(own)["continue-on-error"] = true;
+        },
+        lost,
+      ],
+    );
+  }
+  for (const [change, message] of changes) {
+    const changed = structuredClone(jobs);
+    change(changed);
+    assert.throws(() => requireUnitSuites(changed, aggregate), message);
+  }
+}
+
+// The store of GitHub's cache holds 10 GB, and an entry saved from another ref
+// serves only that ref. So every entry is saved on main alone, by a job that
+// passed. A changed fallback fails no run, it only makes the runs start empty,
+// so the order of the fallbacks is held here too.
+const packageFolder = "${{ runner.temp }}/ade-packages";
+const compilerFolder = "${{ runner.temp }}/ade-sccache";
+
+function requireCacheRules(jobs) {
+  const toolchain = "${{ hashFiles('rust-toolchain.toml') }}-";
+  const lock = "${{ hashFiles('Cargo.lock') }}-";
+  const combined = "${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-";
+  for (const [id, job] of Object.entries(jobs))
+    for (const step of Array.isArray(job?.steps) ? job.steps : []) {
+      const action = /^actions\/cache(\/\w+)?@/.exec(step?.uses ?? "");
+      if (!action) continue;
+      assert.ok(
+        action[1] === "/restore" || action[1] === "/save",
+        `job ${id}: actions/cache saves from every ref; use its restore and save`,
+      );
+      if (action[1] === "/save") {
+        const required = conjuncts(step.if);
+        assert.ok(
+          required.includes("github.ref=='refs/heads/main'") &&
+            required.includes("github.event_name!='pull_request'"),
+          `job ${id}: a cache entry is saved only on main`,
+        );
+        assert.ok(
+          !/\b(?:always|failure|cancelled)\s*\(/.test(step.if),
+          `job ${id}: a job that failed saves no cache entry`,
+        );
+        if (step.with?.path === packageFolder) {
+          const restore = job.steps.find(
+            (other) =>
+              other.uses?.startsWith("actions/cache/restore@") &&
+              other.with?.path === packageFolder,
+          );
+          assert.ok(
+            restore?.id &&
+              step.with.key ===
+                `\${{ steps.${restore.id}.outputs.cache-primary-key }}`,
+            `job ${id}: the packages are saved under the key of the restore step`,
+          );
+        }
+        continue;
+      }
+      const { path, key } = step.with ?? {};
+      const fallbacks = (step.with?.["restore-keys"] ?? "").trim().split("\n");
+      if (path === packageFolder) {
+        const list = "${{ steps.packages.outputs.list }}-";
+        assert.equal(
+          key,
+          `${list}\${{ steps.packages.outputs.week }}`,
+          `job ${id}: the package entry is named by its list and the week`,
+        );
+        assert.deepEqual(
+          fallbacks,
+          [list],
+          `job ${id}: the packages fall back to an older entry of the same list only`,
+        );
+      }
+      if (path === compilerFolder) {
+        const tool = key.slice(0, key.indexOf("${{ hashFiles"));
+        assert.equal(
+          key,
+          `${tool}${toolchain}${lock}\${{ github.sha }}`,
+          `job ${id}: the compiler entry is named by the toolchain, the lock file and the commit`,
+        );
+        const order = [toolchain + lock, toolchain].map((part) => tool + part);
+        // The combined form is the key's old one and may be removed.
+        if (fallbacks.length > order.length) order.push(tool + combined);
+        assert.deepEqual(
+          fallbacks,
+          order,
+          `job ${id}: the compiler outputs fall back to both hashes first, then to the toolchain's`,
+        );
+      }
+    }
+}
+
+function checkCaches(file, jobs) {
+  try {
+    requireCacheRules(jobs);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  if (file !== ".github/workflows/gate.yml") return;
+
+  // Each rule must refuse the edit it is there for.
+  const refuses = (action, folder, edit, message) => {
+    const edited = structuredClone(jobs);
+    const step = Object.values(edited)
+      .flatMap((job) => job.steps)
+      .find(
+        (step) =>
+          step.uses?.startsWith(`actions/cache/${action}@`) &&
+          step.with.path === folder,
+      );
+    assert.ok(step, `${file} has no ${action} step for ${folder}`);
+    edit(step);
+    assert.throws(() => requireCacheRules(edited), message);
+  };
+  const lines = (step) => step.with["restore-keys"].trim().split("\n");
+  for (const folder of [packageFolder, compilerFolder]) {
+    for (const edit of [
+      (step) => delete step.if,
+      (step) => (step.if = step.if.replace("refs/heads/main", "refs/heads/x")),
+      (step) => (step.if += " || startsWith(github.ref, 'refs/heads/full/')"),
+    ])
+      refuses("save", folder, edit, /saved only on main/);
+    refuses(
+      "save",
+      folder,
+      (step) => (step.if = `always() && ${step.if}`),
+      /a job that failed saves no cache entry/,
+    );
+    refuses(
+      "restore",
+      folder,
+      (step) => (step.uses = step.uses.replace("/restore@", "@")),
+      /saves from every ref/,
+    );
+    refuses(
+      "restore",
+      folder,
+      (step) => delete step.with["restore-keys"],
+      /fall back to/,
+    );
+  }
+  refuses(
+    "save",
+    packageFolder,
+    (step) => (step.with.key = "${{ steps.packages.outputs.list }}-"),
+    /saved under the key of the restore step/,
+  );
+  refuses(
+    "restore",
+    packageFolder,
+    (step) => (step.with["restore-keys"] = "apt-"),
+    /older entry of the same list only/,
+  );
+  for (const reorder of [
+    ([both, toolchain, ...old]) => [toolchain, both, ...old],
+    ([both, , ...old]) => [both, ...old],
+    ([both, toolchain]) => ["sccache-", both, toolchain],
+  ])
+    refuses(
+      "restore",
+      compilerFolder,
+      (step) => (step.with["restore-keys"] = reorder(lines(step)).join("\n")),
+      /fall back to both hashes first/,
+    );
+}
+
 function checkLanePolicy(file, workflow, jobs) {
   const quick = file === ".github/workflows/quick.yml";
-  if (quick && Object.keys(workflow.on ?? {}).join() !== "push")
-    fail(file, "quick must only trigger on a work branch push");
+  checkUnitSuites(file, jobs, quick ? "quick" : "gate");
+  if (quick) {
+    checkChangedBrowserFiles(file, jobs);
+    if (Object.keys(workflow.on ?? {}).join() !== "push")
+      fail(file, "quick must only trigger on a work branch push");
+  }
   if (!quick) {
     checkBrowserShardGate(file, jobs);
     const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
     if (JSON.stringify(choices) !== JSON.stringify(diagnosticJobs))
       fail(file, "dispatch must offer exactly the diagnostic jobs");
+    const shard = workflow.on?.workflow_dispatch?.inputs?.shard;
+    const most = Math.max(...Object.values(browserShards));
+    if (
+      shard?.default !== "all" ||
+      shard.options?.join() !==
+        ["all", ...Array.from({ length: most }, (_, i) => i + 1)].join()
+    )
+      fail(
+        file,
+        `dispatch must offer all, the default, or a shard 1 to ${most}`,
+      );
 
     const baseline = ["a", "b", "c"];
     const first = { baseline, selected: ["a", "c"] };
@@ -1054,7 +1366,7 @@ function checkLanePolicy(file, workflow, jobs) {
     ref,
     paths,
     expected,
-    { event = "push", labels = [], green = "", job } = {},
+    { event = "push", labels = [], green = "", job, browser = "false" } = {},
   ) {
     const result = chooseLane(
       { event, ref, job },
@@ -1069,7 +1381,7 @@ function checkLanePolicy(file, workflow, jobs) {
     context.github.ref = ref;
     context.needs.plan = {
       result: "success",
-      outputs: { lane: result.lane, job: result.job ?? "" },
+      outputs: { lane: result.lane, job: result.job ?? "", browser },
     };
     const selected = Object.keys(jobs).filter((id) =>
       runsFor(jobs[id].if, context),
@@ -1087,6 +1399,13 @@ function checkLanePolicy(file, workflow, jobs) {
 
   if (quick) {
     check("work push without prior gate", work, product, quickJobs);
+    check(
+      "work push with changed browser files",
+      work,
+      product,
+      [...quickJobs, "browser"],
+      { browser: "true" },
+    );
     check("work push with exact green gate", work, product, ["plan"], {
       green: "123",
     });
@@ -1124,6 +1443,262 @@ function checkLanePolicy(file, workflow, jobs) {
       event: "workflow_dispatch",
       job,
     });
+}
+
+// The quick run's browser job starts the changed spec files with the steps of
+// gate.yml's browser jobs, within ten minutes, and its red makes `quick` red.
+// What gate.yml does after the setup differs by its shards, so the test command
+// is held here and the steps before it are compared.
+const browserRun = "Run browser e2e";
+const browserUpload = "Upload browser screenshots and timings";
+const planProof = "Prove the gate path map and required job results";
+
+function browserSetup(job) {
+  const steps = job?.steps ?? [];
+  return steps
+    .slice(
+      0,
+      steps.findIndex(({ name }) => name === browserRun),
+    )
+    .map(({ uses, run, if: condition, with: inputs = {}, ...step }) => {
+      const { ref: _, ...rest } = inputs;
+      return [uses, run, condition, step["continue-on-error"], rest];
+    });
+}
+
+function quickResult(job, env) {
+  return (
+    spawnSync(
+      "bash",
+      ["--noprofile", "--norc", "-eo", "pipefail", "-c", job.steps[0].run],
+      { env: { PATH: process.env.PATH, ...env } },
+    ).status === 0
+  );
+}
+
+function requireChangedBrowserFiles(jobs, gateJobs) {
+  const { plan, browser, quick } = jobs;
+  assert.ok(browser, "quick.yml must have the job browser");
+  assert.equal(
+    browser["timeout-minutes"],
+    10,
+    "the browser job must stop after 10 minutes",
+  );
+  assert.ok(
+    !browser["continue-on-error"] &&
+      !browser.steps.some((step) => step["continue-on-error"]),
+    "the browser job must not continue on error",
+  );
+  const choice = plan.steps.find(
+    (step) =>
+      /^node scripts\/ci\/quick-browser\.mjs$/m.test(step.run ?? "") &&
+      step.if === "steps.lane.outputs.lane == 'quick'" &&
+      !step["continue-on-error"],
+  );
+  assert.ok(
+    choice?.id &&
+      ["browser", "browser-jobs"].every(
+        (output) =>
+          plan.outputs[output] ===
+          `\${{ steps.${choice.id}.outputs.${output} }}`,
+      ),
+    "the plan must choose the browser files with scripts/ci/quick-browser.mjs",
+  );
+  assert.deepEqual(
+    browser.strategy?.matrix,
+    { include: "${{ fromJSON(needs.plan.outputs.browser-jobs) }}" },
+    "the browser job must take its rows from the plan",
+  );
+
+  const full = gateJobs["browser-webkit"];
+  assert.deepEqual(
+    browserSetup(browser),
+    browserSetup(full),
+    "the browser job must be set up as in gate.yml",
+  );
+  const { PLAYWRIGHT_PROJECT: engine, ...env } = browser.env ?? {};
+  assert.ok(
+    engine === "${{ matrix.engine }}" &&
+      Object.entries(env).every(([name, value]) => full.env[name] === value) &&
+      env.ADE_PLAYWRIGHT_CONTAINER === "1",
+    "the browser job must use the environment of gate.yml",
+  );
+  const step = (job, name) => job.steps.find((step) => step.name === name);
+  const run = step(browser, browserRun);
+  assert.ok(
+    run?.if === undefined &&
+      run.env?.FILES === "${{ matrix.files }}" &&
+      run.run?.trim() ===
+        'read -ra files <<< "$FILES"\nbun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${files[@]}"',
+    "the browser job must run its files through bun run e2e:browser",
+  );
+  const upload = step(browser, browserUpload);
+  const fullUpload = step(full, browserUpload);
+  assert.ok(
+    upload?.if === "always()" &&
+      upload.uses === fullUpload.uses &&
+      upload.with.path === "artifacts/" &&
+      upload.with["retention-days"] === fullUpload.with["retention-days"],
+    "the browser job must keep its frames as gate.yml does",
+  );
+
+  assert.ok(quick?.needs?.includes("browser"), "quick must need browser");
+  const passed = {
+    LANE: "quick",
+    PLAN: "success",
+    CHECK: "success",
+    UNIT: "success",
+    BROWSER_FILES: "true",
+    BROWSER: "success",
+  };
+  // The script below is run here by its text, so GitHub must run it too, and
+  // take its exit code.
+  const [result] = quick.steps;
+  assert.ok(
+    result.if === undefined &&
+      !result["continue-on-error"] &&
+      !quick["continue-on-error"],
+    "quick must always run its result step and fail with it",
+  );
+  const { env: names } = result;
+  assert.ok(
+    names.BROWSER === "${{ needs.browser.result }}" &&
+      names.BROWSER_FILES === "${{ needs.plan.outputs.browser }}",
+    "quick must read the browser result",
+  );
+  for (const [change, green] of [
+    [{}, true],
+    [{ BROWSER: "failure" }, false],
+    [{ BROWSER: "cancelled" }, false],
+    [{ BROWSER: "skipped" }, false],
+    [{ BROWSER_FILES: "false", BROWSER: "skipped" }, true],
+    [{ BROWSER_FILES: "", BROWSER: "skipped" }, false],
+    [{ UNIT: "failure" }, false],
+    [{ CHECK: "failure" }, false],
+  ])
+    assert.equal(
+      quickResult(quick, { ...passed, ...change }),
+      green,
+      `quick must be ${green ? "green" : "red"} after ${JSON.stringify(change)}`,
+    );
+
+  // A fixture that only the gate runs shows a mistake in quick.yml too late.
+  const proof = step(plan, planProof);
+  assert.ok(
+    proof?.run &&
+      proof.run === step(gateJobs.plan, planProof)?.run &&
+      proof.if ===
+        "steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'" &&
+      !proof["continue-on-error"],
+    "the plan must run the same fixtures as the plan of gate.yml",
+  );
+}
+
+function checkChangedBrowserFiles(file, jobs) {
+  const gateJobs = parse(read(".github/workflows/gate.yml")).jobs;
+  try {
+    requireChangedBrowserFiles(jobs, gateJobs);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  // Each rule must refuse the edit it is there for.
+  const own = (job, name) => job.steps.find((step) => step.name === name);
+  for (const [change, message] of [
+    [(changed) => delete changed.browser, /must have the job browser/],
+    [
+      ({ browser }) => delete browser["timeout-minutes"],
+      /must stop after 10 minutes/,
+    ],
+    [
+      ({ browser }) => (browser["timeout-minutes"] = 25),
+      /must stop after 10 minutes/,
+    ],
+    [
+      ({ browser }) => (own(browser, browserRun)["continue-on-error"] = true),
+      /must not continue on error/,
+    ],
+    [
+      ({ plan }) => delete plan.outputs.browser,
+      /must choose the browser files/,
+    ],
+    [
+      ({ browser }) =>
+        (browser.strategy.matrix.include = [{ engine: "chromium" }]),
+      /must take its rows from the plan/,
+    ],
+    [
+      ({ browser }) =>
+        (browser.steps = browser.steps.filter(
+          ({ name }) => name !== "Pull pinned Playwright image",
+        )),
+      /must be set up as in gate\.yml/,
+    ],
+    [
+      ({ browser }) => delete browser.env.ADE_PLAYWRIGHT_CONTAINER,
+      /must use the environment of gate\.yml/,
+    ],
+    [
+      ({ browser }) =>
+        (own(browser, browserRun).run = "npx playwright test $FILES"),
+      /through bun run e2e:browser/,
+    ],
+    [
+      ({ browser }) => (own(browser, browserUpload).with["retention-days"] = 1),
+      /must keep its frames/,
+    ],
+    [
+      ({ quick }) =>
+        (quick.needs = quick.needs.filter((need) => need !== "browser")),
+      /quick must need browser/,
+    ],
+    [
+      ({ quick }) => (quick.steps[0].if = "${{ false }}"),
+      /must always run its result step/,
+    ],
+    [
+      ({ quick }) => (quick.steps[0]["continue-on-error"] = true),
+      /must always run its result step/,
+    ],
+    [
+      ({ quick }) => (quick["continue-on-error"] = true),
+      /must always run its result step/,
+    ],
+    [
+      ({ quick }) =>
+        (quick.steps[0].run = quick.steps[0].run.replace(
+          "[[ $BROWSER == success ]]",
+          "true",
+        )),
+      /quick must be red after/,
+    ],
+    [
+      ({ plan }) =>
+        (plan.steps = plan.steps.filter(({ name }) => name !== planProof)),
+      /must run the same fixtures/,
+    ],
+    [
+      ({ plan }) =>
+        (own(plan, planProof).run = own(plan, planProof).run.replace(
+          ",quick-evidence",
+          "",
+        )),
+      /must run the same fixtures/,
+    ],
+    [
+      ({ plan }) =>
+        (own(plan, planProof).if = "steps.lane.outputs.lane == 'docs'"),
+      /must run the same fixtures/,
+    ],
+    [
+      ({ plan }) => (own(plan, planProof)["continue-on-error"] = true),
+      /must run the same fixtures/,
+    ],
+  ]) {
+    const changed = structuredClone(jobs);
+    change(changed);
+    assert.throws(() => requireChangedBrowserFiles(changed, gateJobs), message);
+  }
 }
 
 function checkFullReuseFixtures() {
@@ -1185,6 +1760,7 @@ function checkWorkflows() {
     }
     for (const [name, job] of Object.entries(jobs)) checkJob(file, name, job);
     checkGateName(file, workflow, jobs);
+    checkCaches(file, jobs);
     if (
       file === ".github/workflows/gate.yml" ||
       file === ".github/workflows/quick.yml"

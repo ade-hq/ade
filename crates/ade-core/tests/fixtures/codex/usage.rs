@@ -261,6 +261,13 @@ fn codex_usage_drains_before_resume_and_tracks_replacement() {
 fn codex_usage_replays_the_interrupted_batch_after_core_restart() {
     let ledger = Ledger::new();
     let file = ledger.file("source", "rollout-id-override");
+    super::seed_external_registration(
+        &ledger.db,
+        ledger.platform.paths.as_ref(),
+        "source",
+        ade_core::wire::agents::AccountClient::Codex,
+        &ledger.work.join("source"),
+    );
     let (first, resumed) = turns();
     {
         let (mut store, _guard) = ledger.store();
@@ -320,6 +327,13 @@ fn codex_usage_replays_the_interrupted_batch_after_core_restart() {
 fn codex_usage_recovers_a_previously_verified_range_after_core_restart() {
     let ledger = Ledger::new();
     let file = ledger.file("source", "rollout-id-override");
+    super::seed_external_registration(
+        &ledger.db,
+        ledger.platform.paths.as_ref(),
+        "source",
+        ade_core::wire::agents::AccountClient::Codex,
+        &ledger.work.join("source"),
+    );
     let (first, resumed) = turns();
     {
         let (mut store, _guard) = ledger.store();

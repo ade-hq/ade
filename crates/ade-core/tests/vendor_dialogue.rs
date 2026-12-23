@@ -337,6 +337,9 @@ fn build_pack(root: &Path, generation: &Generation) -> Pack {
     let (platform, _) = fake::platform(FakeConfig::new(root.join("platform"))).unwrap();
     let runner = GitRunner::new(Arc::new(platform), Arc::new(Mutex::new(UnitKind::Unknown)));
     let role = AdapterRole {
+        sandbox: None,
+        sandbox_by: None,
+        profile: None,
         id: "fixture-role".into(),
         project_id: "fixture-project".into(),
         key: "worker".into(),
@@ -358,6 +361,8 @@ fn build_pack(root: &Path, generation: &Generation) -> Pack {
         handover: None,
         control: None,
         recovery: None,
+        unread_mail: false,
+        unread_mail_count: None,
     };
     let from = HandoverSide {
         client,

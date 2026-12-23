@@ -1,11 +1,25 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
-import type { Accounts_import_preview_result } from "../src/ipc/wire.generated";
+import type {
+  Accounts_import_preview_result,
+  Accounts_import_receipt,
+} from "../src/ipc/wire.generated";
+
+const catalogs = { en, ru };
+/** The whole text of the fixture's account while the import suggests it. */
+const suggestedAccount = (locale: "en" | "ru") =>
+  `work · Codex · ${catalogs[locale].accounts.importRouter.suggested}`;
 
 type Setup = FixtureBuild & {
   locale: "en" | "ru";
   preview: Accounts_import_preview_result;
   expiry?: "review" | "confirm";
+  /** The roles whose answer language the confirmed import saved. */
+  languages?: Accounts_import_receipt["languages"];
+  /** What each role the confirmed import wrote may do (ADE-418). */
+  permissions?: Accounts_import_receipt["permissions"];
 };
 
 function bridge(setup: Setup) {
@@ -228,7 +242,15 @@ function bridge(setup: Setup) {
                   expire();
                   break;
                 }
-                reply({ accounts: 1, pins: 1, roles: 1 });
+                reply({
+                  accounts: 1,
+                  pins: 1,
+                  roles: 1,
+                  ...(setup.languages ? { languages: setup.languages } : {}),
+                  ...(setup.permissions
+                    ? { permissions: setup.permissions }
+                    : {}),
+                });
                 break;
               case "account.import.cancel":
                 reply({});
@@ -384,7 +406,10 @@ for (const locale of ["en", "ru"] as const) {
           name: ru ? "Аккаунт роли" : "Role account",
           exact: true,
         })
-        .selectOption("source:0");
+        .click();
+      await dialog
+        .getByRole("option", { name: suggestedAccount(locale), exact: true })
+        .click();
       await dialog
         .getByRole("button", {
           name: ru ? "Проверить выбор" : "Review choices",
@@ -400,6 +425,328 @@ for (const locale of ["en", "ru"] as const) {
           () => Reflect.get(window, "ADE_IMPORT_CALLS") as string[],
         ),
       ).toContain("account.import.confirm");
+    });
+  }
+}
+
+// ADE-417 (import.md, Answer language): what the import does with a role's
+// language, and which roles got one.
+const languageLines = {
+  ru: [
+    "Язык ответов: Русский",
+    "Язык ответов: Английский. Он уже задан у роли, импорт его не меняет.",
+    "compact.json, sessions[].language, роль «Unknown role»: adehq не знает этот язык. Язык ответов роли не изменится.",
+    "Язык ответов: для этого клиента пока недоступно. Импорт его не сохранит.",
+  ],
+  en: [
+    "Answer language: Russian",
+    "Answer language: English. The role already has it, and the import keeps it.",
+    "compact.json, sessions[].language, role “Unknown role”: adehq does not know this language. The role's answer language stays as it is.",
+    "Answer language: not available for this client yet. The import does not save it.",
+  ],
+};
+for (const locale of ["en", "ru"] as const) {
+  const ru = locale === "ru";
+  for (const width of [390, 1024, 1200, 1440])
+    test(`router import names the answer languages at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const found = [
+        ["Fixture PM", { status: "copied", answer_language: "ru" }],
+        ["Kept role", { status: "kept", answer_language: "en" }],
+        ["Unknown role", { status: "unknown", answer_language: null }],
+        [
+          "OpenCode role",
+          { status: "client_unavailable", answer_language: "ru" },
+        ],
+      ] as const;
+      await addCoreBridge(page, bridge, {
+        locale,
+        preview: {
+          ...preview,
+          pins: [],
+          roles: found.map(([title, language], index) => ({
+            ...pmRole,
+            title,
+            session_id: `fixture-session-${String(index)}`,
+            key: index ? `role-${String(index)}` : "pm",
+            language,
+          })),
+        },
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      await page
+        .getByRole("button", {
+          name: ru ? "Импорт настроек роутера" : "Import router settings",
+        })
+        .click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+      await dialog.getByRole("button", { name: /compact\.json/ }).click();
+      await dialog
+        .getByRole("button", {
+          name: ru ? "Предпросмотр" : "Preview",
+          exact: true,
+        })
+        .click();
+      for (const line of languageLines[locale])
+        await expect(dialog.getByText(line, { exact: true })).toBeVisible();
+      const warning = dialog.getByText(languageLines[locale][2]!, {
+        exact: true,
+      });
+      await expect(warning).toHaveClass(/accounts-warning/);
+      await warning.scrollIntoViewIfNeeded();
+      await expect
+        .poll(() =>
+          dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+        )
+        .toBe(0);
+      await shot(page, {
+        path: info.outputPath(`ade-417-import-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+    });
+
+  test(`router import lists the roles that got a language in ${locale}`, async ({
+    page,
+  }) => {
+    await addCoreBridge(page, bridge, {
+      locale,
+      preview: {
+        ...preview,
+        roles: [
+          { ...pmRole, language: { status: "copied", answer_language: "ru" } },
+        ],
+      },
+      languages: [
+        { role_id: project, title: "Fixture PM", answer_language: "ru" },
+      ],
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const press = (name: string | RegExp) =>
+      page.getByRole("button", { name, exact: true }).click();
+    await press(ru ? "Импорт настроек роутера" : "Import router settings");
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+    await dialog.getByRole("button", { name: /compact\.json/ }).click();
+    await press(ru ? "Предпросмотр" : "Preview");
+    for (const name of [
+      ru ? /временные паузы/ : /active timed holds/,
+      ru ? "Сохранить сокращённый список" : "Apply this reduced list",
+    ])
+      await dialog.getByRole("checkbox", { name }).check();
+    await press(ru ? "Подтвердить ключ роли" : "Confirm this role key");
+    await dialog
+      .getByRole("combobox", {
+        name: ru ? "Аккаунт роли" : "Role account",
+        exact: true,
+      })
+      .click();
+    await dialog
+      .getByRole("option", { name: suggestedAccount(locale), exact: true })
+      .click();
+    await press(ru ? "Проверить выбор" : "Review choices");
+    await press(ru ? "Подтвердить импорт" : "Confirm import");
+    await expect(
+      dialog.getByText(
+        ru
+          ? "Язык ответов сохранён для ролей:"
+          : "Answer language saved for these roles:",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(dialog.getByRole("listitem")).toHaveText(
+      ru ? "Fixture PM: Русский" : "Fixture PM: Russian",
+    );
+  });
+}
+
+// ADE-418 (import.md): the permission a role has, before the import and after.
+for (const locale of ["en", "ru"] as const) {
+  const ru = locale === "ru";
+  const asClient = ru ? "Как у клиента" : "As the client";
+  for (const width of [390, 1024, 1200, 1440])
+    test(`router import names the permissions at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, bridge, {
+        locale,
+        preview: { ...preview, roles: [{ ...pmRole, permission: "default" }] },
+        permissions: [
+          { role_id: project, title: "Fixture PM", permission: "default" },
+          { role_id: project, title: "Fixture lead", permission: "full" },
+        ],
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      const press = (name: string) =>
+        page.getByRole("button", { name, exact: true }).click();
+      await press(ru ? "Импорт настроек роутера" : "Import router settings");
+      const dialog = page.getByRole("dialog");
+      const frame = async (name: string) => {
+        await expect
+          .poll(() =>
+            dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+          )
+          .toBe(0);
+        await shot(page, {
+          path: info.outputPath(`ade-418-${name}-${locale}-${width}.png`),
+          animations: "disabled",
+        });
+      };
+      await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+      await dialog.getByRole("button", { name: /compact\.json/ }).click();
+      await press(ru ? "Предпросмотр" : "Preview");
+      const line = dialog.getByText(
+        `${ru ? "Права" : "Permissions"}: ${asClient}`,
+        { exact: true },
+      );
+      await expect(line).toBeVisible();
+      await line.scrollIntoViewIfNeeded();
+      await frame("import-preview");
+      for (const name of [
+        ru ? /временные паузы/ : /active timed holds/,
+        ru ? "Сохранить сокращённый список" : "Apply this reduced list",
+      ])
+        await dialog.getByRole("checkbox", { name }).check();
+      await press(ru ? "Подтвердить ключ роли" : "Confirm this role key");
+      await dialog
+        .getByRole("combobox", {
+          name: ru ? "Аккаунт роли" : "Role account",
+          exact: true,
+        })
+        .click();
+      await dialog
+        .getByRole("option", { name: suggestedAccount(locale), exact: true })
+        .click();
+      await press(ru ? "Проверить выбор" : "Review choices");
+      await press(ru ? "Подтвердить импорт" : "Confirm import");
+      await expect(
+        dialog.getByText(
+          ru ? "Права этих ролей:" : "Permissions of these roles:",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(dialog.getByRole("listitem")).toHaveText([
+        `Fixture PM: ${asClient}`,
+        `Fixture lead: ${ru ? "Полный доступ" : "Full access"}`,
+      ]);
+      await frame("import-result");
+    });
+}
+
+const rules = [
+  "accounts.json/accounts[]/api/billing",
+  "accounts.json/burstMax",
+  "accounts.json/limits",
+  "accounts.json/ownerPolicy",
+];
+const skipped = [
+  "accounts.json/accounts[]/usageConfigDir",
+  "compact.json/duty/restoreWaitMin",
+  "compact.json/sessions[]/model",
+];
+const manySkipped = Array.from(
+  { length: 40 },
+  (_, index) =>
+    `${index < 20 ? "accounts.json/accounts[]" : "compact.json/sessions[]"}/futureSetting${index + 1}`,
+);
+
+for (const locale of ["en", "ru"] as const) {
+  const ru = locale === "ru";
+  for (const [name, width, ordinary] of [
+    ["rules", 390, skipped],
+    ["rules", 1024, skipped],
+    ["rules", 1200, skipped],
+    ["rules", 1440, skipped],
+    ["many", 390, manySkipped],
+  ] as const) {
+    test(`router import names left out fields, ${name} at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, bridge, {
+        locale,
+        preview: {
+          ...preview,
+          not_imported: [...ordinary, ...rules].sort(),
+          without_effect: rules,
+        },
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      await page
+        .getByRole("button", {
+          name: ru ? "Импорт настроек роутера" : "Import router settings",
+        })
+        .click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+      await dialog.getByRole("button", { name: /compact\.json/ }).click();
+      await dialog
+        .getByRole("button", {
+          name: ru ? "Предпросмотр" : "Preview",
+          exact: true,
+        })
+        .click();
+
+      // Rules have their own open list. The ordinary list does not repeat them.
+      const withoutEffect = dialog.getByRole("region", {
+        name: ru
+          ? "Эти правила в adehq не действуют"
+          : "These rules have no effect in adehq",
+      });
+      await expect(withoutEffect.locator("code")).toHaveText(rules);
+      await expect(withoutEffect).toContainText(
+        ru
+          ? "Настройки → Выбор моделей → «Правила в JSON, для опытных»"
+          : "Settings → Model selection → “Rules as JSON, for advanced users”",
+      );
+      const notImported = dialog.locator("details").filter({
+        has: page.getByText(ru ? "Не переносится" : "Not imported", {
+          exact: true,
+        }),
+      });
+      await expect(notImported.locator("summary")).toContainText(
+        String(ordinary.length),
+      );
+      await notImported.locator("summary").click();
+      await expect(notImported.locator("code")).toHaveText(
+        [...ordinary].sort(),
+      );
+      await expect(notImported.locator("code").last()).toBeVisible();
+      await expect(
+        dialog.getByRole("button", {
+          name: ru ? "Подтвердить импорт" : "Confirm import",
+        }),
+      ).toBeDisabled();
+
+      expect(
+        await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBe(0);
+      // A long path wraps between its parts, never inside a name.
+      expect(
+        await dialog.locator(".import-fields code").evaluateAll((paths) =>
+          paths.flatMap((path) =>
+            Array.from(path.childNodes)
+              .filter((node) => node.nodeType === Node.TEXT_NODE)
+              .filter((node) => {
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                return range.getClientRects().length > 1;
+              })
+              .map((node) => node.textContent),
+          ),
+        ),
+      ).toEqual([]);
+      await withoutEffect.evaluate((node) =>
+        node.scrollIntoView({ block: "start", behavior: "instant" }),
+      );
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await shot(page, {
+        path: info.outputPath(`ade-443-import-${name}-${locale}-${width}.png`),
+        animations: "disabled",
+      });
     });
   }
 }
@@ -463,7 +810,10 @@ for (const expiry of ["review", "confirm"] as const) {
       name: "Role account",
       exact: true,
     });
-    await roleAccount.selectOption("source:0");
+    await roleAccount.click();
+    await pm
+      .getByRole("option", { name: suggestedAccount("en"), exact: true })
+      .click();
     await review.click();
     await expect(confirm).toBeEnabled();
     if (expiry === "confirm") {
@@ -480,7 +830,7 @@ for (const expiry of ["review", "confirm"] as const) {
     ).toHaveValue("pm");
     await expect(pm.getByText(/New or changed/)).toHaveCount(0);
     if (expiry === "confirm") {
-      await expect(roleAccount).toHaveValue("source:1");
+      await expect(roleAccount).toHaveText("work · Codex");
       await expect(changed.getByText(/New or changed/)).toBeVisible();
       const skip = changed.getByRole("checkbox", { name: "Skip this row" });
       await expect(skip).not.toBeChecked();
@@ -488,10 +838,188 @@ for (const expiry of ["review", "confirm"] as const) {
       await skip.check();
       await review.click();
     } else {
-      await expect(roleAccount).toHaveValue("source:0");
+      await expect(roleAccount).toHaveText(suggestedAccount("en"));
       await expect(dialog.getByText(/New or changed/)).toHaveCount(0);
     }
     await confirm.click();
     await expect(dialog.getByRole("status")).toContainText("Saved");
   });
+}
+
+// ADE-512: the lists of the window are the app's own dropdown.
+const manyProjects = Array.from({ length: 14 }, (_, index) => ({
+  id: index
+    ? `01a254bc-f780-7000-8000-${String(100 + index).padStart(12, "0")}`
+    : project,
+  name: index ? `Studio project ${String(index)}` : "Fixture project",
+}));
+const openChoices = {
+  ...preview,
+  accounts: [
+    ...preview.accounts,
+    {
+      ...preview.accounts[0]!,
+      source_id: "studio",
+      label: "studio",
+      disposition: "new",
+      kind: null,
+      overage: null,
+      is_default: false,
+    },
+  ],
+  roles: [{ ...pmRole, project_id: null }],
+  projects: manyProjects,
+} satisfies Accounts_import_preview_result;
+
+async function openImport(page: Page, locale: "en" | "ru") {
+  const text = catalogs[locale].accounts.importRouter;
+  await addCoreBridge(page, bridge, { locale, preview: openChoices });
+  await page.goto("/?section=settings&settings=accounts");
+  await page.getByRole("button", { name: text.title, exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  for (const file of ["accounts.json", "compact.json"])
+    await dialog.getByRole("button", { name: text.selectFile(file) }).click();
+  await dialog.getByRole("button", { name: text.preview, exact: true }).click();
+  const field = (name: string) =>
+    dialog.getByRole("combobox", { name, exact: true });
+  await expect(field(text.roleAccount)).toHaveText(text.choose);
+  await expect(dialog.locator("select")).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  return { text, dialog, field };
+}
+
+for (const locale of ["en", "ru"] as const) {
+  test(`import lists are chosen by keyboard in ${locale}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { text, dialog, field } = await openImport(page, locale);
+    const kind = field(text.kind);
+    await kind.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(kind).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("ArrowDown");
+    // Escape leaves the value and closes the list alone, not the window.
+    await page.keyboard.press("Escape");
+    await expect(kind).toHaveAttribute("aria-expanded", "false");
+    await expect(dialog).toBeVisible();
+    await expect(kind).toBeFocused();
+    await expect(kind).toHaveText(text.choose);
+
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(kind).toHaveText(text.kinds.subscription);
+    await expect(kind).toBeFocused();
+    const overage = field(text.overage);
+    await overage.focus();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await expect(overage).toHaveText(text.overages.unknown);
+    const place = field(text.project);
+    await place.focus();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await expect(place).toHaveText("Studio project 13");
+    // Typing a label's first letters finds it, as in the system list.
+    const roleAccount = field(text.roleAccount);
+    await roleAccount.focus();
+    await page.keyboard.type("work");
+    await page.keyboard.press("Enter");
+    await expect(roleAccount).toHaveText(suggestedAccount(locale));
+
+    await dialog.getByLabel(text.holds).check();
+    await dialog.getByLabel(text.applyReduced).check();
+    await dialog.getByRole("button", { name: text.useKey }).click();
+    await dialog.getByRole("button", { name: text.refresh }).click();
+    // The fixture is ready only for a request with this account.
+    await expect(
+      dialog.getByRole("button", { name: text.confirm }),
+    ).toBeEnabled();
+    await expect(roleAccount).toHaveText(suggestedAccount(locale));
+  });
+
+  test.describe(`touch in ${locale}`, () => {
+    test.use({ hasTouch: true });
+    test(`import lists are chosen by touch at 390 in ${locale}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const { text, dialog, field } = await openImport(page, locale);
+      for (const [name, option] of [
+        [text.kind, text.kinds.api_key],
+        [text.overage, text.overages.possible],
+        [text.project, "Studio project 12"],
+        [text.roleAccount, suggestedAccount(locale)],
+      ] as const) {
+        const list = field(name);
+        await list.scrollIntoViewIfNeeded();
+        expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        await list.tap();
+        const row = dialog.getByRole("option", { name: option, exact: true });
+        await row.scrollIntoViewIfNeeded();
+        expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        await row.tap();
+        await expect(list).toHaveText(option);
+        await expect(list).toHaveAttribute("aria-expanded", "false");
+      }
+      await expect(dialog).toBeVisible();
+    });
+  });
+
+  for (const width of [390, 1024, 1200, 1440])
+    test(`an import list opens whole in the scrolled window at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const { text, dialog, field } = await openImport(page, locale);
+      const capture = (name: string) =>
+        shot(page, {
+          path: info.outputPath(
+            `ade-512-import-${name}-${locale}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+      const kind = field(text.kind);
+      await kind.evaluate((node) => node.scrollIntoView({ block: "center" }));
+      await capture("account");
+      const place = field(text.project);
+      const popup = dialog.locator(".dropdown-popup:visible");
+      for (const block of ["start", "end"] as const) {
+        await place.evaluate(
+          (node, at) => node.scrollIntoView({ block: at }),
+          block,
+        );
+        const before = await dialog.evaluate((node) => node.scrollTop);
+        expect(before).toBeGreaterThan(0);
+        await place.click();
+        await expect(popup).toHaveCount(1);
+        // Every edge of the list is on the screen and nothing covers or cuts it.
+        await expect
+          .poll(() =>
+            popup.evaluate((node) => {
+              const box = node.getBoundingClientRect();
+              const middle = (box.left + box.right) / 2;
+              return [
+                [middle, box.top + 3],
+                [middle, box.bottom - 3],
+                [box.left + 3, (box.top + box.bottom) / 2],
+                [box.right - 3, (box.top + box.bottom) / 2],
+              ].every(([x, y]) =>
+                node.contains(document.elementFromPoint(x!, y!)),
+              );
+            }),
+          )
+          .toBe(true);
+        expect(await dialog.evaluate((node) => node.scrollTop)).toBe(before);
+        await capture(`list-${block}`);
+        await page.keyboard.press("Escape");
+        await expect(popup).toHaveCount(0);
+      }
+      await field(text.roleAccount).click();
+      await expect(popup).toHaveCount(1);
+      await capture("role-account");
+      await page.keyboard.press("Escape");
+      expect(
+        await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBe(0);
+    });
 }

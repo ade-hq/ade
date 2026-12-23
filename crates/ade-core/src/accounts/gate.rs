@@ -10,6 +10,7 @@ pub(crate) mod managed;
 use super::{Result, get, store_error};
 use crate::{
     ipc::error,
+    pick::Hold,
     store::{AccountRecord, Store, StoreError},
     supervisor::{Service, now, timestamp},
     wire::{
@@ -500,6 +501,24 @@ pub(crate) fn start_refusal(
         .find_map(|check| check.refusal(&row.account.id)))
 }
 
+/// Refuse a new start on an account on hold (pick.md, holds). It stays out of
+/// `checks`, which also stop running work: a hold lets that go on.
+pub(crate) fn refuse_held(store: &Store, account: &str) -> Result<()> {
+    let hold = Hold::on(store, account, now()).map_err(store_error)?;
+    hold.map_or(Ok(()), |hold| {
+        Err(error(
+            ErrorCode::AccountUnusable,
+            "The account is on hold",
+            false,
+            json!({
+                "account_id": hold.account_id,
+                "reason": "account_held",
+                "until": timestamp(hold.until),
+            }),
+        ))
+    })
+}
+
 /// Every reached or unknown gate of a start, each with its reason and the
 /// reset it names, for a wait that has to see all of its blockers
 /// (recovery.md, account eligibility).
@@ -558,12 +577,13 @@ impl Service {
         }
     }
 
-    /// The gates of a start as the store holds them, for the read-only plan (projects.md 2.1): a
+    /// The hold and the gates of a start as the store has them, for the read-only plan (projects.md 2.1): a
     /// reached ceiling or share refuses, an unknown one does not, since the launch reads it then.
     /// Nothing is read from a vendor and nothing is stored.
     pub(crate) fn plan_start_gates(&self, id: &str, project: Option<&str>) -> Result<()> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let store = handle.lock().expect("store poisoned");
+        refuse_held(&store, id)?;
         let row = get(&store, id)?;
         let refusal = checks(&store, &row, project, now(), self.accounts.limits.fresh_ms)
             .map_err(store_error)?

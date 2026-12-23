@@ -907,6 +907,138 @@ fn task_and_mail_commands_use_the_real_journal() {
 }
 
 #[test]
+fn linked_research_launch_combines_task_prompt_and_read_only_brief() {
+    use std::io::Write as _;
+
+    if !delegated("task_commands::linked_research_launch_combines_task_prompt_and_read_only_brief")
+    {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (repo, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    let tree = tab_json(
+        &root,
+        "pm",
+        &[
+            "worktree",
+            "create",
+            "research-fixture",
+            "--branch",
+            "research-fixture",
+        ],
+        0,
+    );
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/shop.git",
+        ],
+    );
+    let mut policy =
+        owner.call("task.policy.get", json!({"project_id":project}), None)["policy"].clone();
+    policy["handin"] =
+        json!({"pushed":true,"ci":{"mode":"required","required":[{"check":"quick"}]}});
+    let configured = owner.call(
+        "task.policy.set",
+        json!({"project_id":project,"policy":policy}),
+        None,
+    );
+    assert_eq!(configured["policy"]["handin"], policy["handin"]);
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--key",
+            "ALPHA-1",
+            "--title",
+            "Read the fixture",
+            "--kind",
+            "research",
+        ],
+        0,
+    );
+    let input = root.temp.path().join("research-brief.json");
+    fs::write(&input, json!({
+        "task":"ALPHA-1","kind":"research","purpose":"work","read_only":true,"commit":false,
+        "branch":"research-fixture","base":tree["worktree"]["head"],"destination":"report.md",
+        "base_rules":"Read the fixture.","area_rules":"Write the report.","request":"Summarize the fixture.",
+        "scope":"Fixture only.","acceptance":"Report the result."
+    }).to_string()).unwrap();
+    let rendered = result(
+        &mut root.cli(
+            Path::new(CORE),
+            &["task", "brief", "render", "--file", input.to_str().unwrap()],
+        ),
+        0,
+    );
+    fs::write(&brief, &rendered.stdout).unwrap();
+    let launch = tab_json(
+        &root,
+        "pm",
+        &[
+            "role",
+            "start",
+            "researcher",
+            "--worktree",
+            "research-fixture",
+            "--client",
+            "claude_code",
+            "--account",
+            "Fixture",
+            "--task",
+            "ALPHA-1",
+            "--for",
+            "work",
+            "--brief",
+            brief.to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(
+        launch["role"]["control"]["launch"]["state"],
+        "brief_running"
+    );
+    assert_eq!(launch["role"]["worktree_id"], tree["worktree"]["id"]);
+    let task = tab_json(&root, "researcher", &["task", "show"], 0);
+    assert_eq!(task["task"]["kind"], "research");
+    assert_eq!(task["task"]["worktree_id"], tree["worktree"]["id"]);
+    assert!(task["task"]["head"].is_null());
+    let prompt = fs::read_to_string(root.temp.path().join("researcher.brief")).unwrap();
+    assert!(prompt.contains("Your task is ALPHA-1: Read the fixture.\n"));
+    assert!(prompt.contains(
+        "ade task return ALPHA-1 --ready --summary \"<what changed>\" --report <file>\n"
+    ));
+    assert!(prompt.contains(
+        "task: ALPHA-1\nkind: research\npurpose: work\nread_only: true\ncommit: false\n"
+    ));
+    assert!(prompt.ends_with(std::str::from_utf8(&rendered.stdout).unwrap()));
+    for forbidden in [
+        "When you are done, commit.",
+        "Push your branch.",
+        "ade event wait --ci",
+        "--head",
+    ] {
+        assert!(
+            !prompt.contains(forbidden),
+            "unexpected research instruction: {forbidden}"
+        );
+    }
+    writeln!(
+        std::io::stdout().lock(),
+        "linked research launch: combined prompt verified"
+    )
+    .unwrap();
+}
+
+#[test]
 fn report_review_and_commit_merge_commands() {
     if !delegated("task_commands::report_review_and_commit_merge_commands") {
         return;
@@ -980,11 +1112,10 @@ fn report_review_and_commit_merge_commands() {
         0,
     );
     assert_eq!(reviewer["role"]["control"]["set"], "reviewer");
-    assert!(
-        fs::read_to_string(root.temp.path().join("reviewer.brief"))
-            .unwrap()
-            .contains("ALPHA-1")
-    );
+    let review_prompt = fs::read_to_string(root.temp.path().join("reviewer.brief")).unwrap();
+    assert!(review_prompt.contains("ALPHA-1"));
+    assert!(review_prompt.contains(&format!("Review the report: ade task report {report}\n")));
+    assert!(review_prompt.contains(&format!("--of-report {report} --findings")));
     let submit = [
         "review",
         "submit",

@@ -3,7 +3,10 @@
 // grows, so a keyed list renders only the blocks that are new. A tool call takes its
 // result when it arrives, in place, through a signal of its own.
 import { createSignal, type Accessor } from "solid-js";
-import type { Common_DialogueItem } from "../ipc/wire.generated";
+import type {
+  Common_DialogueItem,
+  Common_DialogueSender,
+} from "../ipc/wire.generated";
 
 export type Item = Common_DialogueItem;
 
@@ -23,6 +26,8 @@ interface Base {
 export type MessageBlock = Base & {
   kind: "message";
   role: "user" | "assistant";
+  /** Who sent a user message that the person did not write. */
+  from?: Common_DialogueSender;
   text: string;
   truncated: boolean;
 };
@@ -86,6 +91,7 @@ export function createFeed() {
             ...base,
             kind: "message",
             role: item.role,
+            from: item.from,
             text: item.text,
             truncated: item.truncated,
           });

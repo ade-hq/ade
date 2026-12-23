@@ -17,6 +17,7 @@ import {
 import { ceilingText } from "../accounts/gates";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { ErrorMessage } from "../core/parts";
 import type {
@@ -34,7 +35,7 @@ import type {
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { maxInstruction, maxRoleName } from "../team/roles";
+import { maxRoleName } from "../team/roles";
 import {
   roleAreas,
   standingReasons,
@@ -43,12 +44,14 @@ import {
 } from "../team/team-source";
 import {
   addedTitle,
+  agentIntroduction,
   creationLine,
   draftArgs,
   failedLine,
   failureActions,
   failureText,
   failedStart,
+  introduction,
   planChanges,
   repositoryChanges,
   plannedSteps,
@@ -72,6 +75,7 @@ import {
   type AgentMode,
   type AgentPick,
   type Approval,
+  type Introduced,
 } from "./draft";
 import type { WizardStep } from "./wizard-nav";
 
@@ -113,12 +117,104 @@ function accountHint(account: Common_Account): string | undefined {
     : ceilingText(account);
 }
 
+/**
+ * The longest first message. The agent's CLI takes it on its command line,
+ * and Windows allows 32,767 characters for the whole line.
+ */
+const maxFirstMessage = 16_000;
+
+/** The longest introduction of a single agent the core takes (projects.md 1.2). */
+const maxAgentIntroduction = 4_000;
+
+/** A text the role is given, with a line under it that says what becomes of it. */
+function RoleTextField(props: {
+  label: string;
+  hint: string;
+  maxLength: number;
+  value: string;
+  onInput: (value: string) => void;
+}) {
+  const id = createUniqueId();
+  const hint = createUniqueId();
+  return (
+    <div class="single-agent-field wizard-first-task-field">
+      <label for={id}>{props.label}</label>
+      <textarea
+        id={id}
+        class="role-input"
+        rows="10"
+        maxlength={props.maxLength}
+        aria-describedby={hint}
+        value={props.value}
+        onInput={(event) => props.onInput(event.currentTarget.value)}
+      />
+      <p id={hint} class="role-hint">
+        {props.hint}
+      </p>
+    </div>
+  );
+}
+
+/** A role's first message: its introduction until the person changes it. */
+function FirstTaskField(props: {
+  kind: Introduced;
+  /** The role's name when it starts with the creation and answers at once. */
+  startsNow?: string;
+  /** The core offers role control; without it there is no introduction. */
+  control: boolean;
+  prompt: string | null;
+  onPrompt: (prompt: string) => void;
+}) {
+  const message = () => props.prompt ?? introduction(props.kind, props.control);
+  const hintText = () => {
+    if (!props.startsNow) return text.firstTaskHint;
+    return message().trim()
+      ? text.firstTaskNow(props.startsNow)
+      : text.firstTaskNone(props.startsNow);
+  };
+  return (
+    <RoleTextField
+      label={strings.team.roleForm.instruction}
+      hint={hintText()}
+      maxLength={maxFirstMessage}
+      value={message()}
+      onInput={props.onPrompt}
+    />
+  );
+}
+
+/** The single agent's introduction, read with the person's first message. */
+function AgentIntroductionField(props: {
+  client: Common_AccountClient;
+  control: boolean;
+  prompt: string | null;
+  onPrompt: (prompt: string) => void;
+}) {
+  return (
+    <RoleTextField
+      label={text.agentIntroduction}
+      hint={
+        // No real run has shown yet that Antigravity reads it.
+        props.client === "antigravity"
+          ? text.agentIntroductionUnchecked
+          : text.agentIntroductionHint
+      }
+      maxLength={maxAgentIntroduction}
+      value={props.prompt ?? agentIntroduction(props.control)}
+      onInput={props.onPrompt}
+    />
+  );
+}
+
 function AgentRow(props: {
   /** The row's mark for tests and styles: the role's key, or `added-<n>`. */
   agent: string;
   name: string;
   hint: string;
   now: boolean;
+  /** Whose introduction is its first message; null for the single agent. */
+  introduction: Introduced | null;
+  control: boolean;
   pick: AgentPick;
   onPick: (patch: Partial<AgentPick>) => void;
   /** An added role can leave the team again. */
@@ -135,7 +231,8 @@ function AgentRow(props: {
   const options = createModelOptions(
     () => props.actions,
     () =>
-      open()
+      // A closed row that starts Codex now still says what Codex will ask.
+      open() || (props.now && props.pick.client === "codex")
         ? {
             client: props.pick.client,
             account_id: props.pick.account || undefined,
@@ -190,6 +287,7 @@ function AgentRow(props: {
           )}
         </Show>
       </span>
+      <HooksQuestion live={options} />
       <div id={ids.fields} class="wizard-agent-fields" hidden={!open()}>
         <div class="single-agent-field">
           <label for={ids.client}>{text.client}</label>
@@ -238,6 +336,27 @@ function AgentRow(props: {
             />
           )}
         </Show>
+        <Show
+          when={props.introduction}
+          fallback={
+            <AgentIntroductionField
+              client={props.pick.client}
+              control={props.control}
+              prompt={props.pick.prompt}
+              onPrompt={(prompt) => props.onPick({ prompt })}
+            />
+          }
+        >
+          {(kind) => (
+            <FirstTaskField
+              kind={kind()}
+              startsNow={props.now ? props.name : undefined}
+              control={props.control}
+              prompt={props.pick.prompt}
+              onPrompt={(prompt) => props.onPick({ prompt })}
+            />
+          )}
+        </Show>
       </div>
     </li>
   );
@@ -245,13 +364,14 @@ function AgentRow(props: {
 
 /**
  * A standing role for a team on the real core (projects.md 1): its area,
- * its name for «Другая», why it stands and an optional first prompt. Its
+ * its name for «Другая», why it stands and its first message. Its
  * client, account and model are set on its row, as the fixed roles' are.
  */
 function AddRoleForm(props: {
   titleId: string;
   /** The titles already in the team: a second one of a name is refused. */
   taken: readonly string[];
+  control: boolean;
   onAdd: (role: AddedRole) => void;
   onCancel: () => void;
 }) {
@@ -261,14 +381,15 @@ function AddRoleForm(props: {
     name: createUniqueId(),
     nameHint: createUniqueId(),
     reason: createUniqueId(),
-    prompt: createUniqueId(),
-    promptHint: createUniqueId(),
+    introduction: createUniqueId(),
+    introductionHint: createUniqueId(),
     error: createUniqueId(),
   };
   const [area, setArea] = createSignal<RoleArea>("design");
   const [name, setName] = createSignal("");
   const [reason, setReason] = createSignal<StandingReason | "">("");
-  const [prompt, setPrompt] = createSignal("");
+  const [kind, setKind] = createSignal<AddedRole["introduction"]>("worker");
+  const [prompt, setPrompt] = createSignal<string | null>(null);
   const [checked, setChecked] = createSignal(false);
   const title = () => addedTitle({ area: area(), name: name() });
   const nameError = () => {
@@ -297,8 +418,8 @@ function AddRoleForm(props: {
       area: area(),
       name: area() === "other" ? name().trim() : "",
       reason: chosen,
-      prompt: prompt().trim(),
-      pick: newPick(),
+      introduction: kind(),
+      pick: { ...newPick(), prompt: prompt() },
     });
   };
   return (
@@ -357,21 +478,31 @@ function AddRoleForm(props: {
             }}
           />
         </div>
-        <div class="single-agent-field wizard-add-prompt">
-          <label for={ids.prompt}>{form.instruction}</label>
-          <textarea
-            id={ids.prompt}
-            class="role-input"
-            rows="2"
-            maxlength={maxInstruction}
-            aria-describedby={ids.promptHint}
-            value={prompt()}
-            onInput={(event) => setPrompt(event.currentTarget.value)}
-          />
-          <p id={ids.promptHint} class="role-hint">
-            {form.instructionHint}
-          </p>
-        </div>
+        <Show when={props.control}>
+          <div class="single-agent-field">
+            <label for={ids.introduction}>{text.introduction}</label>
+            <Dropdown
+              id={ids.introduction}
+              label={text.introduction}
+              value={kind()}
+              describedBy={ids.introductionHint}
+              options={(["worker", "reviewer"] as const).map((value) => ({
+                value,
+                label: strings.control.sets[value],
+              }))}
+              onChange={setKind}
+            />
+            <p id={ids.introductionHint} class="role-hint">
+              {text.introductionHint}
+            </p>
+          </div>
+        </Show>
+        <FirstTaskField
+          kind={kind()}
+          control={props.control}
+          prompt={prompt()}
+          onPrompt={setPrompt}
+        />
       </div>
       <Show when={checked() && error()}>
         {(message) => (
@@ -393,7 +524,11 @@ function AddRoleForm(props: {
 }
 
 /** The agents step on the real core: the mode, then each role that is made. */
-export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
+export function CoreAgentsStep(props: {
+  accounts: AccountActions | null;
+  /** The core offers role control (control.md 3.3). */
+  control: boolean;
+}) {
   const ids = {
     mode: createUniqueId(),
     modeLabel: createUniqueId(),
@@ -452,6 +587,8 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
               name={member.name}
               hint={member.hint}
               now={member.now}
+              introduction={member.key === "agent" ? null : member.key}
+              control={props.control}
               pick={draft().agents[member.key]}
               onPick={(patch) => changeAgent(member.key, patch)}
               accounts={accounts()}
@@ -468,6 +605,8 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
                 name={addedTitle(role())}
                 hint={text.standing(text.reasons[role().reason])}
                 now={false}
+                introduction={role().introduction}
+                control={props.control}
                 pick={role().pick}
                 onPick={(patch) => changeAddedPick(index, patch)}
                 onRemove={() => {
@@ -503,6 +642,7 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
           <AddRoleForm
             titleId={ids.form}
             taken={titles()}
+            control={props.control}
             onAdd={(role) => {
               changeDraft({ added: [...draft().added, role] });
               setAdding(false);
@@ -600,11 +740,21 @@ function isCreationResult(
   );
 }
 
+/** A text a role is given, under its name in the wizard. */
+interface RoleText {
+  label: string;
+  value: string;
+}
+
 function PlanCard(props: {
   planned: Planned;
   accounts: readonly Common_Account[];
+  /** The texts under approval, by role; the plan has their hashes. */
+  texts: ReadonlyMap<string, RoleText>;
   id: string;
 }) {
+  const roleText = (write: Common_ProjectCreatePlan["writes"][number]) =>
+    write.what === "role" ? props.texts.get(write.key ?? "") : undefined;
   return (
     <section class="role-plan wizard-writes" aria-labelledby={props.id}>
       <h4 id={props.id} tabindex="-1">
@@ -630,6 +780,14 @@ function PlanCard(props: {
               </span>
               <Show when={write.state === "done"}>
                 <span class="muted">{text.done}</span>
+              </Show>
+              <Show when={roleText(write)}>
+                {(own) => (
+                  <details class="wizard-first-task">
+                    <summary>{own().label}</summary>
+                    <p>{own().value}</p>
+                  </details>
+                )}
               </Show>
             </li>
           )}
@@ -815,12 +973,13 @@ export function CorePlanStep(props: {
     }
   }
 
+  const answers = () => draftArgs(draft(), props.creation.roleControl());
   // The plan follows the answers, or the continue under review.
   createEffect(
     () => {
       const shown = review();
       if (shown.kind === "new")
-        return bound() ? null : JSON.stringify({ args: draftArgs(draft()) });
+        return bound() ? null : JSON.stringify({ args: answers() });
       return JSON.stringify(
         shown.kind === "choose" && shown.accountId
           ? {
@@ -950,7 +1109,7 @@ export function CorePlanStep(props: {
     const opId = newOpId();
     const plan = approved.plan;
     const plan_hash = approved.plan_hash;
-    const args = draftArgs(draft());
+    const args = answers();
     if (shown.kind === "new" && args.code.kind === "clone") {
       if (args.code.url !== plan.clone_url) return;
     }
@@ -1187,6 +1346,27 @@ export function CorePlanStep(props: {
     );
   };
   const showPlan = () => !bound() || reviewing();
+  // A continue plans from the core's stored arguments, which this window may
+  // not have, so only a new creation shows the texts.
+  const texts = createMemo(() => {
+    const shown = new Map<string, RoleText>();
+    if (reviewing()) return shown;
+    const introduced = new Set(
+      planned()?.plan.roles.flatMap((role) =>
+        role.introduction_sha256 ? [role.key] : [],
+      ),
+    );
+    for (const { key, prompt, introduction } of answers().roles) {
+      if (prompt)
+        shown.set(key, {
+          label: strings.team.roleForm.instruction,
+          value: prompt,
+        });
+      else if (introduction && introduced.has(key))
+        shown.set(key, { label: text.agentIntroduction, value: introduction });
+    }
+    return shown;
+  });
   const cancellable = () => {
     const state = current()?.state;
     return state === "running" || state === "failed" || state === "cancelling";
@@ -1255,7 +1435,12 @@ export function CorePlanStep(props: {
                   </div>
                 )}
               </Show>
-              <PlanCard planned={shown()} accounts={accounts()} id={ids.plan} />
+              <PlanCard
+                planned={shown()}
+                accounts={accounts()}
+                texts={texts()}
+                id={ids.plan}
+              />
               <Show when={shown().plan.problems.length > 0}>
                 <Problems
                   plan={shown().plan}

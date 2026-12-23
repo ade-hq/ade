@@ -5,15 +5,22 @@
 // `window.ADE_CONTROL_REQUESTS`. Times are relative to when the fixture was
 // built, in UTC.
 import type { Page } from "@playwright/test";
+import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
+  Common_AdapterHandoverFile,
   Common_AdapterRole,
   Common_ControlApproval,
   Common_ControlConsent,
   Common_ControlSession,
   Common_Project,
+  Common_RoleProfileInput,
   Common_RoleRecovery,
+  Common_TaskDetail,
+  Common_TaskMail,
+  Common_TaskMergeCheck,
   Common_Terminal,
+  Owner_pages_proposal,
 } from "../../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./core-build";
 
@@ -37,7 +44,7 @@ export const ago = (minutes: number) =>
 export const ahead = (minutes: number) =>
   new Date(started + minutes * minute).toISOString();
 
-function project(
+export function project(
   id: string,
   key: string,
   name: string,
@@ -53,6 +60,7 @@ function project(
     default_branch: "main",
     state: "ok",
     agent_mode: mode,
+    terminal_history_lines: 1000,
     summary: {
       worktrees: {
         total: 1,
@@ -499,7 +507,47 @@ export const consents: Common_ControlConsent[] = [
   },
 ];
 
+type DialogueApproval = NonNullable<Result<"dialogue.turn">["approval"]>;
+
+/**
+ * What the lists of «Ждёт вас» over all projects read (ADE-441): the core
+ * then offers `owner_pages` and `tasks` too, and answers and publishes for
+ * them as the real one does.
+ */
+export type WaitingFixture = {
+  projects: Common_Project[];
+  terminals: Common_Terminal[];
+  proposals: Owner_pages_proposal[];
+  questions: Common_TaskMail[];
+  tasks: Common_TaskDetail[];
+  /** `merge.check` by task id. */
+  checks: Record<string, Common_TaskMergeCheck>;
+  /** What a tab in «Писать в диалоге» asks to allow, by terminal id. */
+  permissions: Record<string, DialogueApproval>;
+  /** The whole input of a request its status carries cut, by terminal id. */
+  wholeInputs?: Record<string, WholeInput>;
+  /** An allow finds the request gone, as when its turn ended a moment before. */
+  endedOnAllow?: boolean;
+  /** Reads refused until `waitingCore(page, "recover")`, as `op:project_id`. */
+  failing: string[];
+};
+
+/** Read in parts of `partBytes`; past `stopAfter` bytes a read is refused, or
+    left without a reply, until `waitingCore(page, "recover")`. */
+export type WholeInput = {
+  text: string;
+  partBytes: number;
+  stopAfter?: number;
+  stop?: "refuse" | "hold";
+};
+
+/** What a test does in the page's core, as another window or the core would. */
+type WaitingAction = "answer" | "next" | "recover";
+type WaitingProbe = (action: WaitingAction, id?: string) => void;
+type TerminalProbe = (terminal: Common_Terminal) => void;
+
 export type ControlSetup = {
+  waiting?: WaitingFixture;
   /** control.md 3.3: false for a core without a cgroup per role tab. */
   available: boolean;
   approvals: Common_ControlApproval[];
@@ -519,11 +567,162 @@ export type ControlSetup = {
    * core commits. The core stays out of reach until `controlOnline`.
    */
   loseDecideReply?: boolean;
+  /** The core offers the owner's pages: «Агенты» has its sections. */
+  ownerPages?: boolean;
+  /** The answer to `project.ci`; without it the core refuses the request. */
+  ci?: Result<"project.ci">;
   /** Accounts whose spending past the plan changed after the requests came. */
   overage?: Partial<Record<string, Common_Account["overage"]>>;
   /** recovery.md: the roles whose owner saved a recovery policy, by role id. */
   recovery?: Partial<Record<string, Common_RoleRecovery>>;
+  /**
+   * The window is a paired phone (core-ipc 4.7): the welcome names a phone
+   * principal with a phone's grants, and the bridge refuses every other
+   * operation with `permission_denied`, as the core does.
+   */
+  phone?: boolean;
+  /** The roles and tabs of this core, in place of the shared ones. */
+  roles?: Common_AdapterRole[];
+  terminals?: Common_Terminal[];
+  /**
+   * What `agent.start` and `agent.relaunch` answer, in order. Without it the
+   * bridge refuses both. The requests are recorded with the control ones.
+   * `held` refuses an account on hold until that moment (pick.md, holds).
+   */
+  launches?: (
+    | "started"
+    | "package_unavailable"
+    | "wait_over"
+    | { held: string; account: string }
+  )[];
+  /** The files of the role's pack: the core answers `agent.handover_pack`. */
+  handoverFiles?: Common_AdapterHandoverFile[];
+  /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
+  dialogueTurn?: Result<"dialogue.turn">["current"];
+  /** The whole answer to `dialogue.read`, in place of the two around it. */
+  dialogueRead?: Result<"dialogue.read">;
+  /** The core offers «Новый проект» (projects.md): the wizard reads its accounts. */
+  createProject?: boolean;
+  /** The accounts of this core, in place of the shared ones. */
+  accounts?: Common_Account[];
+  /**
+   * Where Codex will ask about ADE's hooks at the next start: accounts, and
+   * the waiting roles that start on one, by id.
+   */
+  hooksQuestion?: string[];
+  /** The last limit readings of these accounts, by account id. */
+  limits?: Partial<Record<string, Common_Account["limits"]>>;
+  /** What the session's record says; without it the record is missing. */
+  dialogueItems?: Result<"dialogue.read">["items"];
+  /** Observe these searches and hold the first refusal for the first text. */
+  paletteSearchTexts?: readonly [held: string, next?: string];
+  /** `role.set_profile` answers only when `releaseLanguage` lets it. */
+  holdLanguage?: boolean;
+  /** Whether adehq answers the clients' trust questions; without it an older core. */
+  skipFolderTrust?: boolean;
+  /** The app-wide permission of new roles; without it an older core. */
+  newRolesPermission?: "default" | "full";
+  /** The setting changes elsewhere before the core applies it to the roles. */
+  settingChanges?: boolean;
 };
+
+type PaletteSearchEntry = {
+  phase: "request" | "refusal";
+  query: "first" | "next";
+  id: number;
+  at: number;
+};
+
+type PaletteSearchProbe = (release: boolean) => {
+  held: boolean;
+  released: boolean;
+  dropped: number;
+  entries: PaletteSearchEntry[];
+};
+
+/**
+ * The grants of a paired phone that negotiated `agents`, `accounts` and
+ * `control` (core-ipc 4.7, control.md 10): no `settings.*` among them.
+ */
+const phoneOps = [
+  "core.status",
+  "core.autostart",
+  "core.set_autostart",
+  "events.subscribe",
+  "events.unsubscribe",
+  "operation.get",
+  "local_models.get",
+  "local_models.action",
+  "project.list",
+  "project.ci",
+  "project.register",
+  "project.remove",
+  "worktree.list",
+  "worktree.create",
+  "worktree.remove",
+  "terminal.list",
+  "terminal.create",
+  "terminal.attach",
+  "terminal.detach",
+  "terminal.input",
+  "terminal.resize",
+  "terminal.signal",
+  "terminal.rename",
+  "terminal.close",
+  "terminal.respawn",
+  "stream.ack",
+  "account.detect",
+  "account.probe_home",
+  "account.list",
+  "account.register",
+  "account.create",
+  "account.update",
+  "account.generator.get",
+  "account.generator.preview",
+  "account.generator.layer",
+  "account.set_default",
+  "account.remove",
+  "account.check_sign_in",
+  "account.read_limits",
+  "account.sign_in",
+  "account.resolve",
+  "account.model_options",
+  "account.project.get",
+  "account.project.set",
+  "account.move",
+  "account.move.get",
+  "account.move.preview",
+  "account.install",
+  "account.install.get",
+  "account.client_icons",
+  "agent.start",
+  "agent.relaunch",
+  "agent.stop",
+  "agent.usage",
+  "role.list",
+  "role.remove",
+  "dialogue.read",
+  "dialogue.configure_codex",
+  "dialogue.turn",
+  "agent.handover_pack",
+  "agent.handover_confirm",
+  "role.recovery.set",
+  "role.recovery.history",
+  "control.approval.list",
+  "control.approval.decide",
+  "control.session.list",
+  "control.session.end",
+  "control.overage.list",
+  "control.overage.set",
+  "role.set_control",
+  "role.set_profile",
+  "role.apply_permission_default",
+  "project.set_agent_mode",
+  "role.keep",
+  "role.reap",
+  "terminal.read",
+  "terminal.wait",
+];
 
 type BridgeSetup = FixtureBuild &
   ControlSetup & {
@@ -533,6 +732,7 @@ type BridgeSetup = FixtureBuild &
     terminals: Common_Terminal[];
     roles: Common_AdapterRole[];
     accounts: Common_Account[];
+    phoneOps: string[];
   };
 
 /** Runs in the page: everything it needs comes in `setup`. */
@@ -569,6 +769,8 @@ function controlBridge(setup: BridgeSetup) {
     environment: { source: "inherited", warning: null, read_at: setup.at },
     git: { available: true, version: null },
     projects_root: "/projects",
+    skip_folder_trust: setup.skipFolderTrust,
+    new_roles_permission: setup.newRolesPermission,
   };
   const control = setup.available
     ? { available: true }
@@ -615,6 +817,60 @@ function controlBridge(setup: BridgeSetup) {
         details,
       },
     });
+  // control.md 4.1: a value left out stays, and the defaults are no profile.
+  const saveProfile = (
+    role: Common_AdapterRole,
+    patch: Common_RoleProfileInput,
+  ) => {
+    const {
+      answer_language = role.profile?.answer_language ?? null,
+      permission = role.profile?.permission ?? "default",
+    } = patch;
+    if (permission === "full") role.profile = { answer_language, permission };
+    else if (answer_language) role.profile = { answer_language };
+    else delete role.profile;
+    publish("role.updated", { role });
+  };
+  let heldLanguage: (() => void) | undefined;
+  if (setup.holdLanguage)
+    Object.assign(window, {
+      ADE_CONTROL_RELEASE_LANGUAGE: () => {
+        const save = heldLanguage;
+        heldLanguage = undefined;
+        save?.();
+        return save !== undefined;
+      },
+    });
+  const searchTexts = setup.paletteSearchTexts;
+  const searchEntries: PaletteSearchEntry[] = [];
+  let droppedSearchEntries = 0;
+  let firstSearchSeen = false;
+  let heldSearch: (() => void) | undefined;
+  const recordSearch = (
+    phase: PaletteSearchEntry["phase"],
+    query: PaletteSearchEntry["query"],
+    id: number,
+  ) => {
+    if (searchEntries.length < 8)
+      searchEntries.push({ phase, query, id, at: performance.now() });
+    else droppedSearchEntries++;
+  };
+  if (searchTexts) {
+    const probe: PaletteSearchProbe = (release) => {
+      const sendHeld = release ? heldSearch : undefined;
+      if (sendHeld) {
+        heldSearch = undefined;
+        sendHeld();
+      }
+      return {
+        held: heldSearch !== undefined,
+        released: sendHeld !== undefined,
+        dropped: droppedSearchEntries,
+        entries: searchEntries,
+      };
+    };
+    Object.assign(window, { ADE_CONTROL_PALETTE_SEARCH: probe });
+  }
   const publish = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
   /** The connection ends as a dropped socket would. */
@@ -628,18 +884,277 @@ function controlBridge(setup: BridgeSetup) {
     channel?.({ index: index++, message });
     channel = undefined;
   };
-  const features = setup.available
-    ? ["agents", "accounts", "control"]
-    : ["agents", "accounts"];
+  const waiting = setup.waiting && {
+    ...setup.waiting,
+    failing: new Set(setup.waiting.failing),
+    answered: new Set<string>(),
+  };
+  /**
+   * The core's rule for an open request (docs/contracts/waiting.md). Any other
+   * wait is written in the fixture itself.
+   */
+  function withWait(terminal: Common_Terminal): Common_Terminal {
+    const { agent, generation, id, state } = terminal;
+    if (terminal.waits || state !== "running") return terminal;
+    if (agent?.state !== "waiting_approval") return terminal;
+    const since = agent.state_since;
+    const asked = waiting?.permissions[id];
+    const hooks =
+      agent.client === "codex" && agent.session.verification === "pending";
+    const reason = hooks
+      ? "hooks_question"
+      : asked?.tool === "AskUserQuestion"
+        ? "question"
+        : "permission";
+    const request = hooks ? since : (asked?.request_id ?? since);
+    const wait = `${hooks ? reason : "permission"}:${String(generation)}:${request}`;
+    return { ...terminal, waits: { id: wait, reason, since } };
+  }
+  setup.terminals = setup.terminals.map(withWait);
+  const features = [
+    "agents",
+    "accounts",
+    ...(setup.available ? ["control"] : []),
+    ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
+    ...(waiting ? ["tasks"] : []),
+    ...(setup.createProject ? ["create_project"] : []),
+    // Without it the page does not ask for an account's model options.
+    ...(setup.hooksQuestion ? ["account_model_catalog"] : []),
+  ];
+
+  /** The owner's verdict or answer, recorded and published. */
+  function settleWaiting(id: string, option?: string, words = "") {
+    const proposal = waiting?.proposals.find((item) => item.id === id);
+    if (proposal) {
+      proposal.state = "answered";
+      proposal.current_round.verdict = {
+        revision: 1,
+        option_id: option ?? proposal.current_round.options[0]?.id ?? "",
+        words,
+        at: new Date().toISOString(),
+        by: { kind: "owner", surface: "desktop" },
+      };
+      publish("owner_pages.changed", {
+        project_id: proposal.project_id,
+        section: "proposals",
+      });
+      return { proposal };
+    }
+    const question = waiting?.questions.find((item) => item.id === id);
+    if (!question) return null;
+    waiting?.answered.add(id);
+    const message = {
+      ...question,
+      id: `${id.slice(0, -1)}f`,
+      from: { kind: "owner" },
+      to: question.from,
+      kind: "answer",
+      text: words,
+      reply_to: id,
+      sent_at: new Date().toISOString(),
+    };
+    publish("mail.updated", { message });
+    return { message };
+  }
+
+  /** The answered request leaves the tab's queue, and its agent works on. */
+  function settlePermission(id: string) {
+    const terminal = setup.terminals.find((item) => item.id === id);
+    if (!waiting?.permissions[id] || !terminal?.agent) return false;
+    delete waiting.permissions[id];
+    terminal.agent.state = "running";
+    delete terminal.waits;
+    publish("terminal.updated", { terminal });
+    return true;
+  }
+
+  /** A part of a cut request's input, as the core gives it (adapters.md 13.6). */
+  function inputPart(
+    tab: string,
+    action: { request_id?: string; offset?: number },
+  ) {
+    const whole = waiting?.wholeInputs?.[tab];
+    const { request_id, offset = 0 } = action;
+    if (!whole || waiting.permissions[tab]?.request_id !== request_id)
+      return "gone";
+    if (whole.stopAfter !== undefined && offset >= whole.stopAfter)
+      return whole.stop ?? "refuse";
+    const bytes = encoder.encode(whole.text);
+    let end = Math.min(offset + whole.partBytes, bytes.length);
+    // Never inside a character.
+    while (((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+    return {
+      request_id,
+      offset,
+      text: decoder.decode(bytes.subarray(offset, end)),
+      next: end < bytes.length ? end : null,
+    };
+  }
+
+  /** An approval denied in another window. */
+  function settleApproval(id: string) {
+    const approval = approvals.find((item) => item.id === id);
+    if (!approval) return false;
+    approval.state = "denied";
+    approval.decided_at = new Date().toISOString();
+    publish("control.approval.updated", { approval });
+    return true;
+  }
+
+  /** The operations of the lists; undefined for any other. */
+  function answerWaiting(
+    id: number,
+    op: string,
+    args: Record<string, unknown>,
+  ): (() => void) | undefined {
+    if (!waiting) return undefined;
+    const ofProject = <T extends { project_id: string }>(rows: T[]) =>
+      rows.filter((row) => row.project_id === args.project_id);
+    if (waiting.failing.has(`${op}:${String(args.project_id)}`))
+      return () => refuse(id, "unavailable");
+    switch (op) {
+      case "proposal.list":
+        return () =>
+          reply(id, {
+            proposals: ofProject(waiting.proposals).filter(
+              (item) => item.state === args.state,
+            ),
+            next_cursor: null,
+          });
+      case "proposal.verdict":
+      case "mail.send": {
+        requests.push({ op, args });
+        const target = op === "mail.send" ? args.reply_to : args.proposal_id;
+        const words = op === "mail.send" ? args.text : args.words;
+        const settled = settleWaiting(
+          String(target),
+          args.option_id as string | undefined,
+          String(words),
+        );
+        return () => (settled ? reply(id, settled) : refuse(id, "not_found"));
+      }
+      case "mail.list":
+        return () =>
+          reply(id, {
+            messages: args.to_owner
+              ? ofProject(waiting.questions).filter(
+                  (item) => !waiting.answered.has(item.id),
+                )
+              : [],
+            next: null,
+          });
+      case "dialogue.turn": {
+        const action = args.action as {
+          kind: string;
+          request_id?: string;
+          offset?: number;
+        };
+        const { kind } = action;
+        const tab = String(args.terminal_id);
+        let input_part: object | undefined;
+        if (kind === "input") {
+          const part = inputPart(tab, action);
+          if (part === "hold") return () => undefined;
+          if (part === "gone")
+            return () => refuse(id, "conflict", { reason: "approval_changed" });
+          if (part === "refuse") return () => refuse(id, "unavailable");
+          input_part = part;
+        }
+        if (kind === "allow" && waiting.endedOnAllow) {
+          delete waiting.permissions[tab];
+          return () => refuse(id, "conflict", { reason: "approval_changed" });
+        }
+        if (kind === "submit") requests.push({ op, args });
+        if (kind === "decide" || kind === "allow") {
+          requests.push({ op, args });
+          settlePermission(tab);
+        }
+        return () =>
+          reply(id, {
+            online: true,
+            queued: 0,
+            current: null,
+            submission: null,
+            approval: waiting.permissions[tab] ?? null,
+            input_part,
+          });
+      }
+      case "task.list":
+        return () => reply(id, { tasks: ofProject(waiting.tasks), next: null });
+      case "task.get": {
+        const { task_id } = args.task as { task_id: string };
+        const task = waiting.tasks.find((item) => item.id === task_id);
+        return () => (task ? reply(id, { task }) : refuse(id, "not_found"));
+      }
+      case "task.events":
+        return () => reply(id, { events: [], next: null });
+      case "merge.check": {
+        const check = waiting.checks[String((args.task_ids as string[])[0])];
+        return () => (check ? reply(id, { check }) : refuse(id, "not_found"));
+      }
+      default:
+        return undefined;
+    }
+  }
+  let asked = 1;
+  const probe: WaitingProbe = (action, id = "") => {
+    if (action === "answer") {
+      if (!settlePermission(id) && !settleApproval(id)) settleWaiting(id);
+    } else if (action === "next") {
+      // Another request of the tab takes the place of the one answered, and
+      // the core publishes the tab with its id.
+      const terminal = setup.terminals.find((item) => item.id === id);
+      if (!waiting || !terminal?.agent) return;
+      waiting.permissions[id] = {
+        request_id: `request-${String(++asked)}`,
+        tool: "Bash",
+        input: '{"command":"npm test"}',
+        can_allow: true,
+      };
+      const next = { ...terminal };
+      delete next.waits;
+      publishTab({
+        ...next,
+        agent: { ...terminal.agent, state: "waiting_approval" },
+      });
+    } else {
+      waiting?.failing.clear();
+      for (const whole of Object.values(waiting?.wholeInputs ?? {}))
+        delete whole.stopAfter;
+    }
+  };
+  Object.assign(window, { ADE_CONTROL_WAITING: probe });
+  const publishTab: TerminalProbe = (published) => {
+    const terminal = withWait(published);
+    const at = setup.terminals.findIndex((item) => item.id === terminal.id);
+    setup.terminals[at] = terminal;
+    publish("terminal.updated", { terminal });
+  };
+  Object.assign(window, { ADE_CONTROL_TERMINAL: publishTab });
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (
       op.startsWith("control.") ||
       op.endsWith(".set_control") ||
+      op === "role.set_profile" ||
+      op === "role.apply_permission_default" ||
       op === "role.recovery.set" ||
-      op === "project.set_agent_mode"
+      op === "project.set_agent_mode" ||
+      (op === "settings.set" &&
+        (args.id === "terminal_history_lines" ||
+          args.id === "new_roles_permission"))
     )
       requests.push({ op, args });
+    // A paired phone calls only what its grants name (core-ipc 4.7).
+    // `settings.set` is not among them, but for the one setting the phone changes (20).
+    if (
+      setup.phone &&
+      !setup.phoneOps.includes(op) &&
+      !(op === "settings.set" && args.id === "new_roles_permission")
+    )
+      return refuse(id, "permission_denied", { op, reason: "owner_only" });
+    const listed = answerWaiting(id, op, args);
+    if (listed) return listed();
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
@@ -678,6 +1193,140 @@ function controlBridge(setup: BridgeSetup) {
             (item) => !args.project_id || item.project_id === args.project_id,
           ),
         });
+      case "account.model_options":
+        if (setup.hooksQuestion)
+          return reply(id, {
+            default_model: null,
+            models: [],
+            efforts: ["low", "high"],
+            ...(setup.hooksQuestion.includes(
+              String(args.account_id ?? args.role_id),
+            )
+              ? { codex_hooks_question: true }
+              : {}),
+          });
+        if (!setup.launches) break;
+        return reply(id, {
+          default_model: "claude-opus-5-5",
+          models: [
+            {
+              id: "claude-opus-5-5",
+              output_micros_per_mtok: null,
+              efforts: null,
+            },
+          ],
+          efforts: [],
+        });
+      case "dialogue.turn":
+        if (setup.dialogueTurn === undefined) break;
+        return reply(id, {
+          online: true,
+          queued: 0,
+          current: setup.dialogueTurn,
+          submission: null,
+          approval: null,
+        });
+      case "dialogue.read":
+        if (setup.dialogueRead) return reply(id, setup.dialogueRead);
+        if (setup.dialogueTurn === undefined) break;
+        if (setup.dialogueItems)
+          return reply(id, {
+            state: "available",
+            client: "claude_code",
+            session_id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+            generation: 1,
+            items: args.after === undefined ? setup.dialogueItems : [],
+            start: 0,
+            end: 1000,
+            size: 1000,
+            older: false,
+            more: false,
+          });
+        return reply(id, {
+          state: "unavailable",
+          client: "claude_code",
+          reason: "file_missing",
+        });
+      case "agent.start":
+      case "agent.relaunch": {
+        if (!setup.launches) break;
+        requests.push({ op, args });
+        const launch = setup.launches.shift();
+        if (typeof launch === "object")
+          return refuse(id, "account_unusable", {
+            account_id: launch.account,
+            reason: "account_held",
+            until: launch.held,
+          });
+        // recovery.md: the wait the restart answers has gone meanwhile.
+        if (launch === "wait_over")
+          return refuse(id, "conflict", { reason: "wait_over" });
+        if (launch !== "started")
+          return refuse(id, "unavailable", {
+            what: "managed_dialogue",
+            reason: "package_unavailable",
+          });
+        const start =
+          op === "agent.start"
+            ? (args as unknown as Args<"agent.start">)
+            : undefined;
+        const template = setup.terminals.find((item) => item.agent);
+        const before = start
+          ? undefined
+          : setup.terminals.find(
+              (item) => item.agent?.role_id === args.role_id,
+            );
+        const source = before ?? template;
+        if (!source?.agent) return refuse(id, "not_found");
+        const next = `01a254bc-f780-7009-8009-${String(ev).padStart(12, "0")}`;
+        const role = start
+          ? {
+              ...roles[0]!,
+              ...start.role,
+              id: next,
+              project_id: start.project_id,
+              client: start.client,
+              terminal_id: next,
+              state: "starting" as const,
+            }
+          : roles.find((item) => item.id === args.role_id);
+        if (!role) return refuse(id, "not_found");
+        const inherited = source.agent.notes.includes("managed_dialogue");
+        const managed = args.managed ?? (before ? inherited : false);
+        const terminal: Common_Terminal = {
+          ...source,
+          id: before?.id ?? next,
+          project_id: role.project_id,
+          title: role.title,
+          title_user: role.title,
+          state: "running",
+          exit: null,
+          generation: before ? before.generation + 1 : 1,
+          waits: undefined,
+          unread_mail: before?.unread_mail,
+          unread_mail_count: before?.unread_mail_count,
+          agent: {
+            ...source.agent,
+            role_id: role.id,
+            client: role.client,
+            state: "waiting_input",
+            notes: managed ? ["managed_dialogue"] : [],
+          },
+        };
+        if (before) setup.terminals[setup.terminals.indexOf(before)] = terminal;
+        else {
+          setup.terminals.push(terminal);
+          roles.push(role);
+          publish("role.added", { role });
+        }
+        // control.md 4.1: the request's profile is saved with the launch.
+        const patch = args.profile as Common_RoleProfileInput | undefined;
+        if (patch) saveProfile(role, patch);
+        if (role.profile) terminal.agent!.profile = role.profile;
+        else delete terminal.agent!.profile;
+        publish("terminal.updated", { terminal });
+        return reply(id, { role, terminal });
+      }
       case "control.approval.list":
         return reply(id, { approvals });
       case "control.approval.decide": {
@@ -723,6 +1372,72 @@ function controlBridge(setup: BridgeSetup) {
         publish("control.session.updated", { session: found, ended: true });
         return reply(id, { session: found });
       }
+      case "agent.handover_pack": {
+        const files = setup.handoverFiles;
+        if (!files) break;
+        return reply(
+          id,
+          args.handover_id
+            ? {
+                handover_id: args.handover_id,
+                pack_sha256: "b".repeat(64),
+                changed: false,
+                pack_kept: true,
+                parts: [],
+                files,
+              }
+            : {
+                estimate: true,
+                resume: {
+                  available: true,
+                  via: "relaunch",
+                  reasons: [],
+                  checked: [],
+                  deferred: [],
+                },
+                note: {
+                  possible_after_wait: false,
+                  eligible_now: false,
+                  reason: "not_running",
+                },
+                confirm_default: false,
+                parts: [],
+              },
+        );
+      }
+      case "role.set_profile": {
+        const found = roles.find((item) => item.id === args.role_id);
+        if (!found) return refuse(id, "not_found");
+        const save = () => {
+          saveProfile(found, args as Common_RoleProfileInput);
+          reply(id, { role: found });
+        };
+        if (setup.holdLanguage) heldLanguage = save;
+        else save();
+        return;
+      }
+      case "role.apply_permission_default": {
+        if (setup.settingChanges) {
+          status.new_roles_permission =
+            args.permission === "full" ? "default" : "full";
+          publish("core.updated", status);
+        }
+        if (args.permission !== status.new_roles_permission)
+          return refuse(id, "conflict", { state: "setting_changed" });
+        const counts = { changed: 0, unchanged: 0, unsupported: 0 };
+        for (const role of roles) {
+          if (role.client === "open_code2") counts.unsupported += 1;
+          else if ((role.profile?.permission ?? "default") === args.permission)
+            counts.unchanged += 1;
+          else {
+            counts.changed += 1;
+            saveProfile(role, {
+              permission: args.permission as "default" | "full",
+            });
+          }
+        }
+        return reply(id, counts);
+      }
       case "role.set_control": {
         const found = roles.find((item) => item.id === args.role_id);
         if (!found?.control) return refuse(id, "not_found");
@@ -761,6 +1476,10 @@ function controlBridge(setup: BridgeSetup) {
         publish("role.updated", { role: found });
         return reply(id, { role: found });
       }
+      case "project.ci":
+        return setup.ci
+          ? reply(id, setup.ci)
+          : refuse(id, "unsupported", { what: op });
       case "project.set_agent_mode": {
         const found = projects.find((item) => item.id === args.project_id);
         if (!found) return refuse(id, "not_found");
@@ -768,9 +1487,59 @@ function controlBridge(setup: BridgeSetup) {
         publish("project.updated", { project: found });
         return reply(id, { project: found });
       }
+      case "settings.set": {
+        if (args.id === "new_roles_permission") {
+          status.new_roles_permission = args.value as "default" | "full";
+          publish("core.updated", status);
+          return reply(id, { value: args.value, configured: true });
+        }
+        // core-ipc 24.1: of the others the bridge answers the terminal history only.
+        if (args.id !== "terminal_history_lines")
+          return refuse(id, "unsupported", { what: op });
+        const found = projects.find((item) => item.id === args.project_id);
+        if (!found) return refuse(id, "not_found");
+        const lines = args.value;
+        if (
+          typeof lines !== "number" ||
+          !Number.isInteger(lines) ||
+          lines < 0 ||
+          lines > 10_000
+        )
+          return refuse(id, "invalid_argument", {
+            expected: "an integer from 0 to 10000",
+          });
+        found.terminal_history_lines = lines;
+        publish("project.updated", { project: found });
+        return reply(id, { value: lines, configured: true });
+      }
       default:
-        return refuse(id, "unsupported", { what: op });
+        if (
+          op === "search.query" &&
+          searchTexts &&
+          typeof args.text === "string"
+        ) {
+          const query =
+            args.text === searchTexts[0]
+              ? "first"
+              : args.text === searchTexts[1]
+                ? "next"
+                : null;
+          if (query) {
+            recordSearch("request", query, id);
+            const sendRefusal = () => {
+              recordSearch("refusal", query, id);
+              refuse(id, "unsupported", { what: op });
+            };
+            if (query === "first" && !firstSearchSeen) {
+              firstSearchSeen = true;
+              heldSearch = sendRefusal;
+              return;
+            }
+            return sendRefusal();
+          }
+        }
     }
+    return refuse(id, "unsupported", { what: op });
   }
 
   Object.assign(window, {
@@ -816,8 +1585,19 @@ function controlBridge(setup: BridgeSetup) {
                 core,
                 features,
                 limits,
-                principal: { kind: "owner", via: "peer" },
-                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+                principal: setup.phone
+                  ? {
+                      kind: "phone",
+                      via: "phone-session",
+                      device_id: "01a254bc-f780-7005-8005-5eed0000000c",
+                    }
+                  : { kind: "owner", via: "peer" },
+                grants: [
+                  {
+                    ops: setup.phone ? setup.phoneOps : ["*"],
+                    scope: { kind: "all" },
+                  },
+                ],
               });
             if (frame.t === "req") answer(frame.id, frame.op, frame.args);
             return null;
@@ -836,14 +1616,39 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     ...setup,
     epoch,
     at: ago(60),
-    projects: [teamProject, singleProject],
-    terminals,
-    roles,
-    accounts: accounts.map((item) => {
+    projects: setup.waiting?.projects ?? [teamProject, singleProject],
+    terminals: setup.waiting?.terminals ?? setup.terminals ?? terminals,
+    roles: setup.roles ?? roles,
+    phoneOps,
+    accounts: (setup.accounts ?? accounts).map((item) => {
       const overage = setup.overage?.[item.id];
-      return overage ? { ...item, overage } : item;
+      const limits = setup.limits?.[item.id];
+      return {
+        ...item,
+        ...(overage ? { overage } : {}),
+        ...(limits ? { limits } : {}),
+      };
     }),
   });
+}
+
+export function controlPaletteSearch(page: Page, release = false) {
+  return page.evaluate(
+    (release) =>
+      (
+        window as unknown as { ADE_CONTROL_PALETTE_SEARCH: PaletteSearchProbe }
+      ).ADE_CONTROL_PALETTE_SEARCH(release),
+    release,
+  );
+}
+
+/** Lets the held `role.set_profile` save and answer; false when none is held. */
+export function releaseLanguage(page: Page) {
+  return page.evaluate(() =>
+    (
+      window as unknown as { ADE_CONTROL_RELEASE_LANGUAGE: () => boolean }
+    ).ADE_CONTROL_RELEASE_LANGUAGE(),
+  );
 }
 
 /** The core is reachable again after `loseDecideReply` dropped the line. */
@@ -852,6 +1657,32 @@ export async function controlOnline(page: Page) {
     (
       window as unknown as { ADE_CONTROL_ONLINE: () => void }
     ).ADE_CONTROL_ONLINE(),
+  );
+}
+
+/** Acts in the page's core: an answer given elsewhere, or a list that reads again. */
+export async function waitingCore(
+  page: Page,
+  action: WaitingAction,
+  id?: string,
+) {
+  await page.evaluate(
+    ({ action, id }) =>
+      (
+        window as unknown as { ADE_CONTROL_WAITING: WaitingProbe }
+      ).ADE_CONTROL_WAITING(action, id),
+    { action, id },
+  );
+}
+
+/** The core publishes a tab as it is now: restarted, lost, another state. */
+export function publishTerminal(page: Page, terminal: Common_Terminal) {
+  return page.evaluate(
+    (terminal) =>
+      (
+        window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
+      ).ADE_CONTROL_TERMINAL(terminal),
+    terminal,
   );
 }
 

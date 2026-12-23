@@ -66,6 +66,8 @@ fn serve_fixture() {
     while !crash.exists() {
         match listener.accept() {
             Ok((socket, _)) => {
+                // Windows and macOS sockets inherit the listener's non-blocking mode.
+                socket.set_nonblocking(false).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();

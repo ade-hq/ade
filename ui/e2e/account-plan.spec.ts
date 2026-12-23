@@ -326,6 +326,8 @@ async function open(
     collide?: boolean;
     reviewerSignedOut?: boolean;
     holdEditedPreview?: boolean;
+    /** The only other account of the plan is on hold until this moment. */
+    heldUntil?: string;
   } = {},
 ) {
   const source = terminals[0];
@@ -421,14 +423,16 @@ async function open(
     },
     preview: {
       active: { account_id: active.id, client: active.client },
-      next: {
-        account_id: next.id,
-        client: next.client,
-        model: "gpt-5.6",
-        transition: "resume",
-      },
-      reason: null,
-      retry_at: null,
+      next: options.heldUntil
+        ? null
+        : {
+            account_id: next.id,
+            client: next.client,
+            model: "gpt-5.6",
+            transition: "resume",
+          },
+      reason: options.heldUntil ? "account_held" : null,
+      retry_at: options.heldUntil ?? null,
       limits: observed,
       auto_move: true,
       skipped: [],
@@ -544,6 +548,46 @@ for (const language of ["ru", "en"] as const) {
         await expect(page.locator("dialog.drawer[open]")).toBeVisible();
         await capture("template-rail");
       }
+    });
+  }
+}
+
+for (const language of ["ru", "en"] as const) {
+  const text = catalogs[language];
+  for (const width of [390, 1440]) {
+    test(`The plan names the hold that keeps the next account out, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      await open(page, language, projectSettings, {
+        heldUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+      const editor = page.locator(".account-plan");
+      await editor
+        .getByRole("button", { name: text.accounts.plan.edit })
+        .click();
+      const preview = editor.locator(".account-plan-preview");
+      await preview.locator("summary").click();
+      const blocked = preview.getByRole("status").filter({
+        hasText: text.accounts.plan.held,
+      });
+      await expect(blocked.first()).toContainText(
+        language === "ru" ? /До .*\d/ : /Until .*\d/,
+      );
+      await expect(
+        blocked
+          .first()
+          .getByRole("link", { name: text.core.pickPolicy.lift, exact: true }),
+      ).toHaveAttribute("href", /settings=pick_policy/);
+      await blocked.first().scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(`ade-489-plan-${language}-${width}.png`),
+        animations: "disabled",
+      });
     });
   }
 }
@@ -946,3 +990,54 @@ test("Five-hour controls and the blocked account sign-in link", async ({
     target.getByRole("button", { name: ru.accounts.signInButton, exact: true }),
   ).toBeVisible();
 });
+
+// ADE-512: the plan's time and fields are those of the other forms.
+for (const language of ["ru", "en"] as const) {
+  const text = catalogs[language].accounts.plan;
+  for (const width of [390, 1024, 1200, 1440])
+    test(`The plan's time and fields look like the other forms, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      await open(page, language, projectSettings, {
+        heldUntil: new Date(2030, 11, 24, 6, 17).toISOString(),
+      });
+      const editor = page.locator(".account-plan");
+      await editor.getByRole("button", { name: text.edit }).click();
+      const row = editor.locator(`[data-account-id="${active.id}"]`);
+      const unlimited = row.getByLabel(text.unlimited, { exact: true }).first();
+      await unlimited.uncheck();
+      const percent = row.getByRole("spinbutton", { name: text.weekly });
+      await percent.fill("100");
+      expect((await percent.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      expect((await unlimited.boundingBox())!.width).toBe(20);
+      expect(
+        await percent.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await editor
+        .locator("h4")
+        .evaluate((node) => node.scrollIntoView({ block: "start" }));
+      const capture = (name: string) =>
+        shot(page, {
+          path: info.outputPath(
+            `ade-512-plan-${name}-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+      await capture("fields");
+      const preview = editor.locator(".account-plan-preview");
+      await preview.locator("summary").click();
+      const blocked = preview.getByRole("status").filter({
+        hasText: text.held,
+      });
+      await expect(blocked.first()).toContainText(
+        language === "ru" ? "До 24 дек., 06:17" : "Until Dec 24, 06:17",
+      );
+      await blocked.first().scrollIntoViewIfNeeded();
+      await capture("time");
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    });
+}

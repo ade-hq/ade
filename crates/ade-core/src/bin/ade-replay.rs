@@ -8,8 +8,8 @@ use std::{
     time::Duration,
 };
 
-use ade_core::claude::Transcript;
-use ade_platform::quote_hook_argument;
+use ade_core::claude::{Transcript, status_line_programs};
+use ade_platform::{HostOs, host_os, quote_hook_argument};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::Utc;
 use serde::Deserialize;
@@ -67,6 +67,8 @@ impl Launch {
                 "--name" => name = args.next().ok_or_else(value)?,
                 "--model" => model = args.next().ok_or_else(value)?,
                 "--effort" => effort = args.next().ok_or_else(value)?,
+                // A role with full access launches as Claude Code does; a replay asks for nothing.
+                "--permission-mode" => drop(args.next().ok_or_else(value)?),
                 "--" => {
                     prompt = args.next();
                     break;
@@ -332,11 +334,9 @@ impl Replay {
     }
 
     fn hook(&self, event: &str, template: &str, fields: Value) -> io::Result<()> {
-        let suffix = format!(" --ade-hook claude_hook {event}");
         self.hooks.send(
             &self.hooks.settings["hooks"][event][0]["hooks"][0],
-            &suffix,
-            &["claude_hook", event],
+            &Entry::Event(event),
             self.payload(template, fields),
         )
     }
@@ -352,10 +352,29 @@ impl Replay {
                 "five_hour": {"used_percentage": 100.0, "resets_at": resets_at}
             });
         }
+        if self.hooks.quoted.is_none() {
+            match self.hooks.settings.get("statusLine") {
+                // ADE registers none only when no path of its own was usable for the forwarder
+                // (the bare name or the owner's line is all that is left); otherwise it is a miss.
+                None => {
+                    let path_possible = self
+                        .hooks
+                        .forwarder
+                        .to_str()
+                        .is_some_and(|forwarder| status_line_programs(forwarder).len() > 1);
+                    return if path_possible {
+                        Err(invalid("the settings lack the status line a path allowed"))
+                    } else {
+                        Ok(())
+                    };
+                }
+                Some(Value::Null) => return Err(invalid("the status line is null")),
+                Some(_) => {}
+            }
+        }
         self.hooks.send(
             &self.hooks.settings["statusLine"],
-            " --ade-hook claude_statusline",
-            &["claude_statusline"],
+            &Entry::StatusLine,
             self.payload("statusline", fields),
         )
     }
@@ -450,9 +469,27 @@ impl Replay {
     }
 }
 
+/// One entry ADE registers in the settings file: a hook of an event, or the status line.
+enum Entry<'a> {
+    Event(&'a str),
+    StatusLine,
+}
+
+impl Entry<'_> {
+    /// The words after `--ade-hook`.
+    fn words(&self) -> Vec<&str> {
+        match self {
+            Self::Event(event) => vec!["claude_hook", *event],
+            Self::StatusLine => vec!["claude_statusline"],
+        }
+    }
+}
+
 struct Hooks {
     forwarder: PathBuf,
-    quoted: String,
+    /// The quoted forwarder of the shell-string shape (Linux and macOS). `None` for the Windows
+    /// exec form, where each hook entry names the forwarder and its `args` itself.
+    quoted: Option<String>,
     settings: Value,
     templates: Value,
 }
@@ -460,22 +497,42 @@ struct Hooks {
 impl Hooks {
     fn load(path: &Path) -> io::Result<Self> {
         let settings: Value = serde_json::from_slice(&fs::read(path)?)?;
-        let quoted = settings["statusLine"]["command"]
-            .as_str()
-            .and_then(|line| line.strip_suffix(" --ade-hook claude_statusline"))
-            .ok_or_else(|| invalid("settings lack the ADE status line command"))?;
-        let program = quoted
-            .strip_prefix('\'')
-            .and_then(|path| path.strip_suffix('\''))
-            .map(|path| path.replace("'\\''", "'"))
-            .or_else(|| {
-                quoted
-                    .strip_prefix('"')
-                    .and_then(|path| path.strip_suffix('"'))
-                    .map(str::to_owned)
-            })
-            .filter(|path| quote_hook_argument(path) == quoted)
-            .ok_or_else(|| invalid("invalid ADE hook executable quoting"))?;
+        // The shape comes from the platform: the exec form on Windows (a hook entry has `args`, and
+        // its `command` is the forwarder's path), the quoted string on Linux and macOS. The other
+        // shape is refused, so an old overlay cannot pass on Windows nor an exec one elsewhere.
+        let windows = host_os() == HostOs::Windows;
+        let sample = &settings["hooks"]["Stop"][0]["hooks"][0];
+        if windows != sample["args"].is_array() {
+            return Err(invalid(if windows {
+                "a Windows overlay registers its hooks in exec form"
+            } else {
+                "a Linux or macOS overlay registers its hooks as quoted strings"
+            }));
+        }
+        let (program, quoted) = if windows {
+            let program = sample["command"]
+                .as_str()
+                .ok_or_else(|| invalid("invalid ADE hook executable"))?;
+            (program.to_owned(), None)
+        } else {
+            let quoted = settings["statusLine"]["command"]
+                .as_str()
+                .and_then(|line| line.strip_suffix(" --ade-hook claude_statusline"))
+                .ok_or_else(|| invalid("settings lack the ADE status line command"))?;
+            let program = quoted
+                .strip_prefix('\'')
+                .and_then(|path| path.strip_suffix('\''))
+                .map(|path| path.replace("'\\''", "'"))
+                .or_else(|| {
+                    quoted
+                        .strip_prefix('"')
+                        .and_then(|path| path.strip_suffix('"'))
+                        .map(str::to_owned)
+                })
+                .filter(|path| quote_hook_argument(path) == quoted)
+                .ok_or_else(|| invalid("invalid ADE hook executable quoting"))?;
+            (program, Some(quoted.to_owned()))
+        };
         let forwarder = PathBuf::from(program);
         if !forwarder.is_absolute()
             || !matches!(
@@ -487,17 +544,56 @@ impl Hooks {
         }
         Ok(Self {
             forwarder,
-            quoted: quoted.into(),
+            quoted,
             settings,
             templates: serde_json::from_str(HOOKS)?,
         })
     }
 
-    fn send(&self, command: &Value, suffix: &str, args: &[&str], payload: Value) -> io::Result<()> {
-        if command["type"] != "command" || command["command"] != format!("{}{suffix}", self.quoted)
-        {
-            return Err(invalid(format!("missing ADE hook: {}", args.join(" "))));
+    /// Whether `command` is the entry ADE registers for `entry`, and so a command that a client
+    /// would run. Shell-string shape (Linux and macOS): the one exact string. Exec form
+    /// (Windows): an event hook names the forwarder as its `command` and the complete argument
+    /// list as `args`, with no `shell` field, so a string-form entry beside exec-form ones does
+    /// not pass. The status line has no `args`: its one string is a program ADE can name the
+    /// forwarder by (`status_line_programs`) and the tail, and nothing else.
+    fn registered(&self, command: &Value, entry: &Entry) -> bool {
+        if command["type"] != "command" {
+            return false;
         }
+        let words = entry.words();
+        let Some(quoted) = &self.quoted else {
+            return match entry {
+                Entry::Event(_) => {
+                    let mut args = vec!["--ade-hook"];
+                    args.extend(words.iter().copied());
+                    command["command"].as_str() == self.forwarder.to_str()
+                        && command["args"] == json!(args)
+                        && command.get("shell").is_none()
+                }
+                Entry::StatusLine => {
+                    let tail = format!(" --ade-hook {}", words.join(" "));
+                    command.get("args").is_none()
+                        && command["command"].as_str().is_some_and(|line| {
+                            line.strip_suffix(&tail).is_some_and(|program| {
+                                self.forwarder.to_str().is_some_and(|forwarder| {
+                                    status_line_programs(forwarder).iter().any(|p| p == program)
+                                })
+                            })
+                        })
+                }
+            };
+        };
+        command["command"] == format!("{quoted} --ade-hook {}", words.join(" "))
+    }
+
+    fn send(&self, command: &Value, entry: &Entry, payload: Value) -> io::Result<()> {
+        if !self.registered(command, entry) {
+            return Err(invalid(format!(
+                "missing ADE hook: {}",
+                entry.words().join(" ")
+            )));
+        }
+        let args = entry.words();
         let body = serde_json::to_vec(&payload)?;
         let mut child = Command::new(&self.forwarder)
             .arg("--ade-hook")

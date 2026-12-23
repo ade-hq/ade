@@ -9,7 +9,17 @@
 
 use ade_platform::{EDITOR_SUPPORTED, OWN_WINDOW_FRAME, interface_locale};
 use serde::{Deserialize, Serialize};
+use std::error::Error;
+use std::time::Duration;
 use tauri::{AppHandle, WebviewWindowBuilder};
+
+/// How long a busy WebView2 gets before the one more try. Its team advises to wait and try again,
+/// without a time (WebView2Feedback #2065); the person sees no window meanwhile, so it is short.
+const BUSY_WAIT: Duration = Duration::from_secs(3);
+/// `HRESULT_FROM_WIN32(ERROR_BUSY)` as `windows::core::Error` prints it: the browser process of
+/// WebView2's data folder is still closing. Only Windows has it. Tauri passes the error on whole,
+/// in `Runtime(CreateWebview(..))`, but a crate that depends on `tauri` alone cannot name its type.
+const BUSY: &str = "0x800700AA";
 
 /// What the interface reads as `window.__ADE_DESKTOP__` (ui/src/desktop.ts).
 #[derive(Serialize)]
@@ -20,9 +30,28 @@ struct DesktopWindow {
     editor_supported: bool,
 }
 
+/// `open`, with one more try when ADE is opened again while its last window is still closing.
+pub fn open_waiting(app: &AppHandle) -> Result<(), Box<dyn Error>> {
+    once_more_if_busy(|| open(app), std::thread::sleep)
+}
+
+/// A failed try leaves nothing behind: Tauri registers the window and its label on success alone.
+fn once_more_if_busy(
+    mut open: impl FnMut() -> Result<(), Box<dyn Error>>,
+    wait: impl FnOnce(Duration),
+) -> Result<(), Box<dyn Error>> {
+    match open() {
+        Err(error) if error.to_string().contains(BUSY) => {
+            wait(BUSY_WAIT);
+            open()
+        }
+        result => result,
+    }
+}
+
 /// Opens the window `tauri.conf.json` describes there with `create: false`: without the system
 /// frame where ADE draws its own, and with the desktop facts the interface reads first.
-pub fn open(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let config = app
         .config()
         .app
@@ -38,7 +67,12 @@ pub fn open(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         "Object.defineProperty(window, \"__ADE_DESKTOP__\", {{ value: Object.freeze({}) }});",
         serde_json::to_string(&facts)?
     );
-    let mut builder = WebviewWindowBuilder::from_config(app, config)?.initialization_script(script);
+    // The terminal pastes and copies from script here (ADE-459): WebKitGTK has no Ctrl+Shift+V
+    // outside a Latin layout. This window shows only the bundled interface; the consoles with
+    // vendor pages build their own windows and do not get this.
+    let mut builder = WebviewWindowBuilder::from_config(app, config)?
+        .initialization_script(script)
+        .enable_clipboard_access();
     if OWN_WINDOW_FRAME {
         builder = builder.decorations(false);
     }
@@ -99,4 +133,53 @@ pub fn window_action(window: tauri::Window, action: WindowAction) -> Result<(), 
 #[tauri::command]
 pub fn window_maximized(window: tauri::Window) -> Result<bool, String> {
     window.is_maximized().map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BUSY_ERROR: &str = "runtime error: failed to create webview: WebView2 error: \
+        WindowsError(Error { code: HRESULT(0x800700AA), message: \"in use\" })";
+    const OTHER_ERROR: &str = "runtime error: failed to create webview: WebView2 error: \
+        WindowsError(Error { code: HRESULT(0x80070005), message: \"denied\" })";
+
+    /// Opens a window whose tries end with `results`; returns the end, the tries and the waits.
+    fn run(results: &[Result<(), &str>]) -> (Result<(), String>, usize, Vec<Duration>) {
+        let mut tries = 0;
+        let mut waits = Vec::new();
+        let end = once_more_if_busy(
+            || {
+                tries += 1;
+                results[tries - 1].map_err(Into::into)
+            },
+            |time| waits.push(time),
+        );
+        (end.map_err(|error| error.to_string()), tries, waits)
+    }
+
+    #[test]
+    fn a_busy_web_view_gets_one_more_try_after_a_wait() {
+        assert_eq!(
+            run(&[Err(BUSY_ERROR), Ok(())]),
+            (Ok(()), 2, vec![BUSY_WAIT])
+        );
+    }
+
+    #[test]
+    fn a_web_view_that_stays_busy_is_not_tried_a_third_time() {
+        assert_eq!(
+            run(&[Err(BUSY_ERROR), Err(BUSY_ERROR), Ok(())]),
+            (Err(BUSY_ERROR.to_owned()), 2, vec![BUSY_WAIT])
+        );
+    }
+
+    #[test]
+    fn any_other_end_of_the_first_try_stands() {
+        assert_eq!(run(&[Ok(())]), (Ok(()), 1, vec![]));
+        assert_eq!(
+            run(&[Err(OTHER_ERROR), Ok(())]),
+            (Err(OTHER_ERROR.to_owned()), 1, vec![])
+        );
+    }
 }

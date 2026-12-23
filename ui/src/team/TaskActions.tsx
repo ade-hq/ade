@@ -45,6 +45,36 @@ function errorText(error: Common_Error): string {
   return `${copy().refused} (${code}). ${error.message}`;
 }
 
+function mergeLabel(catalog: object, key: string): string {
+  const value: unknown = Object.hasOwn(catalog, key)
+    ? Reflect.get(catalog, key)
+    : undefined;
+  return typeof value === "string" ? value : key;
+}
+
+function mergeReason(reason: string, target?: string | null): string {
+  const detail = strings.team.task;
+  return target && (reason === "behind" || reason === "target_unknown")
+    ? detail.targetReason[reason](target)
+    : mergeLabel(detail.mergeReason, reason);
+}
+
+function firstMergeBlocker(read: MergeInspection) {
+  const items = [
+    ...read.check.items.map((item) => ({ item, task: null })),
+    ...read.check.members.flatMap((member) =>
+      member.items.map((item) => ({
+        item,
+        task: read.taskKeys[member.task_id] ?? member.task_id,
+      })),
+    ),
+  ];
+  return (
+    items.find(({ item }) => item.state === "fail") ??
+    items.find(({ item }) => item.state === "pending")
+  );
+}
+
 function ApprovalBlockers(props: {
   outcome: ActionOutcome<unknown> | undefined;
 }) {
@@ -68,21 +98,15 @@ function ApprovalBlockers(props: {
         typeof item.reason === "string",
     );
   };
-  const label = (catalog: object, key: string): string => {
-    const value: unknown = Object.hasOwn(catalog, key)
-      ? Reflect.get(catalog, key)
-      : undefined;
-    return typeof value === "string" ? value : key;
-  };
   return (
     <Show when={items().length}>
       <ul aria-label={copy().blocked}>
         <For each={items()}>
           {(item) => (
             <li>
-              {label(strings.team.task.mergeItem, item.name)}
+              {mergeLabel(strings.team.task.mergeItem, item.name)}
               {" · "}
-              {label(strings.team.task.mergeReason, item.reason)}
+              {mergeReason(item.reason)}
               <Show when={item.task_id} keyed>
                 {(id) => (
                   <>
@@ -426,6 +450,7 @@ function ApprovalReceipt(props: { receipt: Common_TaskMergeReceipt }) {
 export function TaskMergeApproval(
   props: Props & { TaskInspection?: TaskInspectionSlot },
 ) {
+  const blockerId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
   const [inspection, setInspection] = createSignal<MergeInspection>();
@@ -502,6 +527,7 @@ export function TaskMergeApproval(
             </Show>
             <Show when={liveInspection()} keyed>
               {(read) => {
+                const blocker = firstMergeBlocker(read);
                 const receipt = () =>
                   read.receipt && read.receipt.id !== accepted()?.id
                     ? read.receipt
@@ -620,6 +646,7 @@ export function TaskMergeApproval(
                       <button
                         type="button"
                         disabled={!canApprove()}
+                        aria-describedby={blocker ? blockerId : undefined}
                         onClick={() => {
                           const evidence = proof();
                           if (!evidence || !canApprove()) return;
@@ -642,6 +669,27 @@ export function TaskMergeApproval(
                       >
                         {copy().approve}
                       </button>
+                      <Show when={blocker} keyed>
+                        {({ item, task }) => (
+                          <p
+                            id={blockerId}
+                            class="task-journal-approval-reason"
+                            role="status"
+                          >
+                            <Show when={task} keyed>
+                              {(key) => (
+                                <>
+                                  <code translate="no">{key}</code>
+                                  {" · "}
+                                </>
+                              )}
+                            </Show>
+                            {item.reason
+                              ? mergeReason(item.reason, read.check.target)
+                              : `${strings.team.task.mergeItem[item.name]} · ${strings.team.task.itemState[item.state]}`}
+                          </p>
+                        )}
+                      </Show>
                     </Show>
                   </>
                 );

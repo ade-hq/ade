@@ -18,6 +18,8 @@ import type {
   Owner_pages_proposal as Proposal,
 } from "../ipc/wire.generated";
 import { ownerSections, type AgentSection } from "../navigation";
+import { roleStateLabel } from "../core/RoleTabHeader";
+import { headlineNotes, headlineRun } from "../overview/CiCard";
 import { strings } from "../strings";
 import { OwnerPagesImport } from "./OwnerPagesImport";
 import {
@@ -605,9 +607,16 @@ function ProjectStatus(props: {
               {(control) => <span>{text.sets[control().set]}</span>}
             </Show>
             <span>
-              {role.state === "waiting_input"
-                ? strings.terminal.role.state.waiting_input
-                : (text.states[role.state] ?? role.state)}
+              <Show
+                when={terminal()}
+                fallback={
+                  role.state === "waiting_input"
+                    ? strings.terminal.role.state.waiting_input
+                    : (text.states[role.state] ?? role.state)
+                }
+              >
+                {(tab) => roleStateLabel(tab())}
+              </Show>
             </span>
           </p>
         </div>
@@ -650,7 +659,7 @@ function ProjectStatus(props: {
         {(data) => {
           const ci = () => {
             const view = data().ci;
-            return "runs" in view ? view.runs[0] : undefined;
+            return "runs" in view ? headlineRun(view.runs, null) : null;
           };
           const run = () => data().run?.run;
           return (
@@ -669,7 +678,10 @@ function ProjectStatus(props: {
                   <Show when={ci()}>
                     {(latest) => (
                       <p class="owner-pages-meta">
-                        {strings.overview.ci.status[latest().status]}
+                        {[
+                          strings.overview.ci.status[latest().status],
+                          ...headlineNotes(latest()),
+                        ].join(" · ")}
                       </p>
                     )}
                   </Show>

@@ -122,6 +122,7 @@ pub(crate) fn reading(
         read_at: crate::supervisor::timestamp(read_at),
         verdict,
         windows,
+        incomplete: false,
     }
 }
 

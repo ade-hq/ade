@@ -106,6 +106,7 @@ export function summaryTask(
     status,
     holder: summary.holder ? partyOf(summary.holder.holder) : null,
     branch: summary.branch,
+    worktreeId: summary.worktree_id,
     updatedMinutes: minutesSince(summary.updated_at, now),
     handoffs: [],
     messages: [],
@@ -124,6 +125,7 @@ export function summaryTask(
     outcome: summary.outcome,
     offers: summary.head ? "commit" : summary.report_id ? "report" : null,
     ci: summary.ci,
+    ciStanding: summary.ci_standing ?? null,
   };
 }
 

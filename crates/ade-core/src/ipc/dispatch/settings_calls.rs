@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::{autostart_result, error, internal, module_error, not_found, object};
 use crate::{
     settings::{Definition, Scope, definition},
-    supervisor::Service,
+    supervisor::{Service, settings::NEW_ROLES_PERMISSION},
     wire::{
         JsonObject,
         common::{Error, ErrorCode, Principal, PrincipalKind},
@@ -188,6 +188,14 @@ impl Service {
                 };
                 Ok((json!(skip), true))
             }
+            NEW_ROLES_PERMISSION => {
+                if let Some(value) = change {
+                    let permission = serde_json::from_value(value).map_err(|_| internal())?;
+                    self.set_new_roles_permission(principal, permission)?;
+                    return Ok((json!(permission), true));
+                }
+                Ok((json!(self.new_roles_permission()), true))
+            }
             "desktop_notifications" | "telegram_notifications" => {
                 let desktop = setting.id == "desktop_notifications";
                 let status = match change {
@@ -232,6 +240,31 @@ impl Service {
                         .map_err(|_| internal())?;
                     Ok((json!(mode), true))
                 }
+            }
+            "terminal_history_lines" => {
+                // core-ipc 24.1: a new value applies to terminals started after it.
+                let project_id = project.ok_or_else(internal)?;
+                let store = self.store_handle().ok_or_else(internal)?;
+                if let Some(value) = change {
+                    let lines = value
+                        .as_u64()
+                        .and_then(|lines| u32::try_from(lines).ok())
+                        .expect("validated terminal history");
+                    self.with_git_context(&store, |context| {
+                        crate::projects::set_terminal_history(
+                            self, context, principal, project_id, lines,
+                        )
+                    })
+                    .map_err(module_error)?;
+                    return Ok((json!(lines), true));
+                }
+                let lines = store
+                    .lock()
+                    .map_err(|_| internal())?
+                    .terminal_history(project_id)
+                    .map_err(|_| internal())?
+                    .ok_or_else(|| not_found("project", project_id))?;
+                Ok((json!(lines), true))
             }
             "compaction_rule_paths"
             | "compaction_decisions_path"

@@ -4,9 +4,11 @@
 
 use crate::{
     accounts::{gate, moves::BillingCheck},
+    agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
     ipc::receipts::Receipt,
+    pick::{Hold, Purpose},
     store::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
         account_plan::EffectiveAccountPlan,
@@ -14,7 +16,7 @@ use crate::{
     supervisor::duty::MAX_ATTEMPTS,
     wire::{
         JsonObject,
-        accounts::{LimitVerdict, SignInState, parse_limit_timestamp},
+        accounts::{LimitVerdict, SignInState},
         agents::{
             AdapterState, RecoveryAuthority, RecoveryHistoryKind, RecoverySetArgs, RecoverySource,
         },
@@ -57,12 +59,16 @@ pub(in crate::pty::lifecycle) struct Admission {
     episode: Episode,
     op_id: String,
     account_id: String,
+    /// The session's own account, or another one for it: which bound of room applies.
+    purpose: Purpose,
     plan: Option<EffectiveAccountPlan>,
     /// The assigned duty role that asked, or `None` for ADE's own writer.
     duty: Option<String>,
     /// The account as its billing route and sign-in were checked: an owner's
     /// edit or a sign-in change since then refuses the spawn.
     route: String,
+    /// The launch carries the line that tells the agent to go on.
+    line: bool,
 }
 
 struct ExactResume {
@@ -93,6 +99,45 @@ fn route_key(row: &AccountRecord) -> String {
     .to_string()
 }
 
+/// Whether this launch tells the agent to go on, and with which words. The tab's fence is held
+/// and its process is gone, so what this reads stays as it is until the spawn.
+fn go_on(
+    service: &Service,
+    store: &SharedStore,
+    episode: &Episode,
+    duty: bool,
+) -> Result<(Choice, Option<String>)> {
+    let (before, managed, line) = {
+        let store = store.lock().expect("store poisoned");
+        (
+            continuation::Before::read(&store, episode).map_err(store_failure)?,
+            crate::pty::managed::inherited_mode(
+                &store,
+                &episode.terminal_id,
+                episode.current_generation,
+            )?,
+            store
+                .undecided_line(
+                    &episode.role_id,
+                    (episode.generation, episode.current_generation),
+                )
+                .map_err(store_failure)?,
+        )
+    };
+    let mut choice = before.choose(service, episode, managed, duty);
+    if let Some((generation, at, turn)) = &line {
+        let line = (*generation, *at, turn.as_deref());
+        choice = before.after_line(service, episode, line, choice);
+    }
+    let line = (choice == Choice::Sent).then(|| {
+        continuation::line(
+            episode.cause,
+            crate::notifications::Language::chosen(service),
+        )
+    });
+    Ok((choice, line))
+}
+
 fn refused(reason: &str) -> Failure {
     error(
         ErrorCode::Conflict,
@@ -121,10 +166,17 @@ impl Admission {
             .account(&self.account_id)
             .map_err(store_failure)?
             .ok_or_else(|| refused("account"))?;
+        service
+            .require_account_home(&account)
+            .map_err(|_| refused("account"))?;
         if route_key(&account) != self.route {
             return Err(refused("account"));
         }
-        if service.recovery_verdict(&account) != LimitVerdict::Room {
+        let verdict = match self.purpose {
+            Purpose::Start => service.start_verdict(&account),
+            Purpose::Move => service.recovery_verdict(&account),
+        };
+        if verdict != LimitVerdict::Room {
             return Err(refused("reading"));
         }
         Ok(account)
@@ -139,6 +191,7 @@ impl Admission {
         self.check_plan(store)?;
         if self.plan.is_some() {
             let account = self.check_account(service, store)?;
+            gate::refuse_held(store, &self.account_id)?;
             if let Some(refusal) = gate::start_refusal(
                 store,
                 &account,
@@ -161,7 +214,7 @@ impl Admission {
         service: &Service,
         store: &Store,
         row: &TerminalRecord,
-    ) -> Result<(Episode, HistoryRow)> {
+    ) -> Result<(Episode, Vec<HistoryRow>)> {
         let mut episode = store
             .open_episode(&self.episode.role_id)
             .map_err(store_failure)?
@@ -245,11 +298,17 @@ impl Admission {
         if self.duty.is_some() {
             history.source = RecoverySource::Duty;
         }
-        Ok((episode, history))
+        let mut rows = vec![history];
+        if self.line {
+            let mut sent = HistoryRow::of(&episode, RecoveryHistoryKind::Continuation, at);
+            sent.reason = Some("sent".into());
+            sent.op_id = Some(self.op_id.clone());
+            rows.push(sent);
+        }
+        Ok((episode, rows))
     }
 }
 
-/// The latest reset among the reached windows, when every one has a known end.
 /// Whether ADE's adapter finds the session's transcript now where the resume
 /// would look: the account's launch home and, for Qwen Code, the runtime
 /// folder a launch on the account gets (accounts.md 3.2). The cached flag only
@@ -264,39 +323,55 @@ fn transcript_visible(
         // Its sessions live in the account's server, which the resume asks.
         return Ok(true);
     }
-    let account = resume_source(store, row, binding)?
-        .map(|id| store.account(&id))
-        .transpose()
-        .map_err(store_failure)?
-        .flatten();
+    let source = resume_source(store, row, binding)?;
+    let account = match resume_registration(service, store, source.as_deref(), binding.client) {
+        Ok(account) => account,
+        Err(failure) if failure.code == ErrorCode::NotResumable => return Ok(false),
+        Err(failure) => return Err(failure),
+    };
     let mut env = super::super::terminal_environment(service)?;
+    let owner = service.platform.paths.home();
     let account_home = match &account {
         Some(record) => {
-            if binding.client == AccountClient::QwenCode {
-                service.set_qwen_runtime(&mut env, &record.account)?;
+            if binding.client == AccountClient::QwenCode
+                && let Some(runtime) = service.shared_history(record)
+            {
+                env.set(crate::accounts::QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
             }
             crate::agents::claude::launch_home(&record.account)?
         }
-        None => None,
+        None => {
+            match check_plain_resume_session(service, store, binding) {
+                Ok(()) => {}
+                Err(failure) if failure.code == ErrorCode::NotResumable => return Ok(false),
+                Err(failure) => return Err(failure),
+            }
+            if check_plain_resume_home(
+                service,
+                store,
+                binding.client,
+                &owner.join(binding.client.plain_home()),
+            )
+            .is_err()
+            {
+                return Ok(false);
+            }
+            None
+        }
     };
     let home = resume_home(
         binding.client,
         &env,
         row.cwd_canonical.as_path(),
-        service.platform.paths.home(),
+        owner,
         account_home.as_deref(),
     );
-    Ok(check_transcript(&home, binding).is_ok())
-}
-
-fn reading_reset(account: &crate::store::AccountRecord) -> Option<i64> {
-    let reading = account.account.limits.as_ref()?;
-    let mut latest = None;
-    for window in reading.windows.iter().filter(|window| window.reached) {
-        let reset = parse_limit_timestamp(window.resets_at.as_deref()?)?;
-        latest = Some(latest.map_or(reset, |known: i64| known.max(reset)));
+    if (account.is_none() || binding.client == AccountClient::QwenCode)
+        && check_plain_resume_home(service, store, binding.client, &home).is_err()
+    {
+        return Ok(false);
     }
-    latest
+    Ok(check_transcript(&home, binding).is_ok())
 }
 
 impl Manager {
@@ -312,7 +387,19 @@ impl Manager {
         duty: Option<(&str, &Receipt)>,
     ) -> Attempt {
         match self.recover_role_inner(service, store, episode, op_id, duty) {
-            Ok(attempt) => attempt,
+            Ok(attempt) => {
+                if let Attempt::Wait {
+                    reason: "account_held",
+                    ..
+                } = &attempt
+                    && self
+                        .recovery_waits_for_hold(service, store, episode, Vec::new())
+                        .is_err()
+                {
+                    service.trace("recovery.hold_wait_failed");
+                }
+                attempt
+            }
             Err(failure)
                 if failure.retryable
                     && failure
@@ -345,6 +432,38 @@ impl Manager {
                 Attempt::GiveUp(reason)
             }
         }
+    }
+
+    /// The role is stopped, and a hold keeps it from its own account or from every other one:
+    /// its person sees it waiting while the episode keeps looking (waiting.md 1).
+    fn recovery_waits_for_hold(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        episode: &Episode,
+        others: Vec<crate::wire::accounts::AccountMoveSkip>,
+    ) -> Result<()> {
+        use super::super::managed_plan::{held_skip, wait_for_hold};
+        let store = store.lock().expect("store poisoned");
+        let Some(account) = store
+            .claude_account(&episode.terminal_id, episode.current_generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(());
+        };
+        let mut skipped: Vec<_> = held_skip(&store, &account.account_id)?
+            .into_iter()
+            .collect();
+        skipped.extend(others);
+        wait_for_hold(
+            service,
+            &store,
+            &live_role(&store, &episode.role_id)?,
+            episode.current_generation,
+            &account.account_id,
+            None,
+            skipped,
+        )
     }
 
     fn recover_role_inner(
@@ -401,6 +520,16 @@ impl Manager {
         let Some(mut account) = exact.account.clone() else {
             return replace(Attempt::GiveUp("account_policy".into()));
         };
+        // A hold needs no reading, and its end is known. Its lift wakes the wait.
+        let hold = Hold::on(
+            &store.lock().expect("store poisoned"),
+            &account.account.id,
+            now(),
+        )
+        .map_err(store_failure)?;
+        if let Some(hold) = hold {
+            return replace(wait("account_held", Some(hold.until), true));
+        }
         // Room on a current reading and every start gate clear. A missing,
         // stale or incomplete reading cannot authorize a launch, so the reader
         // is asked once within its interval; an unknown gate is read once too.
@@ -419,7 +548,7 @@ impl Manager {
             })
             .map_err(store_failure)
         };
-        if service.recovery_verdict(&account) == LimitVerdict::Unknown || unknown_gate(&account)? {
+        if service.start_verdict(&account) == LimitVerdict::Unknown || unknown_gate(&account)? {
             let _ = service.read_account_limits(&account.account.id);
             if let Some(fresh) = store
                 .lock()
@@ -440,16 +569,18 @@ impl Manager {
             .map_err(store_failure)?
             .resets_at
             .filter(|reset| *reset > now());
-        let verdict = service.recovery_verdict(&account);
+        let verdict = service.start_verdict(&account);
         if verdict == LimitVerdict::Unknown {
             return replace(wait("reading", recorded_reset, recorded_reset.is_some()));
         }
-        // Every blocker counts: the latest known reset among the reached
+        // Every blocker counts: the latest known reset among the full
         // windows and the gates schedules the wake when all of them have one
         // (recovery.md, account eligibility).
         let mut blockers: Vec<(&'static str, Option<i64>)> = Vec::new();
         if verdict == LimitVerdict::Full {
-            blockers.push(("limit", reading_reset(&account).or(recorded_reset)));
+            let reading = account.account.limits.as_ref();
+            let reset = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+            blockers.push(("limit", reset.or(recorded_reset)));
         }
         blockers.extend(
             gate::start_blockers(
@@ -507,6 +638,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             role_location(service, &db, &project.id, &role_cwd(row))?
         };
+        let (choice, line) = go_on(service, store, episode, duty.is_some())?;
         let mut launch = match plan_role(
             service,
             role.clone(),
@@ -518,7 +650,7 @@ impl Manager {
                 managed: None,
                 account_id: Some(&account.account.id),
                 registered_role: true,
-                prompt: None,
+                prompt: line.as_deref(),
                 resume: Some(binding),
                 gated: true,
             },
@@ -548,14 +680,17 @@ impl Manager {
         launch.saves_account = false;
         launch.non_metered = true;
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        launch.plan.generation.continuation = Some(choice);
         let target = launch.row.generation;
         launch.recovery = Some(Admission {
             episode: episode.clone(),
             op_id: op_id.into(),
             account_id: account.account.id.clone(),
+            purpose: Purpose::Start,
             plan: plan.clone(),
             duty: duty.map(|(role, _)| role.to_owned()),
             route,
+            line: line.is_some(),
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -635,7 +770,14 @@ impl Manager {
             .as_deref()
             .ok_or_else(|| refused("unverified"))?;
         let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
+        excluded.extend(managed_plan::needing_person(service, store, plan)?);
         let (kind, review) = managed_plan::active_route(store, &exact.role)?;
+        let asked = managed_plan::history::Asked::recovery(
+            &store.lock().expect("store poisoned"),
+            duty.map(|(_, receipt)| &receipt.request.principal),
+            op_id,
+            &exact.role,
+        )?;
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -644,20 +786,31 @@ impl Manager {
                 managed_plan::successor(&exact.role, kind, &exact.source, true),
                 review.clone(),
                 exact.location.cwd.as_path(),
-                excluded.clone(),
+                (excluded.clone(), Some(asked.clone())),
             ) {
                 Ok(pick) => Arc::new(pick),
-                Err(cause) if cause.code == ErrorCode::NoAccount => return Ok(None),
+                Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    let mut skipped = Vec::new();
+                    managed_plan::move_skips(&cause, &excluded, &mut skipped);
+                    self.recovery_waits_for_hold(service, store, episode, skipped)?;
+                    return Ok(None);
+                }
                 Err(cause) => return Err(cause),
             };
-            let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
+            let checked = pick.recheck(service, &store.lock().expect("store poisoned"), None);
+            let account = match checked {
+                Err(cause) if managed_plan::held_since_choice(&cause) => continue,
+                checked => checked?,
+            };
             let admission = Admission {
                 episode: episode.clone(),
                 op_id: op_id.into(),
                 account_id: account.account.id.clone(),
+                purpose: Purpose::Move,
                 plan: exact.plan.clone(),
                 duty: duty.map(|(role, _)| role.to_owned()),
                 route: route_key(&account),
+                line: false,
             };
             let resume =
                 if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
@@ -689,9 +842,11 @@ impl Manager {
                                 episode: episode.clone(),
                                 op_id: op_id.into(),
                                 account_id: account.account.id.clone(),
+                                purpose: Purpose::Move,
                                 plan: exact.plan.clone(),
                                 duty: duty.map(|(role, _)| role.to_owned()),
                                 route: route_key(&account),
+                                line: false,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),
@@ -700,12 +855,15 @@ impl Manager {
                 }
                 result => result,
             };
-            if let Ok(result) = result {
-                return Ok(Some(Attempt::Started {
-                    target: exact.row.generation + 1,
-                    result: duty.is_some().then_some(result),
-                }));
-            }
+            let cause = match result {
+                Ok(result) => {
+                    return Ok(Some(Attempt::Started {
+                        target: exact.row.generation + 1,
+                        result: duty.is_some().then_some(result),
+                    }));
+                }
+                Err(cause) => cause,
+            };
             let db = store.lock().expect("store poisoned");
             if db
                 .open_episode(&episode.role_id)
@@ -720,7 +878,10 @@ impl Manager {
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
             }
-            excluded.insert(account.account.id);
+            // One held since the choice stays in the plan, so the next choice names its hold.
+            if !managed_plan::held_since_choice(&cause) {
+                excluded.insert(account.account.id);
+            }
         }
     }
 
@@ -730,38 +891,45 @@ impl Manager {
         store: &SharedStore,
         exact: &ExactResume,
         (adapter, id): (&crate::claude::Generation, &str),
-        (pick, admission): (Arc<super::super::managed_plan::Pick>, Admission),
+        (pick, mut admission): (Arc<super::super::managed_plan::Pick>, Admission),
         duty: Option<(&str, &Receipt)>,
     ) -> Result<Result<JsonObject>> {
-        use super::super::{handovers, moves};
+        use super::super::{handovers, managed_plan, moves};
         let operations = self.project_role_operations(&exact.project.id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &exact.project.id)?;
         let session = self.session(&exact.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let target = {
+        let (target, mut role, location) = {
             let db = store.lock().expect("store poisoned");
             handovers::refuse(&db, &exact.role.id)?;
             moves::refuse_moving(&session)?;
             let current = terminal(&db, &exact.row.id)?;
             check_respawn(&current, exact.row.generation)?;
+            let role = live_role(&db, &exact.role.id)?;
+            sandbox_preflight(
+                service,
+                role.sandbox.unwrap_or_default(),
+                &db,
+                current.worktree_id.as_deref(),
+            )?;
+            let location = role_location(service, &db, &exact.project.id, &role_cwd(&current))?;
             // Check the same authority before writing into the successor's history.
             let mut next = current;
             next.generation += 1;
             admission.admit(service, &db, &next)?;
-            pick.recheck(service, &db, None)?
+            let target = match pick.recheck(service, &db, None) {
+                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
+                checked => checked?,
+            };
+            (target, role, location)
         };
         if let Err(cause) = moves::prepare_recovery_resume(service, adapter, &target, id) {
             return Ok(Err(cause));
         }
-        let mut role = exact.role.clone();
         pick.apply(&mut role);
-        let location = role_location(
-            service,
-            &store.lock().expect("store poisoned"),
-            &exact.project.id,
-            &role_cwd(&exact.row),
-        )?;
+        let (choice, line) = go_on(service, store, &admission.episode, duty.is_some())?;
+        admission.line = line.is_some();
         let mut launch = match plan_role(
             service,
             role,
@@ -772,7 +940,7 @@ impl Manager {
                 managed: None,
                 account_id: Some(&target.account.id),
                 registered_role: true,
-                prompt: None,
+                prompt: line.as_deref(),
                 resume: Some(&exact.binding),
                 gated: true,
             },
@@ -784,6 +952,7 @@ impl Manager {
         launch.saves_account = false;
         launch.non_metered = true;
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        launch.plan.generation.continuation = Some(choice);
         launch.recovery = Some(admission);
         launch.account_pick = Some(pick);
         Ok(self.launch_role(
@@ -850,10 +1019,7 @@ impl Manager {
             Some(Recorded::Native(native)) => *native,
             Some(Recorded::LaunchShape) | None => return None,
         };
-        let processes = service.codex_processes();
-        if processes.start_time(native.pid) != Some(native.start)
-            || processes.exe(native.pid).is_none()
-        {
+        if !service.codex_processes().runs(native) {
             return Some(false);
         }
         super::super::moves::codex_shared_session(service, id)

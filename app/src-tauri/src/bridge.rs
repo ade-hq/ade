@@ -20,6 +20,7 @@ use {
 };
 
 use crate::frames::{self, EndReason};
+use crate::start_cause;
 
 /// `LocalIpc::connect`'s bound (core-ipc.md 2.2).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,18 +30,39 @@ const CONNECTION_HEADER: &str = "ade-conn";
 type Stream = Box<dyn IpcStream>;
 type Writer = Arc<tokio::sync::Mutex<WriteHalf<Stream>>>;
 
-/// A bridge error, outside the protocol: `{code, detail}`.
+/// A bridge error, outside the protocol: `{code, detail}`, with `cause` where a failed open of the
+/// core has one of its own (`start_cause`).
 #[derive(Debug, Serialize)]
 pub struct BridgeError {
     code: &'static str,
     detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<&'static str>,
 }
 
 impl BridgeError {
+    /// The core did not start or could not be reached.
+    fn not_open(error: PlatformError) -> Self {
+        BridgeError {
+            cause: start_cause::of(&error),
+            ..Self::unreachable(error)
+        }
+    }
+
+    /// The window is closing and takes no new connection.
+    #[cfg(not(feature = "e2e"))]
+    fn closing() -> Self {
+        BridgeError {
+            cause: Some(start_cause::STOPPED),
+            ..Self::closed("the window is closing")
+        }
+    }
+
     pub(crate) fn unreachable(detail: impl Display) -> Self {
         BridgeError {
             code: "core_unreachable",
             detail: detail.to_string(),
+            cause: None,
         }
     }
 
@@ -48,6 +70,7 @@ impl BridgeError {
         BridgeError {
             code: "connection_closed",
             detail: detail.to_string(),
+            cause: None,
         }
     }
 
@@ -55,6 +78,7 @@ impl BridgeError {
         BridgeError {
             code: "invalid_request",
             detail: detail.to_string(),
+            cause: None,
         }
     }
 }
@@ -120,7 +144,10 @@ impl Bridge {
                     .map_err(|error| error.to_string())
             })
             .clone()
-            .map_err(BridgeError::unreachable)
+            .map_err(|detail| BridgeError {
+                cause: Some(start_cause::SESSION),
+                ..BridgeError::unreachable(detail)
+            })
     }
 
     fn close(&self, conn: u32) {
@@ -669,7 +696,7 @@ pub async fn core_open(
     let admission = bridge
         .core_starts
         .admit()
-        .map_err(|_| BridgeError::closed("the window is closing"))?;
+        .map_err(|_| BridgeError::closing())?;
     let platform = bridge.platform()?;
     let starter = platform.clone();
     #[cfg(not(feature = "e2e"))]
@@ -682,12 +709,12 @@ pub async fn core_open(
     tauri::async_runtime::spawn_blocking(prepare_core)
         .await
         .map_err(BridgeError::unreachable)?
-        .map_err(BridgeError::unreachable)?;
+        .map_err(BridgeError::not_open)?;
     let connection = platform
         .ipc
         .connect(CONNECT_TIMEOUT)
         .await
-        .map_err(BridgeError::unreachable)?;
+        .map_err(BridgeError::not_open)?;
     #[cfg(not(feature = "e2e"))]
     {
         let starts = bridge.core_starts.clone();
@@ -702,7 +729,7 @@ pub async fn core_open(
         bridge
             .core_starts
             .check(admission)
-            .map_err(|_| BridgeError::closed("the window is closing"))?;
+            .map_err(|_| BridgeError::closing())?;
     }
     let (reader, writer) = tokio::io::split(connection.stream);
     let label = webview.label().to_owned();

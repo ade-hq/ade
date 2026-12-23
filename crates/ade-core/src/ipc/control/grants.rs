@@ -48,6 +48,7 @@ const TABLE: &[Row] = &[
             "role.list",
             "terminal.list",
             "worktree.list",
+            "worktree.cleanup.plan",
             "usage.limits",
             "usage.spend",
             "usage.models",
@@ -86,6 +87,10 @@ const TABLE: &[Row] = &[
     Row {
         ops: &["agent.start", "agent.stop", "role.remove"],
         cells: b"PT----?",
+    },
+    Row {
+        ops: &["role.set_sandbox"],
+        cells: b"PT-----",
     },
     Row {
         ops: &["agent.relaunch", "role.keep", "role.reap"],
@@ -221,11 +226,41 @@ pub(in crate::ipc) fn coarse(
         {
             return Ok(());
         }
+        // The one setting a paired phone changes; it has no other `settings.*` (core-ipc 20).
+        let setting = match request {
+            Request::SettingsSet(set) => Some(set.args.id.as_str()),
+            Request::SettingsReset(reset) => Some(reset.args.id.as_str()),
+            _ => None,
+        };
+        if principal.kind == crate::wire::common::PrincipalKind::Phone
+            && setting == Some(crate::supervisor::settings::NEW_ROLES_PERMISSION)
+        {
+            return Ok(());
+        }
         return Err(denied(caller.seat(), op, "owner_only"));
     }
-    if matches!(request, Request::AgentStart(start) if start.args.managed.is_some())
-        || matches!(request, Request::AgentRelaunch(relaunch) if relaunch.args.managed.is_some())
-    {
+    // A PM and a lead may ask for Write in Dialogue where they may start a role. Changing the
+    // mode afterwards and writing in the dialogue stay with the person.
+    let asks_dialogue = match request {
+        Request::AgentStart(start) => {
+            start.args.managed.is_some()
+                && !matches!(caller.seat(), Some(ControlSet::Pm | ControlSet::Lead))
+        }
+        Request::AgentRelaunch(relaunch) => relaunch.args.managed.is_some(),
+        _ => false,
+    };
+    if asks_dialogue {
+        return Err(denied(caller.seat(), op, "owner_only"));
+    }
+    // The owner alone decides what a role asks of its client, on a start and on the saved role
+    // (control.md 4.1). `role.set_profile` is in no set, so it is refused below. The likely event:
+    // a PM that read a repository's text raises its own workers.
+    let brings_profile = match request {
+        Request::AgentStart(start) => start.args.profile.is_some(),
+        Request::AgentRelaunch(relaunch) => relaunch.args.profile.is_some(),
+        _ => false,
+    };
+    if brings_profile {
         return Err(denied(caller.seat(), op, "owner_only"));
     }
     let setting_id = match request {
@@ -246,6 +281,19 @@ pub(in crate::ipc) fn coarse(
             "Only the owner can change this.".into()
         };
         return Err(refusal);
+    }
+    let sandbox_target = match request {
+        Request::RoleSetSandbox(call) => Some(call.args.role_id.as_str()),
+        Request::AgentRelaunch(call) if call.args.sandbox.is_some() => {
+            Some(call.args.role_id.as_str())
+        }
+        _ => None,
+    };
+    if sandbox_target.is_some() && principal.role_id.as_deref() == sandbox_target {
+        return Err(denied(caller.seat(), op, "self"));
+    }
+    if matches!(request, Request::RoleSetSandbox(_)) && !control {
+        return Err(denied(caller.seat(), op, "capability_required"));
     }
     match cell(caller.seat(), scoped_op(op, request)) {
         None => Err(denied(caller.seat(), op, "owner_only")),
@@ -354,6 +402,15 @@ pub(crate) fn start_scope(
     if !matches!(scope, b'P' | b'T') {
         return Err(denied(principal.set, op, "not_in_set"));
     }
+    if args.sandbox.is_some()
+        && existing.is_some_and(|role| principal.role_id.as_deref() == Some(role.id.as_str()))
+    {
+        return Err(denied(principal.set, op, "self"));
+    }
+    // A role that ran before has a mode, and only the person changes it.
+    if args.managed.is_some() && existing.is_some_and(|role| role.terminal_id.is_some()) {
+        return Err(denied(principal.set, op, "owner_only"));
+    }
     if scope == b'T'
         && (!matches!(set, ControlSet::Worker | ControlSet::Reviewer)
             || existing
@@ -431,6 +488,72 @@ pub(crate) fn check_role_mutation(
         return Err(denied(principal.set, op, "outside_scope"));
     }
     Err(denied(principal.set, op, "not_in_set"))
+}
+
+pub(crate) fn sandbox_preference(
+    store: &Store,
+    principal: &Principal,
+    op: &str,
+    role: &AdapterRole,
+    explicit: Option<crate::wire::agents::SandboxMode>,
+) -> Result<crate::wire::agents::SandboxPreference, Error<ErrorCode>> {
+    use crate::wire::agents::{SandboxAuthority, SandboxMode, SandboxPreference};
+
+    let saved = role.sandbox_preference();
+    let Some(mode) = explicit else {
+        return Ok(saved);
+    };
+    let principal = current_set(store, principal)?;
+    let refusal = |reason| denied(principal.set, op, reason);
+    let authority = match principal.kind {
+        PrincipalKind::Owner | PrincipalKind::Phone => SandboxAuthority::Owner,
+        PrincipalKind::Cli if principal.session.is_none() && op != "role.set_sandbox" => {
+            // The outside CLI launch always requires owner approval before admission.
+            SandboxAuthority::Owner
+        }
+        PrincipalKind::Role | PrincipalKind::Cli => {
+            if principal.role_id.as_deref() == Some(role.id.as_str()) {
+                return Err(refusal("self"));
+            }
+            let Some(scope @ (b'P' | b'T')) = cell(principal.set, "role.set_sandbox") else {
+                return Err(refusal("not_in_set"));
+            };
+            if !role.control.as_ref().is_some_and(|control| {
+                matches!(control.set, ControlSet::Worker | ControlSet::Reviewer)
+            }) || !role_in_scope(store, &principal, role, scope)?
+            {
+                return Err(refusal("outside_scope"));
+            }
+            if let Some(role_id) = principal.role_id.clone() {
+                SandboxAuthority::Role { role_id }
+            } else {
+                SandboxAuthority::Session {
+                    project_id: role.project_id.clone(),
+                    name: principal
+                        .session
+                        .clone()
+                        .ok_or_else(|| refusal("owner_only"))?,
+                }
+            }
+        }
+        _ => return Err(refusal("owner_only")),
+    };
+    if authority != SandboxAuthority::Owner && saved.mode == SandboxMode::Worktree {
+        if mode == SandboxMode::Worktree {
+            return Ok(saved);
+        }
+        if saved.by.as_ref() != Some(&authority) {
+            return Err(refusal(if saved.by == Some(SandboxAuthority::Owner) {
+                "sandbox_set_by_owner"
+            } else {
+                "sandbox_set_by_other"
+            }));
+        }
+    }
+    Ok(SandboxPreference {
+        mode,
+        by: (mode == SandboxMode::Worktree).then_some(authority),
+    })
 }
 
 pub(crate) fn current_set(
@@ -514,6 +637,7 @@ pub(in crate::ipc) fn scope(
         Request::AgentStop(_)
         | Request::RoleRemove(_)
         | Request::RoleKeep(_)
+        | Request::RoleSetSandbox(_)
         | Request::RoleRecoveryHistory(_) => role_target(
             store,
             principal,
@@ -732,6 +856,7 @@ pub(in crate::ipc) fn scope(
         | Request::RoleList(_)
         | Request::TerminalList(_)
         | Request::WorktreeList(_)
+        | Request::WorktreeCleanupPlan(_)
         | Request::WorktreeCreate(_)
         | Request::UsageLimits(_)
         | Request::TaskList(_)
@@ -890,13 +1015,14 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (!(op.starts_with("control.")
             || matches!(
                 op,
-                "role.keep" | "role.reap" | "terminal.read" | "terminal.wait"
+                "role.keep" | "role.reap" | "role.set_sandbox" | "terminal.read" | "terminal.wait"
             ))
             || features.control)
         && (!crate::wire::usage::OPS.contains(&op) || features.usage)
         && (!crate::wire::tasks::OPS.contains(&op) || features.tasks)
         && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
         && (op != "agent.start with task" || features.tasks)
+        && (!crate::wire::worktrees::CLEANUP_OPS.contains(&op) || features.worktree_cleanup)
 }
 
 pub(in crate::ipc) fn welcome(
@@ -950,21 +1076,11 @@ pub(in crate::ipc) fn welcome(
         let scope = Scope::Project {
             project_id: project.clone(),
         };
-        let can_write = matches!(set, ControlSet::Pm | ControlSet::Lead)
-            || (set == ControlSet::Agent
-                && service.store_handle().is_some_and(|store| {
-                    store
-                        .lock()
-                        .expect("store poisoned")
-                        .agent_mode(project)
-                        .ok()
-                        .flatten()
-                        == Some(crate::wire::agents::AdapterAgentMode::Single)
-                }));
         for op in ["proposal.list", "proposal.get", "decision.list"] {
             add_grant(&mut grants, op, &scope);
         }
-        if can_write {
+        // The two sets the dispatch of these pages lets write (owner-pages.md, "Grants").
+        if matches!(set, ControlSet::Pm | ControlSet::Lead) {
             for op in crate::wire::owner_pages::WRITES {
                 add_grant(&mut grants, op, &scope);
             }
@@ -1118,6 +1234,7 @@ pub(in crate::ipc) fn context(
                     | "terminal.read"
                     | "terminal.wait"
                     | "worktree.list"
+                    | "worktree.cleanup.plan"
                     | "usage.limits"
                     | "usage.spend"
                     | "usage.models"
@@ -1133,6 +1250,7 @@ pub(in crate::ipc) fn context(
                     | "role.remove"
                     | "role.keep"
                     | "role.reap"
+                    | "role.set_sandbox"
                     | "worktree.create"
                     | "worktree.remove"
                     | "task.list"
@@ -1251,12 +1369,42 @@ pub(super) mod tests {
                 };
                 for (caller, principal) in [(&role_caller, &role_principal), (&cli, &cli_principal)]
                 {
+                    if op == "agent.start" && matches!(seat, ControlSet::Pm | ControlSet::Lead) {
+                        assert!(coarse(caller, principal, op, &request, true).is_ok());
+                        continue;
+                    }
                     let refusal = coarse(caller, principal, op, &request, true).unwrap_err();
                     assert_eq!(refusal.code, ErrorCode::PermissionDenied);
                     assert_eq!(refusal.details["reason"], "owner_only");
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_command_without_a_session_cannot_start_a_role_in_dialogue() {
+        let caller = Caller::Cli {
+            project_id: None,
+            seat: None,
+            session: None,
+        };
+        let principal = Principal {
+            kind: PrincipalKind::Cli,
+            via: AuthScheme::CliApproval,
+            ..crate::ipc::owner_principal(AuthScheme::Peer)
+        };
+        let request = serde_json::from_value(json!({
+            "t": "req", "id": 1, "op": "agent.start",
+            "op_id": "01a254c1-8b60-7100-8100-5eed00000100",
+            "args": {
+                "project_id": "01a254bc-f780-7001-8001-5eed00000001", "client": "claude_code",
+                "role": {"key": "worker", "title": "Worker"}, "cwd": {"kind": "project"},
+                "managed": true,
+            },
+        }))
+        .unwrap();
+        let refusal = coarse(&caller, &principal, "agent.start", &request, true).unwrap_err();
+        assert_eq!(refusal.details["reason"], "owner_only");
     }
 
     #[test]
@@ -1335,6 +1483,71 @@ pub(super) mod tests {
                 };
                 let error = coarse(&caller, &principal, op, &request, true)
                     .expect_err("task_policy writes must require the owner");
+                assert_eq!(error.code, ErrorCode::PermissionDenied);
+                assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
+            }
+        }
+    }
+
+    #[test]
+    fn the_terminal_history_setting_is_owner_only_for_every_delegated_seat() {
+        use crate::wire::common::PrincipalKind;
+
+        // ADE-193 (core-ipc 24.1): the local owner changes it; a role tab or an
+        // external CLI session of any seat is refused.
+        for (op, args) in [
+            (
+                "settings.set",
+                json!({"id": "terminal_history_lines", "value": 2500}),
+            ),
+            ("settings.reset", json!({"id": "terminal_history_lines"})),
+        ] {
+            let request = serde_json::from_value(json!({
+                "t": "req",
+                "id": 1,
+                "op": op,
+                "args": args,
+            }))
+            .unwrap();
+            let owner = crate::ipc::owner_principal(AuthScheme::Peer);
+            assert!(coarse(&Caller::Owner, &owner, op, &request, true).is_ok());
+
+            for seat in [
+                ControlSet::Pm,
+                ControlSet::Lead,
+                ControlSet::Duty,
+                ControlSet::Worker,
+                ControlSet::Reviewer,
+                ControlSet::Agent,
+            ] {
+                let role = Caller::Role {
+                    role_id: "worker".into(),
+                    terminal_id: "terminal".into(),
+                    generation: 1,
+                    seat,
+                };
+                let principal = Principal {
+                    kind: PrincipalKind::Role,
+                    via: AuthScheme::RoleCapability,
+                    set: Some(seat),
+                    ..owner.clone()
+                };
+                let error = coarse(&role, &principal, op, &request, true)
+                    .expect_err("a role tab changed the terminal history");
+                assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
+
+                let cli = Caller::Cli {
+                    project_id: None,
+                    seat: Some(seat),
+                    session: None,
+                };
+                let principal = Principal {
+                    kind: PrincipalKind::Cli,
+                    set: Some(seat),
+                    ..owner.clone()
+                };
+                let error = coarse(&cli, &principal, op, &request, true)
+                    .expect_err("a CLI session changed the terminal history");
                 assert_eq!(error.code, ErrorCode::PermissionDenied);
                 assert_eq!(error.details.get("reason"), Some(&json!("owner_only")));
             }

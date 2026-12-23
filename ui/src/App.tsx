@@ -15,6 +15,7 @@ import {
   useContext,
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
+import { clearPage, watchDesktopOpens } from "./core/desktop-opens";
 import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
 import { DailyBackupRecovery, DailyBackupsContext } from "./core/DailyBackups";
@@ -29,6 +30,7 @@ import { ProjectsRail } from "./components/ProjectsRail";
 import type { DataChoice } from "./data/source-choice";
 import { ProjectsSourceContext } from "./data/projects-source";
 import { isRendered } from "./format";
+import { terminalsHosts } from "./actions/hosts";
 import { createNavigation, type Navigation } from "./navigation";
 import { actionEntry } from "./actions/registry";
 import { arriving, cancelArrival, focusQuietly } from "./actions/arrival";
@@ -42,6 +44,7 @@ import { TeamSourceContext } from "./team/team-source";
 import { NoticeProvider } from "./shell/notice";
 import { SectionPage } from "./shell/SectionPage";
 import { SectionsDrawer, SectionsRail } from "./shell/Sections";
+import { keepPlace, returnToPlace } from "./shell/list-place";
 import { createSections, type Section } from "./shell/section-list";
 import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
@@ -50,6 +53,8 @@ import type { Common_ProjectCreation } from "./ipc/wire.generated";
 import { startDraft } from "./wizard/draft";
 import { NewProject } from "./wizard/NewProject";
 import { createWizardNav, type WizardNav } from "./wizard/wizard-nav";
+import { WaitingContext, createWaiting, tabOf } from "./waiting/waiting";
+import type { WaitingOpeners } from "./waiting/WaitingRows";
 
 const TerminalDemo = lazy(() => import("./terminal/demo"));
 
@@ -303,6 +308,7 @@ export function App(props: {
     core?.connection().state !== "live" &&
     dailyRecoveryShown();
   syncPreferences(core);
+  const waiting = createWaiting(source);
   // The wizard is a concept on demo data. On the real source it creates on a
   // core with `create_project` (projects.md); without it the source adds by path.
   const wizardNav =
@@ -384,6 +390,30 @@ export function App(props: {
       shown: Boolean(props.demo && props.demo !== "core"),
     },
   });
+  /** Where a row of «Обзор» leads: the task, or the terminal. */
+  const openWaiting: WaitingOpeners = {
+    task: (projectId, taskKey) => palette.ctx.do.openTask(projectId, taskKey),
+    terminal(projectId, terminalId) {
+      palette.ctx.do.openProject(projectId, "terminals");
+      terminalsHosts.whenShown(projectId, (host) =>
+        host.showTerminal(terminalId),
+      );
+    },
+  };
+  watchDesktopOpens((address) =>
+    clearPage(() => {
+      const tab = tabOf(address);
+      if (tab) {
+        keepPlace();
+        openWaiting.terminal(tab.projectId, tab.terminalId);
+        return;
+      }
+      if (sections.section() !== "overview") keepPlace();
+      sections.open("overview");
+      // The section takes the focus as it opens; the row comes after it.
+      onSettled(() => waiting.openRow(address));
+    }),
+  );
   // ADE-281: Ctrl+K (⌘K) opens the palette, Ctrl+, (⌘,) «Настройки»;
   // in the window Ctrl+Shift+T (⌘T) opens a terminal in the open project.
   onSettled(() => {
@@ -469,6 +499,7 @@ export function App(props: {
     () => sections.section(),
     (section, previous) => {
       if (previous === undefined || section === previous) return;
+      if (returnToPlace()) return;
       // The section's own title, or the Projects heading on the way back;
       // on the palette's way to a project's tab, without a scroll.
       const target =
@@ -656,6 +687,7 @@ export function App(props: {
                             {(entry) => (
                               <SectionPage
                                 entry={entry()}
+                                open={openWaiting}
                                 developer={developerTools()}
                                 developerShown={Boolean(
                                   props.demo && props.demo !== "core",
@@ -723,9 +755,12 @@ export function App(props: {
       <DesktopWindowClose />
     </NoticeProvider>
   );
+  const renderWaiting = () => (
+    <WaitingContext value={waiting}>{renderShell()}</WaitingContext>
+  );
   return backups ? (
-    <DailyBackupsContext value={backups}>{renderShell()}</DailyBackupsContext>
+    <DailyBackupsContext value={backups}>{renderWaiting()}</DailyBackupsContext>
   ) : (
-    renderShell()
+    renderWaiting()
   );
 }

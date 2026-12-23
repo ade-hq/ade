@@ -23,14 +23,17 @@ import { strings } from "../strings";
 import {
   dismissHandover,
   dismissedHandovers,
+  failureDetail,
   failureLines,
   handoverErrorText,
   missingNoteLine,
   passedLine,
+  runningLine,
   stepLine,
   unfinished,
   vendor,
 } from "./handover";
+import { launchProfileLines } from "./role-permission";
 import { PackView } from "./HandoverPack";
 import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -213,6 +216,13 @@ export function HandoverStatus(props: {
     if (handover().phase === "confirming") {
       if (handover().kind === "other_client")
         lines.push(text.confirm.goesTo(vendor(handover().to.client)));
+      lines.push(
+        ...launchProfileLines(
+          handover().to.client,
+          props.controls.savedProfile(roleId()),
+          handover().to.profile,
+        ),
+      );
       const shown = notice();
       if (shown) lines.push(shown);
       else if (current.state === "ready" && current.changed)
@@ -277,6 +287,13 @@ export function HandoverStatus(props: {
                   <For each={failureLines(handover())}>
                     {(line) => <p>{line}</p>}
                   </For>
+                  <Show when={failureDetail(handover())}>
+                    {(detail) => (
+                      <p class="core-error-detail" translate="no">
+                        {detail()}
+                      </p>
+                    )}
+                  </Show>
                 </Match>
                 <Match when={handover().phase === "cancelled"}>
                   <p>{text.result.cancelled}</p>
@@ -370,7 +387,11 @@ export function HandoverStatus(props: {
                       <ErrorMessage
                         error={cause()}
                         texts={handoverErrorText}
-                        lineOnly
+                        note={
+                          cause() instanceof CoreError
+                            ? runningLine(handover().running)
+                            : undefined
+                        }
                       />
                     )}
                   </Show>

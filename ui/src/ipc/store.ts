@@ -99,6 +99,10 @@ export function createCoreStore(
   const [approvals, setApprovals] = createSignal<
     readonly Common_ControlApproval[]
   >([]);
+  // A refused read of that list is said where the approvals stand.
+  const [approvalsRead, setApprovalsRead] = createSignal<
+    "loading" | "ready" | "failed"
+  >("loading");
   const [sessions, setSessions] = createSignal<
     readonly Common_ControlSession[]
   >([]);
@@ -138,6 +142,8 @@ export function createCoreStore(
   // read once more.
   const [dialogueSnapshots, setDialogueSnapshots] = createSignal(0);
   let synced = false;
+  // Counts the times an account's copied files changed state (homes.md 1.8).
+  const [projectionChanges, setProjectionChanges] = createSignal(0);
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
   >(new Map());
@@ -261,6 +267,9 @@ export function createCoreStore(
           new Map(current).set(event.data.install.client, event.data.install),
         );
         break;
+      case "account.projection.updated":
+        setProjectionChanges((count) => count + 1);
+        break;
       case "account.project.updated":
         setProjectAccountChanges((changes) =>
           new Map(changes).set(event.data.settings.project_id, event.ev),
@@ -305,9 +314,7 @@ export function createCoreStore(
     const currentRead = () =>
       current === subscription && subscription.sub === sub;
     void Promise.allSettled([
-      client.request("control.approval.list", {}, ({ approvals }) => {
-        if (currentRead()) listedApprovals(approvals);
-      }),
+      readApprovals(client, currentRead),
       client.request("control.session.list", {}, ({ sessions }) => {
         if (currentRead()) setSessions(sessions);
       }),
@@ -317,6 +324,20 @@ export function createCoreStore(
         setRolesReady(true);
       }),
     ]);
+  }
+
+  /** Every approval the core keeps; a refused read is said, not left out. */
+  async function readApprovals(client: CoreClient, wanted: () => boolean) {
+    setApprovalsRead("loading");
+    try {
+      await client.request("control.approval.list", {}, ({ approvals }) => {
+        if (!wanted()) return;
+        listedApprovals(approvals);
+        setApprovalsRead("ready");
+      });
+    } catch {
+      if (wanted()) setApprovalsRead("failed");
+    }
   }
 
   /** What `control.approval.list` names, merged with what events brought. */
@@ -494,6 +515,16 @@ export function createCoreStore(
     },
     accountsLive,
     approvals,
+    approvalsRead,
+    /** Reads the approvals again on the live subscription, after a refusal. */
+    async rereadApprovals() {
+      const subscription = current;
+      if (subscription)
+        await readApprovals(
+          subscription.client,
+          () => current === subscription,
+        );
+    },
     listedApprovals,
     sessions,
     roles,
@@ -536,6 +567,7 @@ export function createCoreStore(
     dialogueResync,
     dialogueSnapshots,
     projectAccountChanges,
+    projectionChanges,
     lastExit,
     status,
     connect,

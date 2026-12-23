@@ -93,6 +93,14 @@ impl OrderedEnv {
     }
 }
 
+/// The name and the value of one `NAME=value` entry of a Windows environment block. A name can begin
+/// with `=`, as `=C:`, a drive's current folder, does.
+pub fn split_entry(entry: &[u16]) -> Option<(&[u16], &[u16])> {
+    let equals = u16::from(b'=');
+    let at = 1 + entry.get(1..)?.iter().position(|unit| *unit == equals)?;
+    Some((&entry[..at], &entry[at + 1..]))
+}
+
 /// ADE's reserved prefix, compared ignoring ASCII case on every OS.
 pub const RESERVED_PREFIX: &str = "ADE_";
 
@@ -117,6 +125,30 @@ mod tests {
         }
         for name in ["ADE", "ADEX", "XADE_", "", "AD", "PATH"] {
             assert!(!is_reserved(os(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_block_entry_splits_at_the_first_equals_sign_after_the_name() {
+        let split = |entry: &str| {
+            let units: Vec<u16> = entry.encode_utf16().collect();
+            split_entry(&units).map(|(name, value)| {
+                (
+                    String::from_utf16(name).unwrap(),
+                    String::from_utf16(value).unwrap(),
+                )
+            })
+        };
+        for (entry, name, value) in [
+            ("Path=C:\\a;D:\\Папка", "Path", "C:\\a;D:\\Папка"),
+            ("OPTS=--x=1", "OPTS", "--x=1"),
+            ("EMPTY=", "EMPTY", ""),
+            ("=C:=C:\\work", "=C:", "C:\\work"),
+        ] {
+            assert_eq!(split(entry), Some((name.into(), value.into())), "{entry}");
+        }
+        for entry in ["", "=", "NAME", "=C:"] {
+            assert_eq!(split(entry), None, "{entry}");
         }
     }
 

@@ -4,7 +4,7 @@ use std::io::Write;
 
 use crate::{
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
-    store::{HandoverRecord, HandoverRequestRecord, PreparedLaunch},
+    store::{HandoverAccount, HandoverRecord, HandoverRequestRecord, PreparedLaunch},
     wire::agents::{
         AdapterHandoverAction as Action, AdapterHandoverFailure, AdapterHandoverKind,
         AdapterHandoverNote as Note, AdapterHandoverNoteMode, AdapterHandoverNoteReason as Reason,
@@ -12,6 +12,7 @@ use crate::{
         AdapterHandoverRequest, AdapterHandoverTarget, AdapterRole, AdapterSessionMode,
         AdapterVerification, HandoverConfirmArgs, HandoverConfirmResult, RelaunchArgs,
     },
+    wire::common::is_code,
 };
 
 use super::{roles::*, *};
@@ -21,12 +22,16 @@ const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
 const OWNER_NOTE: &str = "owner_note.md";
 const INTERRUPTED_TURN: &str = "interrupted-turn";
+/// The bound of a failure's message, as of a task's title in the pack's parts.
+const FAILURE_MESSAGE_CHARS: usize = 200;
 
 pub(super) struct SpawnCommit {
     pub row: HandoverRecord,
     pub role: AdapterRole,
     pub prepared: PreparedLaunch,
     pub account: Option<AccountBinding>,
+    pub saves_account: bool,
+    pub choice: managed_plan::route::Choice,
 }
 
 fn phase_name(phase: Phase) -> String {
@@ -65,16 +70,29 @@ pub(super) fn end(row: &mut HandoverRecord, state: Phase) {
 }
 
 pub(super) fn fail(row: &mut HandoverRecord, cause: &Failure) {
-    row.failure = Some(AdapterHandoverFailure {
-        code: wire_failure(cause.clone()).code,
-        phase: row.phase,
-        what: cause
-            .details
-            .get("what")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
-    });
+    row.failure = Some(stored_failure(row.phase, cause));
     end(row, Phase::Failed);
+}
+
+/// What the record keeps of an error. It is stored and sent to the phone, so
+/// `details` never goes in whole: only a reason that is a code, and the
+/// message, which the core writes itself (library errors are mapped to its own
+/// texts where they arise, as `sandbox_io` does). The one message built from
+/// data names a sandbox project's folder and lists it in `paths`; it is left out.
+fn stored_failure(phase: Phase, cause: &Failure) -> AdapterHandoverFailure {
+    let detail = |key: &str| cause.details.get(key).and_then(serde_json::Value::as_str);
+    AdapterHandoverFailure {
+        code: wire_failure(cause.clone()).code,
+        phase,
+        what: detail("what").map(str::to_owned),
+        reason: ["platform_code", "what", "reason"]
+            .into_iter()
+            .filter_map(detail)
+            .find(|value| is_code(value))
+            .map(str::to_owned),
+        message: (!cause.message.is_empty() && !cause.details.contains_key("paths"))
+            .then(|| cause.message.chars().take(FAILURE_MESSAGE_CHARS).collect()),
+    }
 }
 
 fn interrupted(phase: &str) -> Failure {
@@ -425,6 +443,7 @@ impl Manager {
             };
             let request = HandoverRequestRecord {
                 explicit_account: true,
+                account_from: Some(HandoverAccount::Plan),
                 ..HandoverRequestRecord::new(
                     snapshot.from,
                     snapshot.to,
@@ -478,7 +497,11 @@ impl Manager {
                 source_stop,
                 row,
             };
-            if let Err(cause) = flow.update(&mut db) {
+            let decision = (flow.pick.as_ref())
+                .and_then(|pick| pick.admitted(Some(&flow.row.id), args.generation + 1));
+            if let Err(cause) =
+                flow.update_with(&mut db, managed_plan::history::changes(decision.as_ref()))
+            {
                 if let Some(process) = process {
                     process.writer.release_handover_hold();
                 }
@@ -517,14 +540,39 @@ impl Manager {
         let mut flow = {
             let _order = operations.lock().expect("role operations poisoned");
             let _turn = repository_turn(service, store, &project)?;
+            let press = {
+                let db = store.lock().expect("store poisoned");
+                if let Some(result) = receipt.check(&*db)? {
+                    return Ok(result);
+                }
+                if managed_plan::route::concerns(&db, args)? {
+                    refuse_agents(receipt)?;
+                    let role = live_role(&db, &args.role_id)?;
+                    refuse(&db, &role.id)?;
+                    let terminal = role_terminal(&db, &role)?;
+                    expect_generation(terminal.generation, Some(args.expect_generation))?;
+                    let press = managed_plan::route::Press::relaunch(service, &db, receipt, args)?;
+                    let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
+                    let worktree = location.worktree.as_deref();
+                    relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
+                    press
+                } else {
+                    None
+                }
+            };
+            let route = press.map(|press| press.route(service, store)).transpose()?;
+            let picked = route.as_ref().and_then(|route| route.pick.clone());
             let target = AdapterHandoverTarget {
-                client: args.client,
+                client: route.as_ref().map(|route| route.client).or(args.client),
                 model: args.model.clone().flatten(),
                 effort: args.effort.clone().flatten(),
-                account_id: args.account_id.clone(),
+                account_id: route
+                    .as_ref()
+                    .map(|route| route.account_id.clone())
+                    .or_else(|| args.account_id.clone()),
                 session: AdapterSessionMode::New,
             };
-            let (role, terminal, snapshot, location) = {
+            let (role, terminal, snapshot, location, sandbox) = {
                 let db = store.lock().expect("store poisoned");
                 if let Some(result) = receipt.check(&*db)? {
                     return Ok(result);
@@ -535,13 +583,44 @@ impl Manager {
                 expect_generation(terminal.generation, Some(args.expect_generation))?;
                 let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
                 let mut snapshot = Snapshot::read(&db, &role.id, &target, None)?;
+                super::roles::refuse_profile_client(args.profile, snapshot.to.client)?;
                 if matches!(args.model, Some(None)) {
                     snapshot.to.model = None;
                 }
                 if matches!(args.effort, Some(None)) {
                     snapshot.to.effort = None;
                 }
-                (role, terminal, snapshot, location)
+                if let Some(pick) = &picked {
+                    let selected = &pick.selected;
+                    snapshot.to.model = Some(selected.tuple.model.clone());
+                    snapshot.to.effort = selected.launch_effort.map(|effort| effort.name().into());
+                }
+                refuse_agents(receipt)?;
+                managed_plan::route::shown(
+                    args.expect_account_id.as_deref(),
+                    snapshot.to.account_id.as_deref(),
+                )?;
+                let worktree = location.worktree.as_deref();
+                let sandbox = relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
+                super::roles::sandbox_account_preflight(
+                    service,
+                    sandbox.mode,
+                    &db,
+                    snapshot.to.client,
+                    snapshot.to.account_id.as_deref(),
+                )?;
+                let mut successor = role.clone();
+                successor.patch_profile(args.profile);
+                super::roles::permission_preflight(
+                    service,
+                    &db,
+                    &successor,
+                    snapshot.to.client,
+                    snapshot.to.account_id.as_deref(),
+                    location.cwd.as_path(),
+                )?;
+                refuse_held(&db, snapshot.to.account_id.as_deref())?;
+                (role, terminal, snapshot, location, sandbox)
             };
             let session = self.session(&terminal)?;
             super::moves::refuse_moving(&session)?;
@@ -563,7 +642,19 @@ impl Manager {
                 .confirm(snapshot.from.client, snapshot.to.client);
             let mut request_record =
                 HandoverRequestRecord::new(snapshot.from, snapshot.to, request, confirm);
-            request_record.explicit_account = args.account_id.is_some();
+            request_record.explicit_account = args.account_id.is_some() || route.is_some();
+            request_record.account_from = route.as_ref().map(|route| {
+                if args.by_plan {
+                    HandoverAccount::BackToPlan
+                } else if route.pick.is_some() {
+                    HandoverAccount::Plan
+                } else {
+                    HandoverAccount::Choice
+                }
+            });
+            request_record.sandbox = args.sandbox.map(|_| sandbox);
+            request_record.sandbox_saved = Some(role.sandbox_preference());
+            request_record.profile = args.profile;
             let receipt = role_receipt(receipt, &terminal, &role, location.task);
             let mut row = HandoverRecord {
                 id: id.to_string(),
@@ -595,11 +686,11 @@ impl Manager {
                 (!wait.is_zero() && session.running().is_some()).then_some(wait),
             );
             let mut db = store.lock().expect("store poisoned");
-            if let Some(result) = receipt.admit(
-                &mut db,
-                &handover_progress(&row),
-                &[Change::PutHandover(&row)],
-            )? {
+            let decision =
+                (picked.as_ref()).and_then(|pick| pick.admitted(None, terminal.generation + 1));
+            let mut changes = vec![Change::PutHandover(&row)];
+            changes.extend(managed_plan::history::changes(decision.as_ref()));
+            if let Some(result) = receipt.admit(&mut db, &handover_progress(&row), &changes)? {
                 return Ok(result);
             }
             let flow = Flow {
@@ -610,7 +701,7 @@ impl Manager {
                 receipt: Some(receipt),
                 recovery_receipt: None,
                 project,
-                pick: None,
+                pick: picked,
                 recovery: None,
                 source_stop: None,
                 row,
@@ -748,7 +839,12 @@ impl Flow<'_> {
 
     // Only the caller with the project role lock changes phase or settles a receipt.
     fn update(&self, store: &mut Store) -> Result<()> {
-        let changes = [Change::PutHandover(&self.row)];
+        self.update_with(store, Vec::new())
+    }
+
+    fn update_with(&self, store: &mut Store, extra: Vec<Change<'_>>) -> Result<()> {
+        let mut changes = vec![Change::PutHandover(&self.row)];
+        changes.extend(extra);
         if let Some(receipt) = &self.receipt {
             store.update_operation(
                 receipt.request.op_id,
@@ -819,6 +915,106 @@ impl Flow<'_> {
         Err(cause)
     }
 
+    fn sandbox_mode(&self, role: &AdapterRole) -> Result<crate::wire::agents::SandboxMode> {
+        let saved = role.sandbox_preference();
+        if self
+            .row
+            .request
+            .sandbox_saved
+            .as_ref()
+            .is_some_and(|expected| expected != &saved)
+        {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The worktree sandbox preference changed",
+                true,
+                json!({"state": "terms_changed"}),
+            ));
+        }
+        Ok(self.row.request.sandbox.as_ref().unwrap_or(&saved).mode)
+    }
+
+    fn check_sandbox(
+        &self,
+        store: &Store,
+        role: &AdapterRole,
+    ) -> Result<crate::wire::agents::SandboxMode> {
+        let mode = self.sandbox_mode(role)?;
+        let terminal = role_terminal(store, role)?;
+        super::roles::sandbox_preflight(
+            self.service,
+            mode,
+            store,
+            terminal.worktree_id.as_deref(),
+        )?;
+        let to = &self.row.request.to;
+        super::roles::sandbox_account_preflight(
+            self.service,
+            mode,
+            store,
+            to.client,
+            to.account_id.as_deref(),
+        )?;
+        let mut successor = role.clone();
+        successor.patch_profile(self.row.request.profile);
+        super::roles::permission_preflight(
+            self.service,
+            store,
+            &successor,
+            to.client,
+            to.account_id.as_deref(),
+            terminal.cwd_canonical.as_path(),
+        )?;
+        Ok(mode)
+    }
+
+    /// The plan replaces the agent with nobody there. A person's replacement has their receipt.
+    fn unattended(&self) -> bool {
+        self.pick.is_some() && self.receipt.is_none()
+    }
+
+    /// The pick of a replacement that waited for its person: the account and the model they
+    /// confirmed, weighed again.
+    fn pick_again(&mut self) -> Result<()> {
+        let from = self.row.request.account_from;
+        if self.pick.is_some()
+            || !matches!(
+                from,
+                Some(HandoverAccount::Plan | HandoverAccount::BackToPlan)
+            )
+        {
+            return Ok(());
+        }
+        let (role, cwd, decision) = {
+            let db = self.store.lock().expect("store poisoned");
+            let role = live_role(&db, &self.row.role_id)?;
+            let cwd = role_terminal(&db, &role)?.cwd_canonical;
+            let kept = |id: &str| {
+                let op = Uuid::parse_str(id).map_err(|_| internal())?;
+                db.pick_decision_for_op(op).map_err(store_failure)
+            };
+            // One that nobody asked for has its own id, as in the store's `follow_handover`.
+            let decision = match kept(&self.row.id)? {
+                None => kept(&self.row.op_id)?,
+                own => own,
+            };
+            (role, cwd, decision)
+        };
+        self.pick = managed_plan::route::again(
+            self.service,
+            self.store,
+            &role,
+            &self.row.request.to,
+            cwd.as_path(),
+        )?
+        .map(|pick| match decision {
+            Some(decision) => pick.continues(decision.decision_id),
+            None => pick,
+        })
+        .map(Arc::new);
+        Ok(())
+    }
+
     fn begin_stop(&mut self, wait: Duration) -> Result<()> {
         let deadline = Instant::now() + wait;
         loop {
@@ -832,6 +1028,9 @@ impl Flow<'_> {
                     .expect("PTY lifecycle poisoned");
                 let mut db = self.store.lock().expect("store poisoned");
                 self.row = active(&db, &self.row)?;
+                // Recheck terms on each idle poll. The PTY and account
+                // probes run under the fence in stop(), before closing.
+                self.sandbox_mode(&live_role(&db, &self.row.role_id)?)?;
                 let process = self
                     .session
                     .running()
@@ -892,9 +1091,32 @@ impl Flow<'_> {
             .lock()
             .expect("PTY lifecycle poisoned");
         let process = self.session.running();
+        // The start would refuse this too, but then the agent has already ended.
+        if let Err(cause) = crate::agents::own_program::forwarder(self.service) {
+            if let Some(process) = &process {
+                process.writer.release_handover_hold();
+            }
+            return Err(cause);
+        }
         {
             let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
+            if let Err(cause) = self
+                .check_sandbox(&db, &live_role(&db, &self.row.role_id)?)
+                .and_then(|_| refuse_held(&db, self.row.request.to.account_id.as_deref()))
+                .and_then(|()| match &self.pick {
+                    // The outgoing agent goes on when the account no longer takes the new one.
+                    Some(pick) if !self.unattended() => {
+                        pick.recheck(self.service, &db, None).map(|_| ())
+                    }
+                    _ => Ok(()),
+                })
+            {
+                if let Some(process) = &process {
+                    process.writer.release_handover_hold();
+                }
+                return Err(cause);
+            }
             if let (Some(stop), Some(pick)) = (&self.source_stop, &self.pick) {
                 let mut adapter = db
                     .claude_generation(&self.row.terminal_id, self.row.from_generation)
@@ -938,7 +1160,7 @@ impl Flow<'_> {
         let mut db = self.store.lock().expect("store poisoned");
         self.row = active(&db, &self.row)?;
         let mut terminal = terminal(&db, &self.row.terminal_id)?;
-        if self.pick.is_some()
+        if self.unattended()
             && !db
                 .generation(&terminal.id, self.row.from_generation)
                 .map_err(store_failure)?
@@ -1014,7 +1236,7 @@ impl Flow<'_> {
             interrupted,
             deadline,
         );
-        if self.pick.is_some() && !has_conversation(&pack) {
+        if self.unattended() && !has_conversation(&pack) {
             return Err(missing_conversation());
         }
         if Instant::now() >= deadline {
@@ -1109,13 +1331,14 @@ impl Flow<'_> {
                 self.row.from_generation,
             )?;
         }
+        self.pick_again()?;
         let project = self.project.clone();
         let operations = self.operations.clone();
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(self.service, self.store, &project).map_err(|_| stale())?;
         let session = self.session.clone();
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let (mut role, terminal, location, project_record) = {
+        let (mut role, terminal, location, project_record, sandbox) = {
             let db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
             let role = live_role(&db, &self.row.role_id).map_err(|_| stale())?;
@@ -1136,12 +1359,14 @@ impl Flow<'_> {
                 return Err(stale());
             }
             let project = role_project_record(&db, &project).map_err(|_| stale())?;
-            (role, terminal, location, project)
+            let sandbox = self.check_sandbox(&db, &role)?;
+            (role, terminal, location, project, sandbox)
         };
         let to = &self.row.request.to;
         role.client = to.client;
         role.model.clone_from(&to.model);
         role.effort.clone_from(&to.effort);
+        role.patch_profile(self.row.request.profile);
         let prompt = handover::first_prompt(
             &role.title,
             &self.row.request.from,
@@ -1201,7 +1426,17 @@ impl Flow<'_> {
         if launch.account.as_ref().map(|account| &account.account_id) != to.account_id.as_ref() {
             return Err(stale());
         }
-        launch.saves_account = self.row.request.explicit_account;
+        let from = self.row.request.account_from;
+        // A replacement with nobody there keeps the role on the account it went to, which is
+        // never a person's choice (`Change::PutRoleAccount`).
+        launch.saves_account =
+            self.row.request.explicit_account && (from.is_none() || self.unattended());
+        launch.choice = match from {
+            Some(HandoverAccount::BackToPlan) => managed_plan::route::Choice::Plan,
+            // Only the person asks for a replacement.
+            None if launch.saves_account => managed_plan::route::Choice::Person,
+            _ => managed_plan::route::Choice::Keep,
+        };
         if let Some(pick) = &self.pick {
             let account = pick.recheck(
                 self.service,
@@ -1213,6 +1448,7 @@ impl Flow<'_> {
             launch.non_metered = true;
             launch.account_pick = Some(pick.clone());
         }
+        launch.sandbox = sandbox;
         launch.handover = Some(self.row.clone());
         launch.recovery = self.recovery.take();
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;
@@ -1230,6 +1466,44 @@ impl Flow<'_> {
         }
         result
     }
+}
+
+/// A replacement with a handover is the person's own (handover.md 1.3).
+fn refuse_agents(receipt: &Receipt) -> Result<()> {
+    use crate::wire::common::PrincipalKind;
+    let principal = &receipt.request.principal;
+    if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+        return Ok(());
+    }
+    Err(crate::ipc::control::grants::denied(
+        principal.set,
+        "agent.relaunch",
+        "owner_only",
+    ))
+}
+
+/// The sandbox a replacement starts in, refused when it cannot be, whatever the account is.
+fn relaunch_sandbox(
+    service: &Service,
+    store: &Store,
+    receipt: &Receipt,
+    role: &AdapterRole,
+    args: &RelaunchArgs,
+    worktree: Option<&str>,
+) -> Result<crate::wire::agents::SandboxPreference> {
+    let sandbox = crate::ipc::control::grants::sandbox_preference(
+        store,
+        &receipt.request.principal,
+        "agent.relaunch",
+        role,
+        args.sandbox,
+    )?;
+    super::roles::sandbox_preflight(service, sandbox.mode, store, worktree)?;
+    Ok(sandbox)
+}
+
+fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {
+    account.map_or(Ok(()), |id| crate::accounts::gate::refuse_held(store, id))
 }
 
 fn has_conversation(pack: &handover::Pack) -> bool {
@@ -1255,4 +1529,130 @@ fn reload(store: &SharedStore, row: &mut HandoverRecord) -> Result<()> {
         .map_err(store_failure)?
         .ok_or_else(internal)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRIVATE: &str = "api_key = 'fixture-private-value'";
+
+    fn stored(cause: &Failure) -> AdapterHandoverFailure {
+        let failure = stored_failure(Phase::Starting, cause);
+        let text = serde_json::to_string(&failure).unwrap();
+        assert!(!text.contains("fixture-private"), "{text}");
+        failure
+    }
+
+    fn spawn_failed(message: &str, details: serde_json::Value) -> Failure {
+        error(ErrorCode::SpawnFailed, message, false, details)
+    }
+
+    #[test]
+    fn a_failure_keeps_the_reason_code_and_the_cores_own_message() {
+        let failure = stored(&sandbox_error("Could not start Bubblewrap"));
+        assert_eq!(failure.code, "spawn_failed");
+        assert_eq!(failure.phase, Phase::Starting);
+        assert_eq!(failure.what, None);
+        assert_eq!(failure.reason.as_deref(), Some("sandbox_setup_failed"));
+        assert_eq!(
+            failure.message.as_deref(),
+            Some("Could not start Bubblewrap")
+        );
+
+        // The platform's code first, then `what`, then `reason`; the rest stays out.
+        for (details, reason) in [
+            (
+                json!({"platform_code": "io", "what": "spawn", "reason": "expired"}),
+                Some("io"),
+            ),
+            (json!({"what": "spawn", "reason": "expired"}), Some("spawn")),
+            (
+                json!({"reason": "expired", "account_id": "a"}),
+                Some("expired"),
+            ),
+            (
+                json!({"path": "/fixture-private", "installed_version": "1"}),
+                None,
+            ),
+        ] {
+            let failure = stored(&spawn_failed("The terminal could not start", details));
+            assert_eq!(failure.reason.as_deref(), reason);
+            assert_eq!(
+                failure.message.as_deref(),
+                Some("The terminal could not start")
+            );
+        }
+        let timed_out = stored(&timeout("stop", Duration::from_secs(1)));
+        assert_eq!(timed_out.what.as_deref(), Some("stop"));
+        assert_eq!(timed_out.reason.as_deref(), Some("stop"));
+    }
+
+    #[test]
+    fn a_failure_keeps_no_settings_no_path_and_no_library_answer() {
+        // The settings' own parse error quotes the line it could not read.
+        let parse = format!("{PRIVATE} trailing")
+            .parse::<toml::Table>()
+            .unwrap_err();
+        assert!(parse.to_string().contains("fixture-private"));
+        let failure = stored(&sandbox_io(std::io::Error::other(parse)));
+        assert_eq!(failure.reason.as_deref(), Some("sandbox_setup_failed"));
+        assert_eq!(
+            failure.message.as_deref(),
+            Some("Check the sandbox paths, client settings and session bus")
+        );
+
+        // The platform's own words stay behind its code.
+        let failure = stored(&spawn_failure(PlatformError::NotFound {
+            what: "program",
+            detail: PRIVATE.into(),
+        }));
+        assert_eq!(failure.reason.as_deref(), Some("not_found"));
+        assert_eq!(
+            failure.message.as_deref(),
+            Some("The terminal could not start")
+        );
+
+        // A reason that is a sentence is not a code.
+        let long = "a".repeat(65);
+        for value in [PRIVATE, "", "Expired", "fixture-private", long.as_str()] {
+            let failure = stored(&spawn_failed(
+                "The terminal could not start",
+                json!({"reason": value}),
+            ));
+            assert_eq!(failure.reason, None, "{value}");
+        }
+
+        // The message that names a sandbox project's folder.
+        let failure = stored(&error(
+            ErrorCode::RepositoryIdentityMismatch,
+            "ADE could not verify this sandbox path: /fixture-private",
+            false,
+            json!({"reason": "sandbox_identity", "paths": ["/fixture-private"]}),
+        ));
+        assert_eq!(failure.reason.as_deref(), Some("sandbox_identity"));
+        assert_eq!(failure.message, None);
+    }
+
+    #[test]
+    fn a_failures_message_is_bounded_in_characters() {
+        let failure = stored(&spawn_failed(&"д".repeat(500), json!({})));
+        assert_eq!(failure.message, Some("д".repeat(200)));
+    }
+
+    #[test]
+    fn a_failure_reads_without_the_new_fields_and_with_unknown_ones() {
+        let old = r#"{"code":"spawn_failed","phase":"starting"}"#;
+        let failure: AdapterHandoverFailure = serde_json::from_str(old).unwrap();
+        assert_eq!((&failure.reason, &failure.message), (&None, &None));
+        assert_eq!(serde_json::to_string(&failure).unwrap(), old);
+
+        // A build reads a record with fields it does not know, as one from
+        // before `reason` and `message` reads theirs.
+        let newer = r#"{"code":"spawn_failed","phase":"starting","later":"field"}"#;
+        assert_eq!(
+            serde_json::from_str::<AdapterHandoverFailure>(newer).unwrap(),
+            failure
+        );
+    }
 }
