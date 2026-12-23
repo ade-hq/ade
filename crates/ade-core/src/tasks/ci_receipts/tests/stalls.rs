@@ -1,8 +1,12 @@
 //! CI that stands still, waits for a person or ends red, and who hears of it
 //! (tasks.md 5.3). No case waits: the times GitHub gives lie in the past.
 
+use std::cell::RefCell;
+
 use super::*;
 use crate::{
+    ci::Cache,
+    pty::Manager,
     tasks::ci_receipts::standing::{CommitReading, RunReading, Suite, evaluate},
     wire::tasks::{TaskCiStanding, TaskCiStandingState as Standstill},
 };
@@ -54,8 +58,13 @@ fn run_url(id: u64) -> String {
 }
 
 struct Fixture {
-    core: RunningCore,
+    service: RefCell<Arc<Service>>,
+    answers: Arc<Mutex<HashMap<String, String>>>,
+    asked: Arc<Mutex<Vec<String>>>,
     task: String,
+    // After the service, which goes before its core stops or its folder does.
+    core: Option<RunningCore>,
+    _root: Option<tempfile::TempDir>,
 }
 
 impl Fixture {
@@ -64,10 +73,53 @@ impl Fixture {
         Self::authored_by(checks, AUTHOR)
     }
 
+    /// A service with its store and nothing that runs beside it.
     fn authored_by(checks: TaskCiChecks, author: &str) -> Self {
+        let fake = FakeGh::new([]);
+        let paths = fake.platform.paths.as_ref();
+        let guard = fake.platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        let projects = paths.canonicalize(paths.home()).unwrap();
+        let service = Service::new(
+            fake.platform,
+            guard,
+            projects,
+            crate::ipc::default_limits(),
+            Manager::new(4096, 10, Duration::from_secs(1)),
+        )
+        .unwrap();
+        // Finds Git, as the core does when it opens its store.
+        service.reload_environment(false).unwrap();
+        *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
+        Self {
+            service: RefCell::new(Arc::new(service)),
+            answers: fake.answers,
+            asked: fake.asked,
+            task: String::new(),
+            core: None,
+            _root: Some(fake._root),
+        }
+        .seeded(checks, author)
+    }
+
+    /// The same in a whole core, which keeps its readings of GitHub apart.
+    fn running(checks: TaskCiChecks) -> Self {
         let core = RunningCore::start(FakeGh::new([]));
-        let paths = core.service.platform.paths.as_ref();
-        let store = core.service.store_handle().unwrap();
+        Self {
+            service: RefCell::new(core.service.clone()),
+            answers: core.answers.clone(),
+            asked: core.asked.clone(),
+            task: String::new(),
+            core: Some(core),
+            _root: None,
+        }
+        .seeded(checks, AUTHOR)
+    }
+
+    fn seeded(mut self, checks: TaskCiChecks, author: &str) -> Self {
+        let service = self.service.get_mut();
+        let paths = service.platform.paths.as_ref();
+        let store = service.store_handle().unwrap();
         let task = seed_task(&mut store.lock().unwrap(), paths, &task_policy(checks));
         let db = open_db(paths);
         for (role, seat) in [(AUTHOR, "worker"), (PM, "pm")] {
@@ -87,7 +139,8 @@ impl Fixture {
             params![Uuid::now_v7().to_string(), author, task],
         )
         .unwrap();
-        Self { core, task }
+        self.task = task;
+        self
     }
 
     /// What GitHub answers from now on, and one reading of it.
@@ -104,28 +157,38 @@ impl Fixture {
         for (endpoint, answer) in more {
             answers.insert(format!("repos/{REPOSITORY}{endpoint}"), answer.to_string());
         }
-        *self.core.answers.lock().unwrap() = answers;
+        *self.answers.lock().unwrap() = answers;
         self.refresh()
     }
 
     fn refresh(&self) -> State {
+        // The core keeps its readings seconds apart for GitHub's sake. Nobody
+        // else reads through a service of its own, so none waits there.
+        if self.core.is_none() {
+            Arc::get_mut(&mut self.service.borrow_mut())
+                .expect("only the fixture holds the service")
+                .ci = Cache::default();
+        }
         let target = Target::new(PROJECT, HEAD, TaskWaitForChecks::Merge);
-        refresh(&self.core.service, &target, true).unwrap().state
+        refresh(&self.service.borrow(), &target, true)
+            .unwrap()
+            .state
     }
 
     /// The reader forgets everything, as in a new process.
     fn restart(&self) {
-        let reader = &self.core.service.ci_receipts;
-        reader.observed.lock().unwrap().clear();
-        reader.standing.lock().unwrap().clear();
+        let service = self.service.borrow();
+        service.ci_receipts.observed.lock().unwrap().clear();
+        service.ci_receipts.standing.lock().unwrap().clear();
     }
 
     fn summary(&self) -> TaskSummary {
-        let store = self.core.service.store_handle().unwrap();
+        let service = self.service.borrow();
+        let store = service.store_handle().unwrap();
         let store = store.lock().unwrap();
         let task_id = self.task.clone();
         let mut task = store.task(&TaskRef::Id { task_id }).unwrap().unwrap();
-        let reader = &self.core.service.ci_receipts;
+        let reader = &service.ci_receipts;
         reader.task_state(&store, &mut task.summary).unwrap();
         task.summary
     }
@@ -134,9 +197,13 @@ impl Fixture {
         self.summary().ci_standing
     }
 
+    fn db(&self) -> rusqlite::Connection {
+        open_db(self.service.borrow().platform.paths.as_ref())
+    }
+
     /// Recipient and text of the notices about CI, the oldest first.
     fn notices(&self, event: &str) -> Vec<(String, String)> {
-        let db = open_db(self.core.service.platform.paths.as_ref());
+        let db = self.db();
         let mut statement = db
             .prepare(
                 "SELECT coalesce(to_role_id, to_session), text FROM messages
@@ -156,11 +223,11 @@ impl Fixture {
 
     /// What was sent and asked for becomes this much older.
     fn pass(&self, minutes: i64) {
-        let reader = &self.core.service.ci_receipts;
-        for seen in reader.standing.lock().unwrap().values_mut() {
+        let service = self.service.borrow();
+        for seen in service.ci_receipts.standing.lock().unwrap().values_mut() {
             seen.asked -= minutes * 60_000;
         }
-        open_db(self.core.service.platform.paths.as_ref())
+        self.db()
             .execute(
                 "UPDATE messages SET sent_at = sent_at - ?1",
                 [minutes * 60_000],
@@ -223,7 +290,9 @@ fn the_text_says_whether_a_machine_has_taken_the_check() {
         ("queued", Standstill::NotStarted, " has not started for"),
         ("in_progress", Standstill::NoChange, ": no change for"),
     ] {
-        let fixture = Fixture::new(required());
+        // A whole core, so that the way through one stays proven. It reads
+        // once, and only a second reading would wait.
+        let fixture = Fixture::running(required());
         let row = open(gate(), status, 90);
         let runs = [listed(5, GATE, status, 95)];
         // Counted from GitHub's time: this is the first reading of the commit.
@@ -358,17 +427,17 @@ fn no_answer_starts_no_count_and_keeps_an_earlier_stall() {
         .into_iter()
         .collect();
     // The checks are read and the runs are not: nothing is claimed.
-    *fixture.core.answers.lock().unwrap() = answers.clone();
+    *fixture.answers.lock().unwrap() = answers.clone();
     assert_eq!(fixture.refresh(), State::Running);
     assert!(fixture.shown().is_none());
-    fixture.core.answers.lock().unwrap().clear();
+    fixture.answers.lock().unwrap().clear();
     assert_eq!(fixture.refresh(), State::Unavailable);
     assert!(fixture.stalls().is_empty());
 
     fixture.pass(10);
     let list = json!({"workflow_runs": [listed(5, GATE, "queued", 90)]});
-    *fixture.core.answers.lock().unwrap() = answers;
-    let known = fixture.core.answers.clone();
+    *fixture.answers.lock().unwrap() = answers;
+    let known = fixture.answers.clone();
     known.lock().unwrap().insert(runs, list.to_string());
     fixture.refresh();
     let stall = fixture.shown();
@@ -422,7 +491,7 @@ fn a_run_held_by_its_environment_waits_for_approval() {
 fn a_refused_answer_is_not_asked_for_again_for_ten_minutes() {
     let fixture = Fixture::new(required());
     let asked = |part: &str| {
-        let asked = fixture.core.asked.lock().unwrap();
+        let asked = fixture.asked.lock().unwrap();
         asked
             .iter()
             .filter(|endpoint| endpoint.contains(part))
@@ -455,7 +524,7 @@ fn the_task_names_the_author_and_the_pm_who_were_told() {
     assert_eq!(told().unwrap(), [AUTHOR, PM]);
 
     // The PM the author's recovery policy names comes before the project's.
-    let db = open_db(fixture.core.service.platform.paths.as_ref());
+    let db = fixture.db();
     db.execute(
         "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at, seat)
          VALUES ('policy-pm', ?1, 'pm-2', 'PM', 'codex', 'never_started', 1, 1, 'pm')",
@@ -577,10 +646,13 @@ fn a_new_attempt_and_a_newer_commit_end_a_stall() {
     let mut task = fixture.summary();
     assert!(task.ci_standing.is_some());
 
-    let store = fixture.core.service.store_handle().unwrap();
     task.head = Some(OTHER.into());
-    let reader = &fixture.core.service.ci_receipts;
-    reader.show_ci(&store.lock().unwrap(), &mut task).unwrap();
+    {
+        let service = fixture.service.borrow();
+        let store = service.store_handle().unwrap();
+        let reader = &service.ci_receipts;
+        reader.show_ci(&store.lock().unwrap(), &mut task).unwrap();
+    }
     assert!(task.ci_standing.is_none(), "a newer commit");
 
     let mut cancelled = finished(first, "cancelled", 90, 2);
