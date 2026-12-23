@@ -43,7 +43,8 @@ fn on_path(program: &str) -> PathBuf {
     let path = std::env::var_os("PATH").expect("a PATH");
     std::env::split_paths(&path)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
+        // Windows names a program file with its extension, `git.exe`.
+        .map(|dir| dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| panic!("{program} on the runner's PATH"))
 }
