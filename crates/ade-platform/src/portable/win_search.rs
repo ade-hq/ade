@@ -11,6 +11,11 @@ pub const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 /// a file association opens.
 const STARTS: [&str; 4] = ["exe", "com", "bat", "cmd"];
 
+/// Whether a file with the extension `ext` starts, in any letter case.
+pub fn starts(ext: &str) -> bool {
+    STARTS.iter().any(|start| ext.eq_ignore_ascii_case(start))
+}
+
 /// The extensions of `pathext` that start, in lower case: `exe` and `com` first, because a command
 /// file beside the program only leads to it.
 pub fn extensions(pathext: &str) -> Vec<String> {
@@ -18,7 +23,7 @@ pub fn extensions(pathext: &str) -> Vec<String> {
         .split(';')
         .filter_map(|item| item.trim().strip_prefix('.'))
         .map(str::to_ascii_lowercase)
-        .filter(|ext| STARTS.contains(&ext.as_str()))
+        .filter(|ext| starts(ext))
         .collect();
     let mut found: Vec<String> = Vec::new();
     for ext in ["exe", "com"]
@@ -58,7 +63,7 @@ fn spellings(place: PathBuf, extensions: &[String]) -> Vec<PathBuf> {
     let named = place
         .extension()
         .and_then(OsStr::to_str)
-        .is_some_and(|ext| STARTS.iter().any(|start| ext.eq_ignore_ascii_case(start)));
+        .is_some_and(starts);
     if named {
         return vec![place];
     }

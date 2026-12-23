@@ -124,13 +124,14 @@ fn a_broken_package_is_named_and_a_foreign_command_file_is_not_npms() {
     assert_eq!(start(CODEX, &launcher, &node), Err(Problem::Package));
     let package = script.parent().unwrap().parent().unwrap();
     let manifest = package.join("package.json");
+    // A file that is there, so only the check of the path keeps it from starting.
+    fs::write(package.with_file_name("codex.js"), NODE_LINE).unwrap();
     for text in [
         "{",
         "{}",
         r#"{"name": "@openai/codex"}"#,
         r#"{"name": "@openai/codex", "bin": {"other": "bin/codex.js"}}"#,
         r#"{"name": "@openai/codex", "bin": {"codex": "../codex.js"}}"#,
-        r#"{"name": "@openai/codex", "bin": {"codex": "C:/codex.js"}}"#,
         r#"{"name": "codex", "bin": {"codex": "bin/codex.js"}}"#,
     ] {
         fs::write(&script, NODE_LINE).unwrap();
@@ -143,6 +144,16 @@ fn a_broken_package_is_named_and_a_foreign_command_file_is_not_npms() {
     }
     fs::remove_file(&manifest).unwrap();
     assert_eq!(start(CODEX, &launcher, &node), Err(Problem::Package));
+
+    for outside in [
+        "../codex.js",
+        r"bin\..\..\codex.js",
+        "C:/codex.js",
+        "C:codex.js",
+    ] {
+        assert_eq!(inside(package, outside), None, "{outside}");
+    }
+    assert_eq!(inside(package, "./bin/codex.js"), Some(script));
 
     // pnpm, Yarn and Volta: no package beside the command file.
     let foreign = prefix.launcher("pnpm", CODEX);
@@ -229,6 +240,8 @@ fn a_command_file_counts_as_its_client() {
         ("codex", Some(CODEX)),
         ("Codex.EXE", Some(CODEX)),
         ("codex.cmd", Some(CODEX)),
+        ("codex.BAT", Some(CODEX)),
+        ("codex.com", Some(CODEX)),
         ("claude.cmd", Some(CLAUDE)),
         ("qwen.cmd", Some(QWEN)),
         ("node.exe", None),
@@ -268,6 +281,7 @@ fn codex_behind_npms_command_file_is_its_native_program() {
 const RUNNING: &str = "ADE_TEST_START_RUNNING";
 const NATIVE: &str = "ADE_TEST_START_NATIVE";
 const RECORD: &str = "ADE_TEST_START_RECORD";
+const NATIVE_RECORD: &str = "ADE_TEST_START_NATIVE_RECORD";
 const WAIT: Duration = Duration::from_secs(30);
 /// What `cmd.exe` would expand, split or refuse.
 const ARGS: [&str; 6] = [
@@ -279,10 +293,15 @@ const ARGS: [&str; 6] = [
     r"C:\dir with space\",
 ];
 
-/// Plays the native client: this test binary under the client's path. It runs while the file named
-/// by the environment exists. An ordinary run of the tests names none.
+/// Plays the native client: this test binary under the client's path. It writes down its arguments
+/// or runs while a file exists, whichever file the environment names. An ordinary run of the tests
+/// names neither.
 #[test]
 fn stand_in() {
+    if let Some(record) = std::env::var_os(NATIVE_RECORD) {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        fs::write(record, serde_json::to_vec(&args).unwrap()).unwrap();
+    }
     let Some(running) = std::env::var_os(RUNNING).map(PathBuf::from) else {
         return;
     };
@@ -448,9 +467,16 @@ fn npm_stand_ins_for_qwen_and_claude_start_without_cmd_on_windows() {
     let args: Vec<String> = serde_json::from_slice(&output).unwrap();
     assert_eq!(args, ARGS);
 
+    let mut env = env;
+    let record = prefix.root.join("arguments.json");
+    env.set(NATIVE_RECORD, &record);
     assert_eq!(find(&platform, CLAUDE, &env), Ok(claude.clone()));
     let mut native = spec(&claude, &prefix, env);
-    native.args = vec!["--exact".into(), "clients::start::tests::stand_in".into()];
+    // The test program reads the first two; to it the others are names of tests that do not exist.
+    let args = [&["--exact", "clients::start::tests::stand_in"][..], &ARGS].concat();
+    native.args = args.iter().map(OsString::from).collect();
     assert_eq!(expand(&platform, &native).unwrap().program, program);
     assert_eq!(run(&native).0, Some(0));
+    let got: Vec<String> = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(got, args);
 }

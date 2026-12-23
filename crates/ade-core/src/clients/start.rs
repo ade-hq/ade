@@ -268,13 +268,12 @@ fn node_args(head: &[u8]) -> Option<Vec<OsString>> {
     (program.rsplit('/').next() == Some("node")).then(|| words.map(Into::into).collect())
 }
 
-/// A program, not another command file: a version manager can put `node.cmd` on PATH.
+/// By its full name, because a version manager can put a command file `node.cmd` on PATH.
 fn node_on_path(platform: &Platform, env: &Environment) -> Option<PathBuf> {
     platform
         .shells
-        .find_programs(OsStr::new("node"), env)
-        .into_iter()
-        .find(|file| !is_command_file(file))
+        .resolve_program(OsStr::new("node.exe"), env)
+        .ok()
 }
 
 /// A file Windows runs in `cmd.exe`.
