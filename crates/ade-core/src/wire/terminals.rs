@@ -115,6 +115,8 @@ pub struct TerminalAgent {
     pub binding: super::agents::AdapterBinding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<super::agents::SandboxMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_change: Option<super::agents::AdapterModelChange>,
 }
 
 impl std::ops::Deref for TerminalAgent {

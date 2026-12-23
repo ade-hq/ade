@@ -1,5 +1,7 @@
 //! The pinned OpenCode 2 adapter. The registry keeps normal product admission disabled.
 
+pub(crate) mod choice;
+mod files;
 pub(crate) mod monitor;
 pub(crate) mod quota;
 pub(crate) mod server;
@@ -23,6 +25,7 @@ use crate::{
 };
 
 use super::claude::{Generation, LaunchPlan, LaunchRequest, LaunchedGeneration};
+use choice::{Model, Switches};
 
 pub(crate) const SETTINGS: &str = "opencode-settings.json";
 pub(crate) const TOOL_PLUGIN_DIR: &str = "opencode-tool-environment";
@@ -30,6 +33,10 @@ const TOOL_PLUGIN: &str = "opencode-tool-environment/index.ts";
 const LANGUAGE_RULE: &str = "opencode-language.md";
 const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
 const PASSWORD: &str = "OPENCODE_PASSWORD";
+const CONFIG: &str = "OPENCODE_CONFIG";
+/// Settings in the environment. OpenCode puts them above every file of the person.
+const CONTENT: &str = "OPENCODE_CONFIG_CONTENT";
+const NO_FREE_MODELS: &str = "OPENCODE_DISABLE_FREE_MODELS";
 
 pub(crate) fn pinned(version: &str) -> bool {
     matches!(version.trim(), "2.4.1" | "2.5.1")
@@ -179,21 +186,22 @@ pub(crate) fn launch(
         }
         None => (AdapterSessionMode::New, None),
     };
-    model_selection(request.model, request.effort)?;
+    Model::picked(request.model, request.effort)?;
+    let content = env.get(OsStr::new(CONTENT)).map(OsStr::to_owned);
     let mut env = isolated_environment(env, home);
     env.set(
-        "OPENCODE_CONFIG",
+        CONFIG,
         request.generation_dir.join(SETTINGS).into_os_string(),
     );
-    let args = request
-        .prompt
-        .map(|prompt| vec![OsString::from("--prompt"), prompt.into()])
-        .unwrap_or_default();
+    // The person's own settings, which `settle` adds to.
+    if let Some(content) = content {
+        env.set(CONTENT, content);
+    }
     let recorded = json!({
         "client": AccountClient::OpenCode2,
         "adapter_version": AccountClient::OpenCode2.definition().adapter.version(),
         "program": account.program,
-        "args": if request.prompt.is_some() { vec!["--prompt", "<prompt>"] } else { Vec::new() },
+        "args": [],
         "env_names": env.names().map(|name| name.to_string_lossy()).collect::<Vec<_>>(),
         "model": request.model, "effort": request.effort, "session_mode": mode,
         "session_id": id, "account_id": account.account_id, "resolved_by": account.resolved_by,
@@ -234,10 +242,12 @@ pub(crate) fn launch(
         .client_version
         .clone_from(&account.client_version);
     Ok(LaunchPlan {
-        managed_prompt: None,
+        // Goes to the session over the server, not to the client as `--prompt`: a client sends
+        // what it was started with before it has all models listed, and then to the first one.
+        managed_prompt: request.prompt.map(str::to_owned),
         spec: LaunchSpec {
             program: account.program.clone(),
-            args,
+            args: Vec::new(),
             cwd: request.cwd.into(),
             env,
             tag: format!("{}:{}", request.terminal_id, request.generation),
@@ -251,28 +261,26 @@ pub(crate) fn launch(
     })
 }
 
-pub(crate) fn model_selection(
-    model: Option<&str>,
-    variant: Option<&str>,
-) -> io::Result<Option<Value>> {
-    match (
-        model.and_then(|model| model.split_once('/')),
-        model,
-        variant,
-    ) {
-        (Some((provider, model)), _, variant) if !provider.is_empty() && !model.is_empty() => {
-            let mut selection = json!({"providerID": provider, "id": model});
-            if let Some(variant) = variant {
-                selection["variant"] = json!(variant);
-            }
-            Ok(Some(selection))
+/// Take out of the client's reach what the person did not choose, as far as OpenCode takes it only
+/// at its start.
+fn settle(plan: &mut LaunchPlan, switches: &Switches) {
+    let env = &mut plan.spec.env;
+    if let Some(settings) = plan.settings.as_mut().and_then(Value::as_object_mut) {
+        let own = env.get(OsStr::new(CONTENT)).map(OsStr::to_owned);
+        // Text that is not Unicode is no settings text either: it stays as it is.
+        let own = own.as_deref().map_or(Some("{}"), OsStr::to_str);
+        if let Some(content) = switches.write(settings, own.unwrap_or_default()) {
+            env.set(CONTENT, content);
         }
-        (None, None, None) => Ok(None),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Choose an OpenCode provider/model before setting a variant",
-        )),
     }
+    if !switches.free {
+        env.set(NO_FREE_MODELS, "1");
+    }
+    plan.recorded["env_names"] = json!(
+        env.names()
+            .map(|name| name.to_string_lossy())
+            .collect::<Vec<_>>()
+    );
 }
 
 pub(crate) fn write_tool_plugin(platform: &Platform, dir: &Path) -> io::Result<()> {
@@ -290,7 +298,7 @@ pub(crate) fn answer_in(plan: &mut LaunchPlan, language: &str) -> bool {
     let Some(rule) = plan
         .spec
         .env
-        .get(OsStr::new("OPENCODE_CONFIG"))
+        .get(OsStr::new(CONFIG))
         .map(|settings| Path::new(settings).with_file_name(LANGUAGE_RULE))
     else {
         return false;
@@ -390,6 +398,75 @@ mod tests {
                 LaunchAccount::qualified_opencode(&platform, root.path(), &scoped).unwrap(),
                 (program.clone(), version.into())
             );
+        }
+    }
+
+    #[test]
+    fn a_launch_keeps_the_persons_own_content_beside_what_is_off() {
+        let root = tempfile::tempdir().unwrap();
+        let account = LaunchAccount {
+            account_id: "account".into(),
+            resolved_by: ResolvedBy::Explicit,
+            kind: AccountKind::Subscription,
+            program: root.path().join("opencode2"),
+            home: Some(root.path().join("account")),
+            client_version: Some("2.4.1".into()),
+        };
+        let own = r#"{"username": "made-up", "plugins": ["made-up-plugin"]}"#;
+        for (model, free) in [("standin/chosen", false), ("opencode/made-up-free", true)] {
+            let mut env = Environment::new();
+            env.set(CONTENT, own);
+            // No other setting of OpenCode's own passes from the person's environment.
+            env.set("OPENCODE_CONFIG_DIR", "/made/up");
+            env.set(NO_FREE_MODELS, "0");
+            let mut plan = launch(
+                LaunchRequest {
+                    terminal_id: "terminal",
+                    role_id: "role",
+                    generation: 1,
+                    cwd: root.path(),
+                    owner_home: root.path(),
+                    account: &account,
+                    resume: None,
+                    model: Some(model),
+                    effort: None,
+                    prompt: Some("the person's text"),
+                    title: "Fixture",
+                    forwarder: root.path(),
+                    generation_dir: root.path(),
+                },
+                env,
+                1000,
+            )
+            .unwrap();
+            // A client sends `--prompt` before it knows its models.
+            assert!(plan.spec.args.is_empty());
+            assert_eq!(plan.managed_prompt.as_deref(), Some("the person's text"));
+            assert!(!plan.recorded.to_string().contains("the person's text"));
+
+            let pick = Model::picked(Some(model), None).unwrap();
+            let settings = files::read(&plan.spec.env, root.path()).settings();
+            settle(&mut plan, &settings.switches(pick.as_ref()));
+            let set = |name: &str| plan.spec.env.get(OsStr::new(name));
+            let content: Value =
+                serde_json::from_str(set(CONTENT).unwrap().to_str().unwrap()).unwrap();
+            assert_eq!(
+                content,
+                json!({
+                    "username": "made-up",
+                    "plugins": ["made-up-plugin", "-opencode.tool.classify"],
+                    "experimental": {"image_generate": false, "video_generate": false},
+                })
+            );
+            assert_eq!(set("OPENCODE_CONFIG_DIR"), None);
+            let off = set(NO_FREE_MODELS).and_then(OsStr::to_str);
+            assert_eq!(off, (!free).then_some("1"));
+            // The model comes from the launch's own server, which is not there yet.
+            assert_eq!(
+                plan.settings,
+                Some(json!({"plugins": [root.path().join(TOOL_PLUGIN_DIR)]}))
+            );
+            assert_eq!(plan.generation.session_model, None);
         }
     }
 

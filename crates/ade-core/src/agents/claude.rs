@@ -304,6 +304,14 @@ pub struct Generation {
     /// (recovery.md, going on with the work); `None` for every other launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) continuation: Option<super::continuation::Choice>,
+    /// OpenCode: the model of the session as its server last named it, at first the one the
+    /// launch names. `binding.model` stays the person's choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session_model: Option<super::opencode::choice::Model>,
+    /// OpenCode: what the session that this launch takes up last ran on. Gone once the client
+    /// changes the model again, since the two no longer say what happened at the launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model_before: Option<super::opencode::choice::Model>,
 }
 
 /// What a launch plan knows about a generation before its first report.
@@ -364,6 +372,8 @@ impl Generation {
             quota_mark: None,
             ended_in: None,
             continuation: None,
+            session_model: None,
+            model_before: None,
         }
     }
 

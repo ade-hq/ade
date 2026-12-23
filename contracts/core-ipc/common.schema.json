@@ -2205,6 +2205,16 @@
         "bound_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
       }
     },
+    "AdapterModelChange": {
+      "description": "The model a session goes on with and the one it ran on before (adapters.md 6.8). picked: model is the person's choice in ADE, else OpenCode's settings name it.",
+      "type": "object",
+      "required": ["model", "before", "picked"],
+      "properties": {
+        "model": { "$ref": "#/$defs/AdapterModel" },
+        "before": { "$ref": "#/$defs/AdapterModel" },
+        "picked": { "type": "boolean" }
+      }
+    },
     "AdapterLimit": {
       "description": "Why the turn stopped at a limit and when it resets, if known (adapters.md 6.1-6.3). The account's limit reading (accounts.md) fills resets_at when the agent CLI's report has none.",
       "type": "object",
@@ -2318,6 +2328,10 @@
         "gate_stop": {
           "description": "The gate that stopped this generation at the end of its turn, as the core recorded it (accounts.md 4.4); omitted when no ceiling or project share stopped it.",
           "$ref": "#/$defs/AccountGateStop"
+        },
+        "model_change": {
+          "description": "OpenCode 2 (adapters.md 6.8): this launch took the session up on another model than it last ran on. Omitted when it is the same, and once the client changes the model again.",
+          "$ref": "#/$defs/AdapterModelChange"
         }
       }
     },

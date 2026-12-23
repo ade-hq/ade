@@ -189,8 +189,13 @@ export function HandoverPanel(props: {
   const [account, setAccount] = createSignal(
     props.sandbox ? "" : (props.currentAccount() ?? ""),
   );
-  const [model, setModel] = createSignal(agent().model ?? "");
-  const [effort, setEffort] = createSignal(agent().effort ?? "");
+  // The header names the model of OpenCode's session, which can differ from the person's choice.
+  const chosen = () =>
+    current() === "open_code2"
+      ? props.controls.savedModel(agent().role_id)
+      : agent();
+  const [model, setModel] = createSignal(chosen().model ?? "");
+  const [effort, setEffort] = createSignal(chosen().effort ?? "");
   const [context, setContext] = createSignal<"resume" | "new">();
   const [when, setWhen] = createSignal<"wait" | "now">();
   const [note, setNote] = createSignal<boolean>();
@@ -205,8 +210,8 @@ export function HandoverPanel(props: {
     setClient(next);
     const back = next === current();
     setAccount(back ? (props.currentAccount() ?? "") : "");
-    setModel(back ? (agent().model ?? "") : "");
-    setEffort(back ? (agent().effort ?? "") : "");
+    setModel(back ? (chosen().model ?? "") : "");
+    setEffort(back ? (chosen().effort ?? "") : "");
     setShowing(false);
   };
 
@@ -487,7 +492,7 @@ export function HandoverPanel(props: {
     Boolean(account()) &&
     Boolean(props.currentAccount()) &&
     account() !== props.currentAccount();
-  const modelChanged = () => sameClient() && model() !== (agent().model ?? "");
+  const modelChanged = () => sameClient() && model() !== (chosen().model ?? "");
   const contextLines = (): string[] => {
     if (fresh()) return [];
     const lines: string[] = [];

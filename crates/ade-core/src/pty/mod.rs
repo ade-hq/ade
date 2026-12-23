@@ -1047,9 +1047,19 @@ impl Manager {
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);
+            let model_change = adapter
+                .session_model
+                .as_ref()
+                .zip(adapter.model_before.as_ref())
+                .and_then(|(model, before)| model.change(before, adapter.binding.model.is_some()));
+            // The client can change its session's model, and then the header says so.
+            if let Some(model) = &adapter.session_model {
+                model.show(&mut adapter.binding);
+            }
             terminal.agent = Some(crate::wire::terminals::TerminalAgent {
                 binding: adapter.binding,
                 sandbox: Some(store.generation_sandbox(&terminal.id, terminal.generation)?),
+                model_change,
             });
         }
         Ok(terminal)

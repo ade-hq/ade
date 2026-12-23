@@ -19,7 +19,10 @@ use crate::{
     wire::agents::{AdapterBoundBy, AdapterNote, AdapterState, AdapterTokens, AdapterVerification},
 };
 
-use super::server::{Attached, Endpoint, Lease};
+use super::{
+    choice::Model,
+    server::{Attached, Endpoint, Lease},
+};
 
 const MAX_EVENT_BYTES: usize = 256 * 1024;
 const MAX_MESSAGE_PAGES: usize = 40;
@@ -51,6 +54,10 @@ struct Snapshot {
     auto: bool,
     /// Requests an `--auto` client has yet to answer, and when each was first read.
     asked: BTreeMap<String, Instant>,
+    /// The session's model as the server last named it.
+    model: Option<Model>,
+    /// OpenCode did not say that it has the person's first message.
+    unsent: bool,
 }
 
 impl Snapshot {
@@ -77,6 +84,7 @@ pub(crate) struct Monitor {
     snapshot: Arc<Mutex<Snapshot>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     drain: tokio::sync::mpsc::UnboundedSender<mpsc::SyncSender<()>>,
+    first: tokio::sync::mpsc::UnboundedSender<String>,
     _lease: Lease,
     pub endpoint: Endpoint,
 }
@@ -95,15 +103,18 @@ impl Monitor {
             lease,
             endpoint,
             session,
+            model,
             auto,
         } = attached;
         let snapshot = Arc::new(Mutex::new(Snapshot {
             auto,
+            model: Some(model),
             ..Snapshot::default()
         }));
         let (ready, startup) = mpsc::sync_channel(1);
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (drain, drainage) = tokio::sync::mpsc::unbounded_channel();
+        let (first, message) = tokio::sync::mpsc::unbounded_channel();
         let endpoint_task = endpoint.clone();
         let session_task = session.clone();
         let snapshot_task = Arc::clone(&snapshot);
@@ -113,6 +124,7 @@ impl Monitor {
             snapshot,
             stop: Some(stop),
             drain,
+            first,
             _lease: lease,
             endpoint,
         };
@@ -126,16 +138,31 @@ impl Monitor {
                     return;
                 };
                 runtime.block_on(async move {
-                tokio::select! {
-                    _ = stopped => {}
-                    _ = follow(endpoint_task, session_task, snapshot_task, started_at, ready, drainage) => {}
-                }
-            });
+                    let sending =
+                        send_first(&endpoint_task, &session_task, &snapshot_task, message);
+                    let following = follow(
+                        endpoint_task.clone(),
+                        session_task.clone(),
+                        Arc::clone(&snapshot_task),
+                        started_at,
+                        ready,
+                        drainage,
+                    );
+                    tokio::select! {
+                        _ = stopped => {}
+                        _ = async { tokio::join!(sending, following) } => {}
+                    }
+                });
             })?;
         startup
             .recv_timeout(CONNECT_BOUND)
             .map_err(|_| io::Error::other("OpenCode 2 event subscription was not ready"))?;
         Ok(monitor)
+    }
+
+    /// Send the person's first message, once the client runs that answers for it and shows it.
+    pub(crate) fn send_first(&self, message: String) {
+        let _ = self.first.send(message);
     }
 
     pub(crate) fn reconcile_at_exit(&self) {
@@ -217,6 +244,20 @@ impl Snapshot {
                 _ => None,
             };
         }
+        if std::mem::take(&mut snapshot.unsent) {
+            generation.binding.last_error =
+                Some("OpenCode did not confirm the first message".into());
+        }
+        if let Some(model) = &snapshot.model {
+            if generation
+                .session_model
+                .as_ref()
+                .is_some_and(|had| had.name != model.name)
+            {
+                generation.model_before = None;
+            }
+            generation.session_model = Some(model.clone());
+        }
         generation.usage_incomplete = snapshot.incomplete || !snapshot.steps.is_empty();
         let notes = &mut generation.binding.notes;
         if generation.usage_incomplete {
@@ -227,6 +268,19 @@ impl Snapshot {
             notes.retain(|note| *note != AdapterNote::UsageUnreadable);
         }
         Ok(())
+    }
+}
+
+async fn send_first(
+    endpoint: &Endpoint,
+    id: &str,
+    snapshot: &Mutex<Snapshot>,
+    mut message: tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    if let Some(message) = message.recv().await
+        && endpoint.prompt(id, &message).await.is_err()
+    {
+        snapshot.lock().expect("OpenCode reports poisoned").unsent = true;
     }
 }
 
@@ -370,6 +424,12 @@ fn receive_event(
             }
             return false;
         }
+        Some("session.model.selected") => {
+            if let Some(model) = Model::read(&data["model"]) {
+                state.model = Some(model);
+            }
+            return false;
+        }
         _ => return false,
     };
     state.confirmed = true;
@@ -384,12 +444,12 @@ fn receive_event(
 }
 
 async fn reconcile(endpoint: &Endpoint, id: &str, snapshot: &Mutex<Snapshot>, boundary: i64) {
-    if !endpoint.owns_session(id).await {
+    let Some(session) = endpoint.session(id).await else {
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
         snapshot.state = Some(AdapterState::Unknown);
         snapshot.incomplete = true;
         return;
-    }
+    };
     let steps = snapshot
         .lock()
         .expect("OpenCode reports poisoned")
@@ -402,6 +462,9 @@ async fn reconcile(endpoint: &Endpoint, id: &str, snapshot: &Mutex<Snapshot>, bo
         endpoint.forms(),
     );
     let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+    if session.model.is_some() {
+        snapshot.model = session.model;
+    }
     if let (Ok(active), Ok(permissions), Ok(forms)) = (active, permissions, forms)
         && let (Some(active), Some(permissions), Some(forms)) = (
             active["data"].as_object(),
@@ -747,7 +810,10 @@ mod tests {
         permissions: Value,
         forms: Value,
     ) {
-        let session = json!({"id":"ses_fixture","location":{"directory":cwd},"time":{}});
+        let session = json!({
+            "id": "ses_fixture", "location": {"directory": cwd}, "time": {},
+            "model": {"providerID": "standin", "id": "chosen", "variant": "deep"},
+        });
         let messages = json!([]);
         loop {
             let (stream, _) = listener.accept().await.unwrap();
@@ -828,7 +894,6 @@ mod tests {
                     let event = json!({
                         "type": "session.execution.succeeded",
                         "created": 2000,
-                        "location": {"directory": cwd},
                         "data": {"sessionID": "ses_fixture"},
                     });
                     assert!(receive_event(
@@ -907,6 +972,52 @@ mod tests {
         ));
     }
 
+    /// When the chosen model disappears, the client moves the session to another one by itself.
+    #[test]
+    fn the_tab_shows_the_model_the_session_really_has() {
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
+        let snapshot = Mutex::new(Snapshot::default());
+        let mut role = generation(root.path());
+        role.binding.model = Some("standin/chosen".into());
+        role.binding.effort = Some("deep".into());
+        role.session_model = Model::picked(Some("standin/chosen"), Some("deep")).unwrap();
+        role.model_before = Model::picked(Some("standin/earlier"), None).unwrap();
+        let selected = json!({
+            "id": "evt_selected",
+            "created": 2000,
+            "type": "session.model.selected",
+            "data": {
+                "sessionID": "ses_fixture",
+                "model": {"providerID": "opencode", "id": "made-up-free"},
+                "previous": {"providerID": "standin", "id": "chosen", "variant": "deep"},
+            },
+            "durable": {"aggregateID": "ses_fixture", "seq": 24, "version": 1},
+        });
+        for (session, model, effort) in [
+            ("ses_neighbor", "standin/chosen", Some("deep")),
+            ("ses_fixture", "opencode/made-up-free", None),
+        ] {
+            assert!(!receive_event(
+                &endpoint, session, &snapshot, 1000, &selected
+            ));
+            snapshot
+                .lock()
+                .unwrap()
+                .apply("ses_fixture", &mut role, |_| Ok(()))
+                .unwrap();
+            let mut shown = role.binding.clone();
+            role.session_model.as_ref().unwrap().show(&mut shown);
+            assert_eq!(shown.model.as_deref(), Some(model));
+            assert_eq!(shown.effort.as_deref(), effort);
+            // What the launch changed is said until the client changes the model again.
+            assert_eq!(role.model_before.is_some(), session == "ses_neighbor");
+        }
+        // The next launch still names what the person chose.
+        assert_eq!(role.binding.model.as_deref(), Some("standin/chosen"));
+        assert_eq!(role.binding.effort.as_deref(), Some("deep"));
+    }
+
     #[tokio::test]
     async fn a_form_or_a_request_left_open_makes_the_role_wait_for_the_person() {
         let root = tempfile::tempdir().unwrap();
@@ -950,6 +1061,10 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(snapshot.lock().unwrap().state, Some(expected), "{auto}");
+            assert_eq!(
+                snapshot.lock().unwrap().model,
+                Model::picked(Some("standin/chosen"), Some("deep")).unwrap()
+            );
             server.abort();
         }
     }

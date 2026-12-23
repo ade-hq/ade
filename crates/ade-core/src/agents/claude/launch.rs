@@ -544,6 +544,8 @@ impl LaunchPlan {
                 quota_mark: None,
                 ended_in: None,
                 continuation: None,
+                session_model: None,
+                model_before: None,
             },
             settings,
             files: Vec::new(),

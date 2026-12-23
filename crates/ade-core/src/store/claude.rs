@@ -14,6 +14,7 @@ use super::{
     entities::{sqlite_integer, unsigned},
 };
 use crate::{
+    agents::opencode::choice::Model,
     claude::{
         Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
         UsageRecord,
@@ -124,6 +125,29 @@ impl Store {
         state.profile =
             self.generation_profile(state.binding.client, account.as_deref(), started_at)?;
         Ok(Some(state))
+    }
+
+    /// The model an OpenCode session last ran on, in whichever tab (adapters.md 6.8). A launch
+    /// whose program never started ran on none.
+    pub(crate) fn last_session_model(&self, session: &str) -> Result<Option<Model>, StoreError> {
+        let model = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter.session_model') FROM generations
+                 WHERE json_extract(launch, '$.client') = ?1 AND process IS NOT NULL
+                   AND json_extract(launch, '$.adapter.binding.session.id') = ?2
+                   AND json_extract(launch, '$.adapter.session_model') IS NOT NULL
+                 ORDER BY started_at DESC, n DESC LIMIT 1",
+                params![
+                    super::entities::enum_text(AccountClient::OpenCode2)?,
+                    session
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        model
+            .map(|model| serde_json::from_str(&model).map_err(StoreError::from))
+            .transpose()
     }
 
     fn generation_profile(
@@ -1427,6 +1451,46 @@ mod tests {
         launch("claude_code");
         assert_eq!(holder(AccountClient::ClaudeCode).unwrap().role, ROLE);
         assert!(holder(AccountClient::QwenCode).is_none());
+    }
+
+    /// A stop, a failed start and another session in between do not hide what the session ran on.
+    #[test]
+    fn a_session_is_remembered_with_the_model_its_last_running_launch_had() {
+        let fixture = fixture();
+        let launched = |n: i64, session: &str, model: Option<&str>, ran: bool| {
+            let mut state = generation();
+            state.binding.client = AccountClient::OpenCode2;
+            state.binding.session.client = AccountClient::OpenCode2;
+            state.binding.session.id = Some(session.into());
+            state.session_model = Model::picked(model, None).unwrap();
+            fixture
+                .store
+                .connection
+                .execute(
+                    "INSERT OR REPLACE INTO generations (terminal_id, n, state, boot, process,
+                       unit_kind, cwd_canonical, core_instance, started_at, launch)
+                     VALUES (?1, ?2, 'ended', 'boot', ?3, 'session', '/', 'core', ?2, ?4)",
+                    params![
+                        TERMINAL,
+                        n,
+                        ran.then_some("{}"),
+                        serde_json::json!({"client": "open_code2", "adapter": state}).to_string()
+                    ],
+                )
+                .unwrap();
+        };
+        let last = |session: &str| {
+            let model = fixture.store.last_session_model(session).unwrap();
+            model.map(|model| model.name)
+        };
+        launched(1, "ses_one", Some("standin/preset"), true);
+        assert_eq!(last("ses_one").as_deref(), Some("standin/preset"));
+        launched(2, "ses_one", Some("standin/changed"), true);
+        launched(3, "ses_two", Some("standin/other"), true);
+        launched(4, "ses_one", Some("standin/preset"), false);
+        launched(5, "ses_one", None, true);
+        assert_eq!(last("ses_one").as_deref(), Some("standin/changed"));
+        assert_eq!(last("ses_none"), None);
     }
 
     #[test]

@@ -18,6 +18,7 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -108,7 +109,7 @@ impl Link {
         let welcome = link.exchange(&json!({
             "t": "hello", "protocol": {"versions": [1]},
             "client": {"name": "opencode-real", "version": "1"},
-            "features": ["agents", "accounts"]
+            "features": ["agents", "accounts", "control"]
         }));
         assert_eq!(welcome["t"], "welcome", "{welcome}");
         Ok(link)
@@ -143,12 +144,16 @@ impl Link {
         })
     }
 
-    fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+    fn ask(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
         let mut frame = json!({"t": "req", "id": 1, "op": op, "args": args});
         if let Some(op_id) = op_id {
             frame["op_id"] = json!(op_id);
         }
-        let response = self.exchange(&frame);
+        self.exchange(&frame)
+    }
+
+    fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+        let response = self.ask(op, args, op_id);
         assert_eq!(response["ok"], true, "{op}: {response}");
         response["result"].clone()
     }
@@ -159,6 +164,14 @@ impl Link {
 
     fn write(&mut self, op: &str, args: Value) -> Value {
         self.call(op, args, Some(Uuid::now_v7()))
+    }
+
+    /// The core refuses the write, for the reason that `details` name.
+    fn refused(&mut self, op: &str, args: Value, details: &Value) {
+        let response = self.ask(op, args, Some(Uuid::now_v7()));
+        assert_eq!(response["ok"], false, "{op}: {response}");
+        assert_eq!(response["error"]["code"], "unsupported", "{response}");
+        assert_eq!(response["error"]["details"], *details, "{response}");
     }
 }
 
@@ -186,6 +199,11 @@ struct Bench {
 
 impl Bench {
     fn start(answers: Vec<Value>) -> Self {
+        Self::start_with(answers, None)
+    }
+
+    /// `content`: settings of the person's own in the environment of their shell.
+    fn start_with(answers: Vec<Value>, content: Option<Value>) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let home = root.join("home");
@@ -227,11 +245,11 @@ impl Bench {
         if fs::hard_link(&vendor, &client).is_err() {
             fs::copy(&vendor, &client).unwrap();
         }
-        fs::write(
-            home.join(".profile"),
-            format!("export PATH=\"{}:$PATH\"\n", bin.display()),
-        )
-        .unwrap();
+        let mut profile = format!("export PATH=\"{}:$PATH\"\n", bin.display());
+        if let Some(content) = &content {
+            profile += &format!("export OPENCODE_CONFIG_CONTENT='{content}'\n");
+        }
+        fs::write(home.join(".profile"), profile).unwrap();
 
         let (provider, provider_url) = start_provider(&root, answers);
         let path = std::env::join_paths(
@@ -247,6 +265,7 @@ impl Bench {
             .args(["--test-instance", &suffix])
             .env("HOME", &home)
             .env("PATH", path)
+            .envs(content.map(|content| ("OPENCODE_CONFIG_CONTENT", content.to_string())))
             .env("SHELL", "/bin/bash")
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_RUNTIME_DIR", &runtime_dir)
@@ -303,12 +322,25 @@ impl Bench {
                 // No `apiKey`: OpenCode sends a configured provider without one no key at all. `false`
                 // passes its settings schema and then stops the client from listing any model.
                 "settings": {"baseURL": format!("{}/v1", self.provider_url)},
-                "models": {"preset": model.clone(), "chosen": model},
+                "models": {
+                    "preset": model.clone(), "chosen": model,
+                    "painter": {"type": "image", "capabilities": {
+                        "tools": false, "input": ["text"], "output": ["image"],
+                    }},
+                },
             }},
         });
         let dir = self.account_home.join("config/opencode");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("opencode.json"), settings.to_string()).unwrap();
+    }
+
+    /// Changes the account's own settings file.
+    fn settings(&self, change: impl FnOnce(&mut Value)) {
+        let file = self.account_home.join("config/opencode/opencode.json");
+        let mut settings = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        change(&mut settings);
+        fs::write(file, settings.to_string()).unwrap();
     }
 
     fn project(&mut self, name: &str) -> Project {
@@ -338,7 +370,7 @@ impl Bench {
         }
     }
 
-    fn launch(&mut self, project: &Project, prompt: &str, more: Value) {
+    fn start_args(&self, project: &Project, prompt: &str, more: Value) -> Value {
         let mut args = json!({
             "project_id": project.id, "role": {"key": "agent", "title": "Agent"},
             "client": "open_code2", "account_id": self.account, "prompt": prompt,
@@ -346,10 +378,15 @@ impl Bench {
         args.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
+        args
+    }
+
+    fn launch(&mut self, project: &Project, prompt: &str, more: Value) {
+        let args = self.start_args(project, prompt, more);
         self.link.write("agent.start", args);
     }
 
-    fn resume(&mut self, project: &Project, prompt: &str, more: Value) {
+    fn resume_args(&mut self, project: &Project, prompt: &str, more: Value) -> Value {
         let mut args = json!({
             "role_id": self.role(project)["id"],
             "expect_generation": self.tab(project)["generation"],
@@ -358,6 +395,11 @@ impl Bench {
         args.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
+        args
+    }
+
+    fn resume(&mut self, project: &Project, prompt: &str, more: Value) {
+        let args = self.resume_args(project, prompt, more);
         self.link.write("agent.relaunch", args);
     }
 
@@ -455,9 +497,8 @@ impl Bench {
         assert!(!notes.to_string().contains("usage_unreadable"), "{notes}");
     }
 
-    /// The model requests whose newest user message holds `prompt`, as the client sent them. The
-    /// requests that only name the conversation are left out.
-    fn requests(&self, prompt: &str) -> Vec<Value> {
+    /// Every model request, as the client sent it.
+    fn sent(&self) -> Vec<Value> {
         let output = Command::new("curl")
             .args(["--silent", "--fail", "--max-time", "10"])
             .arg(format!("{}/v1/_requests", self.provider_url))
@@ -481,13 +522,30 @@ impl Bench {
                     body => body.clone(),
                 }
             })
-            .filter(|body| {
-                let messages = body["messages"].as_array().unwrap();
-                let newest = messages.iter().rfind(|message| message["role"] == "user");
-                newest.is_some_and(|message| message["content"].to_string().contains(prompt))
-                    && !messages[0].to_string().contains("You name conversations")
-            })
             .collect()
+    }
+
+    /// The model requests whose newest user message holds `prompt`. The requests that only name
+    /// the conversation are left out.
+    fn requests(&self, prompt: &str) -> Vec<Value> {
+        let mut sent = self.sent();
+        sent.retain(|body| {
+            let messages = body["messages"].as_array().unwrap();
+            let newest = messages.iter().rfind(|message| message["role"] == "user");
+            newest.is_some_and(|message| message["content"].to_string().contains(prompt))
+                && !names_a_conversation(body)
+        });
+        sent
+    }
+
+    /// Everything that was sent, a conversation's title included, went to this one model.
+    fn only_model(&mut self, model: &str) {
+        self.until("the conversation gets its title", |bench| {
+            bench.sent().iter().any(names_a_conversation)
+        });
+        for body in self.sent() {
+            assert_eq!(body["model"], model, "{body}");
+        }
     }
 
     fn newest_request(&self, prompt: &str) -> String {
@@ -512,6 +570,70 @@ impl Bench {
                 "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, keys),
             }),
         );
+    }
+
+    /// How often the client's screen has `text`.
+    fn shown(&mut self, project: &Project, text: &str) -> usize {
+        let args = json!({"terminal_id": self.tab(project)["id"]});
+        let read = self.link.read("terminal.read", args);
+        let lines = read["lines"].as_array().unwrap().iter();
+        lines
+            .map(|line| line.as_str().unwrap().matches(text).count())
+            .sum()
+    }
+
+    /// Whether the screen gets more of `text` than `before` within `bound`.
+    fn shows(&mut self, project: &Project, text: &str, before: usize, bound: Duration) -> bool {
+        let deadline = Instant::now() + bound;
+        while Instant::now() < deadline {
+            if self.shown(project, text) > before {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
+    /// Presses keys until the screen shows what they lead to. A client that is still drawing
+    /// can lose a key.
+    fn presses(&mut self, project: &Project, keys: &str, text: &str) {
+        let before = self.shown(project, text);
+        for _ in 0..8 {
+            self.types(project, keys);
+            if self.shows(project, text, before, Duration::from_secs(2)) {
+                return;
+            }
+        }
+        panic!("{keys:?} does not lead to {text}: {}", self.picture());
+    }
+
+    /// Writes a message in the client and sends it, as the person does.
+    fn sends(&mut self, project: &Project, prompt: &str) {
+        let written = (0..5).any(|attempt| {
+            if attempt > 0 {
+                self.types(project, "\x15");
+            }
+            let before = self.shown(project, prompt);
+            self.types(project, prompt);
+            self.shows(project, prompt, before, Duration::from_secs(2))
+        });
+        assert!(written, "{prompt} is not on the screen");
+        for attempt in 0..4 {
+            if attempt > 0 {
+                // An open list of suggestions takes Enter for itself.
+                self.types(project, "\x1b");
+                thread::sleep(Duration::from_millis(400));
+            }
+            self.types(project, "\r");
+            let deadline = Instant::now() + SETTLED;
+            while Instant::now() < deadline {
+                if !self.requests(prompt).is_empty() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        panic!("{prompt} was not sent: {}", self.picture());
     }
 
     /// Presses Enter on the open dialog until the tab stops waiting for the person.
@@ -556,15 +678,31 @@ impl Bench {
 
     /// The client's processes that work in `path`: its terminal client and its private server.
     fn processes(&self, path: &Path) -> BTreeSet<u32> {
-        fs::read_dir("/proc")
-            .unwrap()
-            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
-            .filter(|pid| {
-                let link = |name: &str| fs::read_link(format!("/proc/{pid}/{name}")).ok();
-                link("exe").is_some_and(|exe| exe == self.client)
-                    && link("cwd").is_some_and(|cwd| cwd.starts_with(path))
-            })
-            .collect()
+        processes_of(&self.client, path)
+    }
+
+    /// The private servers that ran in `path` at any moment while `act` did its work. The
+    /// shortest-lived one is there for as long as OpenCode takes to start, which is seconds.
+    fn servers_during(&mut self, path: &Path, act: impl FnOnce(&mut Self)) -> BTreeSet<u32> {
+        let (client, path) = (self.client.clone(), path.to_owned());
+        let (over, watched) = mpsc::channel::<()>();
+        let watch = thread::spawn(move || {
+            let mut seen = BTreeSet::new();
+            loop {
+                seen.extend(processes_of(&client, &path).into_iter().filter(|pid| {
+                    let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                    line.split(|byte| *byte == 0).any(|arg| arg == b"serve")
+                }));
+                if watched.recv_timeout(Duration::from_millis(20))
+                    != Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    return seen;
+                }
+            }
+        });
+        act(self);
+        drop(over);
+        watch.join().unwrap()
     }
 
     /// The port of the private server the tab's client talks to.
@@ -578,6 +716,46 @@ impl Bench {
             .and_then(|url| url.strip_prefix("http://127.0.0.1:"))
             .and_then(|port| port.trim_end_matches('/').parse().ok())
             .unwrap_or_else(|| panic!("a loopback server in {line:?}"))
+    }
+
+    /// What the tab's client has in its environment under this name.
+    fn environment(&mut self, project: &Project, name: &str) -> String {
+        let pid = self.tab(project)["process"]["pid"].as_u64().unwrap();
+        let environment = fs::read(format!("/proc/{pid}/environ")).unwrap();
+        let environment = String::from_utf8(environment).unwrap();
+        environment
+            .split('\0')
+            .find_map(|entry| entry.strip_prefix(name)?.strip_prefix('='))
+            .unwrap_or_else(|| panic!("{name} in the client's environment"))
+            .to_owned()
+    }
+
+    /// The settings ADE passes to the tab's client in its environment.
+    fn content(&mut self, project: &Project) -> Value {
+        serde_json::from_str(&self.environment(project, "OPENCODE_CONFIG_CONTENT")).unwrap()
+    }
+
+    /// Gives the tab's session another model, by the request the client itself sends for it.
+    fn changes_model(&mut self, project: &Project, model: &str) {
+        let session = self.session(project);
+        let password = self.environment(project, "OPENCODE_PASSWORD");
+        let port = self.port(project);
+        let body = json!({"model": {"providerID": "standin", "id": model}});
+        let status = Command::new("curl")
+            .args(["--silent", "--fail", "--max-time", "10"])
+            .args(["--user", &format!("opencode:{password}")])
+            .args(["--header", "Content-Type: application/json"])
+            .args(["--data", &body.to_string()])
+            .arg(format!(
+                "http://127.0.0.1:{port}/api/session/{session}/model"
+            ))
+            .status()
+            .unwrap();
+        assert!(status.success(), "the session takes the model");
+        let name = format!("standin/{model}");
+        self.until("the header names the session's model", |bench| {
+            bench.tab(project)["agent"]["model"] == name
+        });
     }
 
     fn nothing_left(&mut self, path: &Path, port: u16) {
@@ -693,6 +871,24 @@ fn start_provider(root: &Path, answers: Vec<Value>) -> (Child, String) {
         thread::sleep(Duration::from_millis(50));
     }
     (provider, format!("http://127.0.0.1:{port}"))
+}
+
+fn processes_of(client: &Path, path: &Path) -> BTreeSet<u32> {
+    fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            let link = |name: &str| fs::read_link(format!("/proc/{pid}/{name}")).ok();
+            link("exe").is_some_and(|exe| exe == client)
+                && link("cwd").is_some_and(|cwd| cwd.starts_with(path))
+        })
+        .collect()
+}
+
+fn names_a_conversation(body: &Value) -> bool {
+    body["messages"][0]
+        .to_string()
+        .contains("You name conversations")
 }
 
 fn add(left: Tokens, right: Tokens) -> Tokens {
@@ -830,9 +1026,7 @@ fn a_killed_client_resumes_its_own_session_beside_a_living_neighbour() {
     assert_eq!(bench.processes(&two.path), neighbour, "the neighbour lives");
 
     // The neighbour answers what the person types.
-    bench.types(&two, "DELTA go on");
-    thread::sleep(Duration::from_secs(1));
-    bench.types(&two, "\r");
+    bench.sends(&two, "DELTA go on");
     bench.finished(&two, "DELTA", 1);
     assert_eq!(bench.session(&two), second);
 
@@ -987,4 +1181,198 @@ fn the_answer_language_reaches_the_model_on_a_start_and_on_a_resume() {
     bench.finished(&project, "CHARLIE", 1);
     let request = bench.newest_request("CHARLIE");
     assert!(request.contains("Always answer in English."), "{request}");
+}
+
+/// A launch is refused as early as it can be: without a model before anything starts, and a
+/// relaunch before it stops anything. No launch opens a second server (adapters.md 6.8).
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_launch_without_its_model_is_refused_and_a_running_agent_goes_on() {
+    let mut bench = Bench::start(vec![
+        says("ALPHA", "the first answer", FEW),
+        says("BRAVO", "the second answer", FEW),
+    ]);
+    let (one, two) = (bench.project("one"), bench.project("two"));
+    let missing = json!({
+        "what": "opencode_model_not_found", "reason": "opencode_model_not_found",
+        "model": "standin/absent",
+    });
+    let absent = json!({"model": "standin/absent"});
+    let unnamed = json!({
+        "what": "opencode_model_not_chosen", "reason": "opencode_model_not_chosen",
+    });
+    bench.settings(|settings| {
+        settings.as_object_mut().unwrap().remove("model");
+    });
+    let args = bench.start_args(&two, "LOST begin", json!({}));
+    let servers = bench.servers_during(&two.path, |bench| {
+        bench.link.refused("agent.start", args, &unnamed);
+    });
+    assert!(servers.is_empty(), "nothing starts without a model");
+    bench.settings(|settings| settings["model"] = json!("standin/preset"));
+    // Only a server knows its models, and here it is the launch's own.
+    let args = bench.start_args(&two, "LOST begin", absent.clone());
+    let servers = bench.servers_during(&two.path, |bench| {
+        bench.link.refused("agent.start", args, &missing);
+    });
+    assert_eq!(servers.len(), 1, "one server for a launch");
+    bench.until("nothing runs after a refused start", |bench| {
+        bench.processes(&two.path).is_empty()
+    });
+
+    let servers = bench.servers_during(&one.path, |bench| {
+        bench.launch(&one, "ALPHA begin", json!({}));
+        bench.finished(&one, "ALPHA", 1);
+    });
+    assert_eq!(servers.len(), 1, "one server for a launch");
+    let session = bench.session(&one);
+    let (before, running) = (bench.tab(&one), bench.processes(&one.path));
+    let args = bench.resume_args(&one, "LOST go on", absent);
+    let now = bench.servers_during(&one.path, |bench| {
+        bench.link.refused("agent.relaunch", args, &missing);
+    });
+    assert_eq!(now, servers, "the role's own server answers");
+    assert_eq!(bench.processes(&one.path), running, "nothing else runs");
+    let after = bench.tab(&one);
+    for name in ["state", "generation", "process"] {
+        assert_eq!(after[name], before[name], "{name}");
+    }
+    bench.sends(&one, "BRAVO go on");
+    bench.finished(&one, "BRAVO", 1);
+    assert_eq!(bench.session(&one), session, "the same session");
+    assert!(bench.requests("LOST").is_empty(), "nothing refused is sent");
+    // Nobody chose a model in ADE, so the header names the one from the settings.
+    assert_eq!(bench.tab(&one)["agent"]["model"], "standin/preset");
+    assert_eq!(bench.role(&one)["model"], Value::Null);
+    bench.only_model("preset");
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn another_agent_and_a_new_session_inside_the_client_keep_the_chosen_model() {
+    let mut bench = Bench::start(vec![
+        says("ALPHA", "the first answer", FEW),
+        says("BRAVO", "the second answer", FEW),
+        says("CHARLIE", "the third answer", FEW),
+    ]);
+    let project = bench.project("one");
+    bench.launch(
+        &project,
+        "ALPHA begin",
+        json!({"model": "standin/chosen", "effort": "deep"}),
+    );
+    bench.finished(&project, "ALPHA", 1);
+    let agent = bench.tab(&project)["agent"].clone();
+    assert_eq!(agent["model"], "standin/chosen");
+    assert_eq!(agent["effort"], "deep");
+
+    bench.presses(&project, "\x1b[Z", "Plan");
+    bench.sends(&project, "BRAVO go on");
+    bench.finished(&project, "BRAVO", 1);
+    assert!(bench.newest_request("BRAVO").contains("ALPHA begin"));
+
+    // The leader key and n. Only an empty message box outside a session says this.
+    bench.presses(&project, "\x18n", "Ask anything");
+    bench.sends(&project, "CHARLIE start over");
+    assert!(
+        !bench.newest_request("CHARLIE").contains("ALPHA begin"),
+        "a new session"
+    );
+    bench.only_model("chosen");
+    assert_eq!(bench.tab(&project)["agent"]["model"], "standin/chosen");
+}
+
+/// What ADE switches off stands beside the settings the person keeps in their environment, and a
+/// tool whose model a project's file names stays on.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn the_persons_own_settings_count_and_only_tools_without_a_model_are_off() {
+    let mut bench = Bench::start_with(
+        vec![
+            says("ALPHA", "the first answer", FEW),
+            says("BRAVO", "the second answer", FEW),
+            says("CHARLIE", "the third answer", FEW),
+        ],
+        Some(json!({"model": "standin/chosen"})),
+    );
+    let (one, two) = (bench.project("one"), bench.project("two"));
+    let three = bench.project("three");
+    for (project, painter) in [(&two, "standin/painter"), (&three, "standin/absent")] {
+        let settings = json!({"experimental": {"image_generate": {"model": painter}}});
+        fs::write(project.path.join("opencode.json"), settings.to_string()).unwrap();
+    }
+    let off = |experimental: Value| {
+        json!({
+            "model": "standin/chosen", "experimental": experimental,
+            "plugins": ["-opencode.tool.classify"],
+        })
+    };
+
+    bench.launch(&one, "ALPHA begin", json!({}));
+    bench.finished(&one, "ALPHA", 1);
+    assert_eq!(
+        bench.content(&one),
+        off(json!({"image_generate": false, "video_generate": false}))
+    );
+    assert!(!bench.newest_request("ALPHA").contains("generate_image"));
+    assert_eq!(bench.tab(&one)["agent"]["model"], "standin/chosen");
+
+    bench.launch(&two, "BRAVO begin", json!({}));
+    bench.finished(&two, "BRAVO", 1);
+    assert_eq!(bench.content(&two), off(json!({"video_generate": false})));
+    // For the reader of the run, not a check: how OpenCode offers a tool it can use.
+    let offered = bench.newest_request("BRAVO").contains("generate_image");
+    eprintln!("generate_image is offered with its model: {offered}");
+
+    // The named model is not there, so OpenCode would take another one.
+    bench.launch(&three, "CHARLIE begin", json!({}));
+    bench.finished(&three, "CHARLIE", 1);
+    assert_eq!(bench.content(&three), off(json!({"video_generate": false})));
+    assert!(!bench.newest_request("CHARLIE").contains("generate_image"));
+    bench.only_model("chosen");
+}
+
+/// A model that the person changed inside the client does not outlive the client, and the role
+/// says so.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_restart_goes_back_to_the_named_model_and_says_which_one_ran_before() {
+    let mut bench = Bench::start(vec![
+        says("ALPHA", "the first answer", FEW),
+        says("BRAVO", "the second answer", FEW),
+        says("CHARLIE", "the third answer", FEW),
+        says("DELTA", "the fourth answer", FEW),
+    ]);
+    let project = bench.project("one");
+    bench.launch(&project, "ALPHA begin", json!({}));
+    bench.finished(&project, "ALPHA", 1);
+    assert_eq!(bench.tab(&project)["agent"]["model"], "standin/preset");
+    bench.changes_model(&project, "chosen");
+    bench.stop(&project);
+
+    for (prompt, more, model, change) in [
+        (
+            "BRAVO",
+            json!({}),
+            "preset",
+            json!({"model": "standin/preset", "before": "standin/chosen", "picked": false}),
+        ),
+        (
+            "CHARLIE",
+            json!({"model": "standin/chosen"}),
+            "chosen",
+            json!({"model": "standin/chosen", "before": "standin/preset", "picked": true}),
+        ),
+        // The role's model is saved, and the session goes on with it.
+        ("DELTA", json!({}), "chosen", Value::Null),
+    ] {
+        bench.resume(&project, &format!("{prompt} go on"), more);
+        bench.finished(&project, prompt, 1);
+        let request: Value = serde_json::from_str(&bench.newest_request(prompt)).unwrap();
+        assert_eq!(request["model"], model, "{prompt}");
+        let agent = bench.tab(&project)["agent"].clone();
+        assert_eq!(agent["model"], format!("standin/{model}"), "{prompt}");
+        assert_eq!(agent["model_change"], change, "{prompt}");
+        bench.stop(&project);
+    }
 }

@@ -697,6 +697,13 @@ export function createProjectTerminals(
     savedSandbox: (key: string) =>
       liveRoles()?.find((role) => role.key === key || role.id === key)
         ?.sandbox ?? "off",
+    /** What the person chose for the role; its session can run another model. */
+    savedModel(key: string) {
+      const role = (liveRoles() ?? listedRoles()).find(
+        (each) => each.key === key || each.id === key,
+      );
+      return { model: role?.model ?? null, effort: role?.effort ?? null };
+    },
     setSandbox(roleId: string, sandbox: Args<"role.set_sandbox">["sandbox"]) {
       const connected = client();
       if (!connected || busy()) return;

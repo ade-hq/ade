@@ -745,15 +745,11 @@ impl Manager {
                 }) {
                     let attached =
                         crate::agents::opencode::server::attach(&service.platform, &mut spec, plan)
-                            .and_then(crate::agents::opencode::monitor::Monitor::start)
-                            .map_err(|_| {
-                                error(
-                                    ErrorCode::SpawnFailed,
-                                    "OpenCode 2 private server could not start",
-                                    false,
-                                    json!({"platform_code": "opencode_server"}),
-                                )
-                            })?;
+                            .and_then(|attached| {
+                                crate::agents::opencode::monitor::Monitor::start(attached)
+                                    .map_err(Into::into)
+                            })
+                            .map_err(roles::opencode_refused)?;
                     opencode = Some(attached);
                 }
                 let mut spawn = |spec: &LaunchSpec| {
@@ -966,6 +962,11 @@ impl Manager {
             )
         });
         let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
+        if let Some(monitor) = &opencode
+            && let Some(message) = role.as_ref().and_then(|plan| plan.managed_prompt.clone())
+        {
+            monitor.send_first(message);
+        }
         let process = Arc::new(Running {
             opencode: Mutex::new(opencode),
             managed: Mutex::new(managed_runtime),
@@ -2248,6 +2249,7 @@ fn update_adapter(
         .adapter_dirty
         .swap(false, std::sync::atomic::Ordering::AcqRel)
         || adapter.binding != before.binding
+        || adapter.session_model != before.session_model
         || launch_expired
     {
         let row = terminal(&store, &session.id)?;
