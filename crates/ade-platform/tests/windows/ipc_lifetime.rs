@@ -22,7 +22,8 @@ use ade_platform::portable::core_task::RegisteredTask;
 use ade_platform::portable::names::{STOP_EVENT_PREFIX, WINDOWS_TEST_TASK_PREFIX};
 use ade_platform::{
     Autostart, EndpointAddress, HANDSHAKE_BOUND, IfCoreRunning, Installed, InstancePhase, PREAMBLE,
-    PeerRejection, PlatformConfig, PlatformError, StartWait, Started, Stopped, Supervisor, UserId,
+    PeerRejection, Platform, PlatformConfig, PlatformError, StartWait, Started, Stopped,
+    Supervisor, UserId,
 };
 use suite::harness::{CoreStart, Env, SLACK, Side, WAIT, bounded, native, runtime, wait_until};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -409,21 +410,26 @@ const STARTER_ROOT: &str = "ADE_LIFETIME_STARTER_ROOT";
 const STARTER_SUFFIX: &str = "ADE_LIFETIME_STARTER_SUFFIX";
 const STARTER_CORE: &str = "ADE_LIFETIME_STARTER_CORE";
 
+/// The platform of the test that started this process.
+fn starter_platform(root: PathBuf) -> Platform {
+    let suffix = std::env::var(STARTER_SUFFIX).expect("the suffix");
+    ade_platform::native(PlatformConfig {
+        paths_override: Some(ade_platform::fake::test_paths(&root, &suffix).expect("test paths")),
+        root_override: Some(root),
+        instance_suffix: Some(suffix),
+        ..PlatformConfig::default()
+    })
+    .expect("native platform")
+}
+
 /// The starter's half of the next row: this test binary again, in a job that lets nothing out.
 fn start_from_a_closed_job(root: PathBuf) {
     assert!(
         wait_until(WAIT, || root.join("in-the-job").exists()),
         "the test puts this process in its job"
     );
-    let suffix = std::env::var(STARTER_SUFFIX).expect("the suffix");
     let core = PathBuf::from(std::env::var_os(STARTER_CORE).expect("the core"));
-    let platform = ade_platform::native(PlatformConfig {
-        paths_override: Some(ade_platform::fake::test_paths(&root, &suffix).expect("test paths")),
-        root_override: Some(root),
-        instance_suffix: Some(suffix),
-        ..PlatformConfig::default()
-    })
-    .expect("native platform");
+    let platform = starter_platform(root);
     let lifetime = &platform.lifetime;
     assert_eq!(lifetime.install(&core).expect("install"), Installed::Yes);
     assert_eq!(
@@ -508,6 +514,64 @@ fn windows_core_outlives_the_job_that_started_it() {
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(task.core_pid(), Some(pid), "deleting the task leaves it");
         assert_eq!(lifetime.stop(WAIT).expect("stop"), Stopped::Graceful);
+    });
+}
+
+/// The core's half of the next row: this test binary again, as a core whose shutdown lasts until
+/// the test lets it end.
+fn drain_until_told(root: PathBuf) {
+    let platform = starter_platform(root.clone());
+    let guard = platform.lifetime.acquire_instance().expect("lock");
+    runtime().block_on(async {
+        tokio::time::timeout(WAIT, platform.lifetime.stop_requested())
+            .await
+            .expect("a stop request")
+    });
+    std::fs::write(root.join("draining"), b"").expect("tell the test");
+    assert!(
+        wait_until(WAIT, || root.join("drained").exists()),
+        "the test ends the drain"
+    );
+    drop(guard);
+}
+
+/// A second `stop()`, from another window, during a slow shutdown waits for it like the first.
+#[test]
+fn windows_second_stop_waits_for_the_drain() {
+    const NAME: &str = "windows_second_stop_waits_for_the_drain";
+    if let Some(root) = std::env::var_os(STARTER_ROOT) {
+        return drain_until_told(root.into());
+    }
+    bounded(NAME, || {
+        let env = native(NAME);
+        let Side::Native(config) = &env.side else {
+            unreachable!()
+        };
+        let root = config.root_override.clone().expect("a test root");
+        std::fs::create_dir_all(&root).expect("the test root");
+        let mut core = Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", NAME, "--nocapture"])
+            .env(STARTER_ROOT, &root)
+            .env(STARTER_SUFFIX, suffix(&env))
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("start the core");
+        let lifetime = &env.platform.lifetime;
+        let live = wait_until(WAIT, || matches!(lifetime.running(), Ok(Some(_))));
+        let (draining, first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| lifetime.stop(WAIT));
+            let draining = wait_until(WAIT, || root.join("draining").exists());
+            let second = scope.spawn(|| lifetime.stop(WAIT));
+            // Long enough for a second stop that does not wait to have ended the core.
+            std::thread::sleep(Duration::from_secs(1));
+            std::fs::write(root.join("drained"), b"").expect("end the drain");
+            (draining, first.join(), second.join())
+        });
+        let status = core.wait().expect("the core's end");
+        assert!(live && draining, "live: {live}, draining: {draining}");
+        let stopped = [first, second].map(|stop| stop.expect("no panic").expect("stop"));
+        assert_eq!(stopped, [Stopped::Graceful, Stopped::Graceful]);
+        assert!(status.success(), "the core ended by itself: {status}");
     });
 }
 

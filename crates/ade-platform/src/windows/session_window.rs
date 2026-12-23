@@ -71,10 +71,13 @@ impl Drop for StopListener {
     }
 }
 
-fn listen(quit: &Event, mut stop: Option<Event>, asked: &dyn Fn(StopCause)) {
+fn listen(quit: &Event, stop: Option<Event>, asked: &dyn Fn(StopCause)) {
+    // `stop` stays open until the end: its name goes with the last handle, and a second `stop()`
+    // that finds no event ends the core by force in the middle of its shutdown.
+    let mut awaited = stop.as_ref();
     loop {
-        let handles = [quit.raw(), stop.as_ref().unwrap_or(quit).raw()];
-        let count = 1 + u32::from(stop.is_some());
+        let handles = [quit.raw(), awaited.unwrap_or(quit).raw()];
+        let count = 1 + u32::from(awaited.is_some());
         // SAFETY: `count` handles that live through the wait.
         let woken = unsafe {
             MsgWaitForMultipleObjectsEx(
@@ -95,9 +98,9 @@ fn listen(quit: &Event, mut stop: Option<Event>, asked: &dyn Fn(StopCause)) {
                 // SAFETY: a message the queue has just given.
                 unsafe { DispatchMessageW(&message) };
             }
-        } else if woken == WAIT_OBJECT_0 + 1 && stop.is_some() {
+        } else if woken == WAIT_OBJECT_0 + 1 && awaited.is_some() {
             // The event stays set, so it is not waited for again.
-            stop = None;
+            awaited = None;
             asked(StopCause::StopRequest);
         } else {
             return;
