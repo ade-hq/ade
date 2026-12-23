@@ -625,13 +625,14 @@ fn tell(
 
 /// No account can take the agent (waiting.md 1). It is told as the block is written: the core stops
 /// an agent at its limit right after that, and a stopped one is not looked at. The block that a hold
-/// then leaves on the stopped agent is still the same stop.
+/// then leaves on the stopped agent is still the same stop. An agent that the plan stopped first has
+/// no block where no account is on hold.
 pub(crate) fn no_account(
     service: &Service,
     store: &mut Store,
     role: &str,
     (terminal, generation): (&str, u64),
-    block: &AccountMoveBlocked,
+    block: Option<&AccountMoveBlocked>,
     at: Millis,
 ) -> Result<(), TaskFault> {
     for id in store.task_open_for_role(role).map_err(|_| internal())? {
@@ -648,8 +649,8 @@ pub(crate) fn no_account(
             continue;
         };
         let stop = Stop {
-            wait: Some(block.block_id.clone()),
-            until: hold_end(block),
+            wait: block.map(|block| block.block_id.clone()),
+            until: block.and_then(hold_end),
             ..Stop::new(
                 TaskWorkerEndedReason::NoAccount,
                 TaskWorkerEndedEvidence::AdapterState,

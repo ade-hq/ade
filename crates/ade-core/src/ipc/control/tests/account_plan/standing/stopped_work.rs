@@ -106,8 +106,8 @@ async fn an_agent_whose_only_other_account_is_on_hold_is_told_with_the_end_of_th
     work.told_once(&core, &expected, &notice);
 }
 
-/// The core stops such an agent right after it has seen that no account can take it, so no later
-/// look at the tab could tell it.
+/// Two ways lead to such a stop, and both are over before the core could look at the tab again.
+/// This one: the agent stands at its own limit, and no account can take it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_the_core_stops_with_every_account_used_up_is_told_before_it_is_gone() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -143,12 +143,82 @@ async fn an_agent_that_the_core_stops_with_every_account_used_up_is_told_before_
         (adapter(&core, terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
     })
     .await;
-    for account in [&pair.first, &pair.second] {
-        account.reading(&core, 100, reset * 1000);
+    wait("the account's own reading of it", || {
+        let reading = "SELECT max(json_extract(value, '$.used_percent'))
+                       FROM account_readings, json_each(reading, '$.windows') WHERE account_id = ?1";
+        let used: Option<f64> = core
+            .db()
+            .query_row(reading, [&pair.first.id], |row| row.get(0))
+            .unwrap();
+        used.is_some_and(|used| used >= 100.0).then_some(())
+    })
+    .await;
+    pair.second.reading(&core, 100, reset * 1000);
+    // A full reading of its own account would stop it the other way, in the next case.
+    pair.first.reading(&core, 20, reset * 1000);
+    idle(&core, &mut peer, terminal, &launch).await;
+    wait("the notice", || {
+        (!work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    stopped(&core, terminal).await;
+    two_looks(&core).await;
+    let (ended, at) = recorded(&core, &work);
+    assert!(ended["wait"].is_string(), "{ended}");
+    let expected = json!({"reason": "no_account", "evidence": "adapter_state",
+        "at": timestamp(at), "wait": ended["wait"]});
+    work.told_once(
+        &core,
+        &expected,
+        &work.notice("worker", USED_UP, at, None, at),
+    );
+}
+
+/// The other way: the reading of the agent's account is full, so the plan stops the agent as it
+/// stands, and then finds no account for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_the_plan_stops_at_a_full_account_is_told_when_no_other_has_room() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut lead = lead(&core, &mut owner, &pair, "lead").await;
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let work = lead.gives(&started).await;
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+    for account in [&pair.second, &pair.first] {
+        account.reading(&core, 100, now() + 60 * MINUTE);
     }
-    let idle = json!({"hook_event_name": "Notification", "notification_type": "idle_prompt",
-        "session_id": session});
-    hook(&mut peer, terminal, "Notification", idle).await;
+    check_gates(&core, &pair.project);
+    stopped(&core, terminal).await;
+    wait("the notice", || {
+        (!work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let (_, at) = recorded(&core, &work);
+    let expected = json!({"reason": "no_account", "evidence": "adapter_state",
+        "at": timestamp(at)});
+    work.told_once(
+        &core,
+        &expected,
+        &work.notice("worker", USED_UP, at, None, at),
+    );
+}
+
+const USED_UP: &str = "Its limit is used up and no other account has room.";
+
+/// The first generation of this tab has ended.
+async fn stopped(core: &Core, terminal: &Value) {
     wait("the stop by the core", || {
         let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
         let terminal = [terminal["id"].as_str()];
@@ -157,12 +227,6 @@ async fn an_agent_that_the_core_stops_with_every_account_used_up_is_told_before_
             .unwrap()
     })
     .await;
-    two_looks(&core).await;
-    let (ended, at) = recorded(&core, &work);
-    let expected = json!({"reason": "no_account", "evidence": "adapter_state",
-        "at": timestamp(at), "wait": ended["wait"]});
-    let what = "Its limit is used up and no other account has room.";
-    work.told_once(&core, &expected, &work.notice("worker", what, at, None, at));
 }
 
 const RECOVERY: &str = "recovery_confirm_ms = 5000\nrecovery_watch_ms = 300\n\

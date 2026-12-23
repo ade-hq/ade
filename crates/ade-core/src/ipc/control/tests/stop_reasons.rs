@@ -1,7 +1,10 @@
 //! What whoever gave out the work hears when its worker stops (docs/contracts/tasks.md 2.4 and
 //! 3.2), on a running core. The client's own reports go in; the record on the assignment, its
 //! journal row and the notice come out.
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    slice,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use chrono::TimeZone;
 
@@ -157,7 +160,7 @@ impl Work {
     #[track_caller]
     pub(super) fn told_once(&self, core: &Core, record: &Value, notice: &str) {
         assert_eq!(self.ended(core), *record);
-        assert_eq!(self.rows(core), [record.clone()]);
+        assert_eq!(self.rows(core), slice::from_ref(record));
         let told = self.told(core);
         assert_eq!(told.len(), 1, "{told:?}");
         assert_eq!(told[0].0["result"], record["reason"]);
@@ -210,6 +213,11 @@ pub(super) async fn until(what: &str, mut holds: impl FnMut() -> bool) {
     })
     .await
     .unwrap_or_else(|_| panic!("waiting for {what}"));
+}
+
+/// Two facts of one millisecond have no order: the next one comes after this time.
+async fn passed(at: i64) {
+    until("the next millisecond", || now() > at).await;
 }
 
 /// The fixture's Claude, whose processes can end by themselves and can start a build.
@@ -567,9 +575,10 @@ async fn a_stop_is_told_once_with_its_reason_its_time_and_where_to_look() {
 
         // The agent works again: the stop is over, and the next one is told anew.
         work.recorded_at(&core, since);
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        passed(since).await;
         worker.begins(&core, "Go on");
-        assert_eq!(work.ended(&core), Value::Null, "{key}");
+        // The core's next look at the tab sees it, not the report itself.
+        until("the end of the stop", || work.ended(&core).is_null()).await;
         worker.stops(&core);
         worker.looks(&core, worker.since(&core) + MINUTE);
         assert_eq!(work.rows(&core).len(), 2, "{key}");
@@ -845,7 +854,7 @@ async fn an_open_question_and_a_person_at_the_tab_give_a_stop_its_time_again() {
     asks.looks(&core, now() + 60 * MINUTE);
     assert!(work.rows(&core).is_empty(), "it waits for its answer");
     let answer = json!({"project_id": team.project, "to": to(&asks.started["role"]["id"]),
-        "reply_to": question, "text": "The second one."});
+        "kind": "answer", "reply_to": question, "text": "The second one."});
     lead.does("mail.send", answer).await;
     let answered: i64 = core
         .db()
@@ -865,8 +874,7 @@ async fn an_open_question_and_a_person_at_the_tab_give_a_stop_its_time_again() {
     let work = lead.gives(&helped.started).await;
     helped.begins(&core, "Count the rows");
     helped.reports(&core, "StopFailure", json!({"error": "server_error"}));
-    // The input is not in the millisecond of the end.
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    passed(helped.since(&core)).await;
     helped.types(&core, "Try again");
     let typed = || helped.adapter(&core).last_input();
     until("the person's input", || typed().is_some()).await;
@@ -913,7 +921,7 @@ async fn a_fresh_session_gets_a_notice_read_just_before_its_start_again_and_only
         let mut lead = agent.leads(&core, &team).await;
         agent.begins(&core, "Give out the work");
         let notice = one_stop(&core, &mut team, &mut lead, &format!("{key}-worker")).await;
-        assert_eq!(ids(&lead.inbox().await), [notice.clone()], "{key}");
+        assert_eq!(ids(&lead.inbox().await), slice::from_ref(&notice), "{key}");
         assert!(
             lead.inbox().await.is_empty(),
             "{key}: a notice is read once"
@@ -953,21 +961,21 @@ async fn a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed() {
         let stop = one_stop(&core, &mut team, &mut lead, &worker);
         let (answer, notice) = tokio::join!(wait, stop);
         let brought = ok(&answer)["messages"].as_array().unwrap().clone();
-        assert_eq!(ids(&brought), [notice.clone()], "{key}");
+        assert_eq!(ids(&brought), slice::from_ref(&notice), "{key}");
         let state = || -> String {
             let state = "SELECT state FROM messages WHERE id = ?1";
             let db = core.db();
             db.query_row(state, [&notice], |row| row.get(0)).unwrap()
         };
         until("the delivery", || state() == "delivered").await;
-        // Its lease does not run out, and the turn is not in the millisecond of the delivery.
+        // Its lease does not run out.
         let service = core.service();
         let shared = service.store_handle().unwrap();
         let later = now() + 2 * service.mail.lease_ms;
         crate::tasks::mail::tick(&service, &mut shared.lock().unwrap(), later);
         assert_eq!(state(), "delivered", "{key}");
         drop((shared, service));
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        passed(now()).await;
 
         agent.begins(&core, NOTICE);
         if whole {

@@ -254,6 +254,8 @@ The 60 s are for a person who sits at the tab: an answered request, a new sign-i
 
 `at_limit` does not wait until the work is known to stand, as the person's row does. The lead may have another agent free now, and the reset can be days away. `goes_on` says whether the agent will go on without anybody: Claude Code in a terminal by itself, a role with ADE's recovery for this case (recovery.md), or neither. `until` is the reset, or the end of a hold on the account. Both can become known after the stop was told, or stop being true: the record then follows them, without a row or a notice. `exited` carries `goes_on` too, when ADE will bring the role back. If that fails, the dispatcher gets the `recovery_failed` notice beside the PM.
 
+At the vendor's limit with no account left for it, the core stops the agent itself (accounts.md 4.4 and 5.2), and nobody looks at a stopped agent again. `no_account` is therefore told as the core finds that out, and it has no `wait` where the stopped tab keeps none.
+
 **When a turn has ended with nothing handed in.** All of these hold:
 
 1. The client reported the end of its last turn, and since then no prompt, no tool and no request came.

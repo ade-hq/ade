@@ -583,7 +583,14 @@ pub(super) fn wait_for_hold(
     store
         .record_move_block(&block, &role.id, at)
         .map_err(store_failure)?;
-    crate::tasks::ended::no_account(service, store, &role.id, (&row.id, generation), &block, at)?;
+    crate::tasks::ended::no_account(
+        service,
+        store,
+        &role.id,
+        (&row.id, generation),
+        Some(&block),
+        at,
+    )?;
     service.hub.publish(
         SubscriptionData::AccountMoveBlocked { block },
         row.project_id.clone(),

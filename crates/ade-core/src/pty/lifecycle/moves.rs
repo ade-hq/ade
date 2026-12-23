@@ -509,15 +509,34 @@ impl Manager {
                 Err(cause) => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &mut skipped);
+                    let held = skipped
+                        .iter()
+                        .any(|skip| skip.reason == MoveSkipReason::AccountHeld);
+                    let used_up = cause.code == ErrorCode::NoAccount
+                        && adapter.binding.gate_stop.as_ref().is_some_and(|stop| {
+                            stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                        });
+                    let mut db = store.lock().expect("store poisoned");
                     managed_plan::wait_for_hold(
                         service,
-                        &mut store.lock().expect("store poisoned"),
+                        &mut db,
                         &role,
                         generation,
                         &source.account_id,
                         None,
                         skipped,
                     )?;
+                    // Without a hold the stopped agent has no wait that could tell it.
+                    if used_up && !held {
+                        crate::tasks::ended::no_account(
+                            service,
+                            &mut db,
+                            &role.id,
+                            (terminal_id, generation),
+                            None,
+                            now(),
+                        )?;
+                    }
                     return Err(cause);
                 }
             };
@@ -1297,7 +1316,7 @@ impl Manager {
                     &mut store,
                     &role.id,
                     (&row.id, generation),
-                    &block,
+                    Some(&block),
                     at,
                 )?;
                 service.hub.publish(
