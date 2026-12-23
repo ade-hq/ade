@@ -319,6 +319,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - suite: core-library
+            name: Unit tests (core library)
           - suite: workspace
             name: Unit tests
           - suite: features
@@ -340,10 +342,15 @@ jobs:
         timeout-minutes: 1
         run: bun run test:ui
       - *build-web
-      - name: Run Rust workspace tests
+      # The two parts of `test:rust`: together they run each of its tests once.
+      - name: Run the core library's Rust tests
+        if: matrix.suite == 'core-library'
+        timeout-minutes: 14
+        run: bun run test:rust:core-library
+      - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
         timeout-minutes: 17
-        run: bun run test:rust
+        run: bun run test:rust:rest
       - name: Run Rust loopback and desktop tests
         if: matrix.suite == 'features'
         timeout-minutes: 20

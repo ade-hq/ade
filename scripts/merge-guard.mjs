@@ -9,6 +9,7 @@
 // another branch, quick.yml, ADE-116) publishes no gate check at all, so a
 // head with only quick runs has none: it needs the full gate.
 import { execFileSync } from "node:child_process";
+import { unitJobNames } from "./ci/quick-evidence.mjs";
 
 const repository = "ade-hq/ade";
 
@@ -124,6 +125,21 @@ if (
   fail("gate run is not this repository's own gate workflow");
 if (run.head_branch !== "main" && !run.head_branch?.startsWith("full/"))
   fail("gate run is not a push to main or to a full/ branch");
+// The gate job judges the unit jobs as one matrix, so it cannot tell that one of them is gone. A
+// lane that skips them on purpose lists none of their names, and the gate has judged that skip.
+const unitJobs = response
+  .flatMap((page) => page.check_runs)
+  .filter(
+    (check) =>
+      unitJobNames.includes(check.name) &&
+      check.check_suite?.id === gate.check_suite?.id,
+  );
+if (unitJobs.length)
+  for (const name of unitJobNames) {
+    const matches = unitJobs.filter((check) => check.name === name);
+    if (matches.length !== 1 || matches[0].conclusion !== "success")
+      fail(`gate run has no successful job "${name}"`);
+  }
 if (git("status", "--porcelain", "--untracked-files=all"))
   fail("working tree is not clean");
 if (dry) console.log(`git merge --ff-only ${sha}`);

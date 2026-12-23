@@ -42,7 +42,8 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   const fixture = JSON.parse(process.env.ADE_FIXTURE);
   console.log(JSON.stringify([{ check_runs: fixture.checks.map((check) => ({
     id: check.id, name: check.name, head_sha: "${sha}", status: "completed",
-    conclusion: "success", app: { slug: "github-actions" },
+    conclusion: check.conclusion ?? "success", app: { slug: "github-actions" },
+    check_suite: { id: check.suite ?? 1 },
   })) }]));
 } else if (endpoint === "repos/ade-hq/ade/actions/jobs/1") {
   const fixture = JSON.parse(process.env.ADE_FIXTURE);
@@ -69,6 +70,13 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   );
 
   const guard = fileURLToPath(new URL("./merge-guard.mjs", import.meta.url));
+  const coreLibrary = "Unit tests (core library)";
+  const gateCheck = { id: 1, name: "gate" };
+  const unitChecks = [
+    { id: 2, name: "Unit tests" },
+    { id: 3, name: coreLibrary },
+    { id: 4, name: "Unit tests (loopback and desktop)" },
+  ];
   const hosted = {
     labels: ["ubuntu-24.04"],
     runner: "GitHub Actions 7",
@@ -78,7 +86,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     path: ".github/workflows/gate.yml",
     repository: "ade-hq/ade",
     // The check runs of the head, as the API lists them.
-    checks: [{ id: 1, name: "gate" }],
+    checks: [gateCheck, ...unitChecks],
   };
   const cases = [
     { name: "a push run on a hosted runner", fixture: hosted, error: null },
@@ -137,6 +145,47 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       error: "merge-guard: no gate check run on exact head: run the full gate",
     },
   ];
+  const noCoreLibrary = `merge-guard: gate run has no successful job "${coreLibrary}"`;
+  const withoutCoreLibrary = unitChecks.filter(
+    (check) => check.name !== coreLibrary,
+  );
+  const quickUnits = unitChecks.map((check) => ({
+    ...check,
+    id: check.id + 10,
+    suite: 2,
+  }));
+  for (const [name, checks, error] of [
+    [
+      "a gate that skipped the unit jobs: the quick run has them",
+      [
+        gateCheck,
+        { id: 2, name: "matrix.name", conclusion: "skipped" },
+        ...quickUnits,
+      ],
+      null,
+    ],
+    [
+      "a gate run without the core library's job, as before the split",
+      [gateCheck, ...withoutCoreLibrary],
+      noCoreLibrary,
+    ],
+    [
+      "the job the gate run lacks passed in another run only",
+      [gateCheck, ...withoutCoreLibrary, ...quickUnits],
+      noCoreLibrary,
+    ],
+    [
+      "a gate run with only the core library's job",
+      [gateCheck, unitChecks[1]],
+      'merge-guard: gate run has no successful job "Unit tests"',
+    ],
+    ...["failure", "cancelled", "skipped"].map((conclusion) => [
+      `the core library's job ended as ${conclusion}`,
+      [gateCheck, ...withoutCoreLibrary, { ...unitChecks[1], conclusion }],
+      noCoreLibrary,
+    ]),
+  ])
+    cases.push({ name, fixture: { ...hosted, checks }, error });
   for (const { name, fixture, error } of cases) {
     await t.test(name, () => {
       const result = spawnSync(

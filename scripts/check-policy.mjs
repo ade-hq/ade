@@ -1016,8 +1016,96 @@ function checkBrowserShardGate(file, jobs) {
   );
 }
 
+// `quick` and `gate` see the unit matrix as one result, and a row or a step that is gone leaves
+// that result green. So the rows, and the tests each of them runs, are fixed here.
+const unitSuites = {
+  "core-library": ["bun run test:rust:core-library"],
+  workspace: ["bun run test:ui", "bun run test:rust:rest"],
+  features: ["bun run test:rust:loopback\nbun run test:rust:desktop-e2e"],
+};
+
+function requireUnitSuites(jobs, aggregate) {
+  const { unit } = jobs;
+  const { include, ...axes } = unit?.strategy?.matrix ?? {};
+  assert.deepEqual(
+    [Object.keys(axes), include?.map(({ suite }) => suite)],
+    [[], Object.keys(unitSuites)],
+    `the unit matrix must have exactly the suites ${Object.keys(unitSuites).join(", ")}`,
+  );
+  assert.ok(
+    !unit["continue-on-error"],
+    "the unit job must not continue on error",
+  );
+  const tests = unit.steps.filter((step) => /\btest:/.test(step.run ?? ""));
+  for (const [suite, expected] of Object.entries(unitSuites))
+    assert.deepEqual(
+      tests
+        .filter(
+          (step) =>
+            step.if === `matrix.suite == '${suite}'` &&
+            !step["continue-on-error"],
+        )
+        .map((step) => step.run.trim()),
+      expected,
+      `the unit suite ${suite} must run exactly its own tests`,
+    );
+  assert.equal(
+    tests.length,
+    Object.values(unitSuites).flat().length,
+    "every test step of the unit job must belong to one suite",
+  );
+  assert.ok(
+    jobs[aggregate]?.needs?.includes("unit"),
+    `${aggregate} must need the unit jobs`,
+  );
+}
+
+function checkUnitSuites(file, jobs, aggregate) {
+  try {
+    requireUnitSuites(jobs, aggregate);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  const core = (step) => step.run === unitSuites["core-library"][0];
+  for (const [change, message] of [
+    [
+      ({ unit }) => {
+        const { matrix } = unit.strategy;
+        matrix.include = matrix.include.filter(
+          ({ suite }) => suite !== "core-library",
+        );
+      },
+      /must have exactly the suites/,
+    ],
+    [
+      ({ unit }) => {
+        unit.steps = unit.steps.filter((step) => !core(step));
+      },
+      /suite core-library must run exactly its own tests/,
+    ],
+    [
+      ({ unit }) => {
+        unit.steps.find(core)["continue-on-error"] = true;
+      },
+      /suite core-library must run exactly its own tests/,
+    ],
+    [
+      (changed) => {
+        changed[aggregate].needs = ["plan", "check"];
+      },
+      /must need the unit jobs/,
+    ],
+  ]) {
+    const changed = structuredClone(jobs);
+    change(changed);
+    assert.throws(() => requireUnitSuites(changed, aggregate), message);
+  }
+}
+
 function checkLanePolicy(file, workflow, jobs) {
   const quick = file === ".github/workflows/quick.yml";
+  checkUnitSuites(file, jobs, quick ? "quick" : "gate");
   if (quick && Object.keys(workflow.on ?? {}).join() !== "push")
     fail(file, "quick must only trigger on a work branch push");
   if (!quick) {

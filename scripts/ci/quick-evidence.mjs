@@ -5,10 +5,14 @@ const requiredSteps = {
     "Run the source checks, the web build and Clippy",
     "Check the built UI as a stand publication would",
   ],
+  "Unit tests (core library)": [
+    "Build web assets",
+    "Run the core library's Rust tests",
+  ],
   "Unit tests": [
     "Run Vitest",
     "Build web assets",
-    "Run Rust workspace tests",
+    "Run the other Rust workspace tests",
     "Prove the local-test guard",
   ],
   "Unit tests (loopback and desktop)": [
@@ -17,6 +21,11 @@ const requiredSteps = {
   ],
   quick: ["Require the quick lane to pass"],
 };
+
+// The jobs of the `unit` matrix, under the names a run lists them by.
+export const unitJobNames = Object.keys(requiredSteps).filter((name) =>
+  name.startsWith("Unit tests"),
+);
 
 export function findReusableQuickRun(read, { repository, branch, sha }) {
   const base = `repos/${repository}/actions`;
