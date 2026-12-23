@@ -144,6 +144,16 @@ for (const language of ["ru", "en"] as const) {
       });
     };
 
+    // On a phone the list is a sheet as wide as the window.
+    const offTheEdge = async (page: Page) => {
+      if (width === 390) return;
+      const list = await page
+        .locator(".dropdown[data-open] .dropdown-popup")
+        .boundingBox();
+      if (!list) throw new Error("The list is not open");
+      expect(list.x + list.width).toBeLessThanOrEqual(width - 8);
+    };
+
     test.describe(`folder cleanup, ${language} at ${String(width)}px`, () => {
       test.use({
         locale: text.locale,
@@ -166,6 +176,7 @@ for (const language of ["ru", "en"] as const) {
         const automatic = page.getByRole("option", { name: text.automatic });
         await expect(automatic).toHaveAttribute("aria-disabled", "true");
         await expect(automatic).toContainText(text.later);
+        await offTheEdge(page);
         await frame(page, info, "computer-list");
         await automatic.click({ force: true });
         expect(await changes(page)).toEqual([]);
@@ -198,6 +209,7 @@ for (const language of ["ru", "en"] as const) {
         const automatic = page.getByRole("option", { name: text.automatic });
         await expect(automatic).toHaveAttribute("aria-disabled", "true");
         await expect(automatic).toContainText(text.later);
+        await offTheEdge(page);
         await frame(page, info, "project-list");
 
         for (const [value, name] of [
