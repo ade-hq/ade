@@ -713,6 +713,8 @@ export const en = {
         `Continues on “${account}”: this conversation cannot move to “${chosen}”. Your choice applies to the next new session.`,
       refused: (account: string, reason: string) =>
         `The agent did not start. You chose “${account}” for it, but ${reason}.`,
+      refusedRunning: (account: string, reason: string) =>
+        `The agent was not restarted and goes on as before. You chose “${account}” for it, but ${reason}.`,
       reasons: {
         limitUntil: (until: string) =>
           `its subscription limit is used up until ${moment(until)}`,
@@ -732,6 +734,8 @@ export const en = {
       chooseAnother: "Choose another account",
       changed: (from: string, to: string) =>
         `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+      changedRunning: (from: string, to: string) =>
+        `The agent was not restarted and goes on as before: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
     },
     /** ADE-489: a start that an account's hold refused. */
     held: {

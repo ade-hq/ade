@@ -2646,6 +2646,7 @@ const fieldNames = {
     "Усилие",
     "Песочница рабочей копии",
     "Язык ответов",
+    "Права",
   ],
   en: [
     "Client",
@@ -2654,6 +2655,7 @@ const fieldNames = {
     "Effort",
     "Worktree sandbox",
     "Answer language",
+    "Permissions",
   ],
 };
 const listLine = { ru: "Из настроек клиента", en: "From client settings" };
