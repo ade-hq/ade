@@ -447,3 +447,215 @@ fn session_members(
     }
     Some(selected)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    use super::*;
+    use crate::ProcessIdentity;
+
+    /// A shell that leads its own session and runs `script`; the whole session dies with it.
+    struct Session(Child);
+
+    impl Session {
+        fn start(script: &str) -> Self {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]).stdout(Stdio::null());
+            // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
+            Self(command.spawn().expect("start the session"))
+        }
+
+        fn record(&self, boot: &BootId) -> RecordedTree {
+            let root = ProcInfo::read(self.0.id()).expect("read the session's root");
+            RecordedTree {
+                tag: "load:1".into(),
+                containment: Containment::Session {
+                    sid: root.pid,
+                    tty: None,
+                },
+                root: root.identity(boot),
+                members: Vec::new(),
+            }
+        }
+
+        fn alive_members(&self) -> usize {
+            libproc::snapshot(Instant::now() + SAMPLE_BOUND)
+                .processes
+                .iter()
+                .filter(|info| {
+                    info.alive && (info.pid == self.0.id() || info.in_session(self.0.id()))
+                })
+                .count()
+        }
+    }
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            // SAFETY: kill takes plain integers; the negative pid names the session's group.
+            unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
+            let _ = self.0.wait();
+        }
+    }
+
+    fn spin(duration: Duration) {
+        let started = Instant::now();
+        let mut value = 0_u64;
+        while started.elapsed() < duration {
+            value = std::hint::black_box(value.wrapping_mul(31).wrapping_add(7));
+        }
+    }
+
+    fn sysctl(name: &str) -> String {
+        let output = Command::new("/usr/sbin/sysctl")
+            .args(["-n", name])
+            .output()
+            .expect("run sysctl");
+        String::from_utf8(output.stdout).expect("sysctl prints text")
+    }
+
+    fn wait_for(mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(
+                Instant::now() < deadline,
+                "the condition did not come in time"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn host_ticks_carry_on_past_a_counter_wrap() {
+        let mut ticks = WideTicks::default();
+        let first = ticks.advance([u32::MAX - 5, 10, u32::MAX, 0]);
+        let second = ticks.advance([4, 30, 9, 0]);
+        assert_eq!(second[0] - first[0], 10);
+        assert_eq!(second[1] - first[1], 20);
+        assert_eq!(second[2] - first[2], 10);
+        assert_eq!(second[3], 0);
+    }
+
+    #[test]
+    fn cpu_counters_are_nanoseconds_of_every_state_and_of_idle() {
+        let counters = cpu_counters([100, 50, 800, 50], 10_000_000).unwrap();
+        assert_eq!(counters.total, 10_000_000_000);
+        assert_eq!(counters.idle, 8_000_000_000);
+    }
+
+    #[test]
+    fn memory_used_is_app_wired_and_compressed_pages() {
+        // SAFETY: vm_statistics64 holds only integers, for which zero is valid.
+        let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        stats.internal_page_count = 100;
+        stats.purgeable_count = 10;
+        stats.wire_count = 20;
+        stats.compressor_page_count = 5;
+        stats.external_page_count = 1_000;
+        stats.free_count = 1_000;
+        assert_eq!(memory_used(&stats, 16_384), Some(115 * 16_384));
+    }
+
+    #[test]
+    fn mach_time_turns_into_nanoseconds_by_the_timebase() {
+        assert_eq!(mach_nanoseconds(24, (125, 3)), 1_000);
+        assert_eq!(mach_nanoseconds(1_000, (1, 1)), 1_000);
+        assert_eq!(mach_nanoseconds(u64::MAX, (125, 3)), u64::MAX);
+    }
+
+    #[test]
+    fn machine_counters_agree_with_sysctl_and_follow_a_busy_thread() {
+        let source = MacMachineLoad::default();
+        let root = std::env::temp_dir();
+        let first = source.read(&root).unwrap();
+        let started = Instant::now();
+        spin(Duration::from_millis(400));
+        let second = source.read(&root).unwrap();
+        let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
+
+        let memory: u64 = sysctl("hw.memsize").trim().parse().unwrap();
+        assert_eq!(second.ram_total_bytes, memory);
+        assert!(second.ram_used_bytes > 0 && second.ram_used_bytes <= memory);
+        assert!(second.disk_total_bytes > 0);
+        assert!(second.disk_available_bytes <= second.disk_total_bytes);
+        let logical: u64 = sysctl("hw.logicalcpu").trim().parse().unwrap();
+        let machine = second.cpu.total - first.cpu.total;
+        assert!(
+            machine >= logical * elapsed / 2 && machine <= logical * elapsed * 2,
+            "{machine} ns of CPU over {elapsed} ns on {logical} CPUs"
+        );
+        assert!(second.cpu.percent_since(&first.cpu).is_some());
+        let reported: f64 = sysctl("vm.loadavg")
+            .trim_matches(|character: char| {
+                character == '{' || character == '}' || character.is_whitespace()
+            })
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let reported = (reported * 100.0).round() as i64;
+        assert!((i64::from(second.load_1m_hundredths) - reported).abs() <= 100);
+    }
+
+    #[test]
+    fn a_session_tree_carries_the_cpu_and_memory_of_its_children() {
+        let source = MacMachineLoad::default();
+        let boot = libproc::boot_id();
+        let session = Session::start("yes > /dev/null & yes > /dev/null & wait");
+        let _outsider = Session::start("exec yes > /dev/null");
+        wait_for(|| session.alive_members() == 3);
+        let record = session.record(&boot);
+
+        let first = source
+            .read_processes(&boot, std::slice::from_ref(&record), None)
+            .unwrap();
+        assert_eq!(first.trees[0].count, 3);
+        assert_eq!(first.trees[0].cpu_ticks, 0);
+        let started = Instant::now();
+        std::thread::sleep(Duration::from_millis(600));
+        let second = source
+            .read_processes(&boot, &[record], Some(&first.ticks))
+            .unwrap();
+        let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
+
+        let tree = &second.trees[0];
+        assert_eq!(tree.count, 3, "the outsider's session stays out");
+        assert!(
+            tree.cpu_ticks >= elapsed / 2,
+            "two spinners used {} ns over {elapsed} ns",
+            tree.cpu_ticks
+        );
+        assert!(tree.rss_bytes > 0);
+        assert!(second.adehq.count >= 1, "this process stands for the core");
+        assert!(second.other.count >= 1);
+    }
+
+    #[test]
+    fn a_tree_whose_root_is_another_process_counts_nothing() {
+        let source = MacMachineLoad::default();
+        let boot = libproc::boot_id();
+        let session = Session::start("yes > /dev/null & wait");
+        wait_for(|| session.alive_members() == 2);
+        let mut record = session.record(&boot);
+        let started: u128 = record.root.started.parse().unwrap();
+        record.root = ProcessIdentity {
+            started: (started + 1).to_string(),
+            ..record.root
+        };
+
+        let sample = source.read_processes(&boot, &[record], None).unwrap();
+        assert_eq!(sample.trees[0].count, 0);
+        assert_eq!(sample.trees[0].rss_bytes, 0);
+    }
+}
