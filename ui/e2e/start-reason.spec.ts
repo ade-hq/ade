@@ -12,8 +12,11 @@ type Failure = { code: string; detail: string; cause: string };
 declare global {
   interface Window {
     ADE_TEST_START: {
-      /** What the next tries meet; `hold` keeps one running. */
-      mode: "refuse" | "hold" | "silent" | "ok";
+      /**
+       * What the next tries meet: `hold` keeps one running, and `checked`
+       * lets a browser's check of its device through and refuses the rest.
+       */
+      mode: "refuse" | "checked" | "hold" | "silent" | "ok";
       failure: Failure;
       /** Ends the held try with the mode set by then. */
       release(): void;
@@ -130,6 +133,7 @@ function fakeStart(
 
   if (options.browser) {
     localStorage.setItem("ade.lan.device.v1", "fixture-phone-grant");
+    let sockets = 0;
     class FixtureSocket {
       static OPEN = 1;
       readyState = 0;
@@ -140,8 +144,11 @@ function fakeStart(
 
       constructor() {
         drop = () => this.close();
+        sockets += 1;
+        const refused =
+          test.mode === "refuse" || (test.mode === "checked" && sockets > 1);
         queueMicrotask(() => {
-          if (test.mode === "refuse") this.close();
+          if (refused) this.close();
           else {
             this.readyState = FixtureSocket.OPEN;
             this.onopen?.();
@@ -243,14 +250,6 @@ async function open(
 
 const banner = '[data-core="failed"]';
 
-/** What an empty list offers: its words, the setup checks and the add button. */
-const emptyParts = [".empty-list", ".setup-checks", "[data-new-project]"];
-
-async function expectEmptyList(page: Page, shown: boolean) {
-  for (const part of emptyParts)
-    await expect(page.locator(part)).toHaveCount(shown ? 1 : 0);
-}
-
 /** Ends the connection; every try after it fails until the mode changes. */
 async function disconnect(page: Page) {
   await page.evaluate(() => {
@@ -278,6 +277,12 @@ const words = {
     trying: "Trying again…",
     nextTry: "Next try in 10 sec.",
     retry: "Retry now",
+    loading: "Loading projects…",
+    noProjects: "No projects yet",
+    check: "Check setup",
+    skip: "Skip",
+    add: "Add existing",
+    cancel: "Cancel",
   },
   ru: {
     noAnswer: "Ядро adehq не отвечает.",
@@ -287,8 +292,65 @@ const words = {
     trying: "Пробуем ещё раз…",
     nextTry: "Следующая попытка через 10 с.",
     retry: "Повторить сейчас",
+    loading: "Загружаем проекты…",
+    noProjects: "Проектов пока нет",
+    check: "Проверить",
+    skip: "Пропустить",
+    add: "Добавить существующий",
+    cancel: "Отмена",
   },
 } as const;
+
+type Words = (typeof words)["en" | "ru"];
+
+const setup = (page: Page) => page.locator(".setup-checks");
+const addButton = (page: Page) => page.locator("[data-new-project]");
+
+/** Before the first list nothing is said of projects, and nothing is offered. */
+async function expectNeverRead(page: Page, text: Words) {
+  await expect(page.locator(banner)).toBeVisible();
+  await expect(page.getByText(text.loading, { exact: true })).toBeVisible();
+  await expect(page.locator(".empty-list")).toHaveCount(0);
+  await expect(setup(page)).toHaveCount(0);
+  await expect(addButton(page)).toHaveCount(0);
+}
+
+/** A list read empty: what needs the core waits for it, the rest stands. */
+async function expectReadEmpty(page: Page, text: Words, connected: boolean) {
+  await expect(page.locator(".empty-list")).toContainText(text.noProjects);
+  const check = setup(page).getByRole("button", {
+    name: text.check,
+    exact: true,
+  });
+  await expect(check).toBeEnabled({ enabled: connected });
+  await expect(addButton(page)).toHaveText(text.add);
+  await expect(addButton(page)).toBeEnabled({ enabled: connected });
+  await expect(
+    setup(page).getByRole("button", { name: text.skip, exact: true }),
+  ).toBeEnabled();
+}
+
+/** The connection is back: the add form opens, and the checks run. */
+async function expectUsable(page: Page, text: Words) {
+  await expectReadEmpty(page, text, true);
+  await addButton(page).click();
+  const form = page.getByRole("dialog", { name: text.add });
+  await expect(form).toBeVisible();
+  await form.getByRole("button", { name: text.cancel, exact: true }).click();
+  await expect(form).toBeHidden();
+  await setup(page)
+    .getByRole("button", { name: text.check, exact: true })
+    .click();
+  await expect(setup(page).locator(".setup-check-results")).toBeVisible();
+}
+
+async function expectSkips(page: Page, text: Words) {
+  await setup(page)
+    .getByRole("button", { name: text.skip, exact: true })
+    .click();
+  await expect(setup(page)).toHaveCount(0);
+  await expect(page.locator(".empty-list")).toContainText(text.noProjects);
+}
 
 async function frame(
   page: Page,
@@ -375,7 +437,7 @@ for (const language of ["ru", "en"] as const) {
     await open(page, { lang: language, mode: "ok", browser: true });
     await expect(page.locator("[data-ui-ready]")).toBeVisible();
     await expect(page.locator("[data-core]")).toHaveCount(0);
-    await expectEmptyList(page, true);
+    await expectReadEmpty(page, text, true);
     await disconnect(page);
     const failed = page.locator(banner);
     await expect(failed).toContainText(text.noConnection);
@@ -383,26 +445,41 @@ for (const language of ["ru", "en"] as const) {
     await expect(failed.locator(".core-problem")).not.toContainText(
       /\bcore\b|ядр/i,
     );
-    // The projects were not read, so the page does not say there are none.
-    await expectEmptyList(page, false);
+    // It read the list, and the list was empty: that stays true.
+    await expectReadEmpty(page, text, false);
     await frame(page, info, "browser", language, 390);
     await reconnect(page);
-    await expectEmptyList(page, true);
+    await expectUsable(page, text);
+    await disconnect(page);
+    await expectSkips(page, text);
+  });
+
+  test(`a browser that never read the list says nothing of projects, ${language}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, { lang: language, mode: "checked", browser: true });
+    await expect(page.locator(banner)).toContainText(text.noConnection);
+    await expectNeverRead(page, text);
+    await frame(page, info, "browser-first", language, 390);
+    await reconnect(page);
+    await expectReadEmpty(page, text, true);
   });
 }
 
-test("the window without a core does not say there are no projects", async ({
+test("a window that never read the list says nothing of projects, and one that read it empty keeps it", async ({
   page,
 }) => {
   await open(page, {});
-  await expect(page.locator(banner)).toBeVisible();
-  await expectEmptyList(page, false);
+  await expectNeverRead(page, words.en);
   await reconnect(page);
-  await expectEmptyList(page, true);
+  await expectReadEmpty(page, words.en, true);
   await disconnect(page);
-  await expectEmptyList(page, false);
+  await expectReadEmpty(page, words.en, false);
   await reconnect(page);
-  await expectEmptyList(page, true);
+  await expectUsable(page, words.en);
+  await disconnect(page);
+  await expectSkips(page, words.en);
 });
 
 for (const browser of [true, false])

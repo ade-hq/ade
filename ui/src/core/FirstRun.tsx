@@ -189,7 +189,6 @@ function showRootHint(): boolean {
 function CoreFirstRun(props: {
   core: CoreActions;
   projects: readonly Project[];
-  unread: boolean;
 }) {
   // Decided once, on the list the window opened with; read in a memo, since
   // the list may still be loading when the rail is drawn.
@@ -202,7 +201,7 @@ function CoreFirstRun(props: {
   const desktop = isTauri();
   return (
     <>
-      <Show when={!props.unread && startedEmpty() && !skipped()}>
+      <Show when={startedEmpty() && !skipped()}>
         <SetupChecks
           core={props.core}
           onSkip={() => {
@@ -214,11 +213,7 @@ function CoreFirstRun(props: {
       </Show>
       <Show
         when={
-          !props.unread &&
-          startedEmpty() &&
-          !hidden() &&
-          desktop &&
-          props.core.projectsRoot()
+          startedEmpty() && !hidden() && desktop && props.core.projectsRoot()
         }
       >
         {(root) => {
@@ -260,13 +255,7 @@ function CoreFirstRun(props: {
 }
 
 /** The hint on the real source; nothing on the demo. */
-export function FirstRun(props: {
-  projects: readonly Project[];
-  /** No list was read and there is no connection to read one. */
-  unread: boolean;
-}) {
+export function FirstRun(props: { projects: readonly Project[] }) {
   const core = useCore();
-  return core ? (
-    <CoreFirstRun core={core} projects={props.projects} unread={props.unread} />
-  ) : null;
+  return core ? <CoreFirstRun core={core} projects={props.projects} /> : null;
 }
