@@ -2559,6 +2559,15 @@ textarea.role-input {
   gap: var(--space-2);
 }
 
+/* It waits for its account's name: drawn as a disabled button, and still
+   takes the focus. */
+.agent-row-actions > .ov-button[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
+  color: var(--text-muted);
+  cursor: not-allowed;
+  transform: none;
+}
+
 /* A phone's width, 390 px included: the buttons go under the role. */
 @container (max-width: 30rem) {
   .agent-row-waiting,
