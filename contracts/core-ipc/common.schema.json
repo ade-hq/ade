@@ -2124,6 +2124,10 @@
         "position": { "type": "integer", "minimum": 0 },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "return_stop_pending": { "type": "boolean" },
+        "unsent_line": {
+          "description": "true while an unsent line may stand in the input of a running Claude Code generation (control.md 7.1). Omitted otherwise and from a core older than the field. The core does not see text deleted by hand.",
+          "type": "boolean"
+        },
         "unread_mail": { "type": "boolean" },
         "unread_mail_count": {
           "description": "How many messages unread_mail stands for. Absent without unread mail and from a core older than the field.",
@@ -3991,7 +3995,7 @@
       }
     },
     "AccountMoveLosses": {
-      "description": "What a failed move could not bring back (5.4): pending_continuation (a continuation the client had scheduled), prompt_input (text typed but not sent). Empty for moved.",
+      "description": "What a move could not bring along or back (5.4): pending_continuation (a continuation the client had scheduled; never for moved), prompt_input (text typed but not sent).",
       "type": "array",
       "maxItems": 2,
       "uniqueItems": true,

@@ -101,6 +101,9 @@ pub struct Terminal {
     pub restore_limit: Option<RestoreLimit>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub return_stop_pending: bool,
+    /// An unsent line may stand in Claude Code's input (control.md 7.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsent_line: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread_mail: bool,
     /// How many messages `unread_mail` stands for. Absent without unread mail.
@@ -153,6 +156,7 @@ impl Terminal {
             self.hand_session = None;
             self.waits = None;
             self.return_stop_pending = false;
+            self.unsent_line = false;
             self.unread_mail = false;
             self.unread_mail_count = None;
         }

@@ -144,6 +144,10 @@ pub(super) fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Op
         codex_binding::limit_prompt_at(adapter, input, at).ok()?
     } else {
         idle_at_limit(adapter, true, input, at).ok()?;
+        // Nobody asked for this end, so it leaves an unsent line alone (control.md 7.1).
+        if adapter.binding.client == AccountClient::ClaudeCode && process.writer.line_stands() {
+            return None;
+        }
         parse_limit_timestamp(&adapter.binding.state_since)?
     };
     Some(PromptKey {
@@ -1528,6 +1532,11 @@ impl Run {
         &self.service.pty
     }
 
+    fn losses(&self) -> Vec<MoveLoss> {
+        let launch = self.relaunch.as_ref();
+        launch.map_or_else(|| self.record.lost.clone(), |launch| launch.lost.clone())
+    }
+
     fn drive(self) {
         let retry = self
             .plan_pick
@@ -1738,6 +1747,11 @@ impl Run {
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
                     && process.writer.check_handover_idle(last_write, true)
                 {
+                    // The person asked for this move, so it names the line that goes with it.
+                    // Codex reports no prompt that would tell a sent line from this one.
+                    if self.record.client != AccountClient::Codex && process.writer.line_stands() {
+                        self.record.lost = vec![MoveLoss::PromptInput];
+                    }
                     return Ok(relaunch::InputHold::new(process));
                 }
                 if self.automatic.is_some() {
@@ -2269,7 +2283,10 @@ impl Run {
             let at = now();
             self.record.state = MoveState::Done;
             self.record.outcome = Some(MoveOutcome::Moved);
-            self.record.lost = Vec::new();
+            self.record.lost = self.losses();
+            self.record
+                .lost
+                .retain(|loss| *loss == MoveLoss::PromptInput);
             self.record.updated_at = at;
             self.record.finished_at = Some(at);
             if let Some(relaunch) = &self.relaunch {
@@ -2410,10 +2427,7 @@ impl Run {
         } else {
             MoveOutcome::OldLost
         });
-        self.record.lost = self
-            .relaunch
-            .as_ref()
-            .map_or_else(Vec::new, |launch| launch.lost.clone());
+        self.record.lost = self.losses();
         self.record.updated_at = at;
         self.record.finished_at = Some(at);
         self.save(&[])?;

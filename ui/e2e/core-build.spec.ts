@@ -22,6 +22,8 @@ interface FakeDesktop {
   unreadableProjects?: boolean;
   skipFolderTrust?: boolean;
   restoreSummary?: Session_RestoreEntry[];
+  /** An unsent line keeps the role as the window closes, and nothing reached it. */
+  draft?: boolean;
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
@@ -33,6 +35,7 @@ function fakeDesktop({
   unreadableProjects,
   skipFolderTrust,
   restoreSummary,
+  draft,
 }: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -109,8 +112,8 @@ function fakeDesktop({
             role_id: epoch,
             project_id: epoch,
             title: "Fixture role",
-            interrupted: true,
-            reason: "not_idle",
+            interrupted: !draft,
+            reason: draft ? "draft_possible" : "not_idle",
           },
         ],
       };
@@ -654,6 +657,47 @@ test("desktop close remembers the choice and restores stopped roles when the win
       "stop",
     ]);
 });
+
+for (const { width, height } of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+])
+  test(`closing the window names a role with a line that may be unsent at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 1,
+      folders,
+      draft: true,
+    });
+    await page.setViewportSize({ width, height });
+    await page.goto("./?section=settings&settings=general");
+    await page
+      .getByRole("radio", { name: "Спрашивать каждый раз" })
+      .first()
+      .check();
+    await page.evaluate(() => {
+      (
+        window as unknown as { ADE_FAKE_REQUEST_CLOSE: () => void }
+      ).ADE_FAKE_REQUEST_CLOSE();
+    });
+    const dialog = page.getByRole("dialog", { name: "При закрытии окна" });
+    await dialog
+      .getByRole("button", { name: "Остановить всех агентов" })
+      .click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "Эти агенты не остановлены.",
+    );
+    await expect(dialog.getByRole("listitem")).toHaveText(
+      "Fixture role · Возможно, неотправленный текст в терминале",
+    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await capture(page, info, `ade-531-window-close-ru-${width}`);
+  });
 
 test("Settings reflects the core's screen-reader preference without reloading", async ({
   page,

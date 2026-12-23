@@ -1766,3 +1766,103 @@ fn a_resume_after_a_crash_in_the_move_runs_on_the_source_whatever_the_default_is
     // The client's default home is the source's, whatever the default is now.
     assert_eq!(last.config, None);
 }
+
+/// A role in a project whose accounts change by themselves, before its limit.
+fn switching() -> Option<(Fixture, Value)> {
+    let (mut fixture, _) = moving(120_000)?;
+    fixture.account();
+    let (target, _) = fixture.mv_account("claude-second", "none");
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
+    ok(fixture.read(
+        "account.project.set",
+        json!({
+            "project_id":fixture.project,"auto_move":true,"allowed":[{"account_id":target,"spend_cap":null}],
+        }),
+    ));
+    Some((fixture, first))
+}
+
+#[test]
+fn no_automatic_move_takes_a_begun_line_along() {
+    let Some((mut fixture, first)) = switching() else {
+        return;
+    };
+    let (tab, session) = (first["terminal"]["id"].clone(), Fixture::mv_session(&first));
+    let mut person = Typist::attach(&fixture, &tab);
+    ok(person.type_text(&fixture, 1, "And the "));
+    let prompt = "<task-notification>\n<status>completed</status>\n</task-notification>";
+    let notice = json!({"session_id":session,"prompt":prompt});
+    fixture.mv_report(&tab, 1, Some("UserPromptSubmit"), notice);
+    // Claude's idle report counts five seconds after the last input.
+    std::thread::sleep(Duration::from_millis(5_100));
+    fixture.mv_at_limit(&first);
+    // The tab is looked at several times a second.
+    std::thread::sleep(Duration::from_millis(1_500));
+    for table in ["account_moves", "account_move_blocks"] {
+        let count = fixture.mv_count(&format!("SELECT COUNT(*) FROM {table}"), []);
+        assert_eq!(count, 0, "{table}");
+    }
+    let standing = fixture.mv_tab(&tab);
+    assert_eq!(standing["generation"], 1);
+    assert_eq!(standing["state"], "running");
+    assert_eq!(standing["unsent_line"], true);
+
+    // The line alone held it: once that is sent, the same role moves at its next limit.
+    ok(person.type_text(&fixture, 1, "tests\r"));
+    let own = json!({"session_id":session,"prompt":"And the tests"});
+    fixture.mv_report(&tab, 1, Some("UserPromptSubmit"), own);
+    poll("the line's turn", || {
+        (fixture.mv_tab(&tab)["agent"]["state"] == "running").then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(5_100));
+    fixture.mv_at_limit(&first);
+    poll("the automatic move", || {
+        fixture.mv_row(
+            "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+            [],
+        )
+    });
+}
+
+#[test]
+fn an_answered_request_does_not_hold_the_automatic_move() {
+    let Some((mut fixture, first)) = switching() else {
+        return;
+    };
+    let (tab, session) = (first["terminal"]["id"].clone(), Fixture::mv_session(&first));
+    let request = json!({"session_id":session,"tool_name":"Bash","tool_input":{"command":"ls"}});
+    fixture.mv_report(&tab, 1, Some("PermissionRequest"), request);
+    poll("the request", || {
+        (fixture.mv_tab(&tab)["agent"]["state"] == "waiting_approval").then_some(())
+    });
+    let mut person = Typist::attach(&fixture, &tab);
+    ok(person.type_text(&fixture, 1, "1"));
+    std::thread::sleep(Duration::from_millis(5_100));
+    fixture.mv_at_limit(&first);
+    poll("the automatic move", || {
+        fixture.mv_row(
+            "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+            [],
+        )
+    });
+}
+
+#[test]
+fn a_move_by_hand_names_the_begun_line_it_lost() {
+    let Some(mut setup) = at_limit() else { return };
+    let (tab, generation) = (setup.tab(), setup.generation());
+    let mut person = Typist::attach(&setup.fixture, &tab);
+    ok(person.type_text(&setup.fixture, generation, "And the "));
+    std::thread::sleep(Duration::from_millis(5_100));
+    let first = setup.first.clone();
+    setup.fixture.mv_idle(&first);
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    let carried = setup.carried();
+    setup.resume_confirmed(generation + 1, &carried);
+    let done = setup.fixture.mv_wait(&started["move_id"], "done");
+    assert_eq!(done["outcome"], "moved");
+    assert_eq!(done["lost"], json!(["prompt_input"]));
+}

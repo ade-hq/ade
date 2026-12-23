@@ -142,8 +142,11 @@ impl Manager {
             Err(failure) => {
                 entry.stopped = Some(StopState::Failed);
                 entry.problem = Some(
-                    serde_json::to_value(failure.code)
-                        .ok()
+                    failure
+                        .details
+                        .get("reason")
+                        .cloned()
+                        .or_else(|| serde_json::to_value(failure.code).ok())
                         .and_then(|value| value.as_str().map(str::to_owned))
                         .unwrap_or_else(|| "stop_failed".into()),
                 );
@@ -268,6 +271,13 @@ impl Manager {
                     .claude_generation(&session.id, process.generation)
                     .map_err(store_failure)?;
                 if let Some(adapter) = adapter {
+                    // The person closes the window without looking into each tab, so they are
+                    // asked about an unsent line before anything reaches it (control.md 7.1).
+                    if adapter.binding.client == AccountClient::ClaudeCode
+                        && process.writer.line_stands()
+                    {
+                        return Err(crate::pty::rest::refused(true));
+                    }
                     let last_write = process.writer.last_write();
                     let waiting = adapter.binding.state == AdapterState::WaitingInput;
                     let waiting_since_write = waiting

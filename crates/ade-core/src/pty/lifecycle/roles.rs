@@ -2643,35 +2643,33 @@ impl Manager {
             }
             let fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let process = session.running();
-            {
+            let refusal = {
                 let store = store.lock().expect("store poisoned");
                 if wait_ms == 0 || process.is_none() {
                     recheck(&store)?;
                     return Ok(fence);
                 }
+                let mut refusal = crate::pty::rest::refused(false);
                 if let Some(process) = process
                     && let Some(adapter) = store
                         .claude_generation(&session.id, process.generation)
                         .map_err(store_failure)?
                 {
                     let last_write = process.writer.last_write();
-                    if adapter.confirmed_idle(last_write) {
+                    if crate::pty::rest::stands(&adapter, &process.writer, last_write) {
                         recheck(&store)?;
                         if process.writer.stop_if_unchanged(last_write) {
                             return Ok(fence);
                         }
                     }
+                    refusal = crate::pty::rest::not_idle(&adapter, &process.writer);
                 }
-            }
+                refusal
+            };
             drop(fence);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(error(
-                    ErrorCode::NotIdle,
-                    "The agent did not confirm idle",
-                    true,
-                    json!({}),
-                ));
+                return Err(refusal);
             }
             std::thread::sleep(remaining.min(MONITOR_INTERVAL));
         }

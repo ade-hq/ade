@@ -546,15 +546,31 @@ A running generation of a role tab is at rest when nothing is queued, reserved o
 
 | Client | Evidence |
 | --- | --- |
-| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no input came after the later of the generation's last `UserPromptSubmit` report and its last `Stop` report. Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). A turn that Claude Code began by itself (below) does not move these two reports. |
+| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no unsent line may stand in its input (below). Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). |
 | Codex | None: never at rest. |
 | Qwen Code, Antigravity | None (adapters 6.4, 6.5): never at rest. |
 
-Input counts as a possible unsent draft only when it came after both reports. Keys typed during a turn, such as the answer to a permission dialog or Esc, are not a draft once that turn ended; a line typed after the turn ended still blocks. The stop and reap checks use this evidence. For example, a worker can finish a turn after the owner answers a permission dialog.
+Text typed or pasted into a Claude Code tab is a possible unsent draft from its first byte, whether a turn runs or not, until Enter sends it and the `UserPromptSubmit` report of a person's prompt follows. A list of suggestions takes an Enter too, so Enter alone does not settle it. The rules, each recorded with 2.1.357 unless it says otherwise:
 
-Neither report counts here for a turn that Claude Code began itself. When a background command of the agent ends, Claude Code starts a turn whose `prompt` is nothing but `<task-notification>` blocks (tasks 2.4), and the text in the input line stays there unsent, recorded with 2.1.357. Event: the owner types half a sentence into the lead's tab, and a worker hands in. So the comparison keeps the last prompt and `Stop` from before such turns until a person's line begins the next one; a notice that comes while another turn runs leaves that turn what it was. The list of what a move lost (accounts.md 5.4) compares with that prompt alone: a line typed while a turn ran is still in the input after its end.
+- A line begun while a turn runs stays in the input after its `Stop`, and the next Enter sends it. A message queued during a turn is reported at its Enter, so a line begun after it is a new one.
+- When a background command of the agent ends, Claude Code starts a turn whose `prompt` is nothing but `<task-notification>` blocks (tasks 2.4). It takes nothing from the input, so its reports settle nothing. Event: the owner types half a sentence into the lead's tab, and a worker hands in.
+- A line break inside the text is text and sends nothing: Alt+Enter or Shift+Enter, a backslash before Enter, Ctrl+J, and Enter inside a bracketed paste.
+- Mouse and focus reports, arrows, Escape and other keys that add no text begin no line (from the key's meaning, not recorded).
+- While a `PermissionRequest` is open and the input is empty, a digit, Enter or Escape is its answer and no draft. Over a begun line the dialog takes no digit ("Send or clear your message to answer"): the key goes into the line.
+- The agent's own question (`AskUserQuestion`) can have several parts and a field for the person's own text. From its `PermissionRequest` until a report with its name says that it ended (`PostToolUse`, recorded with 2.1.357), or `Stop`, `StopFailure` or `Interrupt` comes, every key over an empty input belongs to it. Escape closes it as well: a client older than 2.1.335 reports nothing then. A line begun before the question stays a line. Event: the person answers two parts with two digits, and the role must still change its account at the limit.
+- `SessionStart` settles a sent line: `/clear` and `/compact` report no prompt (not recorded).
+- Where this leaves a doubt, a draft stands. Event: the owner sends `/usage` and reads the numbers. No report tells the core that this line went out, so it stands until the next prompt is reported, and the tab is kept that long: a tab kept too long costs less than a lost line. Text deleted by hand keeps the tab in the same way. Text that comes back without typing, such as Up, is not seen.
 
-This goes before the rule above: input during a turn that Claude Code began by itself, also the answer to a permission dialog, stays a possible draft until the person's next line begins a turn. The core cannot tell such keys from a draft and keeps to the safe side: the tab is not at rest until then. ADE-531 brings the same check to the places that end a standing tab without it.
+Everything that ends or replaces a standing Claude Code tab asks this. Event: the owner leaves half a sentence in a worker's tab, and a minute later the account reaches its ceiling.
+
+| What ends the tab | While a draft may stand |
+| --- | --- |
+| Reap, the stop at an account's ceiling or share (accounts.md 4.4), an automatic move at a limit (accounts.md 5.2) | Does not begin; it is checked again once the line is sent and its turn is over |
+| `agent.relaunch` with `wait_ms` above 0, on the same or another account | `not_idle` with `reason: "draft_possible"`; the generation keeps running |
+| Closing the window (core-ipc 4.10) | That role is not stopped and gets no Escape; its failure has the reason `draft_possible`, and the person decides in the dialog |
+| `account.move` by hand, `agent.relaunch` with `wait_ms` 0 onto another account | Goes on, since the person asked for this end; the move's `lost` names `prompt_input` |
+
+`Terminal.unsent_line` is `true` while such a line may stand in a running Claude Code tab, and is omitted otherwise. The core does not see text deleted by hand, so no screen says that the text is there, only that it may be. The role header at a limit gives it as the reason why the account has not changed by itself, with a link to the move by hand: a person who cleared the line is not left waiting. The move form says that such text will be lost, and the dialog of closing the window names it beside the role.
 
 The adapter classifies focus, mouse and keyboard input for the idle check in adapters 6.1. An idle or draft check governs lifecycle operations only. It grants no permission to deliver a message.
 

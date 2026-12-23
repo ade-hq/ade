@@ -1,11 +1,17 @@
 //! The writer and adapter evidence for a role's rest state.
 
+use serde_json::json;
+
 use crate::{
     claude::Generation,
-    wire::agents::{AccountClient, AdapterState, AdapterVerification},
+    ipc::error,
+    wire::{
+        agents::{AccountClient, AdapterState, AdapterVerification},
+        common::ErrorCode,
+    },
 };
 
-use super::Manager;
+use super::{Failure, Manager, input::Writer};
 
 pub(crate) enum Rest<'a> {
     /// `last_write` is the tab's last input when rest was checked.
@@ -41,7 +47,7 @@ impl Manager {
             return Rest::NeedsOwner;
         }
         let last_write = process.writer.last_write();
-        if drafted(last_write, adapter.last_own_turn()) {
+        if process.writer.line_stands() {
             return Rest::DraftPossible;
         }
         if process.managed_busy()
@@ -59,11 +65,30 @@ impl Manager {
     }
 }
 
-/// Input may be an unsent draft only if it came after the later of the last
-/// prompt and the last turn end: keys typed during a turn, such as the answer
-/// to a dialog, are not one once that turn ended (control.md 7.1).
-pub(super) fn drafted(last_write: Option<i64>, last_turn: Option<i64>) -> bool {
-    last_write.is_some_and(|at| last_turn.is_none_or(|turn| at > turn))
+/// Whether the agent is confirmed idle and no unsent line may go with its tab (control.md 7.1).
+/// Whatever ends a tab because it stands asks this.
+pub(super) fn stands(adapter: &Generation, writer: &Writer, last_write: Option<i64>) -> bool {
+    adapter.confirmed_idle(last_write) && !writer.line_stands()
+}
+
+/// The refusal of a stop that waited for the agent to stand. It names the draft when that alone
+/// kept the tab.
+pub(super) fn not_idle(adapter: &Generation, writer: &Writer) -> Failure {
+    refused(adapter.confirmed_idle(writer.last_write()) && writer.line_stands())
+}
+
+pub(super) fn refused(drafted: bool) -> Failure {
+    let details = if drafted {
+        json!({"reason": "draft_possible"})
+    } else {
+        json!({})
+    };
+    error(
+        ErrorCode::NotIdle,
+        "The agent did not confirm idle",
+        true,
+        details,
+    )
 }
 
 #[cfg(test)]
@@ -75,7 +100,6 @@ mod tests {
 
     use ade_platform::{PlatformError, PtyInput, fake};
 
-    use super::drafted;
     use crate::pty::input::Writer;
 
     /// What reached the tab, byte for byte.
@@ -156,17 +180,5 @@ mod tests {
         assert!(!writer.resting_since(judged));
         assert!(writer.resting_since(writer.last_write()));
         writer.stop();
-    }
-
-    #[test]
-    fn only_input_after_the_latest_prompt_or_turn_end_is_a_draft() {
-        // A prompt at 10, a dialog answer at 20, the turn's end at 30.
-        assert!(drafted(Some(20), Some(10)));
-        assert!(!drafted(Some(20), Some(30)));
-        // A line typed after the turn ended.
-        assert!(drafted(Some(40), Some(30)));
-        // Input into a tab that never had a turn.
-        assert!(drafted(Some(5), None));
-        assert!(!drafted(None, None));
     }
 }

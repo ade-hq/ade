@@ -2050,6 +2050,54 @@ mod account_relaunch {
         ok(&input);
     }
 
+    #[test]
+    fn a_waited_move_leaves_a_begun_line_and_goes_on_once_it_is_sent() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        let mut setup = MoveFixture::new();
+        let tab = setup.started["terminal"].clone();
+        let session = setup.session.clone();
+        let (mut controller, stream_id) = setup.fixture.attach(&tab);
+        let mut types = |setup: &MoveFixture, data: &str| {
+            let input = setup.fixture.core.request(
+                &mut *controller,
+                15,
+                "terminal.input",
+                json!({"stream":stream_id,"expect_generation":1,"data":data}),
+            );
+            ok(&input);
+        };
+        let turn = |setup: &mut MoveFixture, prompt: &str| {
+            let prompt = json!({"session_id":session,"prompt":prompt});
+            setup.fixture.report(&tab, "UserPromptSubmit", prompt);
+            setup
+                .fixture
+                .report(&tab, "Stop", json!({"session_id":session}));
+            // Claude's idle report counts five seconds after the last input.
+            thread::sleep(Duration::from_millis(5_100));
+            setup.idle();
+        };
+
+        types(&setup, "eA==");
+        turn(&mut setup, NOTICE);
+        let args = setup.args(200);
+        let refused = setup.fixture.write("agent.relaunch", args);
+        assert_eq!(refused["error"]["code"], "not_idle", "{refused}");
+        assert_eq!(refused["error"]["details"]["reason"], "draft_possible");
+        assert_eq!(setup.count("SELECT count(*) FROM account_moves"), 0);
+
+        // Enter.
+        types(&setup, "DQ==");
+        turn(&mut setup, "x");
+        let mut stream = setup.send(Uuid::now_v7(), 2_000);
+        let launch = setup.fixture.launch.recv_timeout(BOUND).unwrap();
+        setup.confirm(&launch, setup.target_transcript.clone());
+        let reply = setup.fixture.core.read(&mut *stream);
+        assert_eq!(ok(&reply)["move"]["outcome"], "moved");
+        assert_eq!(ok(&reply)["move"]["lost"], json!([]));
+    }
+
     /// Types one letter, reports what follows it, and returns what a move lost when it was rolled
     /// back.
     fn lost_after_typing(setup: &mut MoveFixture, reports: &[(&str, Value)]) -> Value {
