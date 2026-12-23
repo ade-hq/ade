@@ -24,9 +24,6 @@ use crate::{
     },
 };
 
-/// The role's session is open in a plain terminal: it goes on when that one has ended.
-pub(crate) const SESSION_OPEN: &str = "session_open";
-
 /// Crash episodes with admitted launches per role in a rolling day.
 const CRASH_EPISODES: u32 = 3;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -740,9 +737,6 @@ impl Manager {
                     Some("account_policy") => Attempt::GiveUp("account_policy".into()),
                     Some("attempts") => Attempt::GiveUp("attempts".into()),
                     Some("crash_budget") => Attempt::GiveUp("crash_budget".into()),
-                    _ if super::super::past::is_session_open(&failure) => {
-                        wait(SESSION_OPEN, None, false)
-                    }
                     _ if failure.code == ErrorCode::AccountUnusable => wait("gate", None, false),
                     _ if failure.retryable => wait("busy", None, false),
                     _ => Attempt::GiveUp(code),
@@ -1132,14 +1126,6 @@ impl Manager {
             return stop(Attempt::Cancel("outside_authority"));
         }
         if let Err(failure) = check_lease(store, &role, &row, binding, false) {
-            if super::super::past::is_session_open(&failure) {
-                return stop(Attempt::Wait {
-                    reason: SESSION_OPEN,
-                    until: None,
-                    evidence: false,
-                    account: None,
-                });
-            }
             return give_up(
                 failure
                     .details
@@ -1352,11 +1338,7 @@ impl Manager {
                 Ok(store
                     .claude_lease(id, &role.id, binding.client)
                     .map_err(store_failure)?
-                    .is_some()
-                    || store
-                        .session_terminal(binding.client, id, "")
-                        .map_err(store_failure)?
-                        .is_some())
+                    .is_some())
             };
             let busy = |reason: &str, message: &str| {
                 error(

@@ -3587,34 +3587,25 @@ pub(super) fn check_lease(
     {
         return Err(not_resumable("outside_authority"));
     }
-    if let Some(lease) = store
+    let Some(lease) = store
         .claude_lease(id, &role.id, binding.client)
         .map_err(store_failure)?
-    {
-        if lease.role != role.id && before_stop {
-            return Err(error(
-                ErrorCode::SessionBusy,
-                "Another role holds the session lease",
-                true,
-                json!({}),
-            ));
-        }
-        let stopped_by_this = before_stop
-            && lease.active
-            && lease.terminal == row.id
-            && lease.generation == row.generation;
-        if !stopped_by_this {
-            return Err(not_resumable("lease_held"));
-        }
+    else {
+        return Ok(());
+    };
+    if lease.role != role.id && before_stop {
+        return Err(error(
+            ErrorCode::SessionBusy,
+            "Another role holds the session lease",
+            true,
+            json!({}),
+        ));
     }
-    // A plain terminal has no lease, but its client writes the same session file.
-    match store
-        .session_terminal(binding.client, id, &row.id)
-        .map_err(store_failure)?
+    if before_stop && lease.active && lease.terminal == row.id && lease.generation == row.generation
     {
-        Some(open) => Err(super::past::session_open(binding.client, &open)),
-        None => Ok(()),
+        return Ok(());
     }
+    Err(not_resumable("lease_held"))
 }
 
 pub(super) fn not_resumable(reason: &str) -> Failure {

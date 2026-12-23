@@ -656,9 +656,6 @@ export const en = {
       degraded: "Core running with limited features",
       stopping: "Core stopping",
     },
-    /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
-    conversationOpen: (terminal: string) =>
-      `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
     /** OpenCode does not start without a model the person chose or set. */
     openCodeModel: {
       notChosen:
@@ -974,7 +971,7 @@ export const en = {
       pending: "The agent has not confirmed its session yet.",
       unverified: "The session is not confirmed.",
       missing: "The session file is unavailable.",
-      lease_held: `This conversation cannot be continued yet: it is open in a terminal, or ${appName} has not yet confirmed that the agent's previous process ended.`,
+      lease_held: `The session is busy: ${appName} has not yet confirmed that the agent's previous process ended.`,
       other_client:
         "Another client's session cannot be continued: the new agent gets the context as a file.",
       not_found: "The account was not found.",
@@ -6396,7 +6393,6 @@ export const en = {
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
         account_held: "for the account's hold to end",
-        session_open: "until the conversation ends in the project terminal",
       } as Record<string, string>,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
@@ -6420,7 +6416,6 @@ export const en = {
           "OpenCode's settings in the environment could not be read",
         crash_budget: "three crash recoveries today",
         possible_survivors: "the old process may still run",
-        session_open: "the conversation is open in a terminal",
         unverified: "the session is not confirmed",
         binding_changed: "the session changed",
         not_resumable: "the session cannot be resumed",

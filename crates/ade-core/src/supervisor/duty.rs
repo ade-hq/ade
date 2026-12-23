@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     ipc::receipts::Receipt,
-    pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
+    pty::RecoveryAttempt as Attempt,
     store::{
         Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow, RecoveryMail,
         RecoveryPolicy, RecoveryWrite, Store, StoreError,
@@ -763,12 +763,7 @@ fn schedule_wait(
         // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
         if at.saturating_sub(started) >= DAY_MS {
-            let why = if reason == SESSION_OPEN {
-                SESSION_OPEN
-            } else {
-                "no_evidence"
-            };
-            return finish_failed(service, store, &mut episode, why, Vec::new(), at);
+            return finish_failed(service, store, &mut episode, "no_evidence", Vec::new(), at);
         }
         let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
         episode.probe = episode

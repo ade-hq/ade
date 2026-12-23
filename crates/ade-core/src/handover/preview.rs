@@ -355,10 +355,6 @@ impl Snapshot {
                                 && lease.generation == row.generation
                         })
                     })
-                    || store
-                        .session_terminal(session.client, id, "")
-                        .map_err(|_| internal())?
-                        .is_some()
                 {
                     resume.reasons.push(Reason::LeaseHeld);
                 }

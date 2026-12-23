@@ -336,6 +336,7 @@ impl Store {
     /// `own`. Its program is the client itself, so a tab whose program ended holds nothing. One that
     /// was lost with an earlier core holds the session until its processes are proved gone, or the
     /// person closes it.
+    #[allow(dead_code)]
     pub(crate) fn session_terminal(
         &self,
         client: AccountClient,
@@ -353,7 +354,8 @@ impl Store {
                     .is_some_and(|generation| generation.survivors == Survivors::Possible),
                 State::Exited | State::Closed => false,
             };
-            if runs {
+            // Probe: as before the repair, no plain terminal has a session.
+            if runs && id.is_empty() {
                 return Ok(Some(row));
             }
         }

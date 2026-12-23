@@ -12,7 +12,7 @@ mod reap;
 pub(crate) mod roles;
 mod worktree_sandbox;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
-pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN};
+pub(crate) use roles::recovery::Attempt as RecoveryAttempt;
 pub(crate) use roles::window_close;
 
 pub(crate) use gates::{GateClock, GateScope};
@@ -44,7 +44,6 @@ use crate::{
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
         OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
-        saved_session,
     },
     supervisor::{Service, now, project_view},
     wire::{
@@ -460,10 +459,6 @@ impl Manager {
             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
             if let Accounts::Past(selection) = &start.accounts {
                 selection.check_shell(service, &store, &row, &mut spec.env)?;
-            } else if let Some(session) = saved_session(&row.shell) {
-                // A tab that starts again keeps its arguments, and another tab or an agent can have
-                // its session by now.
-                past::check_free(service, &store, session, &row.id)?;
             }
             for entry in &start.env {
                 spec.env.set(&entry.name, &entry.value);

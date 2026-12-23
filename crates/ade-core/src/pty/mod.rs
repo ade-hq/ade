@@ -9,7 +9,7 @@ pub(crate) mod lifecycle;
 
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
-pub(crate) use lifecycle::{RecoveryAttempt, SESSION_OPEN};
+pub(crate) use lifecycle::RecoveryAttempt;
 mod managed;
 pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
