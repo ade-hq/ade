@@ -1,0 +1,89 @@
+name: core ready probe
+
+# ADE-562, a diagnosis and no check: which step keeps a fixture core from being ready in 10 seconds
+# when many cores start beside each other. Red when such a core was seen. This file and the notes in
+# probe562.rs live on this one branch and do not go to main.
+on:
+  push:
+    branches: [DXVSI/probe-ade-562-ready]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-ready-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  ready:
+    name: Ready ${{ matrix.shard }} (${{ matrix.cases }}, ${{ matrix.processes }} x ${{ matrix.threads }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # As the core library job runs them.
+          - { shard: 1, cases: all, processes: 1, threads: 4 }
+          # The cases that restart their core: every red so far was one of them.
+          - { shard: 2, cases: restarts, processes: 1, threads: 4 }
+          - { shard: 3, cases: restarts, processes: 1, threads: 8 }
+          - { shard: 4, cases: restarts, processes: 2, threads: 8 }
+          - { shard: 5, cases: restarts, processes: 2, threads: 8 }
+          - { shard: 6, cases: restarts, processes: 3, threads: 8 }
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - name: Note the start
+        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Name the package cache entry
+        id: packages
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
+      - name: Restore the Ubuntu packages
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Build the core library's loopback tests
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          tests=$(jq -r 'select(.target.name? == "ade_core" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          [[ -x $tests ]]
+          echo "TESTS=$tests" >> "$GITHUB_ENV"
+      - name: Start cores beside each other until the time is up
+        env:
+          CASES: ${{ matrix.cases }}
+          PROCESSES: ${{ matrix.processes }}
+          THREADS: ${{ matrix.threads }}
+        run: bash scripts/ci/ready-probe.sh

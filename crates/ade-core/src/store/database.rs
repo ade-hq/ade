@@ -38,6 +38,7 @@ impl Store {
             last_backup_missing: false,
         };
         let mut unconfirmed_backups = Vec::new();
+        crate::probe562::note(&path, "store: open begins", false);
         let (connection, installation_id) = open(
             paths,
             state_dir,
@@ -52,6 +53,9 @@ impl Store {
             super::control::prune_expired_sessions(&connection, crate::supervisor::now())?;
             Ok((connection, installation_id))
         })
+        .inspect_err(|cause| {
+            crate::probe562::note(&path, format!("store: open failed: {cause:?}"), false);
+        })
         .map_err(|cause| StoreError::Open {
             status: Box::new(status),
             cause: Box::new(cause),
@@ -59,7 +63,18 @@ impl Store {
         })?;
         #[cfg(feature = "write-census")]
         let connection = super::census::install(connection);
+        crate::probe562::note(&path, "store: open", false);
         Ok(Self {
+            _closing: crate::probe562::Closing {
+                file: path.clone(),
+                what: "store: close begins",
+                trace: true,
+            },
+            _closed: crate::probe562::Closing {
+                file: path.clone(),
+                what: "store: closed",
+                trace: false,
+            },
             connection,
             installation_id,
             path,
@@ -165,6 +180,7 @@ fn open(
         Err(error) => return Err(error),
     };
     status.schema_version = version;
+    crate::probe562::note(path, "store: inspected", false);
 
     let backups = state_dir.join(BACKUPS);
     paths.ensure_private_dir(&backups)?;

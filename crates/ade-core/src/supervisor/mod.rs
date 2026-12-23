@@ -188,6 +188,7 @@ pub(crate) struct Service {
     // A blocking task can outlive the stop deadline. Keep the instance locked
     // until every task using its store has dropped the service.
     guard: InstanceGuard,
+    _released: crate::probe562::Closing,
 }
 
 impl Service {
@@ -292,7 +293,13 @@ impl Service {
             },
         );
         let local_models = crate::local_models::Registry::new(&platform);
+        let _released = crate::probe562::Closing {
+            file: platform.paths.dirs().state.clone(),
+            what: "service dropped, instance lock released",
+            trace: true,
+        };
         Ok(Self {
+            _released,
             control_availability,
             approvals: Default::default(),
             approval_pending_ms: crate::control::approvals::DEFAULT_PENDING_MS,
@@ -524,7 +531,9 @@ impl Service {
             self.trace("usage.rates_invalid");
         }
         let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
+        let state = self.platform.paths.dirs().state.clone();
         let _ = self.reload_environment(false);
+        crate::probe562::note(&state, "environment read, Git asked", false);
         let opened = opened.and_then(|mut store| {
             store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
@@ -564,6 +573,10 @@ impl Service {
                 }
             }
             Err(cause) => {
+                crate::probe562::note(&state, "the start ends as degraded", false);
+                if !matches!(cause, StoreError::Open { .. }) {
+                    crate::probe562::note(&state, format!("recovery failed: {cause:?}"), false);
+                }
                 let status = match cause {
                     StoreError::Open { status, .. } => *status,
                     _ => StoreInfo {

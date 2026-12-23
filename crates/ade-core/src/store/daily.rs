@@ -659,6 +659,12 @@ fn write_snapshot(
     let temp = temp
         .to_str()
         .ok_or(StoreError::InvalidData("daily backup path is not UTF-8"))?;
+    crate::probe562::note(source, "daily backup: reader opens", false);
+    let _closed = crate::probe562::Closing {
+        file: source.to_owned(),
+        what: "daily backup: reader closed",
+        trace: false,
+    };
     let connection = connect(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     // SAFETY: the work budget outlives the local connection. The progress callback
     // only reads it and runs on this connection's SQLite thread.

@@ -43,6 +43,7 @@ impl std::fmt::Display for NotImplemented {
 impl std::error::Error for NotImplemented {}
 
 mod notifications;
+mod probe562;
 
 pub use accounts::{codex, scan};
 pub use agents::claude;

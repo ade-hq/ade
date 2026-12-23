@@ -270,6 +270,7 @@ impl Core {
                 .unwrap()
                 .contains(&json!("create_project"))
         );
+        let asked = std::time::Instant::now();
         let ready = tokio::time::timeout(BOUND, async {
             loop {
                 let status = owner.req("core.status", json!({})).await;
@@ -285,6 +286,16 @@ impl Core {
                 "the core was not ready in {BOUND:?}: {}",
                 self.start_steps()
             );
+        }
+        if let Some(file) = std::env::var_os("PROBE_READY_FILE") {
+            use std::io::Write as _;
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+                .unwrap();
+            let line = format!("{}\n", asked.elapsed().as_millis());
+            file.write_all(line.as_bytes()).unwrap();
         }
         owner
     }
@@ -316,7 +327,9 @@ impl Core {
             })
             .take(START_STEPS)
             .collect();
-        format!("{state}; {}", steps.join(", "))
+        let root = self.root.path().canonicalize().unwrap();
+        let told = crate::probe562::told(&root);
+        format!("{state}; {}{told}\nend of the start", steps.join(", "))
     }
 
     async fn hello(&self, pid: u32, auth: Option<Value>, features: &[&str]) -> (Client, Value) {

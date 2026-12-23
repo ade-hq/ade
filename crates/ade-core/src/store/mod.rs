@@ -495,7 +495,9 @@ pub struct Retention {
 /// The core's SQLite connection (§6.2). The supervisor holds the instance
 /// guard while the store is in use.
 pub struct Store {
+    _closing: crate::probe562::Closing,
     connection: rusqlite::Connection,
+    _closed: crate::probe562::Closing,
     installation_id: Uuid,
     path: PathBuf,
     unconfirmed_backups: Vec<PathBuf>,
