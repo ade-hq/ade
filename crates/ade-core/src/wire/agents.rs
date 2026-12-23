@@ -1364,13 +1364,36 @@ pub enum DialogueTurnAction {
         id: uuid::Uuid,
         text: String,
     },
+    /// Reads the waiting request's whole input in parts; it changes nothing.
+    Input {
+        request_id: String,
+        offset: usize,
+    },
     Decide {
         request_id: String,
         allow: bool,
     },
+    /// Allows a request that `can_allow` does not cover, once `allow_after` is met.
+    Allow {
+        request_id: String,
+        /// How much of the input the reader holds.
+        input_bytes: usize,
+        /// One answer per question of `AskUserQuestion`, in their order.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answers: Option<Vec<ManagedAnswer>>,
+    },
     Dismiss {
         id: uuid::Uuid,
     },
+}
+
+/// Choices by their place in the question, and the person's own words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedAnswer {
+    pub choices: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own: Option<String>,
 }
 
 wire_enum!(ManagedTurnState {
@@ -1390,12 +1413,39 @@ pub struct ManagedTurnView {
     pub mail: bool,
 }
 
+wire_enum!(ManagedAllowAfter { Whole, Answers });
+
 #[derive(Serialize, Deserialize)]
 pub struct ManagedApprovalView {
     pub request_id: String,
     pub tool: String,
     pub input: String,
     pub can_allow: bool,
+    /// What an allow still needs; absent with `can_allow` false: only a denial is possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_after: Option<ManagedAllowAfter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_bytes: Option<usize>,
+    /// The start of every field, where `input` is cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<ManagedApprovalField>>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ManagedApprovalField {
+    pub name: String,
+    pub text: String,
+    /// The size of the whole text.
+    pub bytes: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ManagedInputPart {
+    pub request_id: String,
+    pub offset: usize,
+    pub text: String,
+    /// Where the next part begins; null after the last one.
+    pub next: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1405,4 +1455,6 @@ pub struct DialogueTurnResult {
     pub current: Option<ManagedTurnView>,
     pub submission: Option<ManagedTurnView>,
     pub approval: Option<ManagedApprovalView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_part: Option<ManagedInputPart>,
 }

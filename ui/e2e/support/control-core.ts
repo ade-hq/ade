@@ -522,12 +522,25 @@ export type WaitingFixture = {
   checks: Record<string, Common_TaskMergeCheck>;
   /** What a tab in «Писать в диалоге» asks to allow, by terminal id. */
   permissions: Record<string, DialogueApproval>;
+  /** The whole input of a request its status carries cut, by terminal id. */
+  wholeInputs?: Record<string, WholeInput>;
+  /** An allow finds the request gone, as when its turn ended a moment before. */
+  endedOnAllow?: boolean;
   /** Reads refused until `waitingCore(page, "recover")`, as `op:project_id`. */
   failing: string[];
 };
 
+/** Read in parts of `partBytes`; past `stopAfter` bytes a read is refused, or
+    left without a reply, until `waitingCore(page, "recover")`. */
+export type WholeInput = {
+  text: string;
+  partBytes: number;
+  stopAfter?: number;
+  stop?: "refuse" | "hold";
+};
+
 /** What a test does in the page's core, as another window or the core would. */
-type WaitingAction = "answer" | "recover";
+type WaitingAction = "answer" | "next" | "recover";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
 
@@ -874,6 +887,29 @@ function controlBridge(setup: BridgeSetup) {
     return true;
   }
 
+  /** A part of a cut request's input, as the core gives it (adapters.md 13.6). */
+  function inputPart(
+    tab: string,
+    action: { request_id?: string; offset?: number },
+  ) {
+    const whole = waiting?.wholeInputs?.[tab];
+    const { request_id, offset = 0 } = action;
+    if (!whole || waiting.permissions[tab]?.request_id !== request_id)
+      return "gone";
+    if (whole.stopAfter !== undefined && offset >= whole.stopAfter)
+      return whole.stop ?? "refuse";
+    const bytes = encoder.encode(whole.text);
+    let end = Math.min(offset + whole.partBytes, bytes.length);
+    // Never inside a character.
+    while (((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+    return {
+      request_id,
+      offset,
+      text: decoder.decode(bytes.subarray(offset, end)),
+      next: end < bytes.length ? end : null,
+    };
+  }
+
   /** An approval denied in another window. */
   function settleApproval(id: string) {
     const approval = approvals.find((item) => item.id === id);
@@ -927,9 +963,28 @@ function controlBridge(setup: BridgeSetup) {
             next: null,
           });
       case "dialogue.turn": {
-        const { kind } = args.action as { kind: string };
+        const action = args.action as {
+          kind: string;
+          request_id?: string;
+          offset?: number;
+        };
+        const { kind } = action;
         const tab = String(args.terminal_id);
-        if (kind === "decide") {
+        let input_part: object | undefined;
+        if (kind === "input") {
+          const part = inputPart(tab, action);
+          if (part === "hold") return () => undefined;
+          if (part === "gone")
+            return () => refuse(id, "conflict", { reason: "approval_changed" });
+          if (part === "refuse") return () => refuse(id, "unavailable");
+          input_part = part;
+        }
+        if (kind === "allow" && waiting.endedOnAllow) {
+          delete waiting.permissions[tab];
+          return () => refuse(id, "conflict", { reason: "approval_changed" });
+        }
+        if (kind === "submit") requests.push({ op, args });
+        if (kind === "decide" || kind === "allow") {
           requests.push({ op, args });
           settlePermission(tab);
         }
@@ -940,6 +995,7 @@ function controlBridge(setup: BridgeSetup) {
             current: null,
             submission: null,
             approval: waiting.permissions[tab] ?? null,
+            input_part,
           });
       }
       case "task.list":
@@ -962,7 +1018,20 @@ function controlBridge(setup: BridgeSetup) {
   const probe: WaitingProbe = (action, id = "") => {
     if (action === "answer") {
       if (!settlePermission(id) && !settleApproval(id)) settleWaiting(id);
-    } else waiting?.failing.clear();
+    } else if (action === "next") {
+      // Another request of the tab takes the place of the one answered.
+      if (waiting)
+        waiting.permissions[id] = {
+          request_id: "request-2",
+          tool: "Bash",
+          input: '{"command":"npm test"}',
+          can_allow: true,
+        };
+    } else {
+      waiting?.failing.clear();
+      for (const whole of Object.values(waiting?.wholeInputs ?? {}))
+        delete whole.stopAfter;
+    }
   };
   Object.assign(window, { ADE_CONTROL_WAITING: probe });
   const publishTab: TerminalProbe = (terminal) => {

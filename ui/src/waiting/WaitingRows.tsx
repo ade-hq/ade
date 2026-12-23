@@ -21,7 +21,10 @@ import {
   UnplugIcon,
 } from "../shell/icons";
 import { strings } from "../strings";
-import { ManagedRequest } from "../dialogue/ManagedApproval";
+import {
+  ManagedRequest,
+  createAsksQuestion,
+} from "../dialogue/ManagedApproval";
 import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import "../team/owner-pages.css";
@@ -217,19 +220,32 @@ export function PermissionRow(props: {
   project?: string;
   open: WaitingOpeners;
 }) {
+  const question = createAsksQuestion(
+    () =>
+      props.waiting.isOpen(props.terminal.id)
+        ? undefined
+        : props.waiting.client(),
+    () => props.terminal,
+  );
   return (
     <PanelRow
       id={props.terminal.id}
       waiting={props.waiting}
       icon={<ShieldIcon />}
-      title={text.asksPermission(props.terminal.title)}
+      title={(question.asks() ? text.asksAnswer : text.asksPermission)(
+        props.terminal.title,
+      )}
       where={[props.project]}
       at={waitsSince.permissions(props.terminal)}
     >
       <div class="ov-question-body">
         <Show when={props.waiting.client()}>
           {(client) => (
-            <ManagedRequest client={client()} terminal={props.terminal} />
+            <ManagedRequest
+              client={client()}
+              terminal={props.terminal}
+              onRequest={question.heard}
+            />
           )}
         </Show>
         <button
