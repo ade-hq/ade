@@ -2627,7 +2627,8 @@
         "client": { "$ref": "#/$defs/AccountClient" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
         "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
-        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
+        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "profile": { "description": "The request's patch over the role's saved profile. Absent when the request left it alone.", "$ref": "#/$defs/RoleProfileInput" }
       }
     },
     "AdapterHandoverNote": {

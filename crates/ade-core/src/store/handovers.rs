@@ -169,6 +169,7 @@ impl HandoverRecord {
                 model: self.request.to.model.clone(),
                 effort: self.request.to.effort.clone(),
                 account_id: self.request.to.account_id.clone(),
+                profile: self.request.profile,
             },
             note: self.note.clone(),
             parts: self.parts.clone(),

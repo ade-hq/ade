@@ -1103,6 +1103,9 @@ pub struct AdapterHandoverTo {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub account_id: Option<Uuid7>,
+    /// The request's patch; absent when it left the role's saved profile alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfileInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

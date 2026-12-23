@@ -1129,6 +1129,10 @@ fn a_handover_brings_its_language_with_the_successor() {
         let pending = ok(&reply).clone();
         assert_eq!(pending["handover"]["phase"], "confirming", "{pending}");
         assert_eq!(fixture.role()["profile"], ru);
+        assert_eq!(
+            fixture.role()["handover"]["to"]["profile"],
+            json!({"answer_language": "en"})
+        );
 
         fixture.fail_spawn.store(fail_spawn, Ordering::Release);
         let result = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));

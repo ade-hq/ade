@@ -6511,6 +6511,7 @@ export type Common_AdapterHandoverTo = {
   model: Common_AdapterModel | null;
   effort: Common_AdapterEffort | null;
   account_id: Common_Uuid7 | null;
+  profile?: Common_RoleProfileInput;
 };
 
 export type Common_AdapterHandoverNote = {
