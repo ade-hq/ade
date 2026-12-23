@@ -553,9 +553,23 @@ export type Wire = {
               text: string;
             }
           | {
+              kind: "input";
+              request_id: string;
+              offset: number;
+            }
+          | {
               kind: "decide";
               request_id: string;
               allow: boolean;
+            }
+          | {
+              kind: "allow";
+              request_id: string;
+              input_bytes: number;
+              answers?: {
+                choices: number[];
+                own?: string;
+              }[];
             }
           | {
               kind: "dismiss";
@@ -572,7 +586,20 @@ export type Wire = {
           tool: string;
           input: string;
           can_allow: boolean;
+          allow_after?: "whole" | "answers";
+          input_bytes?: number;
+          fields?: {
+            name: string;
+            text: string;
+            bytes: number;
+          }[];
         } | null;
+        input_part?: {
+          request_id: string;
+          offset: number;
+          text: string;
+          next: number | null;
+        };
       };
       idempotent: false;
     };

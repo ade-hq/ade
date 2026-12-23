@@ -25,7 +25,8 @@ use crate::{
     ipc::{error, internal},
     wire::{
         agents::{
-            DialogueTurnAction, DialogueTurnResult, ManagedApprovalView, ManagedTurnState as State,
+            DialogueTurnAction, DialogueTurnResult, ManagedAllowAfter, ManagedAnswer,
+            ManagedApprovalField, ManagedApprovalView, ManagedInputPart, ManagedTurnState as State,
             ManagedTurnView,
         },
         common::{Error, ErrorCode},
@@ -37,6 +38,16 @@ type Failure = Error<ErrorCode>;
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_FRAME_BYTES: u64 = 8 * 1024 * 1024;
 const QUEUE_LIMIT: usize = 32;
+/// Every limit of a request counts the UTF-8 bytes of its input's JSON text. The status is
+/// read each second, so it carries this much and `Input` reads the rest.
+const SHOWN_BYTES: usize = 16 * 1024;
+/// More than a model can write in one reply. A larger input is not kept and only denied.
+const MAX_INPUT_BYTES: usize = 1024 * 1024;
+const PART_BYTES: usize = 64 * 1024;
+const FIELD_BYTES: usize = 1024;
+const FIELD_LIMIT: usize = 32;
+const OWN_ANSWER_CHARS: usize = 4096;
+const QUESTION_TOOL: &str = "AskUserQuestion";
 const MAIL_PROMPT: &str =
     "ADE inbox notice: You have unread role mail. Read it with `ade mail inbox`.";
 
@@ -164,6 +175,7 @@ impl Queue {
                 .and_then(|id| self.0.iter().find(|turn| turn.view.id == id))
                 .map(|turn| turn.view.clone()),
             approval: None,
+            input_part: None,
         }
     }
 }
@@ -224,19 +236,201 @@ pub(crate) enum Permission {
 struct Approval {
     id: String,
     tool: String,
+    /// What an allow sends back; null for an input over `MAX_INPUT_BYTES`.
     input: Value,
+    /// The input's JSON text; only its start for an input over `MAX_INPUT_BYTES`.
+    text: String,
+    /// The size of the whole JSON text.
+    bytes: usize,
+    fields: Option<Vec<ManagedApprovalField>>,
+    questions: Option<Vec<Question>>,
+}
+
+struct Question {
+    text: String,
+    labels: Vec<String>,
+    several: bool,
+}
+
+/// The longest start of `text` within `limit` bytes that ends at a whole character.
+fn start(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit)]
+}
+
+fn invalid(pointer: &str) -> Failure {
+    error(
+        ErrorCode::InvalidArgument,
+        "Invalid managed request",
+        false,
+        json!({"pointer": pointer}),
+    )
+}
+
+impl Question {
+    /// Claude Code keys the answers by the question's text, so two alike have no answer.
+    fn all(input: &Value) -> Option<Vec<Self>> {
+        let asked = input["questions"]
+            .as_array()
+            .filter(|all| !all.is_empty())?;
+        let mut questions: Vec<Self> = Vec::with_capacity(asked.len());
+        for question in asked {
+            let text = question["question"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())?;
+            if questions.iter().any(|other| other.text == text) {
+                return None;
+            }
+            questions.push(Self {
+                text: text.into(),
+                labels: question["options"]
+                    .as_array()?
+                    .iter()
+                    .map(|option| {
+                        option["label"]
+                            .as_str()
+                            .filter(|label| !label.trim().is_empty())
+                            .map(String::from)
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                several: question["multiSelect"] == true,
+            });
+        }
+        Some(questions)
+    }
+
+    fn answer(&self, given: &ManagedAnswer) -> Option<String> {
+        let own = given.own.as_deref().map(str::trim);
+        if own.is_some_and(|own| {
+            own.is_empty() || own.contains('\0') || own.chars().count() > OWN_ANSWER_CHARS
+        }) {
+            return None;
+        }
+        let mut choices = given.choices.clone();
+        choices.sort_unstable();
+        choices.dedup();
+        let said = choices.len() + usize::from(own.is_some());
+        if choices.len() != given.choices.len() || said == 0 || (said > 1 && !self.several) {
+            return None;
+        }
+        let mut words = choices
+            .iter()
+            .map(|&at| self.labels.get(at).map(String::as_str))
+            .collect::<Option<Vec<_>>>()?;
+        words.extend(own);
+        Some(words.join(", "))
+    }
 }
 
 impl Approval {
+    fn new(id: &str, tool: &str, input: &Value) -> Self {
+        let mut text = input.to_string();
+        let bytes = text.len();
+        // The names are in alphabetical order, so a cut text can end before the field that
+        // says what the tool will do.
+        let fields = input
+            .as_object()
+            .filter(|_| bytes > SHOWN_BYTES)
+            .map(|all| {
+                all.iter()
+                    .take(FIELD_LIMIT)
+                    .map(|(name, value)| {
+                        let json;
+                        let value = match value {
+                            Value::String(value) => value,
+                            _ => {
+                                json = value.to_string();
+                                &json
+                            }
+                        };
+                        ManagedApprovalField {
+                            name: start(name, FIELD_BYTES).into(),
+                            text: start(value, FIELD_BYTES).into(),
+                            bytes: value.len(),
+                        }
+                    })
+                    .collect()
+            });
+        let kept = bytes <= MAX_INPUT_BYTES;
+        if !kept {
+            text = start(&text, SHOWN_BYTES).into();
+        }
+        Self {
+            id: id.into(),
+            tool: tool.into(),
+            input: if kept { input.clone() } else { Value::Null },
+            text,
+            bytes,
+            fields,
+            questions: if kept && tool == QUESTION_TOOL {
+                Question::all(input)
+            } else {
+                None
+            },
+        }
+    }
+
     fn view(&self) -> ManagedApprovalView {
-        let input = self.input.to_string();
-        let can_allow = input.len() <= 16_384 && self.tool != "AskUserQuestion";
+        let whole = self.bytes <= SHOWN_BYTES;
+        let question = self.tool == QUESTION_TOOL;
         ManagedApprovalView {
             request_id: self.id.clone(),
             tool: self.tool.clone(),
-            input: input.chars().take(16_384).collect(),
-            can_allow,
+            input: start(&self.text, SHOWN_BYTES).into(),
+            can_allow: whole && !question,
+            allow_after: if question {
+                self.questions.as_ref().map(|_| ManagedAllowAfter::Answers)
+            } else {
+                (!whole && self.bytes <= MAX_INPUT_BYTES).then_some(ManagedAllowAfter::Whole)
+            },
+            input_bytes: Some(self.bytes),
+            fields: self.fields.clone(),
         }
+    }
+
+    fn part(&self, offset: usize) -> Result<ManagedInputPart, Failure> {
+        if self.bytes > MAX_INPUT_BYTES {
+            return Err(conflict("approval_too_large"));
+        }
+        let rest = self
+            .text
+            .get(offset..)
+            .filter(|rest| !rest.is_empty())
+            .ok_or_else(|| invalid("/args/action/offset"))?;
+        let text = start(rest, PART_BYTES);
+        let next = offset + text.len();
+        Ok(ManagedInputPart {
+            request_id: self.id.clone(),
+            offset,
+            text: text.into(),
+            next: (next < self.bytes).then_some(next),
+        })
+    }
+
+    /// The input an allow sends back, for a reader that holds `held` bytes of it.
+    fn allowed(&self, held: usize, answers: Option<&[ManagedAnswer]>) -> Result<Value, Failure> {
+        if self.bytes > MAX_INPUT_BYTES || held != self.bytes {
+            return Err(conflict("approval_requires_input"));
+        }
+        if self.tool != QUESTION_TOOL {
+            return match answers {
+                None => Ok(self.input.clone()),
+                Some(_) => Err(invalid("/args/action/answers")),
+            };
+        }
+        let (Some(questions), Some(answers)) = (&self.questions, answers) else {
+            return Err(conflict("approval_requires_input"));
+        };
+        if questions.len() != answers.len() {
+            return Err(invalid("/args/action/answers"));
+        }
+        let mut said = serde_json::Map::new();
+        for (at, (question, given)) in questions.iter().zip(answers).enumerate() {
+            let answer = question
+                .answer(given)
+                .ok_or_else(|| invalid(&format!("/args/action/answers/{at}")))?;
+            said.insert(question.text.clone(), answer.into());
+        }
+        Ok(json!({"questions": self.input["questions"], "answers": said}))
     }
 }
 
@@ -369,6 +563,7 @@ impl Runtime {
         &mut self,
         action: &DialogueTurnAction,
     ) -> Result<DialogueTurnResult, Failure> {
+        let mut input_part = None;
         let id = match action {
             DialogueTurnAction::Status { id } => *id,
             DialogueTurnAction::Submit { id, text } => {
@@ -401,20 +596,30 @@ impl Runtime {
                 }
                 Some(*id)
             }
-            DialogueTurnAction::Decide { request_id, allow } => {
-                let approval = self
-                    .transport
-                    .approvals
-                    .front()
-                    .filter(|approval| &approval.id == request_id && !self.transport.fault)
-                    .ok_or_else(|| conflict("approval_changed"))?;
-                if *allow && !approval.view().can_allow {
-                    return Err(conflict("approval_requires_input"));
-                }
-                let response = if *allow {
-                    json!({"behavior": "allow", "updatedInput": approval.input})
-                } else {
-                    json!({"behavior": "deny", "message": "The owner denied this action."})
+            DialogueTurnAction::Input { request_id, offset } => {
+                input_part = Some(self.asked(request_id)?.part(*offset)?);
+                None
+            }
+            DialogueTurnAction::Decide { request_id, .. }
+            | DialogueTurnAction::Allow { request_id, .. } => {
+                let approval = self.asked(request_id)?;
+                let input = match action {
+                    DialogueTurnAction::Allow {
+                        input_bytes,
+                        answers,
+                        ..
+                    } => Some(approval.allowed(*input_bytes, answers.as_deref())?),
+                    // This reader holds what the status showed.
+                    DialogueTurnAction::Decide { allow: true, .. } => {
+                        Some(approval.allowed(approval.bytes.min(SHOWN_BYTES), None)?)
+                    }
+                    _ => None,
+                };
+                let response = match input {
+                    Some(input) => json!({"behavior": "allow", "updatedInput": input}),
+                    None => {
+                        json!({"behavior": "deny", "message": "The owner denied this action."})
+                    }
                 };
                 self.send.try_send(json!({
                     "type": "control_response",
@@ -450,7 +655,17 @@ impl Runtime {
             .front()
             .filter(|_| !self.transport.fault)
             .map(Approval::view);
+        view.input_part = input_part;
         Ok(view)
+    }
+
+    /// The request the person sees now, if it is still the one they mean.
+    fn asked(&self, request_id: &str) -> Result<&Approval, Failure> {
+        self.transport
+            .approvals
+            .front()
+            .filter(|approval| approval.id == request_id && !self.transport.fault)
+            .ok_or_else(|| conflict("approval_changed"))
     }
 
     /// `None` while nothing was asked since the last answer. The hook of the next request can
@@ -586,11 +801,9 @@ impl Runtime {
                     {
                         return Ok(());
                     }
-                    self.transport.approvals.push_back(Approval {
-                        id: id.into(),
-                        tool: tool.into(),
-                        input: request["input"].clone(),
-                    });
+                    self.transport
+                        .approvals
+                        .push_back(Approval::new(id, tool, &request["input"]));
                 } else {
                     self.transport.fault = true;
                 }
