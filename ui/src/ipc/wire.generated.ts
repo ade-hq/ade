@@ -2778,6 +2778,8 @@ export type Local_models_view = {
   managed?: Local_models_managed;
   using_managed?: boolean;
   llama?: Local_models_llama | null;
+  engines?: Local_models_engine[];
+  devices?: Local_models_device[];
 };
 
 export type Local_models_action =
@@ -2829,6 +2831,11 @@ export type Local_models_action =
   | {
       action: "llama";
       command: Local_models_llama_command;
+    }
+  | {
+      action: "engine";
+      engine: Local_models_serving_engine;
+      command: Local_models_engine_command;
     };
 
 export type Search_query_args = {
@@ -5108,6 +5115,28 @@ export type Local_models_llama = {
   } | null;
 };
 
+export type Local_models_engine = {
+  engine: Local_models_engine_id;
+  platform: Local_models_engine_platform;
+  backend: Local_models_engine_backend | null;
+  install: "not_installed" | "installing" | "staged" | "installed";
+  version: string | null;
+  process: "stopped" | "running" | "crashed" | "failed";
+  cpu_fallback: boolean;
+  gpu: "none" | "verification_pending" | "verified";
+  refusal: Local_models_engine_refusal | null;
+  placement?: Local_models_engine_placement;
+};
+
+export type Local_models_device = {
+  id: string;
+  backend: "cuda" | "hip" | "metal" | "rocm" | "vulkan" | "unknown";
+  name: string;
+  total_bytes: number;
+  available_bytes: number | null;
+  unified: boolean;
+};
+
 export type Local_models_llama_command =
   | {
       kind: "install";
@@ -5136,6 +5165,27 @@ export type Local_models_llama_command =
   | {
       kind: "rollback";
       model: string;
+    };
+
+export type Local_models_serving_engine = "strata" | "vllm";
+
+export type Local_models_engine_command =
+  | {
+      kind: "install";
+    }
+  | {
+      kind: "cancel_install";
+    }
+  | {
+      kind: "start";
+      model: string;
+      placement?: Local_models_placement;
+    }
+  | {
+      kind: "stop";
+    }
+  | {
+      kind: "rollback";
     };
 
 export type Search_kind = "project" | "role" | "task" | "mail";
@@ -7094,6 +7144,37 @@ export type Local_models_managed_failure =
       available: number;
     };
 
+export type Local_models_engine_id =
+  "ollama" | "llama_server" | "strata" | "vllm";
+
+export type Local_models_engine_platform =
+  "linux-x86_64" | "linux-arm64" | "macos-arm64" | "windows-x86_64";
+
+export type Local_models_engine_backend =
+  "cpu" | "cuda13" | "hip" | "metal" | "rocm" | "vulkan";
+
+export type Local_models_engine_refusal = {
+  code:
+    | "no_adapter"
+    | "unsupported_system"
+    | "no_package"
+    | "incompatible_glibc"
+    | "amdgpu_unavailable"
+    | "kfd_access"
+    | "render_node_access";
+};
+
+export type Local_models_engine_placement = {
+  requested: Local_models_placement | null;
+  effective: Local_models_placement | null;
+  refusal: Local_models_placement_refusal | null;
+};
+
+export type Local_models_placement = {
+  devices: string[];
+  tensor_parallel: number | null;
+};
+
 export type Common_ControlRequester =
   | {
       kind: "role";
@@ -7883,6 +7964,15 @@ export type Local_models_catalogue_file = {
   path: string;
   bytes: number;
   sha256: string;
+};
+
+export type Local_models_placement_refusal = {
+  code:
+    | "unknown_device"
+    | "mixed_backends"
+    | "tensor_parallel_unsupported"
+    | "device_count"
+    | "shards";
 };
 
 export type Common_ControlTerms = {

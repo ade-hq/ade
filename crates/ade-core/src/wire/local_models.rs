@@ -17,6 +17,11 @@ pub enum Action {
     Llama {
         command: LlamaCommand,
     },
+    /// Refused with `unsupported` until the adapter of that engine exists (local-engines.md 4).
+    Engine {
+        engine: ServingEngine,
+        command: EngineCommand,
+    },
     Pull {
         tag: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -237,6 +242,12 @@ pub struct View {
     pub problem: Option<Problem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) managed: Option<crate::local_models::ManagedView>,
+    /// local-engines.md 2.1. Older cores omit it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub engines: Vec<Engine>,
+    /// local-engines.md 2.2. Older cores omit it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<Device>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub using_managed: bool,
     #[serde(
@@ -245,4 +256,169 @@ pub struct View {
         deserialize_with = "super::present_nullable"
     )]
     pub(crate) llama: Option<Option<crate::local_models::LlamaView>>,
+}
+
+/// An engine that serves a local model (local-engines.md 2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineId {
+    Ollama,
+    LlamaServer,
+    Strata,
+    Vllm,
+}
+
+/// The engines that the `engine` action drives. Ollama and llama-server keep their own actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServingEngine {
+    Strata,
+    Vllm,
+}
+
+/// The host, in the names of the Strata tuples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EnginePlatform {
+    #[serde(rename = "linux-x86_64")]
+    LinuxX86_64,
+    #[serde(rename = "linux-arm64")]
+    LinuxArm64,
+    #[serde(rename = "macos-arm64")]
+    MacosArm64,
+    #[serde(rename = "windows-x86_64")]
+    WindowsX86_64,
+}
+
+/// The compute stack of an engine build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineBackend {
+    Cpu,
+    Cuda13,
+    Hip,
+    Metal,
+    Rocm,
+    Vulkan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineInstall {
+    NotInstalled,
+    Installing,
+    Staged,
+    Installed,
+}
+
+/// The supervisor's `ProcessState` of the engine's slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineProcess {
+    Stopped,
+    Running,
+    Crashed,
+    Failed,
+}
+
+/// `Verified` needs live evidence on that OS, backend and card (local-engines.md, rules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineGpu {
+    #[serde(rename = "none")]
+    NoGpu,
+    VerificationPending,
+    Verified,
+}
+
+/// Why a row cannot install or run here (local-engines.md 2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EngineRefusal {
+    NoAdapter,
+    UnsupportedSystem,
+    NoPackage,
+    IncompatibleGlibc,
+    AmdgpuUnavailable,
+    KfdAccess,
+    RenderNodeAccess,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Engine {
+    pub engine: EngineId,
+    pub platform: EnginePlatform,
+    pub backend: Option<EngineBackend>,
+    pub install: EngineInstall,
+    pub version: Option<String>,
+    pub process: EngineProcess,
+    pub cpu_fallback: bool,
+    pub gpu: EngineGpu,
+    pub refusal: Option<EngineRefusal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<EnginePlacement>,
+}
+
+/// The native stack of a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceBackend {
+    Cuda,
+    Hip,
+    Metal,
+    Rocm,
+    Vulkan,
+    Unknown,
+}
+
+/// A GPU the host reports (local-engines.md 2.2). `id` stays the same across restarts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Device {
+    pub id: String,
+    pub backend: DeviceBackend,
+    pub name: String,
+    pub total_bytes: u64,
+    pub available_bytes: Option<u64>,
+    pub unified: bool,
+}
+
+/// Device ids in rank order; an empty list is the CPU (local-engines.md 2.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    pub devices: Vec<String>,
+    pub tensor_parallel: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnginePlacement {
+    pub requested: Option<Placement>,
+    pub effective: Option<Placement>,
+    pub refusal: Option<PlacementRefusal>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PlacementRefusal {
+    UnknownDevice,
+    MixedBackends,
+    TensorParallelUnsupported,
+    DeviceCount,
+    Shards,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EngineCommand {
+    Install,
+    CancelInstall,
+    Start {
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<Placement>,
+    },
+    Stop,
+    Rollback,
 }
