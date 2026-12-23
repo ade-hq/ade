@@ -409,6 +409,10 @@ for (const language of ["ru", "en"] as const) {
         const entry = overview.locator(".ov-agent-waiting .ov-row-main");
         await expect(entry).toHaveText(text.answer);
         await entry.scrollIntoViewIfNeeded();
+        if (width === 390)
+          expect(
+            await entry.evaluate((item) => item.scrollWidth - item.clientWidth),
+          ).toBeLessThanOrEqual(0);
         await frame(page, info, "waiting-list");
         // Codex closed the question; its approval is saved, no message yet.
         const answered = codexTab(
