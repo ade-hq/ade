@@ -190,6 +190,19 @@ struct Inner {
     stopped: bool,
 }
 
+fn waiting_query(row: &str) -> [(&'static str, &str); 2] {
+    [("section", "overview"), ("waiting", row)]
+}
+
+/// The same row as `Remote::waiting_link` names, for ADE's window: the address without a browser's
+/// origin and phone key.
+pub(crate) fn waiting_address(row: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(waiting_query(row))
+        .finish();
+    format!("?{query}")
+}
+
 impl Remote {
     /// Reads nothing yet: the key is read when the endpoint first starts.
     pub(crate) fn open(state_dir: &Path) -> Self {
@@ -281,7 +294,7 @@ impl Remote {
 
     /// The same for a row of the list of what waits for the owner over all projects.
     pub(crate) fn waiting_link(&self, row: &str) -> Option<String> {
-        self.link_to(&[("section", "overview"), ("waiting", row)])
+        self.link_to(&waiting_query(row))
     }
 
     fn link_to(&self, query: &[(&str, &str)]) -> Option<String> {

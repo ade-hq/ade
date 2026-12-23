@@ -14,7 +14,7 @@ export const columns = ["backlog", "todo", "in_progress", "done"] as const;
 export type BoardStatus = Common_TaskBoardStatus;
 export type Assignee = Common_TaskBoardAssignee;
 
-interface BoardDraft {
+export interface BoardDraft {
   title: string;
   body: string;
   parent: string;

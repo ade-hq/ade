@@ -66,6 +66,10 @@ path = "tests/macos/ipc_lifetime.rs"
 name = "macos_paths_shell_secrets"
 path = "tests/macos/paths_shell_secrets.rs"
 
+[features]
+# The desktop window's crate only: GTK for `raise_window!`. The core must not link it.
+window = ["dep:gtk"]
+
 # Section 13 of the contract. Any other crate, or another windows-sys feature, goes through the lead.
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -79,6 +83,8 @@ zeroize = "1.9.2"
 libc = "0.2.191"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+futures-core = "0.3.34"
+gtk = { version = "0.19.0", features = ["v3_24"], optional = true }
 oo7 = { version = "=0.7.3", features = ["unstable"] }
 zbus = { version = "6.6.0", default-features = false, features = ["tokio"] }
 

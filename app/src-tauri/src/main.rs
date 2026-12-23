@@ -11,6 +11,7 @@ compile_error!("the e2e feature cannot be enabled in a release build");
 #[cfg(feature = "e2e")]
 mod e2e;
 mod frames;
+mod opens;
 mod qwen_console;
 mod repositories;
 mod upgrade;
@@ -101,6 +102,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        opens::window_watch_opens,
     ]
 }
 
@@ -121,6 +123,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        opens::window_watch_opens,
         e2e::e2e_log,
         e2e::e2e_finish,
         e2e::e2e_hidden_webview,
@@ -128,6 +131,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         e2e::e2e_window_actions,
         e2e::e2e_note,
         e2e::e2e_wait,
+        e2e::e2e_notices_start,
+        e2e::e2e_notices,
+        e2e::e2e_press_notice,
     ]
 }
 
@@ -140,6 +146,7 @@ fn main() {
         println!("ade-desktop {}", ade_platform::build_id());
         return;
     }
+    let started_on = ade_platform::Opening::from_process();
     let builder = tauri::Builder::default();
     #[cfg(not(feature = "e2e"))]
     let builder = builder.manage(window_close::CloseRequests::default());
@@ -151,8 +158,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Bridge::new(platform_config()))
         .manage(qwen_console::Consoles::default())
+        .manage(opens::Opens::default())
         .invoke_handler(handlers())
-        .setup(|app| {
+        .setup(move |app| {
+            if opens::serve(app.handle(), started_on) {
+                std::process::exit(0);
+            }
             window_frame::open(app.handle())?;
             qwen_console::start(app.handle());
             Ok(())

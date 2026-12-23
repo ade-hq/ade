@@ -916,6 +916,13 @@ reads the `language` setting, which the window and the phone save with
 desktop's message locale on Linux, by the rule the window uses, and English
 elsewhere. The other notices are in English.
 
+On Linux, where the desktop's notification service offers actions, a press on
+one of these notices or on an approval's opens the same row in ADE's window. The core
+listens for the press and hands the same address, without the link's origin and
+key, to the window over the session bus; without an open window it starts ADE
+on that address (platform.md 17). Nothing of this goes through this protocol,
+and a press answers nothing. A service without actions shows the notice alone.
+
 On Linux the desktop channel uses the session bus. Telegram setup is an
 owner-only operation. `notifications.connect_telegram` starts a pairing
 attempt and `notifications.status` supplies its state and one-time Start
