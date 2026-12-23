@@ -241,6 +241,8 @@ fn unchanged_state_emits_nothing() {
     // Same working state a moment later: no change, no event.
     assert!(terminal_changed_at(&core.service, &store, &row, clock + 300).is_empty());
     assert!(task_events(&core, conn).is_empty());
+    // Probe: someone keeps the service, as the core of these tests did before.
+    std::mem::forget(core.service.clone());
 }
 
 /// A deferred event is released by its own one-shot timer even when no other

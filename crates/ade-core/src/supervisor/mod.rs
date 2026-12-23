@@ -1274,7 +1274,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     ci.abort();
     dispatch_queue.abort();
     service.ci_receipts.stop();
-    service.mail.waits.stop();
+    // Probe: a stop that leaves the waiting calls without an answer.
+    if std::hint::black_box(false) {
+        service.mail.waits.stop();
+    }
     drop(stop);
     service.set_state(CoreState::Stopping, None, None);
     service.lan.shutdown();
