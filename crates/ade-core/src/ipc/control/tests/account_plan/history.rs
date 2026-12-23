@@ -87,6 +87,30 @@ async fn working(core: &Core, owner: &mut Client, pair: &Pair) -> (Value, Launch
     (started, launch, peer)
 }
 
+/// The core's own move from this generation went to the account and was verified there. Returns
+/// what started the move.
+fn assert_moved(core: &Core, kept: &Kept, to: &Account, from: u64) -> String {
+    let (id, trigger): (String, String) = core
+        .db()
+        .query_row(
+            "SELECT move_id, trigger FROM account_moves WHERE generation = ?1",
+            [i64::try_from(from).unwrap()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    kept.assert_selected(to);
+    let decision = &kept.decision;
+    assert_eq!(decision["op_id"], id, "{decision}");
+    assert_eq!(decision["actor"], json!({"kind":"core"}), "{decision}");
+    assert_eq!(kept.states(), ["admitted", "spawned", "verified"]);
+    assert!(
+        kept.events
+            .iter()
+            .all(|event| event["generation"] == from + 1)
+    );
+    trigger
+}
+
 /// Event: an agent starts on the second account because the first is nearly used up, and the
 /// person asks why after the core has restarted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -345,18 +369,98 @@ async fn a_move_at_a_limit_is_kept_as_the_cores_own_under_the_id_of_the_move() {
             kept.len()
         );
     };
-    moved.assert_selected(&pair.second);
-    let id: String = core
-        .db()
-        .query_row("SELECT move_id FROM account_moves", [], |row| row.get(0))
-        .unwrap();
-    let decision = &moved.decision;
-    assert_eq!(decision["op_id"], id, "{decision}");
-    assert_eq!(decision["actor"], json!({"kind":"core"}), "{decision}");
-    assert_eq!(decision["intent"], "retry", "{decision}");
-    assert_eq!(decision["role_id"], started["role"]["id"], "{decision}");
-    assert_eq!(moved.states(), ["admitted", "spawned", "verified"]);
-    assert!(moved.events.iter().all(|event| event["generation"] == 2));
+    assert_eq!(moved.decision["role_id"], started["role"]["id"]);
+    assert_eq!(moved.decision["intent"], "retry");
+    assert_eq!(assert_moved(&core, moved, &pair.second, 1), "relaunch");
+}
+
+/// Event: a turn ends at the limit at night. The session's own prompt tells it before any reading
+/// of the account does, so this move does not come from the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_at_a_limit_prompt_is_kept_as_the_cores_own_under_the_id_of_the_move() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let response = start(&mut owner, &pair.project, "worker").await;
+    let started = ok(&response);
+    assert_account(started, &pair.first);
+    let source = last_launch(&core);
+    let terminal = &started["terminal"];
+    // Not idle yet: the move may start as soon as the limit and the idle prompt are both known.
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+        "session_id":source.session});
+    hook(&mut peer, terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(&core, terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    // Without a prompt id the line is no new answer, so the account's reading keeps its room.
+    let window = json!({"used_percentage":100, "resets_at":now() / 1000 + 3600});
+    let payload = json!({"session_id":source.session, "rate_limits":{"five_hour":window}});
+    peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"claude_statusline", "event":null, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len(),
+    }}))
+    .await;
+    wait("the full window", || {
+        (adapter(&core, terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+    report_idle(&mut peer, terminal, &source).await;
+    let successor = last_launch(&core);
+    assert_resume(&successor, &pair.second, &source);
+    let current = json!({"id":terminal["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &successor, true).await;
+
+    let kept = history_at(&mut owner, &pair.project, "verified").await;
+    let [_, moved] = kept.as_slice() else {
+        panic!(
+            "one decision for the start and one for the move, got {}",
+            kept.len()
+        );
+    };
+    assert_eq!(moved.decision["role_id"], started["role"]["id"]);
+    assert_eq!(moved.decision["intent"], "retry");
+    assert_eq!(assert_moved(&core, moved, &pair.second, 1), "limit_prompt");
+}
+
+/// Event: the preferred account's window resets at night and the core brings the agent back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_return_to_the_preferred_account_is_a_decision_of_its_own() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 5_000;
+    // This helper names the account of the first start, so that start has no record.
+    let (started, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":started["terminal"]["id"], "generation":2});
+    reset_window(&core, &pair.first, reset).await;
+    observe_clear(&core, &pair).await;
+    // The idle report can start the return before its own state is seen here.
+    report_idle(&mut peer, &current, &second).await;
+    wait("the idle boundary or the return", || {
+        let idle = adapter(&core, &current)
+            .is_some_and(|state| !state["binding"]["idle_confirmed_at"].is_null());
+        (idle || move_states(&core, &current).len() == 2).then_some(())
+    })
+    .await;
+    check_gates(&core, &pair.project);
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &second);
+    let returned = json!({"id":started["terminal"]["id"], "generation":3});
+    let _proof = verified_claude(&core, &returned, &resumed, true).await;
+
+    let kept = history_at(&mut owner, &pair.project, "verified").await;
+    let [away, back] = kept.as_slice() else {
+        panic!("one decision for each move, got {}", kept.len());
+    };
+    assert_moved(&core, away, &pair.second, 1);
+    assert_moved(&core, back, &pair.first, 2);
+    assert_eq!(back.decision["role_id"], started["role"]["id"]);
+    // It leaves no limit behind, so it is a choice among all accounts and not a retry.
+    assert_eq!(back.decision["intent"], "new");
 }
 
 /// Event: the agent reaches its limit and the other account is on hold.
