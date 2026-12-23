@@ -10,6 +10,23 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: [
+    "agent-hook-status.spec.ts",
+    "agent-requests.spec.ts",
+    "agent-waits.spec.ts",
+    "approvals.spec.ts",
+    "bar-labels.spec.ts",
+    "dialogue.spec.ts",
+    "global-roster.spec.ts",
+    "known-at-once.spec.ts",
+    "new-project.spec.ts",
+    "projects.spec.ts",
+    "run-button.spec.ts",
+    "shell.spec.ts",
+    "team.spec.ts",
+    "terminal-focus.spec.ts",
+    "waiting.spec.ts",
+  ],
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
