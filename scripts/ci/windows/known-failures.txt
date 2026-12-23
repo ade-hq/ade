@@ -20,6 +20,8 @@ ade-core --lib: ipc::control::tests::account_plan::managed_start_applies_tuple_o
 ade-core --lib: ipc::control::tests::account_plan::past_sessions::a_refused_terminal_start_leaves_no_copy_on_the_target
 ade-core --lib: ipc::control::tests::account_plan::past_sessions::an_adopted_claude_source_carries_only_the_chosen_file_into_a_role_start
 ade-core --lib: ipc::control::tests::account_plan::past_sessions::single_terminal_continues_on_the_source_even_when_the_plan_prefers_another_account
+# Until ADE-473: Claude Code's limits cannot be read on Windows, so the role has no account to move to.
+ade-core --lib: ipc::control::tests::account_plan::paused::a_pause_between_the_check_and_the_stop_leaves_the_agent_running
 ade-core --lib: ipc::control::tests::account_plan::reached_gate_hands_the_role_across_clients_with_saved_context
 ade-core --lib: ipc::control::tests::account_plan::reached_gate_moves_the_verified_session_once
 ade-core --lib: ipc::control::tests::account_plan::reboot_replaces_a_blocked_exact_account_using_the_same_session
