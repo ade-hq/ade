@@ -22,7 +22,8 @@ const SAMPLE: Duration = Duration::from_millis(15);
 /// How long a stop that found no member keeps checking before it settles for `NoneFound`, so a
 /// zombie launchd has not reaped yet does not decide the answer (platform.md 1.5.1, Mac-3).
 const EMPTY_PROOF_SETTLE: Duration = Duration::from_millis(200);
-/// Full listings the proof of an empty unit makes one after the other (platform.md 1.5.1, step 3).
+/// Full listings the proof of an empty session makes one after the other (platform.md 1.5.1,
+/// step 3).
 const SESSION_LISTINGS: usize = 2;
 
 #[derive(Default)]
@@ -106,7 +107,7 @@ pub(super) struct Pipes {
     stderr: Option<ChildStderr>,
 }
 
-/// What any check of one tree has seen, kept for the proof of an empty unit (platform.md 1.5.1).
+/// What any check of one tree has seen, kept for the proof of an empty session (platform.md 1.5.1).
 #[derive(Clone)]
 struct Lineage {
     /// Members by pid and start time.
@@ -283,19 +284,21 @@ impl Tree {
         (members, finished && stats.finished)
     }
 
-    /// `NoneFound` becomes `Empty` only by the proof of platform.md 1.5.1, finished by `deadline`.
+    /// `NoneFound` becomes `SessionEmpty` only by the proof of platform.md 1.5.1, finished by
+    /// `deadline`. macOS never reports `Empty`: a process that left the session while no check saw
+    /// it is outside the proof (platform.md 1.5.1, "The scope of `SessionEmpty`").
     fn unit_from(&self, members: Vec<ProcInfo>, finished: bool, deadline: Instant) -> UnitState {
         let unit = self.found_from(members, finished);
-        if matches!(unit, UnitState::NoneFound) && self.proves_empty(deadline) {
-            UnitState::Empty
+        if matches!(unit, UnitState::NoneFound) && self.proves_session_empty(deadline) {
+            UnitState::SessionEmpty
         } else {
             unit
         }
     }
 
     /// The four steps of platform.md 1.5.1, in order. False when any step fails or passes the
-    /// deadline: a wrong `Empty` would let the core resume a session that something still writes.
-    fn proves_empty(&self, deadline: Instant) -> bool {
+    /// deadline: a wrong `SessionEmpty` would say the agent ended while it still runs.
+    fn proves_session_empty(&self, deadline: Instant) -> bool {
         if self.try_status().is_none() {
             return false;
         }
@@ -507,7 +510,7 @@ impl Tree {
             if self.try_status().is_some() && matches!(unit, UnitState::NoneFound) {
                 settle_until.get_or_insert(Instant::now() + EMPTY_PROOF_SETTLE);
             }
-            if matches!(unit, UnitState::Empty)
+            if matches!(unit, UnitState::SessionEmpty)
                 || settle_until.is_some_and(|until| Instant::now() >= until)
                 || timeout.saturating_sub(start.elapsed()).is_zero()
             {
@@ -534,7 +537,10 @@ impl Tree {
         let first_result = self.signal_members(first, &seen);
         if !forced {
             let unit = self.wait_for_unit(grace.saturating_sub(begun.elapsed()), &mut seen);
-            if matches!(unit, UnitState::NoneFound | UnitState::Empty) {
+            if matches!(
+                unit,
+                UnitState::NoneFound | UnitState::SessionEmpty | UnitState::Empty
+            ) {
                 return Ok(StopReport {
                     root: self.try_status().unwrap_or(ExitStatus::Unknown),
                     forced: false,
