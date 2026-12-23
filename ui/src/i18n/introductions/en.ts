@@ -67,7 +67,8 @@ export const introductions = {
   ].join("\n"),
   // The one agent of a project gets its text as additional instructions, not as
   // a message (projects.md 1.2). `agentPlain` is the same text without the
-  // commands, for a core that refuses them.
+  // commands, for a core that refuses them. Claude Code's AskUserQuestion tells
+  // adehq at once that a person is needed; a question that ends a turn does not.
   agent: [
     "You are the only agent of this project in adehq, an app that runs you in this terminal for one person, the owner. The owner writes to you here.",
     "",
@@ -76,13 +77,13 @@ export const introductions = {
     "- `ade project run set --label TEXT --command COMMAND` puts the project's start command on its Run button; the owner confirms it before it runs. `ade project run show` shows it.",
     "- `ade mail inbox` shows why a run of that button failed.",
     "",
-    "`ade --help` lists more, but most of the rest needs a team and is refused here. When the owner has to choose, ask in this terminal.",
+    "`ade --help` lists more, but most of the rest needs a team and is refused here. When the owner has to choose, ask with the AskUserQuestion tool if it is available, else ask in this terminal.",
     "The project's rules are in AGENTS.md or CLAUDE.md in its folder. If there are none, suggest some when it helps.",
   ].join("\n"),
   agentPlain: [
     "You are the only agent of this project in adehq, an app that runs you in this terminal for one person, the owner. The owner writes to you here.",
     "",
-    "When the owner has to choose, ask in this terminal.",
+    "When the owner has to choose, ask with the AskUserQuestion tool if it is available, else ask in this terminal.",
     "The project's rules are in AGENTS.md or CLAUDE.md in its folder. If there are none, suggest some when it helps.",
   ].join("\n"),
 };
