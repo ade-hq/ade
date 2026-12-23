@@ -263,7 +263,7 @@ export const en = {
       apply: "Apply to existing roles",
       count: (roles: number, permission: string) =>
         `Permissions will change to “${permission}” for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
-      nextStart: "Takes effect from each role's next start",
+      nextStart: "Takes effect from each role's next start.",
       confirm: "Apply",
       notNow: "Not now",
       changed: (roles: number) =>

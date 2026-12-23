@@ -1253,9 +1253,14 @@ article.project-page > .back {
   padding-block-end: var(--space-3);
 }
 
+.new-roles-consequence,
 .new-roles-apply p {
   margin: 0;
   font-size: var(--text-sm);
+}
+
+.new-roles-consequence {
+  padding-block-end: var(--space-2);
 }
 
 .settings-switch {

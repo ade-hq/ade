@@ -1,4 +1,4 @@
-// «Новые роли начинают с» (control.md 4.1 and section 10): the app-wide permission a
+// «Права новых ролей» (control.md 4.1 and section 10): the app-wide permission a
 // new role copies, and the separate action that puts it on the roles that exist.
 import {
   Show,
@@ -29,6 +29,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
   const action = createAction(props.core);
   const heading = createUniqueId();
   const lines = createUniqueId();
+  const consequence = createUniqueId();
   const [offer, setOffer] = createSignal<Offer>();
   const [done, setDone] =
     createSignal<Partial<Result<"role.apply_permission_default">>>();
@@ -101,6 +102,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
               value={permission()}
               disabled={!canChange()}
               busy={action.running()}
+              describedBy={permission() === "full" ? consequence : undefined}
               options={(["default", "full"] as const).map((value) => ({
                 value,
                 label: permissionName(value),
@@ -108,6 +110,12 @@ export function NewRolesPermission(props: { core: CoreActions }) {
               onChange={change}
             />
           </div>
+          {/* The dialog says it too, but it does not open while there are no roles to change. */}
+          <Show when={permission() === "full"}>
+            <p id={consequence} class="new-roles-consequence">
+              {strings.rolePermission.fullNote}
+            </p>
+          </Show>
           <div class="new-roles-apply">
             <p class="muted" role="status">
               {said()}
@@ -150,6 +158,9 @@ export function NewRolesPermission(props: { core: CoreActions }) {
                         permissionName(asked().permission),
                       )}
                     </p>
+                    <Show when={asked().permission === "full"}>
+                      <p>{strings.rolePermission.fullNote}</p>
+                    </Show>
                     <p>{text.nextStart}</p>
                   </div>
                   <div class="core-form-actions">

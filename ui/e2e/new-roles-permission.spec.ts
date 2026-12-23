@@ -31,13 +31,15 @@ import {
 const labels = {
   ru: {
     locale: "ru-RU",
-    row: "Новые роли начинают с",
+    row: "Права новых ролей",
     client: "Как у клиента",
     full: "Полный доступ",
     apply: "Применить к существующим ролям",
     toFull: "Права изменятся на «Полный доступ» у 2 ролей.",
     toClient: "Права изменятся на «Как у клиента» у 2 ролей.",
-    next: "Вступит в силу при следующем запуске каждой роли",
+    next: "Вступит в силу при следующем запуске каждой роли.",
+    means:
+      "Клиент будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии ему доступны все файлы, доступные вам на этом компьютере.",
     confirm: "Применить",
     notNow: "Не сейчас",
     done: "Права изменены у 2 ролей. Роли на OpenCode остались как были: 1.",
@@ -55,13 +57,15 @@ const labels = {
   },
   en: {
     locale: "en-US",
-    row: "New roles start with",
+    row: "Permissions of new roles",
     client: "As the client",
     full: "Full access",
     apply: "Apply to existing roles",
     toFull: "Permissions will change to “Full access” for 2 roles.",
     toClient: "Permissions will change to “As the client” for 2 roles.",
-    next: "Takes effect from each role's next start",
+    next: "Takes effect from each role's next start.",
+    means:
+      "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
     confirm: "Apply",
     notNow: "Not now",
     done: "Permissions changed for 2 roles. Roles on OpenCode left as they were: 1.",
@@ -154,6 +158,7 @@ for (const language of ["ru", "en"] as const) {
       value: row.getByRole("combobox", { name: text.row }),
       button: row.getByRole("button", { name: text.apply, exact: true }),
       status: row.getByRole("status"),
+      consequence: row.locator(".new-roles-consequence"),
       dialog: page.getByRole("dialog", { name: text.apply }),
     };
   };
@@ -185,8 +190,9 @@ for (const language of ["ru", "en"] as const) {
           newRolesPermission: "default",
           roles: three("default"),
         });
-        const { row, value, button, status, dialog } = parts(page);
+        const { row, value, button, status, consequence, dialog } = parts(page);
         await expect(value).toHaveText(text.client);
+        await expect(consequence).toHaveCount(0);
         await row.scrollIntoViewIfNeeded();
         await expect(row).toBeInViewport({ ratio: 1 });
         await frame(page, info, "row");
@@ -194,9 +200,8 @@ for (const language of ["ru", "en"] as const) {
         await choose(row, text.full);
         await expect(dialog).toBeVisible();
         await expect(dialog).toContainText(text.toFull);
-        await expect(
-          dialog.getByText(text.next, { exact: true }),
-        ).toBeVisible();
+        for (const line of [text.means, text.next])
+          await expect(dialog.getByText(line, { exact: true })).toBeVisible();
         await expect(
           dialog.getByRole("button", { name: text.notNow, exact: true }),
         ).toBeFocused();
@@ -210,6 +215,8 @@ for (const language of ["ru", "en"] as const) {
         await expect(dialog).toBeHidden();
         await expect(status).toHaveText(text.done);
         await expect(value).toHaveText(text.full);
+        await expect(consequence).toHaveText(text.means);
+        await expect(value).toHaveAccessibleDescription(text.means);
         await expect(button).toBeFocused();
         await row.scrollIntoViewIfNeeded();
         await frame(page, info, "applied");
@@ -250,7 +257,7 @@ for (const language of ["ru", "en"] as const) {
         await form.getByRole("textbox", { name: text.name }).fill(text.role);
         const field = form.locator(".role-permission-field");
         await expect(field.getByRole("combobox")).toHaveText(text.full);
-        await expect(field.locator(".role-permission-warning")).toBeVisible();
+        await expect(form.locator(".role-permission-warning")).toBeVisible();
         await field.scrollIntoViewIfNeeded();
         await frame(page, info, "form");
         await form
@@ -296,13 +303,16 @@ for (const language of ["ru", "en"] as const) {
         newRolesPermission: "full",
         roles: three("full"),
       });
-      const { row, value, button, status, dialog } = parts(page);
+      const { row, value, button, status, consequence, dialog } = parts(page);
+      await expect(consequence).toHaveText(text.means);
       await choose(row, text.client);
       await expect(value).toHaveText(text.client);
+      await expect(consequence).toHaveCount(0);
       await expect(value).not.toHaveAttribute("aria-disabled", "true");
       await expect(dialog).toBeHidden();
       await button.click();
       await expect(dialog).toContainText(text.toClient);
+      await expect(dialog).not.toContainText(text.means);
       await dialog
         .getByRole("button", { name: text.confirm, exact: true })
         .click();

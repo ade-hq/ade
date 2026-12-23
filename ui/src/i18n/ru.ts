@@ -268,7 +268,7 @@ export const ru: typeof en = {
       apply: "Применить к существующим ролям",
       count: (roles: number, permission: string) =>
         `Права изменятся на «${permission}» у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
-      nextStart: "Вступит в силу при следующем запуске каждой роли",
+      nextStart: "Вступит в силу при следующем запуске каждой роли.",
       confirm: "Применить",
       notNow: "Не сейчас",
       changed: (roles: number) =>
