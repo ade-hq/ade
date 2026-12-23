@@ -621,3 +621,166 @@ async fn a_changed_table_does_not_reach_a_session_that_goes_on() {
     assert_saved(&core, started, [CLAUDE, SONNET, "high"]).await;
     assert_no_launch(&core);
 }
+
+/// An agent started on Opus at `medium` that works in Codex for now, idle there: its account and
+/// the second Claude account are used up.
+struct InCodex {
+    project: String,
+    second: Account,
+    codex: Account,
+    launches: mpsc::Receiver<Launch>,
+    agent: Named,
+}
+
+const OWN: [&str; 2] = [OPUS, "medium"];
+
+impl InCodex {
+    async fn start(core: &Core, owner: &mut Client) -> Self {
+        let launches = fake_codex(core);
+        pack_git(core, true);
+        let two = Pair::claude(core, owner, false).await;
+        let codex = Account::register(core, owner, "codex", AccountClient::Codex, false).await;
+        codex.catalogue(&[SOL]);
+        codex.reading(core, 20, now() + HOUR);
+        let primary = [(&two.first, None), (&two.second, None), (&codex, None)];
+        plan(core, &two.project, &primary, &[], true);
+        assert_unlisted(core, &two.project, OWN);
+        let agent = Named::start(core, owner, &two.project, &two.first, OWN).await;
+        two.second.reading(core, 100, now() + HOUR);
+        agent.at_the_gate(core, &two.project, &two.first);
+        let away = launches
+            .recv_timeout(BOUND)
+            .expect("the agent goes on in Codex");
+        assert_model(&away, SOL);
+        write_codex_turn(&codex, &away);
+        let this = Self {
+            project: two.project,
+            second: two.second,
+            codex,
+            launches,
+            agent,
+        };
+        this.idle(core, owner, 2, &away, false).await;
+        assert_saved(core, &this.agent.started, ["codex", SOL, "high"]).await;
+        this
+    }
+
+    /// This Codex generation is verified, and its turn is over.
+    async fn idle(
+        &self,
+        core: &Core,
+        owner: &mut Client,
+        generation: u64,
+        launch: &Launch,
+        resume: bool,
+    ) {
+        let terminal = self.agent.terminal(generation);
+        prove_codex(core, &terminal, launch, resume).await;
+        wait("the Codex session can be read", || {
+            (adapter(core, &terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+        })
+        .await;
+        codex_notify(owner, &terminal, &launch.session).await;
+    }
+
+    /// Codex is used up, and the second Claude account has room now.
+    fn at_the_gate(&self, core: &Core) {
+        self.second.reading(core, 20, now() + HOUR);
+        self.agent.at_the_gate(core, &self.project, &self.codex);
+    }
+}
+
+/// Event: the agent works in Codex for a while, a second Claude account brings its own model back,
+/// and then the Codex account resets. Neither pair of the agent belongs there, so it stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_on_its_own_model_does_not_return_to_a_client_of_another_one() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let away = InCodex::start(&core, &mut owner).await;
+    away.at_the_gate(&core);
+    let back = last_launch(&core);
+    assert_home(&back, &away.second);
+    assert_started_on(&back, OWN);
+    let terminal = away.agent.terminal(3);
+    let mut peer = verified_claude(&core, &terminal, &back, false).await;
+    assert_saved(&core, &away.agent.started, [CLAUDE, OPUS, "medium"]).await;
+    idle(&core, &mut peer, &terminal, &back).await;
+
+    let chance = || adapter(&core, &away.agent.terminal(2)).unwrap()["failback_plan"].clone();
+    window_ends(&core, &away.codex, &away.agent.started, 2);
+    assert!(chance().is_object());
+    let until = Instant::now() + BOUND;
+    // The check runs to its end here, so a return would have started its client by then.
+    while !chance().is_null() {
+        assert!(Instant::now() < until, "the return was not weighed");
+        let service = core.service();
+        let scope = GateScope::Project(away.project.clone());
+        tokio::task::spawn_blocking(move || service.pty.test_enforce_gate_scope(&service, scope))
+            .await
+            .unwrap();
+    }
+    assert!(terminal_generation(&core, &terminal, 3).is_some());
+    assert!(
+        away.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert_saved(&core, &away.agent.started, [CLAUDE, OPUS, "medium"]).await;
+    assert_no_launch(&core);
+}
+
+/// Event: the account chosen for the agent fills up between the choice and the launch, so the
+/// replacement never starts, and a person starts the agent again where it was. At its next limit
+/// the agent still gets its own model back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replacement_that_never_started_does_not_hide_the_agents_own_pair() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let away = InCodex::start(&core, &mut owner).await;
+    let id = away.agent.started["terminal"]["id"].as_str().unwrap();
+    let last = || -> (i64, Option<String>, bool) {
+        core.db()
+            .query_row(
+                "SELECT n, end_reason, launch IS NULL FROM generations
+                 WHERE terminal_id = ?1 ORDER BY n DESC LIMIT 1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+    };
+    let service = core.service();
+    let launch_lock = service.before_launch(&away.second.id);
+    {
+        let hold = launch_lock.lock().unwrap();
+        away.at_the_gate(&core);
+        wait_blocking("the replacement's spawn intent", || last().0 == 3);
+        away.second.reading(&core, 100, now() + HOUR);
+        drop(hold);
+    }
+    // The terminal's last generation is one that never ran, and the role keeps its pair.
+    let refused = (3, Some("spawn_failed".into()), true);
+    wait("the refused replacement", || {
+        (last() == refused).then_some(())
+    })
+    .await;
+    assert_no_launch(&core);
+    assert_eq!(
+        saved_pair(&core, &away.agent.started),
+        ["codex", SOL, "high"]
+    );
+
+    away.codex.reading(&core, 20, now() + HOUR);
+    let args = json!({"role_id":away.agent.started["role"]["id"], "expect_generation":3,
+        "grace_ms":0, "session":"resume", "account_id":away.codex.id});
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    ok(&response);
+    let again = away.launches.recv_timeout(BOUND).unwrap();
+    away.idle(&core, &mut owner, 4, &again, true).await;
+    away.at_the_gate(&core);
+    let back = last_launch(&core);
+    assert_home(&back, &away.second);
+    assert_started_on(&back, OWN);
+    let _proof = verified_claude(&core, &away.agent.terminal(5), &back, false).await;
+    assert_saved(&core, &away.agent.started, [CLAUDE, OPUS, "medium"]).await;
+    assert_no_launch(&core);
+}
