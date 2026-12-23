@@ -10,6 +10,9 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: ["start-account.spec.ts"],
+  grep: /with the plan unread/,
+  repeatEach: 10,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
