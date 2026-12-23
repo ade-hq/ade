@@ -2284,3 +2284,486 @@ test("A form shows a late answer when the window loses the focus during a press"
     await expect(before).toHaveCount(0);
   });
 });
+
+// ADE-582: a person sees the client and the model that a press by the plan starts, wherever the
+// press is, and only the row they pressed starts, with what it showed.
+const upperRole: Common_AdapterRole = {
+  ...roles.find((role) => role.id === leadRole)!,
+  client: "claude_code",
+  model: null,
+  effort: null,
+};
+const lowerRole: Common_AdapterRole = {
+  ...upperRole,
+  id: "01a254bc-f780-7003-8003-5eed00000582",
+  key: "interface",
+  title: "Разработчик интерфейса для телефонов и больших экранов",
+  client: "codex",
+};
+const everyAccount = [own, planned, chosen, claude];
+const rowSizes: [Language, number][] = [
+  ["ru", 390],
+  ["ru", 1024],
+  ["ru", 1200],
+  ["ru", 1440],
+  ["en", 390],
+];
+
+/** The parts of a waiting role in the project's list. */
+function waitingRow(page: Page, language: Language, role: Common_AdapterRole) {
+  const row = page.locator(`.agent-row-waiting[data-role-key="${role.key}"]`);
+  return {
+    row,
+    /** The row with what stands under it. */
+    item: page.locator(".roster-item", { has: row }),
+    model: row.locator(".agent-row-model"),
+    start: row.getByRole("button", {
+      name: catalogs[language].team.roster.live.start(role.title),
+      exact: true,
+    }),
+  };
+}
+
+for (const [language, width] of rowSizes) {
+  test(`A waiting role's row names the client and the model the plan starts, ${language} ${width}`, async ({
+    page,
+  }, info) => {
+    const view = await open(
+      page,
+      language,
+      width,
+      {
+        previews: byPlan,
+        byRole: { [lowerRole.id]: claudeByPlan },
+        accounts: everyAccount,
+        roles: [upperRole, lowerRole],
+      },
+      "agents",
+    );
+    // Each of the two was made for the client that the plan gives to the other.
+    const upper = waitingRow(page, language, upperRole);
+    const lower = waitingRow(page, language, lowerRole);
+    await expect(upper.model).toHaveText("Codex · GPT-5.6");
+    await expect(upper.row).toContainText(view.words.newByPlan(planned.label));
+    await expect(lower.model).toHaveText("Claude Opus 5.6");
+    await expect(lower.row).toContainText(view.words.newByPlan(claude.label));
+    await lower.row.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-582-rows-${language}-${width}.png`),
+    });
+    await lower.start.click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    expect((await view.changes())[0]!.args).toMatchObject({
+      role: { key: lowerRole.key },
+      expect_account_id: claude.id,
+    });
+  });
+
+  test(`The refusal of a start stands under the row of its role, ${language} ${width}`, async ({
+    page,
+  }, info) => {
+    const view = await open(
+      page,
+      language,
+      width,
+      {
+        previews: byChoice,
+        byRole: { [lowerRole.id]: claudeByPlan },
+        accounts: everyAccount,
+        refusals: [
+          {
+            ...refusedChoice,
+            details: { ...refusedChoice.details, role_id: upperRole.id },
+          },
+        ],
+        roles: [upperRole, lowerRole],
+      },
+      "agents",
+    );
+    const upper = waitingRow(page, language, upperRole);
+    const lower = waitingRow(page, language, lowerRole);
+    // The person's account is of a client on which the role has no model of its own.
+    await expect(upper.model).toHaveText(`Codex · ${view.role.default}`);
+    await upper.start.click();
+    const refusal = upper.item.getByRole("alert");
+    await expect(refusal).toContainText(
+      view.words.refused(chosen.label, view.words.reasons.limitUntil(until)),
+    );
+    // The hidden terminals tab holds the same refusal; the role finds the one on the screen.
+    await expect(page.getByRole("alert")).toHaveCount(1);
+    const byPlanButton = refusal.getByRole("button", {
+      name: view.words.startByPlan(planned.label),
+    });
+    await expect(byPlanButton).toBeVisible();
+    await expectOwnHeight(refusal);
+    const [above, said, below] = await Promise.all(
+      [upper.row, refusal, lower.row].map(
+        async (part) => (await part.boundingBox())!,
+      ),
+    );
+    expect(said!.y).toBeGreaterThanOrEqual(above!.y + above!.height);
+    expect(below!.y).toBeGreaterThanOrEqual(said!.y + said!.height);
+    await refusal.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-582-refusal-${language}-${width}.png`),
+    });
+    await byPlanButton.click();
+    await expect.poll(view.changed).toEqual(["agent.start", "agent.start"]);
+    expect((await view.changes())[1]!.args).toMatchObject({
+      role: { key: upperRole.key },
+      by_plan: true,
+      expect_account_id: planned.id,
+    });
+  });
+
+  test(`The menu names the client and the model of a new session, ${language} ${width}`, async ({
+    page,
+  }, info) => {
+    const view = await open(page, language, width, {
+      previews: { ...byPlan, new: claudeByPlan },
+      accounts: everyAccount,
+    });
+    await view.openMenu();
+    const { newByPlan, newPair, same } = view.words;
+    const line = `${newByPlan(claude.label)}. ${newPair("Claude Opus 5.6")}`;
+    await expect(view.menu.getByText(line, { exact: true })).toBeVisible();
+    // The same session goes on with what it has, so only its account is said.
+    await expect(
+      view.menu.getByText(same(own.label), { exact: true }),
+    ).toBeVisible();
+    await shot(page, {
+      path: info.outputPath(`ade-582-menu-${language}-${width}.png`),
+    });
+    await view.menu.getByRole("button", { name: view.role.newSession }).click();
+    await expect(page.locator(".core-confirm")).toContainText(line);
+    await page
+      .getByRole("button", {
+        name: view.role.confirmYes(view.role.newSession),
+        exact: true,
+      })
+      .click();
+    await expect.poll(view.relaunches).toHaveLength(1);
+    expect((await view.relaunches())[0]).toMatchObject({
+      session: "new",
+      expect_account_id: claude.id,
+    });
+  });
+}
+
+test("The refusal of a waiting role stays under its row while the form of a new role is open", async ({
+  page,
+}) => {
+  const view = await open(
+    page,
+    "ru",
+    1440,
+    {
+      previews: byPlan,
+      refusals: [accountChanged(planned, own)],
+      roles: [upperRole, lowerRole],
+    },
+    "agents",
+  );
+  const { roleForm, roster } = catalogs.ru.team;
+  await page.getByRole("button", { name: roster.add, exact: true }).click();
+  await expect(page.getByRole("form", { name: roleForm.title })).toBeVisible();
+  const upper = waitingRow(page, "ru", upperRole);
+  await upper.start.click();
+  await expect(upper.item.getByRole("alert")).toContainText(
+    view.words.changed(planned.label, own.label),
+  );
+  await expect(page.getByRole("alert")).toHaveCount(1);
+});
+
+test("The menu names the model of a new session on the account the person chose", async ({
+  page,
+}) => {
+  const view = await open(page, "ru", 1440, { previews: byChoice });
+  await view.openMenu();
+  const { newChosen, newPair } = view.words;
+  await expect(
+    view.menu.getByText(
+      `${newChosen(chosen.label)}. ${newPair("Codex · GPT-5.6")}`,
+      { exact: true },
+    ),
+  ).toBeVisible();
+});
+
+test("A waiting role names no client before the core does", async ({
+  page,
+}) => {
+  const view = await open(
+    page,
+    "ru",
+    1440,
+    { previews: byPlan, naming: "hold", roles: [upperRole] },
+    "agents",
+  );
+  const { row, model } = waitingRow(page, "ru", upperRole);
+  await expect(row).toContainText(catalogs.ru.accounts.plan.checking);
+  await expect(model).toHaveText(catalogs.ru.team.roster.live.accountAtLaunch);
+  await view.nameAccounts();
+  await expect(model).toHaveText("Codex · GPT-5.6");
+});
+
+for (const unseen of ["no room", "a failed answer"] as const)
+  test(`A waiting role starts nothing on an account nobody saw after ${unseen}`, async ({
+    page,
+  }, info) => {
+    const failed = unseen === "a failed answer";
+    /** Its model was picked for it, so the plan changes neither the model nor the client. */
+    const named: Common_AdapterRole = {
+      ...lowerRole,
+      client: "claude_code",
+      model: "claude-opus-5-6",
+    };
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: { ...byPlan, new: preview(null, "start") },
+        ...(failed ? { naming: "refuse" as const } : {}),
+        roles: [upperRole, named],
+      },
+      "agents",
+    );
+    const { row, item, model, start } = waitingRow(page, "ru", upperRole);
+    const why = failed
+      ? catalogs.ru.terminal.single.limitsUnavailable
+      : view.words.byPlanNone;
+    await expect(row).toContainText(why);
+    await expect(model).toHaveText(
+      failed
+        ? catalogs.ru.team.roster.live.accountAtLaunch
+        : view.words.planPicks,
+    );
+    await expect(waitingRow(page, "ru", named).model).toHaveText(
+      "Claude Opus 5.6",
+    );
+    const note = item.getByRole("status").filter({ hasText: why });
+    await expect(note).toHaveCount(0);
+    await start.click();
+    await expect(note).toBeVisible();
+    await shot(page, {
+      path: info.outputPath(
+        `ade-582-${unseen.replaceAll(" ", "-")}-ru-390.png`,
+      ),
+    });
+
+    // The next press asks again. The account that comes with it was on no screen as it was made.
+    await answerWith(page, planOp, preview(planned, "start"));
+    await view.nameAccounts();
+    await start.click();
+    await expect(model).toHaveText("Codex · GPT-5.6");
+    await expect(row).toContainText(view.words.newByPlan(planned.label));
+    await expect(note).toHaveCount(0);
+    expect(await view.changed()).toEqual([]);
+    await start.click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    expect((await view.changes())[0]!.args).toMatchObject({
+      role: { key: upperRole.key },
+      expect_account_id: planned.id,
+    });
+  });
+
+for (const width of [390, 1440]) {
+  test(`A waiting role pressed as the question of the row above comes starts alone, ${width}`, async ({
+    page,
+  }, info) => {
+    const op = "account.model_options";
+    // Only the upper one starts Codex, which has the question.
+    const asks: Common_AdapterRole = { ...upperRole, client: "codex" };
+    const pressed: Common_AdapterRole = { ...lowerRole, client: "claude_code" };
+    await addLateAnswers(page, op);
+    const view = await open(
+      page,
+      "ru",
+      width,
+      {
+        previews: byPlan,
+        byRole: { [pressed.id]: claudeByPlan },
+        models,
+        accounts: everyAccount,
+        roles: [asks, pressed],
+      },
+      "agents",
+    );
+    await answerWith(page, op, {
+      ...models[planned.id]!,
+      codex_hooks_question: true,
+    });
+    const upper = waitingRow(page, "ru", asks);
+    const lower = waitingRow(page, "ru", pressed);
+    await expect(upper.row).toContainText(view.words.newByPlan(planned.label));
+    await expect(lower.row).toContainText(view.words.newByPlan(claude.label));
+    await answerIsLate(page);
+    const moved = await pressThroughAnswer(page, lower.start, async () => {
+      await shot(page, {
+        path: info.outputPath(`ade-582-late-question-pressed-ru-${width}.png`),
+      });
+    });
+    expect(moved).toBeLessThan(1);
+    await expect(upper.item.locator(".hooks-question")).toBeVisible();
+    await expect(page.locator(".hooks-question")).toHaveCount(1);
+    await shot(page, {
+      path: info.outputPath(`ade-582-late-question-released-ru-${width}.png`),
+    });
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    expect((await view.changes())[0]!.args).toMatchObject({
+      role: { key: pressed.key },
+      expect_account_id: claude.id,
+    });
+  });
+
+  test(`A waiting role pressed as the plan changes asks for what its row showed, ${width}`, async ({
+    page,
+  }) => {
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      width,
+      {
+        previews: byPlan,
+        accounts: everyAccount,
+        refusals: [accountChanged(planned, claude)],
+        roles: [upperRole, lowerRole],
+      },
+      "agents",
+    );
+    const { row, item, model, start } = waitingRow(page, "ru", lowerRole);
+    await expect(row).toContainText(view.words.newByPlan(planned.label));
+    await holdAnswers(page, planOp);
+    await answerWith(page, planOp, claudeByPlan);
+    await publishEvent(page, "account.updated", 2, { account: chosen });
+    await answerIsLate(page);
+    const moved = await pressThroughAnswer(page, start, async () => {
+      await expect(model).toHaveText("Codex · GPT-5.6");
+    });
+    expect(moved).toBeLessThan(1);
+    await expect(item.getByRole("alert")).toContainText(
+      view.words.changed(planned.label, claude.label),
+    );
+    await expect(model).toHaveText("Claude Opus 5.6");
+    await start.click();
+    await expect.poll(view.changed).toEqual(["agent.start", "agent.start"]);
+    expect((await view.changes()).map(({ args }) => args)).toMatchObject([
+      { role: { key: lowerRole.key }, expect_account_id: planned.id },
+      { role: { key: lowerRole.key }, expect_account_id: claude.id },
+    ]);
+  });
+
+  test(`A waiting role pressed as the core answers starts nothing before the pause is seen, ${width}`, async ({
+    page,
+  }, info) => {
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      width,
+      { previews: byPlan, roles: [upperRole, lowerRole] },
+      "agents",
+    );
+    const { row, start } = waitingRow(page, "ru", lowerRole);
+    await expect(row).toContainText(view.words.newByPlan(planned.label));
+    await pressAsPaused(
+      page,
+      view,
+      start,
+      row.getByText(catalogs.ru.core.paused.noPlanHere, { exact: true }),
+      onPause(preview(null, "start")),
+      (name) => info.outputPath(`ade-582-paused-${name}-ru-${width}.png`),
+    );
+  });
+
+  test(`A replacement names the model the plan gives and sends its effort, ${width}`, async ({
+    page,
+  }, info) => {
+    const words = catalogs.ru;
+    // The client's own default is another model than the plan's.
+    const listed = (of: Common_Account) =>
+      modelsOf(of, { id: "gpt-5.5" }, { id: "gpt-5.6" });
+    const view = await open(page, "ru", width, {
+      previews: byPlan,
+      models: { [own.id]: listed(own), [planned.id]: listed(planned) },
+    });
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    await page
+      .getByRole("radio", { name: view.handover.fresh, exact: true })
+      .click();
+    const list = (name: string) =>
+      page.getByRole("combobox", { name, exact: true });
+    const account = list(view.handover.account);
+    const model = list(words.modelPicker.model);
+    const line = page
+      .locator(".handover-model")
+      .getByText(view.words.planPick("Codex", "GPT-5.6"), { exact: true });
+    await expect(account).toContainText(view.words.byPlan(planned.label));
+    // The agent's own model stands in the field, and it is what the press sends.
+    await expect(line).toHaveCount(0);
+    await model.click();
+    await page.getByRole("option").first().click();
+    await expect(line).toBeVisible();
+    await expect(model).toHaveText(words.modelPicker.default);
+    await line.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-582-replacement-ru-${width}.png`),
+    });
+
+    // On an account picked by name the client's own default starts.
+    await account.click();
+    await page.getByRole("option", { name: chosen.label }).click();
+    await expect(line).toHaveCount(0);
+    await account.click();
+    await page
+      .getByRole("option", { name: view.words.byPlan(planned.label) })
+      .click();
+    await expect(line).toBeVisible();
+    await list(words.modelPicker.effort).click();
+    await page.getByRole("option").nth(1).click();
+    await view.submitReplacement();
+    await expect.poll(view.relaunches).toHaveLength(1);
+    expect((await view.relaunches())[0]).toMatchObject({
+      session: "new",
+      by_plan: true,
+      expect_account_id: planned.id,
+      model: null,
+      effort: "low",
+    });
+  });
+
+  test(`The common list names the client and the model of the project's list, ${width}`, async ({
+    page,
+  }, info) => {
+    const view = await open(
+      page,
+      "ru",
+      width,
+      {
+        previews: byPlan,
+        byRole: { [lowerRole.id]: preview(null, "start") },
+        roles: [upperRole, lowerRole],
+      },
+      "common list",
+    );
+    const listed = (role: Common_AdapterRole) =>
+      page.locator(`.global-roster a.agent-row[data-role="${role.id}"]`);
+    const said = [
+      [upperRole, "Codex · GPT-5.6"],
+      [lowerRole, view.words.planPicks],
+    ] as const;
+    for (const [role, words] of said)
+      await expect(listed(role).locator(".agent-row-model")).toHaveText(words);
+    await shot(page, {
+      path: info.outputPath(`ade-582-common-list-ru-${width}.png`),
+    });
+    await listed(upperRole).click();
+    for (const [role, words] of said)
+      await expect(waitingRow(page, "ru", role).model).toHaveText(words);
+  });
+}
