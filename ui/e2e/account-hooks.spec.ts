@@ -507,3 +507,166 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+// ADE-456: a Codex session moves only between accounts created in the app.
+const moveLabels = {
+  ru: {
+    more: "Ещё действия",
+    change: "Сменить аккаунт…",
+    move: "Перенести на другой аккаунт",
+    replace: "Заменить агента",
+    account: "Аккаунт",
+    current: "Codex, рабочий",
+    created: "Codex, резервный",
+    adopted: "Codex, прежний",
+    plain:
+      "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Аккаунт сменится заменой агента с передачей контекста.",
+    onlyCreated:
+      "Перенести сессию некуда: она переносится только между аккаунтами, созданными в adehq. Аккаунт сменится заменой агента с передачей контекста.",
+  },
+  en: {
+    more: "More actions",
+    change: "Change account…",
+    move: "Move to another account",
+    replace: "Replace agent",
+    account: "Account",
+    current: "Codex, work",
+    created: "Codex, spare",
+    adopted: "Codex, earlier",
+    plain:
+      "This session cannot move: its account was not created in adehq and keeps its sessions in its own folder. The account changes by replacing the agent with a handover.",
+    onlyCreated:
+      "No other account can take this session: it moves only between accounts created in adehq. The account changes by replacing the agent with a handover.",
+  },
+} as const;
+
+const createdTarget = "01a254bc-f780-7004-8004-5eed00000456";
+const adoptedTarget = "01a254bc-f780-7004-8004-5eed00000457";
+
+for (const language of ["ru", "en"] as const) {
+  const text = moveLabels[language];
+  for (const width of [390, 1440]) {
+    test.describe(`a Codex session at its limit, ${language} at ${String(width)}px`, () => {
+      test.use({ viewport: { width, height: width === 390 ? 844 : 950 } });
+
+      const frame = async (page: Page, info: TestInfo, name: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-456-${name}-${language}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+      };
+
+      const codex = (
+        id: string,
+        label: string,
+        origin: "created" | "adopted",
+      ) => {
+        const base = accounts.find((item) => item.id === keyAccount)!;
+        return {
+          ...base,
+          id,
+          label,
+          kind: "subscription" as const,
+          home: { ...base.home, origin },
+        };
+      };
+
+      /** The role's header with «⋯» open. */
+      const openMenu = async (
+        page: Page,
+        list: NonNullable<ControlSetup["accounts"]>,
+      ) => {
+        await open(
+          page,
+          language,
+          `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+          {
+            ...codexTab(language, {
+              state: "at_limit",
+              limit: {
+                kind: "usage_limit",
+                resets_at: null,
+                source: "session_file",
+              },
+              session: {
+                ...terminals[0]!.agent!.session,
+                client: "codex",
+                verification: "verified",
+                resumable: true,
+              },
+            }),
+            accounts: list,
+          },
+        );
+        const header = page.locator(".project-terminals .role-tab-header");
+        await header
+          .getByRole("button", { name: text.more, exact: true })
+          .click();
+        return {
+          header,
+          change: header.getByRole("button", {
+            name: text.change,
+            exact: true,
+          }),
+        };
+      };
+
+      test("the move offers only the account created in the app", async ({
+        page,
+      }, info) => {
+        const { header, change } = await openMenu(page, [
+          codex(keyAccount, text.current, "created"),
+          codex(adoptedTarget, text.adopted, "adopted"),
+          codex(createdTarget, text.created, "created"),
+        ]);
+        await change.click();
+        const form = header.getByRole("form", { name: text.move, exact: true });
+        const picker = form.getByRole("combobox", { name: text.account });
+        await expect(picker).toHaveText(text.created);
+        await picker.click();
+        await expect(
+          header
+            .getByRole("listbox", { name: text.account })
+            .getByRole("option"),
+        ).toHaveText([text.created]);
+        await frame(page, info, "move-targets");
+      });
+
+      test("a session on an account not created in the app says it cannot move", async ({
+        page,
+      }, info) => {
+        const { header, change } = await openMenu(page, [
+          codex(keyAccount, text.current, "adopted"),
+          codex(createdTarget, text.created, "created"),
+        ]);
+        await expect(change).toBeEnabled();
+        await expect(change).toHaveAccessibleDescription(text.plain);
+        await frame(page, info, "plain-source");
+        await change.click();
+        // No targets to move to: the item opens the handover instead.
+        await expect(
+          header.getByRole("form", { name: text.replace, exact: true }),
+        ).toBeVisible();
+        await expect(
+          header.getByRole("form", { name: text.move, exact: true }),
+        ).toHaveCount(0);
+      });
+
+      test("with only such accounts left the move names the reason", async ({
+        page,
+      }) => {
+        const { change } = await openMenu(page, [
+          codex(keyAccount, text.current, "created"),
+          codex(adoptedTarget, text.adopted, "adopted"),
+        ]);
+        await expect(change).toHaveAccessibleDescription(text.onlyCreated);
+      });
+    });
+  }
+}

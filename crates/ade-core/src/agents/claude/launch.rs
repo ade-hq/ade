@@ -266,6 +266,8 @@ pub struct LaunchPlan {
     /// More private files of the generation's directory (Antigravity CLI: the hooks plugin,
     /// adapters.md 4.5), by path relative to it.
     pub files: Vec<(PathBuf, Value)>,
+    /// Private text files of the same directory (Antigravity CLI: the introduction's rule).
+    pub texts: Vec<(PathBuf, String)>,
     pub recorded: Value,
     pub(crate) managed_prompt: Option<String>,
 }
@@ -533,6 +535,7 @@ impl LaunchPlan {
             },
             settings,
             files: Vec::new(),
+            texts: Vec::new(),
             recorded,
             managed_prompt: None,
         })
@@ -565,6 +568,14 @@ impl LaunchPlan {
         for (path, content) in &self.files {
             crate::lan::records::save_json(platform.paths.as_ref(), &dir.join(path), content)
                 .map_err(|_| io::Error::other("could not write the private agent hooks file"))?;
+        }
+        for (path, text) in &self.texts {
+            crate::lan::records::write_private(
+                platform.paths.as_ref(),
+                &dir.join(path),
+                text.as_bytes(),
+            )
+            .map_err(|_| io::Error::other("could not write the private agent rule file"))?;
         }
         if let Some(settings) = &self.settings {
             crate::lan::records::save_json(platform.paths.as_ref(), &dir.join(file), settings)

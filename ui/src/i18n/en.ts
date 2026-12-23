@@ -1187,6 +1187,10 @@ export const en = {
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
+      /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
+      moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
+      moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,
+      movePlainHome: `The session cannot move: one of the two accounts keeps its sessions in its own folder, as an account not created in ${appName} does. To change the account, replace the agent: a new session gets the context.`,
       moveCodexTrustPending: `The session cannot move yet: Codex has not approved ${appName}'s hooks in that account. Start an agent on that account, trust the hooks when Codex asks, then retry. If Codex does not ask, update it to 0.178 or later, or turn the hooks on with /hooks.`,
       moveSkipped: {
         home: "This account's folder is not available.",
@@ -1539,8 +1543,8 @@ export const en = {
       truncated: "The text is cut.",
       codexSetup: {
         missing: `The ${appName} hooks are missing from this Codex home.`,
-        missingManaged: `The ${appName} hooks are missing from this Codex home. Open the account's projection in Accounts and check whether hooks.json was handed over to ${appName}.`,
-        approval_needed: `Open /hooks in Codex for this account and enable and approve the ${appName} hooks. Then start a new role session.`,
+        missingManaged: `${appName} cannot see this session: Codex runs without ${appName}'s hooks here. Update Codex to 0.178 or later and restart the agent: ${appName} passes its hooks to that Codex at the start.`,
+        approval_needed: `${appName} may not see what the agent is doing: Codex is not running all of ${appName}'s hooks. Start the agent if it is stopped, and trust the hooks when Codex asks in the terminal. If it does not ask, type /hooks, turn ${appName}'s hooks on, trust them and start a new session.`,
         approval_recorded: `Codex has saved an approval for the ${appName} hooks.`,
         unreadable: "The hook file could not be checked for this Codex home.",
         stopped: `The role is stopped. Dialogue will appear after you start the role and ${appName} confirms its session.`,
@@ -1756,6 +1760,8 @@ export const en = {
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
     },
+    /** On the row a pressed notification opened. */
+    fromNotice: "From the notification",
     retry: "Retry",
     loading: "Checking what is waiting for you…",
     away: "Waiting for the adehq core.",
@@ -3393,6 +3399,11 @@ export const en = {
         `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
       firstTaskNone: (name: string) =>
         `The ${name} starts without a message and waits for you to write.`,
+      agentIntroduction: "Introduction for the agent",
+      agentIntroductionHint:
+        "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
+      agentIntroductionUnchecked:
+        "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,

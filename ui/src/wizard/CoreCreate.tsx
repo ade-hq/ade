@@ -44,6 +44,7 @@ import {
 } from "../team/team-source";
 import {
   addedTitle,
+  agentIntroduction,
   creationLine,
   draftArgs,
   failedLine,
@@ -122,6 +123,38 @@ function accountHint(account: Common_Account): string | undefined {
  */
 const maxFirstMessage = 16_000;
 
+/** The longest introduction of a single agent the core takes (projects.md 1.2). */
+const maxAgentIntroduction = 4_000;
+
+/** A text the role is given, with a line under it that says what becomes of it. */
+function RoleTextField(props: {
+  label: string;
+  hint: string;
+  maxLength: number;
+  value: string;
+  onInput: (value: string) => void;
+}) {
+  const id = createUniqueId();
+  const hint = createUniqueId();
+  return (
+    <div class="single-agent-field wizard-first-task-field">
+      <label for={id}>{props.label}</label>
+      <textarea
+        id={id}
+        class="role-input"
+        rows="10"
+        maxlength={props.maxLength}
+        aria-describedby={hint}
+        value={props.value}
+        onInput={(event) => props.onInput(event.currentTarget.value)}
+      />
+      <p id={hint} class="role-hint">
+        {props.hint}
+      </p>
+    </div>
+  );
+}
+
 /** A role's first message: its introduction until the person changes it. */
 function FirstTaskField(props: {
   kind: Introduced;
@@ -132,8 +165,6 @@ function FirstTaskField(props: {
   prompt: string | null;
   onPrompt: (prompt: string) => void;
 }) {
-  const id = createUniqueId();
-  const hint = createUniqueId();
   const message = () => props.prompt ?? introduction(props.kind, props.control);
   const hintText = () => {
     if (!props.startsNow) return text.firstTaskHint;
@@ -142,21 +173,36 @@ function FirstTaskField(props: {
       : text.firstTaskNone(props.startsNow);
   };
   return (
-    <div class="single-agent-field wizard-first-task-field">
-      <label for={id}>{strings.team.roleForm.instruction}</label>
-      <textarea
-        id={id}
-        class="role-input"
-        rows="10"
-        maxlength={maxFirstMessage}
-        aria-describedby={hint}
-        value={message()}
-        onInput={(event) => props.onPrompt(event.currentTarget.value)}
-      />
-      <p id={hint} class="role-hint">
-        {hintText()}
-      </p>
-    </div>
+    <RoleTextField
+      label={strings.team.roleForm.instruction}
+      hint={hintText()}
+      maxLength={maxFirstMessage}
+      value={message()}
+      onInput={props.onPrompt}
+    />
+  );
+}
+
+/** The single agent's introduction, read with the person's first message. */
+function AgentIntroductionField(props: {
+  client: Common_AccountClient;
+  control: boolean;
+  prompt: string | null;
+  onPrompt: (prompt: string) => void;
+}) {
+  return (
+    <RoleTextField
+      label={text.agentIntroduction}
+      hint={
+        // No real run has shown yet that Antigravity reads it.
+        props.client === "antigravity"
+          ? text.agentIntroductionUnchecked
+          : text.agentIntroductionHint
+      }
+      maxLength={maxAgentIntroduction}
+      value={props.prompt ?? agentIntroduction(props.control)}
+      onInput={props.onPrompt}
+    />
   );
 }
 
@@ -166,7 +212,7 @@ function AgentRow(props: {
   name: string;
   hint: string;
   now: boolean;
-  /** Whose introduction it gets; the single agent has none. */
+  /** Whose introduction is its first message; null for the single agent. */
   introduction: Introduced | null;
   control: boolean;
   pick: AgentPick;
@@ -290,7 +336,17 @@ function AgentRow(props: {
             />
           )}
         </Show>
-        <Show when={props.introduction}>
+        <Show
+          when={props.introduction}
+          fallback={
+            <AgentIntroductionField
+              client={props.pick.client}
+              control={props.control}
+              prompt={props.pick.prompt}
+              onPrompt={(prompt) => props.onPick({ prompt })}
+            />
+          }
+        >
           {(kind) => (
             <FirstTaskField
               kind={kind()}
@@ -684,15 +740,21 @@ function isCreationResult(
   );
 }
 
+/** A text a role is given, under its name in the wizard. */
+interface RoleText {
+  label: string;
+  value: string;
+}
+
 function PlanCard(props: {
   planned: Planned;
   accounts: readonly Common_Account[];
-  /** The first messages under approval, by role; the plan has their hashes. */
-  prompts: ReadonlyMap<string, string>;
+  /** The texts under approval, by role; the plan has their hashes. */
+  texts: ReadonlyMap<string, RoleText>;
   id: string;
 }) {
-  const prompt = (write: Common_ProjectCreatePlan["writes"][number]) =>
-    write.what === "role" ? props.prompts.get(write.key ?? "") : undefined;
+  const roleText = (write: Common_ProjectCreatePlan["writes"][number]) =>
+    write.what === "role" ? props.texts.get(write.key ?? "") : undefined;
   return (
     <section class="role-plan wizard-writes" aria-labelledby={props.id}>
       <h4 id={props.id} tabindex="-1">
@@ -719,11 +781,11 @@ function PlanCard(props: {
               <Show when={write.state === "done"}>
                 <span class="muted">{text.done}</span>
               </Show>
-              <Show when={prompt(write)}>
-                {(message) => (
+              <Show when={roleText(write)}>
+                {(own) => (
                   <details class="wizard-first-task">
-                    <summary>{strings.team.roleForm.instruction}</summary>
-                    <p>{message()}</p>
+                    <summary>{own().label}</summary>
+                    <p>{own().value}</p>
                   </details>
                 )}
               </Show>
@@ -1286,16 +1348,25 @@ export function CorePlanStep(props: {
   const showPlan = () => !bound() || reviewing();
   // A continue plans from the core's stored arguments, which this window may
   // not have, so only a new creation shows the texts.
-  const prompts = createMemo(
-    () =>
-      new Map(
-        reviewing()
-          ? []
-          : answers().roles.flatMap((role) =>
-              role.prompt ? [[role.key, role.prompt] as const] : [],
-            ),
+  const texts = createMemo(() => {
+    const shown = new Map<string, RoleText>();
+    if (reviewing()) return shown;
+    const introduced = new Set(
+      planned()?.plan.roles.flatMap((role) =>
+        role.introduction_sha256 ? [role.key] : [],
       ),
-  );
+    );
+    for (const { key, prompt, introduction } of answers().roles) {
+      if (prompt)
+        shown.set(key, {
+          label: strings.team.roleForm.instruction,
+          value: prompt,
+        });
+      else if (introduction && introduced.has(key))
+        shown.set(key, { label: text.agentIntroduction, value: introduction });
+    }
+    return shown;
+  });
   const cancellable = () => {
     const state = current()?.state;
     return state === "running" || state === "failed" || state === "cancelling";
@@ -1367,7 +1438,7 @@ export function CorePlanStep(props: {
               <PlanCard
                 planned={shown()}
                 accounts={accounts()}
-                prompts={prompts()}
+                texts={texts()}
                 id={ids.plan}
               />
               <Show when={shown().plan.problems.length > 0}>

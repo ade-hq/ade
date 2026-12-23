@@ -14,6 +14,7 @@ use ade_platform::{CanonicalPath, NameProblem, Paths};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::agents::introduction::MAX_CHARS;
 use crate::git::{GitContext, read_isolated, run_git_read};
 use crate::store::{CreationRecord, Store, hash_arguments};
 use crate::supervisor::{Service, now};
@@ -585,6 +586,14 @@ fn check_roles(paths: &dyn Paths, args: &CreateArgs, problems: &mut Vec<PlanProb
                 json!({"pointer": pointer, "reason": "length"}),
             ));
         }
+        if let Some(reason) = introduction_problem(args.agent_mode, role) {
+            let pointer = at("introduction");
+            problems.push(problem(
+                "invalid_argument",
+                Some(&pointer),
+                json!({"pointer": pointer, "reason": reason}),
+            ));
+        }
     }
     match args.agent_mode {
         AdapterAgentMode::Single => {
@@ -606,6 +615,19 @@ fn check_roles(paths: &dyn Paths, args: &CreateArgs, problems: &mut Vec<PlanProb
             }
         }
     }
+}
+
+/// Why the core does not take a role's introduction: only a project's one agent has one, and a
+/// role of a team is introduced by its first message (projects.md 1.1).
+fn introduction_problem(mode: AdapterAgentMode, role: &CreateRole) -> Option<&'static str> {
+    let text = role.introduction.as_ref()?;
+    if mode != AdapterAgentMode::Single {
+        return Some("single_only");
+    }
+    if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
+        return Some("length");
+    }
+    text.contains('\0').then_some("characters")
 }
 
 fn entries(path: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
@@ -1060,6 +1082,10 @@ fn plan_roles(
                 .prompt
                 .as_ref()
                 .map(|prompt| hex(&Sha256::digest(prompt.as_bytes()))),
+            introduction_sha256: role
+                .introduction
+                .as_ref()
+                .map(|text| hex(&Sha256::digest(text.as_bytes()))),
         });
     }
     Ok(roles)

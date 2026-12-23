@@ -406,6 +406,11 @@ pub enum Change<'a> {
         first_prompt: Option<&'a str>,
         at: Millis,
     },
+    /// The introduction of a project's one agent, written with its role (projects.md 1.2).
+    PutRoleIntroduction {
+        role: &'a str,
+        text: &'a str,
+    },
     /// The removal of a role that never started: `removed_at`, its account rows and its first prompt
     /// in one transaction (projects.md 7.5).
     RemoveWaitingRole {

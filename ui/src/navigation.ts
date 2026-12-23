@@ -1,15 +1,19 @@
 // Which project is open lives in the address (`?project=<id>`), so a reload,
 // the browser's back and the phone's back gesture all agree with the screen.
-// History holds at most one project entry above the list: opening a project
-// from another project replaces the entry, so "back" always returns to the list.
+// History holds at most one project entry above the page a project was opened
+// from, the list or another section: opening a project from another project
+// replaces the entry, so "back" always returns to that page.
 import { createSignal, onSettled, type Accessor } from "solid-js";
 import { noteMove, traverseHistory } from "./actions/arrival";
+import { keepPlace } from "./shell/list-place";
+import { sectionUrl } from "./shell/section-list";
 import { withoutWizard } from "./wizard/wizard-nav";
 
 const projectParam = "project";
 /** The project tab's parameter, as `ProjectTabs` reads it. */
 const tabParam = "tab";
 const agentSectionParam = "team";
+/** Set on a project's entry: `true` above the list, `"section"` above another section. */
 const openedMark = "adeOpenedProject";
 
 export const ownerSections = ["proposals", "decisions", "status"] as const;
@@ -50,8 +54,12 @@ function writeView(url: URL, { tab, agentSection }: ProjectView) {
   else url.searchParams.delete(agentSectionParam);
 }
 
-function projectUrl(projectId: string, view: ProjectView): URL {
-  const url = withoutWizard(new URL(location.href));
+function projectUrl(
+  projectId: string,
+  view: ProjectView,
+  from = new URL(location.href),
+): URL {
+  const url = withoutWizard(from);
   url.searchParams.set(projectParam, projectId);
   writeView(url, view);
   url.hash = "";
@@ -62,6 +70,11 @@ function openedHere(state: unknown): boolean {
   return typeof state === "object" && state !== null && openedMark in state;
 }
 
+/** The entry before this one is the list of projects. */
+function openedFromList(state: unknown): boolean {
+  return openedHere(state) && Reflect.get(Object(state), openedMark) === true;
+}
+
 export interface Navigation {
   projectId: Accessor<string | null>;
   tab(projectId: string): string;
@@ -70,6 +83,8 @@ export interface Navigation {
   /** Link target for a project, so it can be opened in a new tab or copied. */
   href(projectId: string, tab?: string, agentSection?: AgentSection): string;
   open(projectId: string, tab?: string): void;
+  /** Opens a project from another section, as one step of the history. */
+  openFromSection(projectId: string, tab?: string): void;
   back(): void;
 }
 
@@ -135,9 +150,21 @@ export function createNavigation(onLeave: (id: string) => void): Navigation {
       setProjectId(id);
       noteMove();
     },
+    openFromSection(id, tab) {
+      const view = tab ? { tab } : viewFor(id);
+      keepPlace();
+      history.pushState(
+        { [openedMark]: "section" },
+        "",
+        projectUrl(id, view, sectionUrl("projects")),
+      );
+      // The section, the project and the wizard read the address again.
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      noteMove();
+    },
     back() {
       noteMove();
-      if (openedHere(history.state)) {
+      if (openedFromList(history.state)) {
         // popstate brings the list back.
         traverseHistory(-1);
         return;

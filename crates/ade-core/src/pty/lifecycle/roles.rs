@@ -2,10 +2,13 @@
 
 mod adoption;
 #[cfg(test)]
+mod introduction_tests;
+#[cfg(test)]
 mod launchers_in_use_tests;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
 
+use ade_platform::{HostOs, Platform};
 use std::sync::MutexGuard;
 
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
@@ -2631,6 +2634,7 @@ fn plan_start(
             &account,
             &row,
         );
+        introduce(service, &mut plan, &role, owner_home, &row)?;
     }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
@@ -2674,6 +2678,70 @@ fn plan_start(
         adopting: false,
         past: None,
     })
+}
+
+/// The stored introduction of a project's one agent goes with every launch (adapters.md 4.6). A
+/// launch that cannot take it starts without it, and the trace says why.
+fn introduce(
+    service: &Service,
+    plan: &mut LaunchPlan,
+    role: &AdapterRole,
+    owner_home: &std::path::Path,
+    row: &TerminalRecord,
+) -> Result<()> {
+    let text = {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        store.introduction(&role.id).map_err(store_failure)?
+    };
+    let Some(text) = text else {
+        return Ok(());
+    };
+    let host = ade_platform::host_os();
+    if let Some(left_out) = introduce_on(host, &service.platform, plan, &text, owner_home)? {
+        service
+            .platform
+            .trace
+            .emit(&row.id, None, ade_platform::Stage::Core(left_out));
+    }
+    Ok(())
+}
+
+/// Room on a Windows command line for what a Codex launch gets after this step: the billing
+/// provider and the trust of its folder, which holds the folder's path.
+const LATER_ARGS: usize = 1_024;
+
+/// The stage to trace when the launch goes on without the text.
+fn introduce_on(
+    host: HostOs,
+    platform: &Platform,
+    plan: &mut LaunchPlan,
+    text: &str,
+    owner_home: &std::path::Path,
+) -> Result<Option<&'static str>> {
+    use crate::{agents::introduction::Introduced, clients::start};
+
+    if start::through_cmd(platform, &plan.spec) {
+        return Ok(Some("introduction.command_file"));
+    }
+    let (args, recorded) = (plan.spec.args.clone(), plan.recorded.clone());
+    Ok(
+        match plan.introduce(text, owner_home).map_err(|_| internal())? {
+            // The person's own long Codex instructions or a long first message share the line.
+            Introduced::Passed
+                if host == HostOs::Windows
+                    && plan.spec.args != args
+                    && !start::fits_windows_line(platform, &plan.spec, LATER_ARGS) =>
+            {
+                plan.spec.args = args;
+                plan.recorded = recorded;
+                Some("introduction.too_long")
+            }
+            Introduced::Passed | Introduced::Empty => None,
+            Introduced::OwnerConfigUnreadable => Some("introduction.owner_config_unreadable"),
+            Introduced::Unsupported => Some("introduction.unsupported"),
+        },
+    )
 }
 
 /// The project's memory (homes.md 4.2, 4.3): when its switch (or the catalogue's default) turns it

@@ -3203,6 +3203,69 @@ test("wizard to an explicit tab keeps the Projects rail scrolled (B39)", async (
   }
 });
 
+// ADE-479: search over a section's list is one step of the history.
+for (const width of [390, 1440])
+  for (const tab of [null, "Код"])
+    test(`one Back returns from ${tab ? "a project's tab" : "a project"} found by search to the list, ${String(width)}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 700 });
+      await ready(page, "/?section=agents");
+      await expect(page.locator(".global-roster a.agent-row")).not.toHaveCount(
+        0,
+      );
+      await expect(page.locator(".global-roster-reading")).toHaveCount(0);
+      const room = ".global-roster { padding-block-end: 150vh; }";
+      await page.addStyleTag({ content: room });
+      const scrolled = () =>
+        page.evaluate(() =>
+          Math.max(
+            document.getElementById("main")?.scrollTop ?? 0,
+            document.scrollingElement?.scrollTop ?? 0,
+          ),
+        );
+      await page.locator("#main").evaluate((main) => {
+        const own = getComputedStyle(main).overflowY === "auto";
+        (own ? main : document.scrollingElement!).scrollTop = 240;
+      });
+      const top = await scrolled();
+      expect(top).toBe(240);
+      const from = page.url();
+      const length = await page.evaluate(() => history.length);
+
+      await page.keyboard.press("Control+K");
+      const palette = racePalette(page);
+      const field = palette.getByRole("combobox");
+      await field.fill("лот");
+      const found = palette
+        .getByRole("group", { name: words.ru.projects, exact: true })
+        .getByRole("option", { name: project });
+      await expect(found).toHaveAttribute("aria-selected", "true");
+      if (tab) {
+        await field.press("ArrowRight");
+        await expect(palette.locator(".palette-crumb")).toHaveText(
+          `${project} ›`,
+        );
+        await field.fill(tab);
+        await pick(palette, tab);
+      } else await field.press("Enter");
+      await expect(page).toHaveURL(/[?&]project=demo-lotos(?:&|$)/);
+      await expect(page).not.toHaveURL(/[?&]section=/);
+      if (tab) await expect(page).toHaveURL(/[?&]tab=code(?:&|$)/);
+      await expect(page.locator(".project-page")).toBeVisible();
+      expect(await page.evaluate(() => history.length)).toBe(length + 1);
+      const opened = page.url();
+
+      await page.goBack();
+      await expect(page.locator(".global-roster")).toBeVisible();
+      expect(page.url()).toBe(from);
+      await expect.poll(scrolled).toBe(top);
+      await page.goForward();
+      await expect(page.locator(".project-page")).toBeVisible();
+      expect(page.url()).toBe(opened);
+      expect(await page.evaluate(() => history.length)).toBe(length + 1);
+    });
+
 test("Back and Forward cancel the navigation of a held Run reply (B38)", async ({
   page,
 }) => {

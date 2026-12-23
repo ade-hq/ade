@@ -120,3 +120,59 @@ test("an introduction is short, and all its commands stand where the parser chec
     expect(commands(texts[0]!), kind).toEqual(commands(texts[1]!));
   }
 });
+
+const single = (prompt: string | null, control = true) =>
+  draftArgs(
+    {
+      ...emptyDraft,
+      mode: "single",
+      agents: { ...emptyDraft.agents, agent: { ...newPick(), prompt } },
+    },
+    control,
+  ).roles;
+
+test("the single agent is introduced with the commands only where the core takes them", () => {
+  for (const chosen of languages) {
+    use(chosen);
+    const texts = catalogs[chosen].wizard.introductions;
+    expect(single(null)[0]?.introduction).toBe(texts.agent);
+    expect(single(null, false)[0]?.introduction).toBe(texts.agentPlain);
+  }
+});
+
+test("the single agent gets the person's own introduction, and none when it is emptied", () => {
+  for (const control of [true, false]) {
+    expect(single(" Speak briefly ", control)[0]?.introduction).toBe(
+      "Speak briefly",
+    );
+    expect(single(" \n ", control)[0]).not.toHaveProperty("introduction");
+  }
+});
+
+test("a team sends no introduction of a single agent", () => {
+  const agents = {
+    ...emptyDraft.agents,
+    agent: { ...newPick(), prompt: "Speak briefly" },
+  };
+  const { roles } = draftArgs({ ...emptyDraft, agents }, true);
+  for (const role of roles) expect(role).not.toHaveProperty("introduction");
+});
+
+test("the single agent's two texts differ by the commands alone and fit the core's limit", () => {
+  const commands = (text: string) =>
+    [...text.matchAll(/`(ade [^`]+)`/g)].map((match) => match[1]);
+  const { en, ru } = catalogs;
+  for (const { wizard } of [en, ru]) {
+    const { agent, agentPlain } = wizard.introductions;
+    // 4,000 is the core's limit (projects.md 1.2).
+    expect(agent.length).toBeLessThan(4_000);
+    // The check in crates/ade-core/src/cli reads what is between backticks.
+    expect(agent.replace(/`[^`]*`/g, "")).not.toMatch(/\bade\b/);
+    expect(agentPlain).not.toMatch(/`|\bade\b/);
+    expect(agentPlain).toContain("AGENTS.md");
+    for (const line of agentPlain.split("\n")) expect(agent).toContain(line);
+  }
+  const listed = commands(en.wizard.introductions.agent);
+  expect(listed).toContain("ade context");
+  expect(commands(ru.wizard.introductions.agent)).toEqual(listed);
+});

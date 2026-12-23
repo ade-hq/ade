@@ -22,6 +22,7 @@ import {
   ShieldIcon,
   UnplugIcon,
 } from "../shell/icons";
+import { keepRow } from "../shell/list-place";
 import { strings } from "../strings";
 import {
   ManagedRequest,
@@ -30,6 +31,7 @@ import {
 import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import "../team/owner-pages.css";
+import { NoticeMark } from "./NoticeMark";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
 import "./waiting.css";
 
@@ -44,12 +46,17 @@ export interface WaitingOpeners {
 function RowText(props: {
   title: string;
   where: readonly (string | undefined | null | false)[];
+  marked?: boolean;
 }) {
   return (
     <span class="waiting-summary">
       <span class="waiting-title">{props.title}</span>
       <span class="waiting-where">
         {props.where.filter(Boolean).join(" · ")}
+        <Show when={props.marked}>
+          {" "}
+          <NoticeMark />
+        </Show>
       </span>
     </span>
   );
@@ -80,6 +87,7 @@ function PanelRow(props: {
       class="waiting-item"
       data-waiting={props.id}
       data-open={open() ? "" : undefined}
+      data-from-notice={props.waiting.isMarked(props.id) ? "" : undefined}
     >
       <button
         type="button"
@@ -90,7 +98,11 @@ function PanelRow(props: {
         onClick={() => props.waiting.setOpen(props.id, !open())}
       >
         {props.icon}
-        <RowText title={props.title} where={props.where} />
+        <RowText
+          title={props.title}
+          where={props.where}
+          marked={props.waiting.isMarked(props.id)}
+        />
         <Since at={props.at} />
         <span class="chevron" aria-hidden="true">
           <ChevronDown />
@@ -119,7 +131,10 @@ function LinkRow(props: {
         type="button"
         class="ov-row waiting-row"
         title={`${props.title}. ${props.action}`}
-        onClick={() => props.onOpen()}
+        onClick={(event) => {
+          keepRow(event.currentTarget);
+          props.onOpen();
+        }}
       >
         {props.icon}
         <RowText title={props.title} where={[...props.where, props.action]} />
@@ -203,7 +218,10 @@ export function QuestionRow(props: {
             <button
               type="button"
               class="ov-button quiet"
-              onClick={() => props.open.task(props.mail.project_id, key())}
+              onClick={(event) => {
+                keepRow(event.currentTarget);
+                props.open.task(props.mail.project_id, key());
+              }}
             >
               {strings.overview.waiting.openTask(key())}
             </button>
@@ -273,16 +291,23 @@ function DialoguePermission(props: PermissionProps) {
             <ManagedRequest
               client={client()}
               terminal={props.terminal}
-              onRequest={question.heard}
+              onRequest={(request) => {
+                question.heard(request);
+                props.waiting.showsRequest(
+                  props.terminal.id,
+                  request.request_id,
+                );
+              }}
             />
           )}
         </Show>
         <button
           type="button"
           class="ov-button quiet"
-          onClick={() =>
-            props.open.terminal(props.projectId, props.terminal.id)
-          }
+          onClick={(event) => {
+            keepRow(event.currentTarget);
+            props.open.terminal(props.projectId, props.terminal.id);
+          }}
         >
           {text.openDialogue}
         </button>
