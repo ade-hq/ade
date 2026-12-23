@@ -6398,6 +6398,7 @@ export const en = {
         account_held: "for the account's hold to end",
         session_open: "until the conversation ends in the project terminal",
       } as Record<string, string>,
+      waitingFor: (reason: string) => `Waiting ${reason}`,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
         reboot: "after a reboot",

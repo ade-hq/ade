@@ -6418,6 +6418,9 @@ export const ru: typeof en = {
         account_held: "конца паузы аккаунта",
         session_open: "пока разговор не завершат в терминале проекта",
       } as Record<string, string>,
+      /** A reason that is a clause takes a comma: «Ждёт, пока роль освободится». */
+      waitingFor: (reason: string) =>
+        `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
       nextCheck: (at: string) => `следующая проверка ${moment(at)}`,
       causes: {
         reboot: "после перезагрузки",
