@@ -26,9 +26,10 @@ use crate::{
         accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, RecoveryCause,
-            RecoveryHistoryKind, RecoverySource, RelaunchArgs, RolePermission, RoleProfile,
-            RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
+            AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
+            ApplyPermissionDefaultResult, RecoveryCause, RecoveryHistoryKind, RecoverySource,
+            RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput, SandboxMode,
+            SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
         },
         common::{CoreState, Principal},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -37,7 +38,10 @@ use crate::{
     },
 };
 
-use super::managed_plan::route::{self, Choice};
+use super::managed_plan::{
+    history::{self, Asked},
+    route::{self, Choice},
+};
 use super::*;
 
 pub(super) struct RoleLaunch {
@@ -54,7 +58,9 @@ pub(super) struct RoleLaunch {
     pub(super) sandbox_override: Option<SandboxMode>,
     /// The request's own profile, saved with the spawn. A move saves it in its `done`
     /// transaction and a handover from its record.
-    save_profile: Option<RoleProfile>,
+    save_profile: Option<RoleProfileInput>,
+    /// What a role that this launch creates is saved with, before the request's own values.
+    new_profile: Option<RoleProfile>,
     /// An explicit account becomes the role's saved account (accounts.md 3.4).
     /// A move writes it in its own `done` transaction instead (5.4).
     pub(super) saves_account: bool,
@@ -265,7 +271,9 @@ pub(super) fn refuse_profile_client(
     profile: Option<RoleProfileInput>,
     client: AccountClient,
 ) -> Result<()> {
-    if client == AccountClient::OpenCode2 && profile.is_some_and(RoleProfileInput::sets_a_value) {
+    if !client.definition().capabilities.role_profile
+        && profile.is_some_and(RoleProfileInput::sets_a_value)
+    {
         return Err(error(
             ErrorCode::Unsupported,
             "The answer language and full access are not available for OpenCode yet",
@@ -523,6 +531,63 @@ impl Manager {
             Some(project),
         );
         Ok(RoleResult { role })
+    }
+
+    /// The owner puts the app-wide permission on the roles that exist, from their next launch
+    /// (control.md 4.1). One transaction; a role that runs goes on as it was launched.
+    pub(crate) fn apply_permission_default(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        principal: &Principal,
+        args: &ApplyPermissionDefaultArgs,
+    ) -> Result<ApplyPermissionDefaultResult> {
+        let mut store = store.lock().expect("store poisoned");
+        let _pass = service
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        if args.permission != service.new_roles_permission() {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The setting for new roles has changed",
+                false,
+                json!({"state": "setting_changed"}),
+            ));
+        }
+        let mut counts = ApplyPermissionDefaultResult::default();
+        let mut changed = Vec::new();
+        for mut role in store.roles(None, false).map_err(store_failure)? {
+            if !role.client.definition().capabilities.role_profile {
+                counts.unsupported += 1;
+            } else if role.permission() == args.permission {
+                counts.unchanged += 1;
+            } else {
+                let patch = RoleProfileInput {
+                    permission: Some(args.permission),
+                    ..RoleProfileInput::default()
+                };
+                let profile = role.patch_profile(Some(patch)).unwrap_or_default();
+                changed.push((role, profile));
+            }
+        }
+        counts.changed = changed.len();
+        let at = now();
+        let changes: Vec<_> = changed
+            .iter()
+            .map(|(role, profile)| Change::SetRoleProfile(&role.id, *profile, at))
+            .collect();
+        store.apply(&changes).map_err(store_failure)?;
+        for (mut role, _) in changed {
+            role.updated_at = timestamp(at);
+            self.live_role_view(&store, &mut role);
+            let project = role.project_id.clone();
+            service
+                .hub
+                .publish(SubscriptionData::RoleUpdated { role }, Some(project));
+        }
+        Ok(counts)
     }
 
     pub(crate) fn set_role_control(
@@ -1147,6 +1212,17 @@ impl Manager {
                 .transpose()?
                 .flatten();
             let request = super::managed_plan::new_start(&project.id, kind, role.session.is_none());
+            let asked = {
+                let task = args.task.as_ref().map(|task| task.task_id.as_str());
+                let db = store.lock().expect("store poisoned");
+                Asked::by(
+                    &db,
+                    &receipt.request.principal,
+                    receipt.request.op_id,
+                    &role,
+                )?
+                .at(location.worktree.as_deref(), task)
+            };
             let pick = super::managed_plan::choose(
                 service,
                 store,
@@ -1154,7 +1230,7 @@ impl Manager {
                 request,
                 offered,
                 location.cwd.as_path(),
-                Default::default(),
+                (Default::default(), Some(asked)),
             )?;
             pick.apply(&mut role);
             if role.client != args.client {
@@ -1181,7 +1257,13 @@ impl Manager {
             None
         };
         refuse_profile_client(args.profile, role.client)?;
-        let save_profile = role.patch_profile(args.profile);
+        let new_profile = if registered_role {
+            None
+        } else {
+            service.new_role_profile(role.client, args.profile)
+        };
+        role.profile = role.profile.or(new_profile);
+        role.patch_profile(args.profile);
         let account_id = account_pick
             .as_ref()
             .map(|pick| pick.selected.account_id.clone())
@@ -1331,7 +1413,8 @@ impl Manager {
             launch.account_pick = Some(Arc::new(pick));
         }
         launch.task_start = task_start;
-        launch.save_profile = save_profile;
+        launch.save_profile = args.profile;
+        launch.new_profile = new_profile;
         launch.sandbox_override = args.sandbox;
         launch.approval = Some(
             launch.approval_check(
@@ -1435,7 +1518,7 @@ impl Manager {
                 let (_, row, _) = relaunchable(service, &store, receipt, args, approval_id)?;
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
-                route::Press::relaunch(service, &store, args)?
+                route::Press::relaunch(service, &store, receipt, args)?
             } else {
                 None
             }
@@ -1575,7 +1658,7 @@ impl Manager {
                 managed_package::prepare(service)?;
             }
         }
-        let save_profile = role.patch_profile(args.profile);
+        role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
         let line = reset.map(|_| {
@@ -1617,7 +1700,7 @@ impl Manager {
             pick.pin(service, &account, &mut launch.plan)?;
             launch.account_pick = Some(pick);
         }
-        launch.save_profile = save_profile;
+        launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
         let mut approval =
             launch.approval_check(receipt, approval_id, args.account_id.clone(), true, prompt);
@@ -1687,7 +1770,10 @@ impl Manager {
                 &store,
                 terms.subject.terms.sandbox.unwrap_or_default(),
             )?;
-            if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+            let decision = (launch.account_pick.as_ref())
+                .and_then(|pick| pick.admitted(None, launch.row.generation));
+            let changes = history::changes(decision.as_ref());
+            if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
                 return Ok(result);
             }
             service.approvals.consume(service, &checked);
@@ -2134,6 +2220,7 @@ impl Manager {
             sandbox,
             sandbox_override,
             save_profile,
+            new_profile,
             saves_account,
             choice,
             gated,
@@ -2273,6 +2360,11 @@ impl Manager {
             };
             save_sandbox = sandbox_override.and(preference);
             plan.recorded["sandbox"] = json!(mode);
+            if let Some(pick) = &account_pick {
+                plan.recorded["decision_id"] = json!(pick.decision_id());
+            }
+            // A relaunch, a move and a handover have kept their choice where they were admitted.
+            let admits = !admitted && handover.is_none();
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
@@ -2308,6 +2400,9 @@ impl Manager {
                     },
                     Change::PutClaudeLaunch(&prepared),
                 ]);
+                if let Some(profile) = new_profile {
+                    changes.push(Change::SetRoleProfile(&role.id, profile, row.updated_at));
+                }
                 changes.extend(choice.change(&role.id, account.as_ref(), saves_account));
             }
             if let Some((episode, history)) = &recovery {
@@ -2416,6 +2511,11 @@ impl Manager {
                 None
             };
             assignment_id = task_change.as_ref().map(|(_, planned)| planned.id.clone());
+            let decision = (account_pick.as_ref())
+                .filter(|_| admits)
+                .and_then(|pick| pick.admitted(None, row.generation))
+                .map(|decision| decision.assigned(assignment_id.as_deref()));
+            changes.extend(history::changes(decision.as_ref()));
             let existing =
                 crate::tasks::ended::generation_changes(&store, &role, &row, task_cause)?;
             changes.extend(
@@ -2570,35 +2670,33 @@ impl Manager {
             }
             let fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let process = session.running();
-            {
+            let refusal = {
                 let store = store.lock().expect("store poisoned");
                 if wait_ms == 0 || process.is_none() {
                     recheck(&store)?;
                     return Ok(fence);
                 }
+                let mut refusal = crate::pty::rest::refused(false);
                 if let Some(process) = process
                     && let Some(adapter) = store
                         .claude_generation(&session.id, process.generation)
                         .map_err(store_failure)?
                 {
                     let last_write = process.writer.last_write();
-                    if adapter.confirmed_idle(last_write) {
+                    if crate::pty::rest::stands(&adapter, &process.writer, last_write) {
                         recheck(&store)?;
                         if process.writer.stop_if_unchanged(last_write) {
                             return Ok(fence);
                         }
                     }
+                    refusal = crate::pty::rest::not_idle(&adapter, &process.writer);
                 }
-            }
+                refusal
+            };
             drop(fence);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(error(
-                    ErrorCode::NotIdle,
-                    "The agent did not confirm idle",
-                    true,
-                    json!({}),
-                ));
+                return Err(refusal);
             }
             std::thread::sleep(remaining.min(MONITOR_INTERVAL));
         }
@@ -3085,6 +3183,7 @@ fn plan_start(
         sandbox: role.sandbox.unwrap_or_default(),
         sandbox_override: None,
         save_profile: None,
+        new_profile: None,
         role,
         row,
         plan,

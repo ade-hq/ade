@@ -19,6 +19,7 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CliSessions } from "../core/CliSessions";
 import { DailyBackupSettings } from "../core/DailyBackups";
 import { EditorSetting } from "../core/Editor";
+import { NewRolesPermission } from "../core/NewRolesPermission";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { PickPolicySettings } from "../core/PickPolicySettings";
 import { createAction, ErrorMessage, useCore } from "../core/parts";
@@ -248,6 +249,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
       />
     ),
     skip_folder_trust: () => core && <FolderTrust core={core} />,
+    new_roles_permission: () => core && <NewRolesPermission core={core} />,
     start_at_login: () => <StartAtLoginSettings />,
     developer_mode: () => (
       <Show when={props.offerDeveloper}>

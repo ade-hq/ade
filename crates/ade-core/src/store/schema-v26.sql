@@ -23,6 +23,8 @@ CREATE TABLE pick_exceptions (
   UNIQUE (project_id, start_op_id)
 ) STRICT;
 
+-- op_id: the operation, move or handover an admitted choice belongs to, `refused:<operation>` for
+-- a refused choice, and null for an outcome of the decision.
 CREATE TABLE pick_history (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   decision_id TEXT NOT NULL,

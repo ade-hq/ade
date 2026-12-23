@@ -3,7 +3,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { parseSync } from "vite";
-import { verifyBrowserShards } from "./ci/browser-shards.mjs";
+import {
+  browserShards,
+  shardNumbers,
+  verifyBrowserShards,
+} from "./ci/browser-shards.mjs";
 import {
   chooseLane,
   diagnosticJobs,
@@ -925,14 +929,14 @@ function checkGateName(file, workflow, jobs) {
     );
 }
 
-function browserMatrixShards(matrix, lane) {
+function browserMatrixShards(matrix, lane, shards = '["all"]') {
   const expression =
     typeof matrix?.shard === "string" &&
     matrix.shard.trim().match(/^\$\{\{\s*fromJSON\(([\s\S]*)\)\s*\}\}$/)?.[1];
   if (!expression || Object.keys(matrix).length !== 1) return;
   try {
     return JSON.parse(
-      evaluate(expression, { needs: { plan: { outputs: { lane } } } }),
+      evaluate(expression, { needs: { plan: { outputs: { lane, shards } } } }),
     );
   } catch {
     return undefined;
@@ -941,17 +945,33 @@ function browserMatrixShards(matrix, lane) {
 
 function requireBrowserShardGate(jobs) {
   const gate = jobs.gate;
-  for (const id of ["browser-webkit", "browser-chromium"]) {
+  for (const engine of ["webkit", "chromium"]) {
+    const id = `browser-${engine}`;
+    const total = browserShards[engine];
     const matrix = jobs[id]?.strategy?.matrix;
     assert.deepEqual(
       browserMatrixShards(matrix, "full"),
-      ["1", "2", "3"],
-      `${id} must use three shards in the full lane`,
+      shardNumbers(engine),
+      `${id} must use ${total} shards in the full lane`,
     );
     assert.deepEqual(
       browserMatrixShards(matrix, "dispatch"),
       ["all"],
       `${id} must use one job outside the full lane`,
+    );
+    assert.deepEqual(
+      browserMatrixShards(matrix, "dispatch", '["2"]'),
+      ["2"],
+      `${id} must run the shard that a manual run chose`,
+    );
+    assert.ok(
+      jobs[id].name?.includes(`format(' shard {0}/${total}', matrix.shard)`),
+      `${id} must name its shards out of ${total}`,
+    );
+    assert.equal(
+      jobs[id].env?.ADE_BROWSER_SHARD_TOTAL,
+      String(total),
+      `${id} must split the tests into ${total} shards`,
     );
     assert.ok(gate?.needs?.includes(id), `gate must need ${id}`);
   }
@@ -1000,14 +1020,29 @@ function checkBrowserShardGate(file, jobs) {
     /must verify browser test selections/,
   );
 
-  const oneShard = structuredClone(jobs);
-  oneShard["browser-webkit"].strategy.matrix = {
-    shard:
-      "${{ fromJSON(needs.plan.outputs.lane == 'full' && '[\"1\"]' || '[\"all\"]') }}",
-  };
+  for (const shards of ['["1"]', '["1","2","3"]']) {
+    const tooFew = structuredClone(jobs);
+    tooFew["browser-webkit"].strategy.matrix = {
+      shard: `\${{ fromJSON(needs.plan.outputs.lane == 'full' && '${shards}' || needs.plan.outputs.shards) }}`,
+    };
+    assert.throws(
+      () => requireBrowserShardGate(tooFew),
+      /browser-webkit must use 4 shards/,
+    );
+  }
+
+  const wrongName = structuredClone(jobs);
+  wrongName["browser-webkit"].name = jobs["browser-chromium"].name;
   assert.throws(
-    () => requireBrowserShardGate(oneShard),
-    /browser-webkit must use three shards/,
+    () => requireBrowserShardGate(wrongName),
+    /browser-webkit must name its shards out of 4/,
+  );
+
+  const wrongTotal = structuredClone(jobs);
+  wrongTotal["browser-webkit"].env.ADE_BROWSER_SHARD_TOTAL = "3";
+  assert.throws(
+    () => requireBrowserShardGate(wrongTotal),
+    /browser-webkit must split the tests into 4 shards/,
   );
 
   const missingDownload = structuredClone(jobs);
@@ -1291,6 +1326,17 @@ function checkLanePolicy(file, workflow, jobs) {
     const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
     if (JSON.stringify(choices) !== JSON.stringify(diagnosticJobs))
       fail(file, "dispatch must offer exactly the diagnostic jobs");
+    const shard = workflow.on?.workflow_dispatch?.inputs?.shard;
+    const most = Math.max(...Object.values(browserShards));
+    if (
+      shard?.default !== "all" ||
+      shard.options?.join() !==
+        ["all", ...Array.from({ length: most }, (_, i) => i + 1)].join()
+    )
+      fail(
+        file,
+        `dispatch must offer all, the default, or a shard 1 to ${most}`,
+      );
 
     const baseline = ["a", "b", "c"];
     const first = { baseline, selected: ["a", "c"] };

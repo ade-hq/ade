@@ -91,6 +91,8 @@ Each line carries inert UTF-8 `text`, `kind` and nullable one-based `old_line` a
 
 The core admits up to four comparisons at once and returns `too_many_requests` above that limit. It takes a repository turn and gives the Git reads one 30-second deadline. It parses at most 4 MiB of patch input and returns at most 128 files, 8192 lines and 384 KiB of paths and text before JSON escaping. A path may occupy 4096 bytes and a line 8192 bytes. Omitted content sets `truncated` on the affected file and the result. Omitted files also set the result flag. An empty, complete list means the trees agree. A truncated result cannot establish complete inspection.
 
+Changes in the task's folder that are not committed yet are not part of this comparison. `worktree.changes` (core-ipc 4.4.10) reads them by folder, for reading only: they are no subject of review and take no line comments.
+
 ### 1.4 The journal
 
 Every change of a task adds one row to `task_events` in the transaction that makes the change. `n` is one counter for the whole store, strictly increasing, and is never reused. Rows are never edited. The kinds:
@@ -374,7 +376,7 @@ The closer may type `gate`, `first_gate`, `reviews`, `verdict`, `serious`, `drop
 
 `task.reopen` takes the reason, opens the task with its last `plan` or `lead` holder, or with the caller when that one is gone, and moves the close record to `earlier_closes`. With `regression: true` the merged work failed later. Receipts and findings stay, and since they are tied to a subject they count only for that subject. The review rounds start again from zero used, so a fix on a new head has its full budget. Roles that were removed at the close are not brought back; the work goes to a role as any new assignment does. A task can be reopened twenty times (`conflict`, `reopen_limit`); a task reopened that often should be a new one.
 
-Finished workers. After a close the core removes the workers and reviewers that are done, by the automatic column of control 8. That table binds both contracts, with its reasons for keeping a role: among them `standing` for a seat the owner set up, `owner_started`, and `task_open` for a role that ever held `work` or `review` for a task that is open now, not only its latest one. Event: an author waits more than an hour for its review, or helped on a second task that closes first; the fix must still find it. To retire one role on purpose, the lead recalls or closes what it still holds and names it in `ade role reap`; a standing role goes with `ade role remove`. Sessions, dialogues and worktrees stay.
+Finished workers. After a close the core removes the workers and reviewers that are done, by the automatic column of control 8. That table binds both contracts, with its reasons for keeping a role: among them `standing` for a seat the owner set up, `owner_started`, and `task_open` for a role that ever held `work` or `review` for a task that is open now, not only its latest one. Event: an author waits more than an hour for its review, or helped on a second task that closes first; the fix must still find it. To retire one role on purpose, the lead recalls or closes what it still holds and names it in `ade role reap`; a standing role goes with `ade role remove`. Sessions and dialogues stay. The worktree stays too, until the person or the automatic cleanup removes it (core-ipc 4.4.9).
 
 ### 2.7 How a fix goes round
 
@@ -1896,7 +1898,7 @@ After S3-T8 the rehearsal of the cutover plan (its card C2) can run: F2, F3, F7,
 | O-3 | A list of the paths a task may change, with a size budget, checked at the merge. | Not in these cards. If it is wanted, a `scope` field on the task and a tenth item. |
 | O-4 | A gate that does not run on GitHub: another host, or a local command. | Not in these cards. Such a project uses CI mode `none`, and the merge check says `not_required`. A local runner would be a second source for `TaskCiReceipt`. |
 | O-5 | A form with which the owner creates a task without the PM. | Not in these cards. `task.create` already allows it. |
-| O-6 | Removing the worktree of a merged task by itself. | Not in these cards. The lead runs `ade role reap --remove-worktree`, whose checks keep unsaved work. |
+| O-6 | Removing the worktree of a merged task by itself. | Settled in core-ipc 4.4.9: a list with reasons, and an automatic mode that only the owner turns on. |
 | O-7 | Messages and tasks between installations, for teams of several people. | Later. `origin` is in the record, so old messages will not need one. |
 
 ## 12. Sources read on 2026-12-12

@@ -3,25 +3,27 @@ use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::store::{Change, OperationRequest, ProjectRecord, WorktreeRecord};
+use crate::wire::common::PrincipalKind;
 use crate::wire::terminals::Survivors;
 use crate::wire::worktrees::{
-    BranchDisposition, BranchOutcome, Evidence, EvidenceKind, Holder, KeepReason, Location,
-    PathIssue, RemoveArgs, RemoveResult, State,
+    BranchDisposition, BranchOutcome, Evidence, EvidenceKind, FolderReason, Holder, KeepReason,
+    Location, Lock, PathIssue, RemoveArgs, RemoveResult, State,
 };
 
 use super::create::{admitted, owns_creation_lock, path_exists, resolve_ref};
 use super::operation::{CheckoutIdentity, Effect, Pending, RemovePlan, lookup};
-use super::porcelain::{GitStatus, status};
+use super::porcelain::{CheckoutRead, GitStatus, status};
 use super::registry::{
     find_listed, inspect_checkout, is_recorded, project, read_for_project, worktree,
 };
 use super::runner::git_failure;
 use super::{
     Error, GitContext, GitRunner, PorcelainWorktree, error, git, internal, now, read_git_worktrees,
+    store_error,
 };
 
 /// Handle worktree.remove with the dispatcher's authorized operation identity (§4.4.5, §2.8).
@@ -53,16 +55,12 @@ pub(crate) fn remove_worktree_with_approval(
     let mut row = worktree(context, &args.worktree_id)?;
     let mut project = project(context, &row.project_id)?;
     check_row(&row, &args)?;
+    check_pin(context, request, &row)?;
     let listed = read_for_project(context, &turn, &mut project, false)?;
     let found =
         find_listed(context, &row, &listed)?.ok_or_else(|| worktree_mismatch(&row, None))?;
     let checkout = inspect_checkout(context, found).map_err(|_| worktree_mismatch(&row, None))?;
-    // Added again outside ADE since the last reconciliation, a worktree can have the row's path and,
-    // on Linux, its file id: the removal would delete another worktree.
-    let same_checkout = |row: &WorktreeRecord| {
-        row.file_id.as_ref() == Some(&checkout.file_id) && is_recorded(row, &checkout)
-    };
-    if !same_checkout(&row) {
+    if !is_checkout_of(&row, &checkout) {
         return Err(worktree_mismatch(&row, Some(&checkout)));
     }
 
@@ -84,7 +82,7 @@ pub(crate) fn remove_worktree_with_approval(
     super::recovery::clear_for_removal(context, &turn, &project, &listed)?;
     row = worktree(context, &args.worktree_id)?;
     check_row(&row, &args)?;
-    if !same_checkout(&row) {
+    if !is_checkout_of(&row, &checkout) {
         return Err(worktree_mismatch(&row, Some(&checkout)));
     }
     holders = super::project_holders(context, &project.id)?
@@ -113,10 +111,9 @@ pub(crate) fn remove_worktree_with_approval(
             }),
         ));
     }
-    let own_lock = row.state == State::Failed && owns_creation_lock(&row, found.locked.as_ref());
-    if let Some(lock) = &found.locked
-        && !own_lock
-    {
+    let foreign_lock = foreign_lock(&row, found.locked.as_ref());
+    let own_lock = found.locked.is_some() && foreign_lock.is_none();
+    if let Some(lock) = foreign_lock {
         return Err(error(
             "worktree_locked",
             "Worktree is locked",
@@ -126,7 +123,12 @@ pub(crate) fn remove_worktree_with_approval(
 
     let path = checkout.path.as_path();
     check_clean(&status(context.runner, path, &["--untracked-files=all"])?)?;
-    let evidence = publication_evidence(context, &project, &checkout)?;
+    let inside = CheckoutRead {
+        runner: context.runner,
+        path,
+        record: None,
+    };
+    let evidence = publication_evidence(context, &project, &checkout, &inside)?;
     let delete_branch = args.delete_branch.unwrap_or(false);
     if delete_branch
         && checkout.branch.is_some()
@@ -135,7 +137,7 @@ pub(crate) fn remove_worktree_with_approval(
     {
         return Err(error(
             "branch_not_merged",
-            "Branch is not merged into the local default branch",
+            "Branch is not merged into the project's main branch",
             json!({
                 "branch": checkout.branch, "head": checkout.head, "default_branch": project.default_branch,
             }),
@@ -221,7 +223,9 @@ pub(crate) fn remove_worktree_with_approval(
     )
     .and_then(|status| {
         check_clean(&status)?;
-        check_ignored(&status, args.ignored_digest.as_deref()).map(|_| ())
+        check_ignored(&status, args.ignored_digest.as_deref())?;
+        // The person can pin the folder while the checks above run.
+        check_pin(context, request, &operation.row)
     });
     if let Err(failure) = last {
         operation.clear_launch();
@@ -313,6 +317,43 @@ fn check_row(row: &WorktreeRecord, args: &RemoveArgs) -> Result<(), Error> {
     Ok(())
 }
 
+/// The person's pin holds for whoever acts for them; the person can still remove the folder from
+/// its own row (§4.4.9). A connection without the feature gets another code (`ipc::dispatch`).
+fn check_pin(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+    row: &WorktreeRecord,
+) -> Result<(), Error> {
+    let person = matches!(
+        request.principal.kind,
+        PrincipalKind::Owner | PrincipalKind::Phone
+    );
+    let pinned = context
+        .store()?
+        .worktree_pin(&row.id)
+        .map_err(store_error)?
+        .is_some();
+    if person || !pinned {
+        return Ok(());
+    }
+    Err(error(
+        "worktree_kept",
+        "The person pinned this folder",
+        json!({"reason": FolderReason::Pinned}),
+    ))
+}
+
+/// Added again outside ADE since the last reconciliation, a worktree can have the row's path and,
+/// on Linux, its file id: the removal would delete another worktree.
+pub(super) fn is_checkout_of(row: &WorktreeRecord, checkout: &CheckoutIdentity) -> bool {
+    row.file_id.as_ref() == Some(&checkout.file_id) && is_recorded(row, checkout)
+}
+
+/// Git's lock on the folder, unless it is the one ADE's own failed creation left.
+pub(super) fn foreign_lock<'a>(row: &WorktreeRecord, lock: Option<&'a Lock>) -> Option<&'a Lock> {
+    lock.filter(|_| !(row.state == State::Failed && owns_creation_lock(row, lock)))
+}
+
 fn worktree_mismatch(row: &WorktreeRecord, actual: Option<&CheckoutIdentity>) -> Error {
     error(
         "worktree_identity_mismatch",
@@ -336,31 +377,23 @@ fn check_clean(status: &GitStatus) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_ignored(
-    status: &GitStatus,
-    confirmed: Option<&str>,
-) -> Result<Option<crate::wire::control::ControlIgnored>, Error> {
-    use crate::wire::control::{ControlIgnored, ControlIgnoredGroup};
-
-    let ignored = status
+/// The ignored entries of a checkout without ADE's own `.adehq/`.
+pub(super) fn foreign_ignored(status: &GitStatus) -> impl Iterator<Item = &[u8]> {
+    status
         .ignored
         .iter()
-        .filter(|path| path.as_slice() != b".adehq" && !path.starts_with(b".adehq/"));
-    let count = ignored.clone().count();
-    if count == 0 {
-        return Ok(None);
-    }
-    let mut hasher = Sha256::new();
+        .map(Vec::as_slice)
+        .filter(|path| *path != b".adehq" && !path.starts_with(b".adehq/"))
+}
+
+/// Ignored entries counted by their top folder or file, as a person reads them.
+pub(super) fn grouped(paths: &[&[u8]]) -> crate::wire::control::ControlIgnored {
+    use crate::wire::control::{ControlIgnored, ControlIgnoredGroup};
+
     let mut counts = BTreeMap::<&[u8], u64>::new();
-    for path in ignored {
-        hasher.update(path);
-        hasher.update([0]);
+    for path in paths {
         let group = path.split(|byte| *byte == b'/').next().unwrap_or(path);
         *counts.entry(group).or_default() += 1;
-    }
-    let mut digest = String::with_capacity(64);
-    for byte in hasher.finalize() {
-        write!(&mut digest, "{byte:02x}").map_err(|_| internal())?;
     }
     let groups = counts
         .iter()
@@ -370,11 +403,31 @@ fn check_ignored(
             files: *files,
         })
         .collect();
-    let ignored = ControlIgnored {
-        count: count as u64,
+    ControlIgnored {
+        count: paths.len() as u64,
         groups,
         truncated: counts.len() > 100,
-    };
+    }
+}
+
+fn check_ignored(
+    status: &GitStatus,
+    confirmed: Option<&str>,
+) -> Result<Option<crate::wire::control::ControlIgnored>, Error> {
+    let ignored: Vec<_> = foreign_ignored(status).collect();
+    if ignored.is_empty() {
+        return Ok(None);
+    }
+    let mut hasher = Sha256::new();
+    for path in &ignored {
+        hasher.update(path);
+        hasher.update([0]);
+    }
+    let mut digest = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        write!(&mut digest, "{byte:02x}").map_err(|_| internal())?;
+    }
+    let ignored = grouped(&ignored);
     if confirmed == Some(digest.as_str()) {
         return Ok(Some(ignored));
     }
@@ -387,10 +440,11 @@ fn check_ignored(
     ))
 }
 
-fn publication_evidence(
+pub(super) fn publication_evidence(
     context: &GitContext<'_>,
     project: &ProjectRecord,
     checkout: &CheckoutIdentity,
+    read: &CheckoutRead<'_>,
 ) -> Result<Evidence, Error> {
     let Some(head) = &checkout.head else {
         return Ok(Evidence {
@@ -405,20 +459,16 @@ fn publication_evidence(
     if let Some(default) = &project.default_branch
         && checkout.branch.as_ref() != Some(default)
     {
-        let reference = format!("refs/heads/{default}");
-        if let Some(commit) = resolve_ref(runner, cwd, &reference)? {
-            if ancestor(runner, cwd, head, &commit)? {
-                return Ok(Evidence {
-                    kind: EvidenceKind::Merged,
-                    r#ref: Some(reference),
-                    commit: Some(commit),
-                });
-            }
-            checked.push(json!({"ref": reference, "commit": commit}));
+        let main = in_main(runner, cwd, default, head)?;
+        if let Some(evidence) = main.evidence {
+            return Ok(evidence);
         }
+        checked = main.checked;
     }
     if let Some(branch) = &checkout.branch
-        && let Some(reference) = upstream(runner, checkout.path.as_path(), branch)?
+        && let Some(reference) = upstream(read, branch)?
+        // A branch made from `origin/main` can follow it, and that ref was just asked.
+        && !checked.iter().any(|item| item["ref"] == reference)
         && let Some(commit) = resolve_ref(runner, cwd, &reference)?
     {
         if ancestor(runner, cwd, head, &commit)? {
@@ -432,26 +482,100 @@ fn publication_evidence(
     }
     Err(error(
         "branch_not_merged_or_pushed",
-        "No local merge or remote-tracking ref contains the commit",
+        "Neither the main branch nor the branch's upstream contains the commit",
         json!({
             "branch": checkout.branch.as_deref().unwrap_or(""), "head": head, "checked": checked,
         }),
     ))
 }
 
-fn upstream(runner: &GitRunner, cwd: &Path, branch: &str) -> Result<Option<String>, Error> {
-    let reference = format!("refs/heads/{branch}");
-    let result = git(
+/// The answer of `in_main`: the ref that has the commit, or the refs that were asked.
+pub(super) struct InMain {
+    pub evidence: Option<Evidence>,
+    checked: Vec<Value>,
+}
+
+/// Whether the project's main branch has the commit: the local one or, as last fetched, that of
+/// its remote (§4.4.5, step 7). A team that branches from `origin/main` never updates the local
+/// one. Folders, merge receipts and the deletion of a branch all ask here.
+pub(super) fn in_main(
+    runner: &GitRunner,
+    cwd: &Path,
+    default: &str,
+    commit: &str,
+) -> Result<InMain, Error> {
+    let mut checked = Vec::new();
+    for local in [true, false] {
+        let reference = if local {
+            format!("refs/heads/{default}")
+        } else if let Some(remote) = main_remote(runner, cwd, default)? {
+            format!("refs/remotes/{remote}/{default}")
+        } else {
+            break;
+        };
+        let Some(tip) = resolve_ref(runner, cwd, &reference)? else {
+            continue;
+        };
+        if ancestor(runner, cwd, commit, &tip)? {
+            return Ok(InMain {
+                evidence: Some(Evidence {
+                    kind: EvidenceKind::Merged,
+                    r#ref: Some(reference),
+                    commit: Some(tip),
+                }),
+                checked,
+            });
+        }
+        checked.push(json!({"ref": reference, "commit": tip}));
+    }
+    Ok(InMain {
+        evidence: None,
+        checked,
+    })
+}
+
+/// The remote whose main branch is the project's: the one the local main branch follows, else the
+/// only one, else `origin`. A fork's main branch says nothing about the project's.
+fn main_remote(runner: &GitRunner, cwd: &Path, default: &str) -> Result<Option<String>, Error> {
+    let read = CheckoutRead {
         runner,
-        cwd,
-        &[
+        path: cwd,
+        record: None,
+    };
+    let mut names = remotes(&read)?;
+    let followed = read.git(&["config", "--get", &format!("branch.{default}.remote")])?;
+    if followed.exit_code() != Some(1) {
+        let followed = followed.checked()?;
+        let followed = String::from_utf8_lossy(&followed);
+        let followed = followed.trim_end_matches(['\r', '\n']);
+        if names.iter().any(|name| name == followed) {
+            return Ok(Some(followed.to_owned()));
+        }
+    }
+    if names.len() == 1 {
+        return Ok(names.pop());
+    }
+    Ok(names.into_iter().find(|name| name == "origin"))
+}
+
+fn remotes(read: &CheckoutRead<'_>) -> Result<Vec<String>, Error> {
+    let names = read.git(&["remote"])?.checked()?;
+    Ok(String::from_utf8_lossy(&names)
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+fn upstream(read: &CheckoutRead<'_>, branch: &str) -> Result<Option<String>, Error> {
+    let reference = format!("refs/heads/{branch}");
+    let result = read
+        .git(&[
             "for-each-ref",
             "--format=%(upstream)%00%(upstream:remotename)",
             "--",
             &reference,
-        ],
-    )?
-    .checked()?;
+        ])?
+        .checked()?;
     let Ok(result) = std::str::from_utf8(&result) else {
         return Ok(None);
     };
@@ -461,9 +585,8 @@ fn upstream(runner: &GitRunner, cwd: &Path, branch: &str) -> Result<Option<Strin
     if !upstream.starts_with("refs/remotes/") || remote.is_empty() || remote == "." {
         return Ok(None);
     }
-    let configured = git(runner, cwd, &["remote"])?.checked()?;
-    Ok(String::from_utf8_lossy(&configured)
-        .lines()
+    Ok(remotes(read)?
+        .iter()
         .any(|name| name == remote)
         .then(|| upstream.to_owned()))
 }
@@ -522,16 +645,9 @@ fn delete_branch_step(
     let Some(default) = plan.default_branch.as_ref() else {
         return Ok(kept(KeepReason::NotMerged));
     };
-    let merged =
-        resolve_ref(context.runner, cwd, &format!("refs/heads/{default}")).and_then(|commit| {
-            match commit {
-                Some(commit) => ancestor(context.runner, cwd, tip, &commit),
-                None => Ok(false),
-            }
-        });
-    match merged {
-        Ok(true) => {}
-        Ok(false) => return Ok(kept(KeepReason::NotMerged)),
+    match in_main(context.runner, cwd, default, tip) {
+        Ok(main) if main.evidence.is_some() => {}
+        Ok(_) => return Ok(kept(KeepReason::NotMerged)),
         Err(failure) => return Ok(branch_failure(&failure)),
     }
     operation.launch(context, "deleting_branch", &project.canonical_path)?;

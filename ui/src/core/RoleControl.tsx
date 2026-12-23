@@ -11,6 +11,7 @@ import type {
   Common_ControlSet,
   Common_RolePermission,
   Common_SandboxMode,
+  Common_Terminal,
   Session_SandboxAvailability,
 } from "../ipc/wire.generated";
 import { focusQuietly } from "../actions/arrival";
@@ -160,6 +161,36 @@ export function AnswerLanguageField(props: {
   );
 }
 
+const accessWarnings = (
+  client: Common_AccountClient,
+  value: Common_RolePermission,
+  folderTrustOff: boolean,
+) =>
+  value === "full" && takesPermission(client)
+    ? fullAccessLines(client, folderTrustOff)
+    : [];
+
+/**
+ * What full access reaches. A form with several fields in a row draws it under
+ * the row, as wide as the row, and gives the fields its id.
+ */
+export function PermissionWarning(props: {
+  id: string;
+  client: Common_AccountClient;
+  value: Common_RolePermission;
+  folderTrustOff: boolean;
+}) {
+  const lines = () =>
+    accessWarnings(props.client, props.value, props.folderTrustOff);
+  return (
+    <Show when={lines().length}>
+      <div id={props.id} class="role-permission-warning">
+        <For each={lines()}>{(line) => <span>{line}</span>}</For>
+      </div>
+    </Show>
+  );
+}
+
 /**
  * Whether the client asks before it acts. Under full access the field says what
  * that reaches. For OpenCode it opens as the language does: a saved full access
@@ -174,14 +205,15 @@ export function PermissionField(props: {
   /** What the saved value does on this role, where the caller knows it. */
   note?: string;
   folderTrustOff: boolean;
+  /** The form draws the warning itself, with this id. */
+  warningId?: string;
   change: (value: Common_RolePermission) => void;
 }) {
   const words = strings.rolePermission;
   const id = createUniqueId();
-  const warnings = () =>
-    props.value === "full" && takesPermission(props.client)
-      ? fullAccessLines(props.client, props.folderTrustOff)
-      : [];
+  const warningId = () => props.warningId ?? `${id}-warning`;
+  const warned = () =>
+    accessWarnings(props.client, props.value, props.folderTrustOff).length > 0;
   const hints = () => {
     const own = takesPermission(props.client) ? [] : [words.unavailable];
     return props.note && !own.includes(props.note) ? [...own, props.note] : own;
@@ -200,7 +232,7 @@ export function PermissionField(props: {
         busy={props.busy}
         describedBy={
           [
-            ...(warnings().length ? [`${id}-warning`] : []),
+            ...(warned() ? [warningId()] : []),
             ...hints().map((_, index) => `${id}-${String(index)}`),
           ].join(" ") || undefined
         }
@@ -211,10 +243,13 @@ export function PermissionField(props: {
         }))}
         onChange={props.change}
       />
-      <Show when={warnings().length}>
-        <div id={`${id}-warning`} class="role-permission-warning">
-          <For each={warnings()}>{(line) => <span>{line}</span>}</For>
-        </div>
+      <Show when={!props.warningId}>
+        <PermissionWarning
+          id={warningId()}
+          client={props.client}
+          value={props.value}
+          folderTrustOff={props.folderTrustOff}
+        />
       </Show>
       <For each={hints()}>
         {(line, index) => (
@@ -235,6 +270,8 @@ export function RoleProfileFields(props: {
   busy?: boolean;
   anchored?: boolean;
   folderTrustOff: boolean;
+  /** The form draws the warning of full access itself, with this id. */
+  warningId?: string;
   changeLanguage: (value: RoleLanguage) => void;
   changePermission: (value: Common_RolePermission) => void;
 }) {
@@ -261,6 +298,7 @@ export function RoleProfileFields(props: {
             : undefined
         }
         folderTrustOff={props.folderTrustOff}
+        warningId={props.warningId}
         change={props.changePermission}
       />
     </>
@@ -278,13 +316,20 @@ export function useRoleControl(
   };
 }
 
-/** control.md 6.4: the launch of this generation that nothing confirmed. */
+/**
+ * control.md 6.4: the launch of this generation that nothing confirmed. An agent
+ * at its limit has started, whatever its client reported: Codex reports only a
+ * finished turn, and its first one may end at the limit. The state stays
+ * `at_limit` after the reset, until the agent goes on.
+ */
 export function unverifiedLaunch(
   control: Common_ControlRole | undefined,
-  generation: number,
+  terminal: Pick<Common_Terminal, "generation" | "agent">,
 ): Common_ControlLaunch | null {
   const launch = control?.launch;
-  return launch?.state === "unverified" && launch.generation === generation
+  return launch?.state === "unverified" &&
+    launch.generation === terminal.generation &&
+    terminal.agent?.state !== "at_limit"
     ? launch
     : null;
 }

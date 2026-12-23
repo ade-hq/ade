@@ -75,11 +75,13 @@ fn set_binding(fixture: &Fixture, role: &Value, field: &str, value: Value) {
 }
 
 fn hook(fixture: &mut Fixture, role: &Value, event: &str) {
+    hook_with(fixture, role, event, json!({"error":"rate_limit"}));
+}
+
+fn hook_with(fixture: &mut Fixture, role: &Value, event: &str, mut payload: Value) {
     let terminal = &role["terminal"];
-    let payload = json!({
-        "session_id":terminal["agent"]["session"]["id"],
-        "hook_event_name":event,"error":"rate_limit",
-    });
+    payload["session_id"] = terminal["agent"]["session"]["id"].clone();
+    payload["hook_event_name"] = json!(event);
     fixture.core.write(&mut *fixture.connection, &json!({
         "t":"ntf","op":"adapter.report","args":{
             "terminal_id":terminal["id"],"generation":terminal["generation"],"source":"claude_hook",
@@ -112,7 +114,7 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     // retains the old limit data, but it is no longer at the limit.
     hook(&mut fixture, &continued, "StopFailure");
     let mut typist = super::move_by_hand::Typist::attach(&fixture, &continued["terminal"]["id"]);
-    ok(typist.type_text(&fixture, 1, "A second turn\n"));
+    ok(typist.type_text(&fixture, 1, "A second turn\r"));
     drop(typist);
     hook(&mut fixture, &continued, "UserPromptSubmit");
     hook(&mut fixture, &continued, "Stop");
@@ -548,4 +550,45 @@ fn a_full_reading_without_a_reset_blocks_resume_only_while_fresh() {
         params![account, old.to_rfc3339(), old.timestamp_millis()],
     ).unwrap();
     ok(fixture.relaunch(&first, "resume", json!({})));
+}
+
+#[test]
+fn a_window_close_leaves_a_begun_line_and_stops_the_role_once_it_is_sent() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let role = start(&mut fixture, "agent", "Agent");
+    hook(&mut fixture, &role, "UserPromptSubmit");
+    let mut person = super::move_by_hand::Typist::attach(&fixture, &role["terminal"]["id"]);
+    // Begun while the agent answered, and still there after its turn.
+    ok(person.type_text(&fixture, 1, "And the "));
+    hook(&mut fixture, &role, "Stop");
+    // A background command ends, its turn passes, and a quiet minute follows.
+    let notice = "<task-notification>\n<status>completed</status>\n</task-notification>";
+    let notice = json!({"prompt":notice});
+    hook_with(&mut fixture, &role, "UserPromptSubmit", notice);
+    hook(&mut fixture, &role, "Stop");
+    // Claude's idle report counts five seconds after the last input.
+    std::thread::sleep(Duration::from_millis(5_100));
+    let idle = json!({"notification_type":"idle_prompt"});
+    hook_with(&mut fixture, &role, "Notification", idle);
+    let quiet = fixture.listed()[0].clone();
+    assert!(!quiet["agent"]["idle_confirmed_at"].is_null(), "{quiet}");
+    assert_eq!(quiet["unsent_line"], true);
+    let result = prepare(&mut fixture, Uuid::now_v7());
+    assert_eq!(result["stopped"], json!([]));
+    assert_eq!(result["failures"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["failures"][0]["title"], "Agent");
+    assert_eq!(result["failures"][0]["reason"], "draft_possible");
+    assert_eq!(result["failures"][0]["interrupted"], false);
+    ok(fixture.read("core.cancel_window_close", json!({})));
+    let kept = fixture.listed()[0].clone();
+    assert_eq!(kept["state"], "running");
+    assert_eq!(kept["generation"], 1);
+
+    ok(person.type_text(&fixture, 1, "tests\r"));
+    hook(&mut fixture, &role, "UserPromptSubmit");
+    hook(&mut fixture, &role, "Stop");
+    let result = prepare(&mut fixture, Uuid::now_v7());
+    assert_eq!(result["failures"], json!([]));
+    assert_eq!(result["stopped"][0]["interrupted"], false);
 }

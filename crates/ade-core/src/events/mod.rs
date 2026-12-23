@@ -55,6 +55,7 @@ struct Subscription {
     control: bool,
     tasks: bool,
     owner_pages: bool,
+    worktree_cleanup: bool,
     topics: Vec<Topic>,
     project: Option<String>,
     written: Seq,
@@ -118,6 +119,7 @@ struct Outbox {
     local_owner: bool,
     tasks: bool,
     owner_pages: bool,
+    worktree_cleanup: bool,
     /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
     notify: Arc<Notify>,
@@ -280,6 +282,12 @@ impl Hub {
     pub(crate) fn enable_owner_pages(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.owner_pages = true;
+        }
+    }
+
+    pub(crate) fn enable_worktree_cleanup(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.worktree_cleanup = true;
         }
     }
 
@@ -605,6 +613,7 @@ impl Hub {
             control: outbox.control,
             tasks: outbox.tasks,
             owner_pages: outbox.owner_pages,
+            worktree_cleanup: outbox.worktree_cleanup,
             topics: args.topics,
             project: args.project_id,
             written: start,
@@ -691,6 +700,7 @@ impl Outbox {
             create_project,
             control,
             owner_pages,
+            worktree_cleanup,
             ..
         } = *subscription;
         let visible = match &entry.data {
@@ -744,10 +754,23 @@ impl Outbox {
                 role.filter_control(control, self.local_owner);
                 Some(SubscriptionData::RoleUpdated { role })
             }
+            SubscriptionData::WorktreeAdded { worktree } if !worktree_cleanup => {
+                let mut worktree = worktree.clone();
+                worktree.pinned_at = None;
+                Some(SubscriptionData::WorktreeAdded { worktree })
+            }
+            SubscriptionData::WorktreeUpdated { worktree } if !worktree_cleanup => {
+                let mut worktree = worktree.clone();
+                worktree.pinned_at = None;
+                Some(SubscriptionData::WorktreeUpdated { worktree })
+            }
             SubscriptionData::OperationUpdated { operation }
-                if !accounts || !control || !self.local_owner =>
+                if !accounts || !control || !self.local_owner || !worktree_cleanup =>
             {
                 let mut operation = operation.clone();
+                if !worktree_cleanup {
+                    crate::wire::worktrees::hide_cleanup(&mut operation);
+                }
                 if !accounts {
                     crate::wire::accounts::strip_receipt_bindings(&mut operation);
                 }

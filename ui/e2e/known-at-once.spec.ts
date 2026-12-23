@@ -4,6 +4,7 @@
 // cannot run names the reason. The core here is a bridge in the page: no real
 // core, client or account is involved.
 import { expect, test, type Page } from "@playwright/test";
+import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
@@ -537,23 +538,10 @@ async function open(
   await page.goto(url);
 }
 
-/** At 1024px the sections normally use a drawer. Also exercise the
- * Overview with the desktop rail taking its usual share of that width. */
-async function showOverviewRails(page: Page, width: number) {
-  if (width === 1024) {
-    await page.addStyleTag({
-      content: `
-        .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-        .sections { grid-row: 2; grid-column: 1; display: flex; }
-        .shell { grid-row: 2; grid-column: 2; }
-        .topbar-menu { display: none; }
-      `,
-    });
-  }
-  if (width > 390) {
-    await expect(page.locator(".sections")).toBeVisible();
+async function expectWindow(page: Page, width: number) {
+  await expectColumns(page);
+  if (width > 390)
     await expect(page.locator(".rail .project-list")).toBeVisible();
-  }
 }
 
 async function overviewTextFit(page: Page) {
@@ -615,9 +603,9 @@ for (const width of [390, 1024, 1200, 1440]) {
   }, info) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await page.goto("/?data=demo&project=demo-lotos");
-    await showOverviewRails(page, width);
     await expect(page.locator(".ov-deploy")).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
+    await expectWindow(page, width);
     await shot(page, {
       path: info.outputPath(`overview-demo-${width}.png`),
       fullPage: true,
@@ -661,7 +649,6 @@ for (const width of [390, 1024, 1200, 1440]) {
           terminals: [{ ...lead, agent: { ...lead.agent, model } }, worker],
           pm,
         });
-        await showOverviewRails(fixture, width);
         const card = fixture.locator(".ov-pm");
         const name = card.getByText(`Claude · ${model}`, { exact: true });
         const terminal = card.getByRole("button", { name: "Открыть терминал" });
@@ -671,6 +658,7 @@ for (const width of [390, 1024, 1200, 1440]) {
           fixture.getByText("Работа команды", { exact: true }),
         ).toBeVisible();
         await fixture.evaluate(() => document.fonts.ready);
+        await expectWindow(fixture, width);
         await shot(fixture, {
           path: info.outputPath(
             `overview-pm-${width}-${model === "ade-replay" ? "replay" : "long"}.png`,

@@ -419,6 +419,9 @@ fn response(example: &Example) -> Value {
         | "agents.schema.json#/$defs/role_set_profile_response" => {
             round_trip::<Success<control::RoleResult>>(example)
         }
+        "agents.schema.json#/$defs/role_apply_permission_default_response" => {
+            round_trip::<Success<agents::ApplyPermissionDefaultResult>>(example)
+        }
         "agents.schema.json#/$defs/role_list_response" => {
             round_trip::<agents::RoleListResponse>(example)
         }
@@ -542,6 +545,12 @@ fn response(example: &Example) -> Value {
         }
         "worktrees.schema.json#/$defs/remove_response" => {
             round_trip::<worktrees::RemoveResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/pin_response" => {
+            round_trip::<worktrees::PinResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/cleanup_plan_response" => {
+            round_trip::<worktrees::CleanupPlanResponse>(example)
         }
         "terminals.schema.json#/$defs/list_response" => {
             round_trip::<terminals::ListResponse>(example)

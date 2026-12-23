@@ -167,7 +167,8 @@ export const en = {
       count === 1
         ? "Stopping 1 agent…"
         : `Stopping ${numbers.format(count)} agents…`,
-    couldNotStop: "These agents could not be stopped in time.",
+    couldNotStop: "These agents were not stopped.",
+    unsentText: "Possibly unsent text in the terminal",
     interruptSent: "Turn interrupt sent",
     stopFailed: "Could not stop the core.",
     restoring: "Restoring the agents that stopped…",
@@ -257,6 +258,21 @@ export const en = {
     launcher:
       "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
     willBe: (permission: string) => `Permissions: ${permission}`,
+    /** The header chip of a role that asks while new roles have full access. */
+    chipAsClient: "Permissions as the client",
+    newRoles: {
+      apply: "Apply to existing roles",
+      count: (roles: number, permission: string) =>
+        `Permissions will change to “${permission}” for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
+      nextStart: "Takes effect from each role's next start.",
+      confirm: "Apply",
+      notNow: "Not now",
+      changed: (roles: number) =>
+        `Permissions changed for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
+      none: "There are no roles to change.",
+      skipped: (roles: number) =>
+        `Roles on OpenCode left as they were: ${numbers.format(roles)}.`,
+    },
   },
   worktreeSandbox: {
     label: "Worktree sandbox",
@@ -731,6 +747,8 @@ export const en = {
       noneFree: (until: string) =>
         `No account is free: a suitable one is on hold until ${moment(until)}.`,
     },
+    /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+    waitOver: "The agent is no longer waiting, no restart is needed.",
     unusableFix: {
       install: "How to install the client",
       missing: (path: string) => `There is no folder at ${path}`,
@@ -1299,13 +1317,17 @@ export const en = {
       start: "Start",
       changeAccount: "Switch account",
       limitLine: (account: string | null, reset: string | null) =>
-        `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+        `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+      /** The role's state while its limit has reset and it stands (ADE-529). */
+      limitWasReset: "Limit reset",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
-        `The limit of ${account ? `account ${account}` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+        `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
       goOn: "Restart and go on",
       goOnWarning:
         "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost.",
+      unsentHoldsMove:
+        "There may be unsent text in the terminal. The account changes by itself once you send it.",
       limitStartRefused:
         "Starting on this account is refused for now: switch accounts.",
       closeOptions: "Close options",
@@ -1385,6 +1407,7 @@ export const en = {
       moveHoldEnded: (role: string) =>
         `${role}: the account's hold has ended, start the agent again`,
       moveTo: "Account",
+      moveUnsentLoss: "Any unsent text left in the terminal will be lost.",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
       moveClient: "Antigravity supports a single account.",
