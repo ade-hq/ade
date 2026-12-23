@@ -955,7 +955,7 @@ export function StartForm(props: {
   const mode = () => sandbox() ?? props.controls.savedSandbox("agent");
   const [language, setLanguage] = createSignal<RoleLanguage>();
   const [permission, setPermission] = createSignal<Common_RolePermission>();
-  const saved = () => props.controls.savedProfile("agent");
+  const saved = () => props.controls.savedProfile("agent", client());
   const linked = () => {
     const source = past.selected();
     const id = source ? source.worktree_id : folder();

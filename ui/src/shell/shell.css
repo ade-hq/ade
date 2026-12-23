@@ -1244,6 +1244,20 @@ article.project-page > .back {
   flex: 0 1 14rem;
 }
 
+.new-roles-apply {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2) var(--space-4);
+  padding-block-end: var(--space-3);
+}
+
+.new-roles-apply p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
 .settings-switch {
   cursor: pointer;
 }

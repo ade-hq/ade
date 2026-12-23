@@ -102,7 +102,7 @@ import {
   profilePatch,
   savedPermissionNote,
   shownPermission,
-  marksFullAccess,
+  permissionMark,
   runningTrustNote,
 } from "./role-permission";
 import { sandboxReason } from "./errors";
@@ -1626,12 +1626,15 @@ export function RoleTabHeader(props: {
             <Show
               when={
                 !props.sandbox &&
-                marksFullAccess(props.terminal, agent(), saved().permission)
+                permissionMark(
+                  props.terminal,
+                  agent(),
+                  saved().permission,
+                  props.controls.newRolesPermission(),
+                )
               }
             >
-              <span class="worktree-sandbox-mark">
-                {strings.rolePermission.full}
-              </span>
+              {(mark) => <span class="worktree-sandbox-mark">{mark()}</span>}
             </Show>
             <span
               class="role-tab-state"
