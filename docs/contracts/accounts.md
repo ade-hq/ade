@@ -424,10 +424,12 @@ Model-call evidence, including an API retry event, blocks idle probes for that a
 
 A reading's `verdict`:
 
-- `room`: the reading has at least one window, every window the client reports for the account was read, none is `reached`, each has a known `used_percent` at or below `limit_room_percent` (config, default 90), and no window's `resets_at` lies in the past (a passed reset means the reading is stale, not that the window is empty).
-- `full`: any window is `reached` or above `limit_room_percent`. A partial Claude `get_usage` reading is `unknown` even when it includes a reached window.
+- `room`: the reading has at least one window, every window the client reports for the account was read, none is `reached`, each has a known `used_percent` at or below the move bound (90 unless `limit_room_percent` is saved, below), and no window's `resets_at` lies in the past (a passed reset means the reading is stale, not that the window is empty).
+- `full`: any window is `reached` or above the move bound. A partial Claude `get_usage` reading is `unknown` even when it includes a reached window.
 - A Claude gateway spend percentage above 100 is stored as 100 with `reached: true` and a `full` verdict.
 - `unknown`: anything else: no reading, a reading with no windows or fewer than the source reports, a failed or unparsable read, a window without `used_percent`, a reading older than `limit_fresh_ms` (config, default 300,000) when a move needs it.
+
+`limit_room_percent` (config) sets two bounds ([pick.md](pick.md#the-two-bounds-of-room)). The move bound decides the verdict and with it every choice of another account for a session, by a move, a failback or a recovery's successor: 90 by default, and exactly 90% is still `room`. The start bound decides where a routed new start may go and whether a session may return to its own account by recovery or in a restored window: 98 by default, and at exactly 98% nothing starts. A saved value is both bounds, and a window at exactly that value still has room. So an account at 94% is `full` for a move, can take an ordinary new start and lets its own sessions return. The start bound is compared with the windows of a current, complete reading. One that left out a window the vendor reported is unknown for it, also where the verdict is `full`. The verdict alone does not show that, so the reading has to keep it. The verdict does not depend on the account's pace, which concerns starts alone ([pick.md](pick.md#the-pace-of-an-account)).
 
 Unknown counts as full: an empty or partial reading never qualifies a move target, an account whose limits cannot be read is never a move target, and the UI shows "unknown", never a guessed number.
 
@@ -637,6 +639,8 @@ An automatic move takes candidates only from the project's allowed list (3.4), i
 
 An account on hold is not a target, for a move by hand or an automatic one. A hand target is refused with `account_unusable` (`account_held`, `until`) before the four checks. An automatic move skips it with the reason `account_held` and the `until` of its hold in `AccountMoveSkip`; in a standing record `until` goes when that hold is over (waiting.md 2). A record that no limit caused, as after a restart of the computer, has the evidence signal `account_held`. The check runs again right before the target's spawn.
 
+A move chooses as if every account were `slowed`, also where a person set `full` pace ([pick.md](pick.md#the-pace-of-an-account)). In a managed plan, an account that only `no_room`, `reserve_reached`, `new_worker_room` or `high_risk_margin` keeps out is skipped with the reason `slowed`, and `until` is the time those checks lift, absent when it is not known. Without a managed plan, check 3 gives `reading_full` as before.
+
 A move by hand checks the owner's target against the same four checks, in the order 1, 2, 4, 3: check 4 needs no reading, and an `api_key` or `prepaid` account, which has none, must be told it is metered and not that its reading is unknown. A failing check is refused with `no_move_target`, whose `skipped` holds that one target and its reason. The exception is a metered target, which gets `metered_target` (5.1). Before the checks, the target must exist (`not_found`), be of the tab's client (`invalid_argument`, `reason: "client_mismatch"`) and not be the source account (`invalid_argument`, `reason: "same_account"`).
 
 "A reading of T taken now" (check 3) means the core reads T's limits by the path of 4.3 (`account.read_limits`, with its minimum interval) and then rechecks the stored reading with the move's freshness, `limit_fresh_ms` (`refresh_verdict` with the move limit): a reading older than that, or one whose reset time has passed, is `unknown`. So a reading that was too old when the move was asked is read again first, and one that the read could not refresh (a Claude account with a running session keeps only its status-line reading) refuses the move with `reading_unknown`.
@@ -700,6 +704,7 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.create` | write | none | `op_id` | 2.4 |
 | `account.update` | write | account | by value | 1.3, 1.4, 2.5 |
 | `account.set_default` | write | account | by value | 1.6 |
+| `account.pace.set` | write | account | by value | [pick.md](pick.md#the-pace-of-an-account) |
 | `account.remove` | write | account | `op_id` | 2.6 |
 | `account.check_sign_in` | write (stores the result) | account | by value | 1.5 |
 | `account.sign_in` | write | account | `op_id` | 1.8 |
@@ -729,7 +734,7 @@ Topic `accounts` (`AccountTopic`), added to `events.subscribe`'s topics by S10-a
 
 | Event | `data` def | When |
 | --- | --- | --- |
-| `account.added`, `account.updated` | `account_data` | register, create, update, default change (both accounts), sign-in check, new reading, home state change |
+| `account.added`, `account.updated` | `account_data` | register, create, update, default change (both accounts), sign-in check, new reading, home state change, change of pace |
 | `account.removed` | `account_removed_data` | remove |
 | `account.client_version.updated` | client, program, version | version probe reported a different result (2.1) |
 | `account.project.updated` | `account_project_data` | project settings set or changed by a removal |
@@ -755,11 +760,12 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 | `no_move_target` | yes | The owner's target fails the admission rule (5.3). `skipped`: the one `AccountMoveSkip`. |
 | `metered_target` | no | The target is metered or its overage is unknown (5.1, 5.3). `account_id`, `missing`: a list of `enforced_cap` (always before S4; after S4 when the project has no cap for the account) and `confirm_spend`. |
 | `move_not_supported` | no | `reason`: `single_account`, `continuation_pending` (5.2, Claude Code only), `no_session_id`, `no_resume`, `history_conflict` (Claude Code only), `plain_home` (5.5: a Qwen or Codex home without the respective shared store, as source or as target. An adopted Claude Code source is allowed), `codex_trust_pending` (5.3, the target's Codex config lacks approval for an enabled ADE SessionStart hook, in `hooks.json` or as a launch hook), and for the limit prompt (5.2) `not_idle`, `not_at_limit`. |
+| `pace_reset_unknown` | yes | `full` pace needs the next weekly reset and none could be read. `account_id`, `why`: `signed_out`, `no_reading`, `no_weekly_window`, `no_reset`. The account stays `slowed`. |
 | `projection_needs_confirm` | no | `projection: ade` on an adopted home without `confirm_sole_writer` (2.5). `account_id` or `path`. |
 
 New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4), `not_a_candidate` (2.2), `same_account` (5.3, the target is the source).
 
-- `subscription_required`: `account.update` sets a ceiling on a non-subscription account (`/args/limit_ceiling_percent`, 3.4).
+- `subscription_required`: `account.update` sets a ceiling on a non-subscription account (`/args/limit_ceiling_percent`, 3.4), or `account.pace.set` names one (`/args/account_id`).
 - `duplicate_account`: `account.project.set` lists the same account more than once (`/args/allowed/{index}/account_id`, 3.4).
 - `conflict` with `details.state`: `client_installed` (`account.install` for a client detection already finds: `program`) `install_running` (`install_id`) and `install_elevated` (the core runs as root), 2.7; and `unsupported` (`details.what: "account.install"`) where the offer is not made.
 - `client_mismatch`: `account.project.set` supplies a client that differs from the account's client (`/args/allowed/{index}/client`, 3.4).
@@ -915,7 +921,7 @@ Automatic moves (S10-h) wait for S4's spend-cap enforcement, because a move onto
 | A2 | A move carries one session file (5.5), while each Codex history is meant to exist once and not as a copy per home. | Settled by the lead (ADE-87, ADE-95): option O2. Claude Code keeps its one-file carry; ADE-created Codex homes share one store and ADE-created Qwen homes share one runtime directory, so those moves carry nothing (5.5); plain homes are refused. |
 | A3 | Claude Team and Enterprise accounts get no `rate_limits` in the status line. | ADE-63 qualified the Linux 2.1.341 idle `/usage` reader (4.1). The version minimums and platform requirements for idle accounts are in 4.1. |
 | A4 | Antigravity stays at one account per OS user (1.2), registered on the plain home only (2.4). | Revisit when Google documents a home or keyring separation (S10-m). |
-| A5 | `limit_room_percent` 90 and `limit_fresh_ms` 5 minutes are starting values, not measurements. | Config keys; S10-g and S10-h tune them with real sessions. |
+| A5 | The defaults without a saved `limit_room_percent`, 98 for new starts and 90 for moves (4.2), and `limit_fresh_ms` 5 minutes are starting values, not measurements. | Config keys; S10-g and S10-h tune them with real sessions. |
 | A6 | platform 6.2 plans ADE-held API keys for some accounts (`${VAR}` references filled at launch). | Settled by the lead: ADE holds no API key for any client; that platform 6.2 case is unused by S10 (1.7). platform.md is not changed in this card. |
 | A7 | Two rules stated on purpose: moves never fall through the launch order (3.1); the default home launches with the variable removed rather than exported (3.2), since setting `CLAUDE_CONFIG_DIR` to `~/.claude` is a different account for Claude Code. | The lead confirms. |
 | A8 | The Codex probe needs a writable stdin (1.5). | Uses `PipedStdio { stdin: true }`, which platform 1.5 already offers (platform.md line 519); the exception is to this contract's own probe rule, so platform.md needs no amendment. |
