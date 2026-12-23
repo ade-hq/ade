@@ -424,12 +424,12 @@ Model-call evidence, including an API retry event, blocks idle probes for that a
 
 A reading's `verdict`:
 
-- `room`: the reading has at least one window, every window the client reports for the account was read, none is `reached`, each has a known `used_percent` at or below `limit_room_percent` (config, default 90), and no window's `resets_at` lies in the past (a passed reset means the reading is stale, not that the window is empty).
-- `full`: any window is `reached` or above `limit_room_percent`. A partial Claude `get_usage` reading is `unknown` even when it includes a reached window.
+- `room`: the reading has at least one window, every window the client reports for the account was read, none is `reached`, each has a known `used_percent` at or below the move bound (90 unless `limit_room_percent` is saved, below), and no window's `resets_at` lies in the past (a passed reset means the reading is stale, not that the window is empty).
+- `full`: any window is `reached` or above the move bound. A partial Claude `get_usage` reading is `unknown` even when it includes a reached window.
 - A Claude gateway spend percentage above 100 is stored as 100 with `reached: true` and a `full` verdict.
 - `unknown`: anything else: no reading, a reading with no windows or fewer than the source reports, a failed or unparsable read, a window without `used_percent`, a reading older than `limit_fresh_ms` (config, default 300,000) when a move needs it.
 
-`limit_room_percent` is one of the measures that slow an account down near its limit. The verdict itself does not depend on the account's pace. A routed start that `full` pace covers compares the same windows with the vendor's limit instead of this threshold, while every move keeps the verdict ([pick.md](pick.md#the-pace-of-an-account)).
+`limit_room_percent` (config) sets two bounds ([pick.md](pick.md#the-two-bounds-of-room)). The move bound decides the verdict and with it every target of a move, a failback or a recovery: 90 by default, and exactly 90% is still `room`. The start bound decides where a routed new start may go: 98 by default, and at exactly 98% nothing starts. A saved value is both bounds, and a window at exactly that value still has room. So an account at 94% is `full` for a move and can take an ordinary new start. The verdict does not depend on the account's pace, which concerns starts alone ([pick.md](pick.md#the-pace-of-an-account)).
 
 Unknown counts as full: an empty or partial reading never qualifies a move target, an account whose limits cannot be read is never a move target, and the UI shows "unknown", never a guessed number.
 
@@ -921,7 +921,7 @@ Automatic moves (S10-h) wait for S4's spend-cap enforcement, because a move onto
 | A2 | A move carries one session file (5.5), while each Codex history is meant to exist once and not as a copy per home. | Settled by the lead (ADE-87, ADE-95): option O2. Claude Code keeps its one-file carry; ADE-created Codex homes share one store and ADE-created Qwen homes share one runtime directory, so those moves carry nothing (5.5); plain homes are refused. |
 | A3 | Claude Team and Enterprise accounts get no `rate_limits` in the status line. | ADE-63 qualified the Linux 2.1.341 idle `/usage` reader (4.1). The version minimums and platform requirements for idle accounts are in 4.1. |
 | A4 | Antigravity stays at one account per OS user (1.2), registered on the plain home only (2.4). | Revisit when Google documents a home or keyring separation (S10-m). |
-| A5 | `limit_room_percent` 90 and `limit_fresh_ms` 5 minutes are starting values, not measurements. | Config keys; S10-g and S10-h tune them with real sessions. |
+| A5 | The defaults without a saved `limit_room_percent`, 98 for new starts and 90 for moves (4.2), and `limit_fresh_ms` 5 minutes are starting values, not measurements. | Config keys; S10-g and S10-h tune them with real sessions. |
 | A6 | platform 6.2 plans ADE-held API keys for some accounts (`${VAR}` references filled at launch). | Settled by the lead: ADE holds no API key for any client; that platform 6.2 case is unused by S10 (1.7). platform.md is not changed in this card. |
 | A7 | Two rules stated on purpose: moves never fall through the launch order (3.1); the default home launches with the variable removed rather than exported (3.2), since setting `CLAUDE_CONFIG_DIR` to `~/.claude` is a different account for Claude Code. | The lead confirms. |
 | A8 | The Codex probe needs a writable stdin (1.5). | Uses `PipedStdio { stdin: true }`, which platform 1.5 already offers (platform.md line 519); the exception is to this contract's own probe rule, so platform.md needs no amendment. |

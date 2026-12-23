@@ -180,7 +180,7 @@ Near its limits an account slows down for new starts ([pick.md](pick.md#the-pace
 
 The account is slowed now when `reasons` is not empty. The core derives the reasons from this account's current windows and the pick policy, for a new worker at medium risk, plus `high_risk_margin`. `until` is the reset of the window, null when unknown. A reason that stops every start in a window hides the weaker ones for it. `claude_week_spare` is given from 90% of the week whether or not a project has another Claude account, and its words say on what it depends. `weekly_pace` is given for a client that the policy marks `while_lasts`. The Claude reserve compares the accounts of one project, so it appears at the agent and not here.
 
-`room_percent` counts to the bound in force. With `slowed` that is the lowest of `limit_room_percent`, the stop that `reserve_pct` and `new_worker_room_pct` leave, and the ceiling. With `full` it is the lower of the vendor's 100% and the ceiling. It never goes below 0, and it is omitted without a percent or a current window. Project shares stay on their own lines (2.5).
+`room_percent` counts to the bound in force. With `slowed` that is the lowest of the start bound (98 by default, or the saved `limit_room_percent`, [pick.md](pick.md#the-two-bounds-of-room)), the stop that `reserve_pct` and `new_worker_room_pct` leave, and the ceiling. The move bound is not shown: an account can have room for new agents and none for a move. With `full` it is the lower of the vendor's 100% and the ceiling. It never goes below 0, and it is omitted without a percent or a current window. Project shares stay on their own lines (2.5).
 
 The row shows a chip while the account is slowed now or runs at `full`. The detail has the room beside each window, one line per reason and the switch with its two choices. Before a choice of `full` it says what changes, what stays and when it ends. The switch shows a new value only after the core's answer.
 
@@ -188,8 +188,8 @@ The row shows a chip while the account is slowed now or runs at `full`. The deta
 | --- | --- | --- |
 | switch | «Когда лимит на исходе» | “When the limit runs low” |
 | choices | «С замедлением», «Без замедления» | “Slow down”, “No slowdown” |
-| under `slowed` | «Остаток лимита бережём: новые агенты выбирают другой аккаунт или ждут сброса. Начатая работа продолжается.» | “The rest of the limit is kept: new agents choose another account or wait for the reset. Work already started goes on.” |
-| under `full` | «Новые агенты берут этот аккаунт первым и расходуют лимит до конца. После недельного сброса замедление вернётся само. Паузы, потолок, доли проектов и запрет доплат действуют как обычно.» | “New agents take this account first and use the limit to the end. After the weekly reset the slowdown comes back by itself. Holds, the ceiling, project shares and the ban on extra charges apply as usual.” |
+| under `slowed` | «adehq бережёт остаток лимита: новые агенты выбирают другой аккаунт или ждут сброса. Начатая работа продолжается.» | “adehq keeps the rest of the limit: new agents choose another account or wait for the reset. Work already started goes on.” |
+| under `full` | «Новые агенты берут этот аккаунт первым и расходуют лимит до конца. Агент может остановиться на лимите посреди работы. После недельного сброса замедление вернётся само. Паузы, потолок, доли проектов и запрет доплат действуют как обычно.» | “New agents take this account first and use the limit to the end. An agent may stop at the limit in the middle of its work. After the weekly reset the slowdown comes back by itself. Holds, the ceiling, project shares and the ban on extra charges apply as usual.” |
 | chip | «Замедлен»; «Без замедления до {время}» | “Slowed down”; “No slowdown until {time}” |
 | room | «Новым агентам осталось {N}%»; at 0 «Новым агентам места нет» | “{N}% left for new agents”; at 0 “No room for new agents” |
 | `no_room` | «{окно}: занято {M}%. Новые агенты здесь не запускаются до {время}.» | “{window}: {M}% used. New agents do not start here until {time}.” |
@@ -209,7 +209,7 @@ At an agent the same reason lines follow these, from `slowed_from` of its decisi
 | --- | --- | --- |
 | started elsewhere | «Агент работает на «{куда}»: аккаунт «{откуда}» замедлен до {время}.» | “The agent runs on “{to}”: account “{from}” is slowed down until {time}.” |
 | start refused, or a task waits | «Агент не запущен: лимит подходящего аккаунта на исходе. Запустить можно будет {время}. Замедление снимается в разделе «Лимиты».» | “The agent did not start: the suitable account is close to its limit. A start is possible {time}. You can turn the slowdown off in Limits.” |
-| skipped account of a role that waits | «Лимит этого аккаунта на исходе, остаток бережём до {время}.» | “This account is close to its limit, and the rest is kept until {time}.” |
+| skipped account of a role that waits | «Лимит этого аккаунта на исходе, остаток сохранён до {время}.» | “This account is close to its limit, and the rest is kept until {time}.” |
 | `claude_reserve` | «На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.» | “Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.” |
 
 The offer to turn the slowdown off appears only for an agent whose start `full` pace covers, and only to a person. Without a known time the sentence with {время} is left out.

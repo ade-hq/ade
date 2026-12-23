@@ -55,6 +55,30 @@ and cannot be reduced in the lifetime of a dispatched task by a retry. R4 reads 
 kind, risk and needs. A caller without them can use its own classifier and submit explicit
 values, with the task's review purpose always determining a review.
 
+### The two bounds of room
+
+How full a window may be depends on what the account is chosen for. A new start may use more of it
+than a move, because a move brings a session with its whole history and has to last there.
+
+| | Start bound | Move bound |
+| --- | --- | --- |
+| Applies to | a first or new session of a worker or a standing role, a continuation, an override, a retry other than `limit`, and what is shown before such a start: the plan's preview for a role that does not run, the form's account, the import's preview, the room in Limits and the last-room check of a hold | the target of a move by hand or by itself, failback, recovery and its successor, a restored window, a retry after `limit`, the return of a task to an account that stopped it at its limit, and the plan's preview for a running role |
+| Default, nothing saved | 98 | 90 |
+| The bound itself, by default | outside: at exactly 98% nothing starts | inside: exactly 90% still has room, above it there is none |
+| A saved `limit_room_percent` | that value, and the bound itself is inside | the same |
+
+A saved value means for both bounds what it meant when there was one: a window at or below it has
+room. A saved 90 therefore keeps both at 90, the bound inside, and the 98 does not apply. Only a
+configuration without the key has two different bounds. The core never writes the default into the
+configuration, so an absent key stays absent.
+
+The high-risk margin does not depend on either bound: at or above 90% no high-risk work starts,
+whatever is saved. The account's reserve, new worker room and ceiling narrow both.
+
+The request to the evaluator says which bound applies. The intent alone does not show it, because a
+failback ranks with the intent `new`, as the start of a standing role does. The stored verdict of a
+reading (Accounts §4.2) uses the move bound.
+
 ### The pace of an account
 
 Close to its limits an account slows down by itself. Routed starts then leave the last part of a
@@ -65,7 +89,7 @@ default, and `full`.
 
 | Reason | The slowdown | Step |
 | --- | --- | --- |
-| `no_room` | A window above `limit_room_percent` (Accounts §4.2, default 90) takes no start. | 5 |
+| `no_room` | A window that is full by [the start bound](#the-two-bounds-of-room), by default from 98%, takes no start. | 5 |
 | `reserve_reached` | A window that has reached the account's `reserve_pct` takes no start. | 5 |
 | `new_worker_room` | A window within `new_worker_room_pct` of that stop takes no new session. | 5 |
 | `high_risk_margin` | A window at or above 90% takes no high-risk start, since a limit in the middle would leave that work half done. | 5 |
@@ -75,7 +99,7 @@ default, and `full`.
 `full` takes all six off that account for a start, continuation, override or retry of a kind other
 than `standing`. New workers also take the account first (step 7). Standing roles, recovery,
 failback, a move at a limit or a gate, and a retry after `limit` choose as if the account were
-`slowed`. The slowdown and its removal concern the choice for a start. Neither stops, moves or
+`slowed`, each by its own bound of room. The slowdown and its removal concern the choice for a start. Neither stops, moves or
 restarts work that already runs, and neither changes a start on an account that a person names.
 
 `full` never lifts:
@@ -163,7 +187,7 @@ refused with `account_unusable`, `reason: "account_held"` and `until`, before a 
 stopped.
 
 Before setting a hold, evaluate whether
-it removes the last usable subscription in any affected primary plan. Return
+it removes the last usable subscription in any affected primary plan, by the start bound. Return
 `hold_last_room` with an impact confirmation for the same account, expiry and affected
 plan revisions. Show affected plans and give the owner or the authorized PM an explicit
 confirm action. The PM sees its own affected project and a count outside scope. Confirm
@@ -232,11 +256,12 @@ round of probes for the same evaluation.
    grant run, select overage, buy credits or change the plan.
 5. Check the applicable vendor windows at full precision. The adapter selects the windows
    that govern the option (including a model-group window where supported). Apply the
-   Accounts §4.2 room verdict and §4.4 ceiling/share gates. When a configured reserve
+   bound of room for this choice ([The two bounds of room](#the-two-bounds-of-room)) and the
+   Accounts §4.4 ceiling/share gates. When a configured reserve
    applies, exclude at or above `100 - reserve_pct`; for a new session also require
    `new_worker_room_pct` points below that stop. Independent of these rules, a high-risk
    start excludes a window at or above 90%. For a start that `full` pace covers
-   ([The pace of an account](#the-pace-of-an-account)), leave out the room threshold, the
+   ([The pace of an account](#the-pace-of-an-account)), leave out the start bound, the
    reserve, the new worker room and the high-risk margin on that account. Its windows are then
    open up to the vendor's limit, and the ceiling, share and overflow gates still apply.
    A stale reading after reset needs a fresh read
@@ -256,16 +281,18 @@ round of probes for the same evaluation.
    Project each applicable window using its positive utilization change per hour since the
    oldest available sample in the current window. Require the configured minimum sample span
    and weekly floor on the current Claude account before projecting any window. Use the
-   earliest projected stop. For an account at `full` pace the stop is the one in force for it.
+   earliest projected stop. A projection for a start ends at the start bound and one for a move at
+   the move bound. For an account at `full` pace the stop is the one in force for it.
 
    For a new, unbound worker, pass over a Claude subscription that has used 90% or more of its
    general weekly window when another Claude subscription of the same pool has used less than
    50% of its own and passes every gate for the same tuple. The account passed over stays
    eligible and goes behind the pool's other accounts for that tuple (step 7). The event is two
    subscriptions of which the first in the plan is nearly used up while the week of the second
-   goes unused. At the default `limit_room_percent` of 90 an account above 90% takes no start
-   anyway, so the rule then decides at exactly 90%. With a higher threshold it decides from 90%
-   up to it. It does not apply to an account at `full` pace.
+   goes unused. By default the rule decides from 90% to below 98%, the start bound. Without such
+   a spare the account keeps taking ordinary work up to that bound. A saved bound of 90 leaves
+   the rule only exactly 90%, and a lower one nothing. It does not apply to an account at `full`
+   pace.
 
    For a fresh pick of an option marked `while_lasts`, project each
    eligible account's applicable weekly usage at its positive rate over the last six hours.
