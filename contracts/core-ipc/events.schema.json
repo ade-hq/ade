@@ -13,7 +13,8 @@
         "git": { "$ref": "common.schema.json#/$defs/GitInfo" },
         "environment": { "$ref": "common.schema.json#/$defs/EnvInfo" },
         "projects_root": { "$ref": "common.schema.json#/$defs/AbsPath" },
-        "skip_folder_trust": { "type": "boolean" }
+        "skip_folder_trust": { "type": "boolean" },
+        "new_roles_permission": { "$ref": "common.schema.json#/$defs/RolePermission" }
       }
     },
     "machine_load": {

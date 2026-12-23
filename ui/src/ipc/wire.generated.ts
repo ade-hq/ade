@@ -623,6 +623,11 @@ export type Wire = {
       result: Common_control_role_set_control_result;
       idempotent: false;
     };
+    "role.apply_permission_default": {
+      args: Common_role_apply_permission_default_args;
+      result: Common_role_apply_permission_default_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -1561,6 +1566,7 @@ export type Session_status_result = {
   environment: Common_EnvInfo;
   projects_root: Common_AbsPath;
   skip_folder_trust?: boolean;
+  new_roles_permission?: Common_RolePermission;
   limits: Session_Limits;
   sandbox?: Session_SandboxAvailability;
   close_behavior?: Session_CloseBehavior;
@@ -2188,6 +2194,16 @@ export type Common_role_set_profile_args = {
   role_id: Common_Uuid7;
   answer_language?: Common_AnswerLanguage | null;
   permission?: Common_RolePermission;
+};
+
+export type Common_role_apply_permission_default_args = {
+  permission: Common_RolePermission;
+};
+
+export type Common_role_apply_permission_default_result = {
+  changed: number;
+  unchanged: number;
+  unsupported: number;
 };
 
 export type Common_adapter_role_list_args = {
@@ -3863,6 +3879,8 @@ export type Common_GitInfo = {
   version: string | null;
 };
 
+export type Common_RolePermission = "default" | "full";
+
 export type Session_Limits = {
   max_frame_bytes: number;
   max_inflight: number;
@@ -3938,6 +3956,7 @@ export type Events_core_data = {
   environment: Common_EnvInfo;
   projects_root?: Common_AbsPath;
   skip_folder_trust?: boolean;
+  new_roles_permission?: Common_RolePermission;
 };
 
 export type Events_machine_load =
@@ -4433,8 +4452,6 @@ export type Common_DialogueItem =
     };
 
 export type Common_AnswerLanguage = "ru" | "en";
-
-export type Common_RolePermission = "default" | "full";
 
 export type Common_RecoveryAuthority = "none" | "ade" | "duty" | "outside";
 

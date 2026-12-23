@@ -26,9 +26,10 @@ use crate::{
         accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, RecoveryCause,
-            RecoveryHistoryKind, RecoverySource, RelaunchArgs, RolePermission, RoleProfile,
-            RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
+            AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
+            ApplyPermissionDefaultResult, RecoveryCause, RecoveryHistoryKind, RecoverySource,
+            RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput, SandboxMode,
+            SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
         },
         common::{CoreState, Principal},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -54,7 +55,9 @@ pub(super) struct RoleLaunch {
     pub(super) sandbox_override: Option<SandboxMode>,
     /// The request's own profile, saved with the spawn. A move saves it in its `done`
     /// transaction and a handover from its record.
-    save_profile: Option<RoleProfile>,
+    save_profile: Option<RoleProfileInput>,
+    /// What a role that this launch creates is saved with, before the request's own values.
+    new_profile: Option<RoleProfile>,
     /// An explicit account becomes the role's saved account (accounts.md 3.4).
     /// A move writes it in its own `done` transaction instead (5.4).
     pub(super) saves_account: bool,
@@ -523,6 +526,63 @@ impl Manager {
             Some(project),
         );
         Ok(RoleResult { role })
+    }
+
+    /// The owner puts the app-wide permission on the roles that exist, from their next launch
+    /// (control.md 4.1). One transaction; a role that runs goes on as it was launched.
+    pub(crate) fn apply_permission_default(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        principal: &Principal,
+        args: &ApplyPermissionDefaultArgs,
+    ) -> Result<ApplyPermissionDefaultResult> {
+        let mut store = store.lock().expect("store poisoned");
+        let _pass = service
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        if args.permission != service.new_roles_permission() {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The setting for new roles has changed",
+                false,
+                json!({"state": "setting_changed"}),
+            ));
+        }
+        let mut counts = ApplyPermissionDefaultResult::default();
+        let mut changed = Vec::new();
+        for mut role in store.roles(None, false).map_err(store_failure)? {
+            if role.client == AccountClient::OpenCode2 {
+                counts.unsupported += 1;
+            } else if role.permission() == args.permission {
+                counts.unchanged += 1;
+            } else {
+                let patch = RoleProfileInput {
+                    permission: Some(args.permission),
+                    ..RoleProfileInput::default()
+                };
+                let profile = role.patch_profile(Some(patch)).unwrap_or_default();
+                changed.push((role, profile));
+            }
+        }
+        counts.changed = changed.len();
+        let at = now();
+        let changes: Vec<_> = changed
+            .iter()
+            .map(|(role, profile)| Change::SetRoleProfile(&role.id, *profile, at))
+            .collect();
+        store.apply(&changes).map_err(store_failure)?;
+        for (mut role, _) in changed {
+            role.updated_at = timestamp(at);
+            self.live_role_view(&store, &mut role);
+            let project = role.project_id.clone();
+            service
+                .hub
+                .publish(SubscriptionData::RoleUpdated { role }, Some(project));
+        }
+        Ok(counts)
     }
 
     pub(crate) fn set_role_control(
@@ -1181,7 +1241,13 @@ impl Manager {
             None
         };
         refuse_profile_client(args.profile, role.client)?;
-        let save_profile = role.patch_profile(args.profile);
+        let new_profile = if registered_role {
+            None
+        } else {
+            service.new_role_profile(role.client, args.profile)
+        };
+        role.profile = role.profile.or(new_profile);
+        role.patch_profile(args.profile);
         let account_id = account_pick
             .as_ref()
             .map(|pick| pick.selected.account_id.clone())
@@ -1331,7 +1397,8 @@ impl Manager {
             launch.account_pick = Some(Arc::new(pick));
         }
         launch.task_start = task_start;
-        launch.save_profile = save_profile;
+        launch.save_profile = args.profile;
+        launch.new_profile = new_profile;
         launch.sandbox_override = args.sandbox;
         launch.approval = Some(
             launch.approval_check(
@@ -1575,7 +1642,7 @@ impl Manager {
                 managed_package::prepare(service)?;
             }
         }
-        let save_profile = role.patch_profile(args.profile);
+        role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
         let line = reset.map(|_| {
@@ -1617,7 +1684,7 @@ impl Manager {
             pick.pin(service, &account, &mut launch.plan)?;
             launch.account_pick = Some(pick);
         }
-        launch.save_profile = save_profile;
+        launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
         let mut approval =
             launch.approval_check(receipt, approval_id, args.account_id.clone(), true, prompt);
@@ -2134,6 +2201,7 @@ impl Manager {
             sandbox,
             sandbox_override,
             save_profile,
+            new_profile,
             saves_account,
             choice,
             gated,
@@ -2308,6 +2376,9 @@ impl Manager {
                     },
                     Change::PutClaudeLaunch(&prepared),
                 ]);
+                if let Some(profile) = new_profile {
+                    changes.push(Change::SetRoleProfile(&role.id, profile, row.updated_at));
+                }
                 changes.extend(choice.change(&role.id, account.as_ref(), saves_account));
             }
             if let Some((episode, history)) = &recovery {
@@ -3085,6 +3156,7 @@ fn plan_start(
         sandbox: role.sandbox.unwrap_or_default(),
         sandbox_override: None,
         save_profile: None,
+        new_profile: None,
         role,
         row,
         plan,

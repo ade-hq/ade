@@ -111,6 +111,35 @@
     }
   },
   {
+    "id": "new_roles_permission",
+    "section": "general",
+    "scope": "app",
+    "kind": "choice",
+    "default": "default",
+    "allowed": [
+      "default",
+      "full"
+    ],
+    "label": {
+      "en": "New roles start with",
+      "ru": "Новые роли начинают с"
+    },
+    "description": {
+      "en": "The permissions adehq saves for a role when it creates it. Roles on OpenCode always start as the client.",
+      "ru": "Какие права adehq сохраняет роли при создании. Роли на OpenCode всегда начинают как у клиента."
+    },
+    "effect": {
+      "en": "Applies to roles created after the change. Existing roles keep their permissions.",
+      "ru": "Действует для ролей, созданных после изменения. Права существующих ролей не меняются."
+    },
+    "restart_required": false,
+    "guard": "owner_only",
+    "summary": {
+      "en": "permissions of new roles",
+      "ru": "права новых ролей"
+    }
+  },
+  {
     "id": "start_at_login",
     "section": "general",
     "scope": "app",

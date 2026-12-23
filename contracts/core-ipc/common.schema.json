@@ -2273,6 +2273,23 @@
       },
       "additionalProperties": false
     },
+    "role_apply_permission_default_args": {
+      "description": "The setting new_roles_permission as the person saw it. Another current value is a conflict.",
+      "type": "object",
+      "required": ["permission"],
+      "properties": { "permission": { "$ref": "#/$defs/RolePermission" } },
+      "additionalProperties": false
+    },
+    "role_apply_permission_default_result": {
+      "description": "Counts of live roles. A role on OpenCode is unsupported and keeps what it has.",
+      "type": "object",
+      "required": ["changed", "unchanged", "unsupported"],
+      "properties": {
+        "changed": { "type": "integer", "minimum": 0 },
+        "unchanged": { "type": "integer", "minimum": 0 },
+        "unsupported": { "type": "integer", "minimum": 0 }
+      }
+    },
     "SandboxAuthority": {
       "oneOf": [
         { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false },

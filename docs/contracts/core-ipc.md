@@ -2022,6 +2022,17 @@ available in English and Russian.
 - The local owner reads and writes `terminal_history_lines` under a project ID,
   an integer from 0 to 10,000. Other seats receive `permission_denied` with
   `owner_only`. See 24.
+- `new_roles_permission` is `default` or `full`, `default` at first
+  ([control 4.1](control.md#41-fields-of-a-role)). The local owner and the paired phone
+  change it, and every other caller receives `permission_denied` with `owner_only`.
+  It is the one setting a phone may name in `settings.set` and `settings.reset`:
+  the phone's grants list no `settings.*`, and any other id is refused with
+  `owner_only`. `core.status`, the core snapshot and `core.updated` carry the
+  current value under the same name, which is where the window and the phone read
+  it; a core of an older build sends none, and the row is not drawn then. The core
+  keeps the value beside the other interface preferences in its state folder, not
+  in `config.toml`: an older core refuses to start on a key it does not know, and
+  a person who goes back a version must still get their projects.
 - Task review and CI policy, account records, subscription overage consent and
   catalogue workflows name their existing screens or commands. Their domain
   APIs retain their existing authorization and consent checks.
@@ -2089,7 +2100,7 @@ Task ADE-193, 2026-12-14. The terminal history of 5.1 becomes a setting of each 
 
 - `Project.terminal_history_lines`: an integer from 0 to 10,000, default 1,000. `project.list`, `project.register` and `project.updated` carry it. A core of an older build does not send it, and the window then does not show the field.
 - Bound: the core keeps the history of every terminal in its own memory for as long as the terminal lives, one row of cells per line at the terminal's width, and a project can have many terminals. So the most a project can ask for is 10,000 lines per terminal, the history every terminal had before ADE-39, and the core's memory grows by at most that much for each terminal. Event: before ADE-39 each terminal held 10,000 lines while a view showed 1,000.
-- The settings registry (20) holds it as `terminal_history_lines`: scope `project`, kind `integer`, from 0 to 10,000, default 1,000, guard `owner_only`. `settings.set` and `settings.reset` change it; a value outside the range returns `invalid_argument` with `details.expected`. Only the local owner changes it. A role tab, a delegated seat and an external CLI session receive `permission_denied` with `owner_only`. A paired phone (4.7, 4.8) has no `settings.*` in its grants, so the project's «Настройки» on the phone shows the value without the field and without «Сохранить». Event: the field on a paired phone sent `settings.set`, and every save failed. A change publishes `project.updated`.
+- The settings registry (20) holds it as `terminal_history_lines`: scope `project`, kind `integer`, from 0 to 10,000, default 1,000, guard `owner_only`. `settings.set` and `settings.reset` change it; a value outside the range returns `invalid_argument` with `details.expected`. Only the local owner changes it. A role tab, a delegated seat and an external CLI session receive `permission_denied` with `owner_only`. A paired phone (4.7, 4.8) has no `settings.*` in its grants and may change only `new_roles_permission` (20), so the project's «Настройки» on the phone shows the value without the field and without «Сохранить». Event: the field on a paired phone sent `settings.set`, and every save failed. A change publishes `project.updated`.
 - A terminal that runs keeps its history; terminals whose emulator the core creates after the change get the new value (5.1). `snapshot_lines` (5.2) and the view's scrollback (4.5.4) follow the history of each terminal.
 
 ### 24.2 Store

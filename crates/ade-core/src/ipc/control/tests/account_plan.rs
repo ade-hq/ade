@@ -3,6 +3,7 @@
 mod choice;
 mod holds;
 mod introduction;
+mod new_roles;
 mod past_sessions;
 mod permission;
 mod role_profile;

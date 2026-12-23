@@ -88,6 +88,7 @@ requests! {
     ControlSessionEnd(Call<control::SessionEndArgs>) => "control.session.end", "control", "session_end_request";
     RoleSetSandbox(Call<agents::SetSandboxArgs>) => "role.set_sandbox", "agents", "role_set_sandbox_request";
     RoleSetProfile(Call<agents::SetProfileArgs>) => "role.set_profile", "agents", "role_set_profile_request";
+    RoleApplyPermissionDefault(Call<agents::ApplyPermissionDefaultArgs>) => "role.apply_permission_default", "agents", "role_apply_permission_default_request";
     RoleSetControl(Call<control::SetControlArgs>) => "role.set_control", "control", "role_set_control_request";
     AdapterCompactionContext(Call<control::CompactionContextArgs>) => "adapter.compaction_context", "control", "adapter_compaction_context_request";
     AdapterPromptContext(Call<agents::PromptContextArgs>) => "adapter.prompt_context", "agents", "adapter_prompt_context_request";
