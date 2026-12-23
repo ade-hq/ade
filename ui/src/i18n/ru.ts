@@ -560,6 +560,20 @@ export const ru: typeof en = {
       create: "Создать",
       creating: "Создаём worktree",
       created: (folder: string) => `Worktree ${folder} создан.`,
+      /** ADE-486: who is in a folder, who was there last, and its tasks. */
+      people: {
+        now: "Сейчас здесь",
+        elsewhere: (title: string) => `${title}, терминал не из этого проекта`,
+        nobody: "Сейчас здесь никого нет",
+        offline: `Нет связи с ${appName}. Кто сейчас в папке, неизвестно.`,
+        unconfirmed: `Здесь могли остаться запущенные программы: ${appName} не смог проверить, что они завершились.`,
+        last: "Работал последним",
+        lastFailed: "Не удалось узнать, кто работал здесь раньше",
+        task: "Задача",
+        more: (count: number) => `Ещё ${numbers.format(count)}`,
+        noTask: "Без задачи",
+        tasksFailed: "Не удалось загрузить задачи",
+      },
     },
     sandbox: {
       create: "Создать песочницу",
@@ -2541,6 +2555,9 @@ export const ru: typeof en = {
     task: {
       branch: "Ветка",
       holder: "Сейчас у",
+      folder: "Папка",
+      noFolder: "Отдельной папки нет",
+      folderDeleted: "Папка удалена",
       updated: "Изменена",
       path: "Путь задачи",
       history: "Кто кому передал",

@@ -247,6 +247,16 @@ impl Manager {
             && Hold::on(&guard, &role.account, now())
                 .map_err(store_failure)?
                 .is_some();
+        if kept == Some("account") && !held {
+            let reading = guard
+                .account(&role.account)
+                .map_err(store_failure)?
+                .and_then(|account| account.account.limits);
+            if self.with_standing(role, |one| one.starts_over(reading.as_ref(), now())) {
+                self.wait_changed(&role.terminal, role.generation);
+                return Ok(None);
+            }
+        }
         let at = now();
         let row = |reason: &str, turn: Option<Uuid>| HistoryRow {
             role_id: binding.role_id.clone(),

@@ -20,6 +20,13 @@ import { TabPanel } from "../overview/TabPanel";
 import { BranchIcon, FolderIcon, PlusIcon } from "../shell/icons";
 import { createdStillListed } from "./created-worktree";
 import { ErrorMessage, Progress, createAction } from "./parts";
+import {
+  WorktreePeople,
+  createFolderPeople,
+  type FolderLinks,
+  type FolderPeople,
+  type FolderTaskRead,
+} from "./WorktreePeople";
 
 const text = strings.core.worktrees;
 const states = strings.page.worktrees.state;
@@ -68,7 +75,15 @@ interface RemovalConfirmation {
   ignored?: IgnoredFiles;
 }
 
-function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
+/** ADE-486: what every row shows of its people and tasks. */
+interface RowPeople {
+  people: FolderPeople;
+  links: FolderLinks;
+}
+
+function WorktreeRow(
+  props: { core: CoreActions; worktree: Worktree } & RowPeople,
+) {
   const action = createAction(props.core);
   const [confirmation, setConfirmation] = createSignal<RemovalConfirmation>();
   const [checking, setChecking] = createSignal(false);
@@ -124,6 +139,7 @@ function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
       data-task={props.worktree.task ?? undefined}
       data-location={props.worktree.location}
       data-path={props.worktree.path}
+      data-worktree={props.worktree.id}
     >
       <span class="wt-folder" translate="no">
         <FolderIcon />
@@ -156,6 +172,11 @@ function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
       <span class="wt-path" translate="no">
         {props.worktree.path}
       </span>
+      <WorktreePeople
+        worktree={props.worktree}
+        people={props.people}
+        links={props.links}
+      />
       <Show when={removable() && !confirmation()}>
         <button
           type="button"
@@ -253,12 +274,14 @@ function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
  * The list as the core last published it, read at once. Only before the
  * core's first snapshot is there nothing known to show.
  */
-function WorktreeList(props: {
-  core: CoreActions;
-  projectId: string;
-  /** The Git reading in the background; not an error, not a spinner. */
-  refreshing: boolean;
-}) {
+function WorktreeList(
+  props: {
+    core: CoreActions;
+    projectId: string;
+    /** The Git reading in the background; not an error, not a spinner. */
+    refreshing: boolean;
+  } & RowPeople,
+) {
   const worktrees = () => props.core.worktrees(props.projectId);
   return (
     <Show
@@ -277,7 +300,12 @@ function WorktreeList(props: {
           {/* The same row keeps its confirmation across the core's state updates. */}
           <For each={list()} keyed={(worktree) => worktree.id}>
             {(worktree) => (
-              <WorktreeRow core={props.core} worktree={worktree()} />
+              <WorktreeRow
+                core={props.core}
+                worktree={worktree()}
+                people={props.people}
+                links={props.links}
+              />
             )}
           </For>
         </ul>
@@ -424,8 +452,16 @@ export function CoreWorktreeTab(props: {
   core: CoreActions;
   project: Project;
   open: boolean;
+  tasks: FolderTaskRead;
+  links: FolderLinks;
 }) {
   const reconcile = createAction(props.core);
+  const people = createFolderPeople(
+    props.core,
+    () => props.project.id,
+    () => props.open,
+    () => props.tasks,
+  );
   // ADE-73: the new worktree form opens from one button, out of the way of
   // the terminals.
   const [creating, setCreating] = createSignal(false);
@@ -434,7 +470,9 @@ export function CoreWorktreeTab(props: {
     () => (props.open ? props.project.id : null),
     (projectId) => {
       if (projectId)
-        void reconcile.run(() => props.core.reconcileWorktrees(projectId));
+        void reconcile.run(async () =>
+          people.listed(await props.core.reconcileWorktrees(projectId)),
+        );
     },
   );
   return (
@@ -446,6 +484,8 @@ export function CoreWorktreeTab(props: {
         core={props.core}
         projectId={props.project.id}
         refreshing={reconcile.running()}
+        people={people}
+        links={props.links}
       />
       <Show when={!props.project.sandbox}>
         <div class="wt-create-bar">

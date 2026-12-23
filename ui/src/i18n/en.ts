@@ -557,6 +557,20 @@ export const en = {
       create: "Create",
       creating: "Creating worktree",
       created: (folder: string) => `Created worktree ${folder}.`,
+      people: {
+        now: "Here now",
+        elsewhere: (title: string) =>
+          `${title}, a terminal from outside this project`,
+        nobody: "Nobody is here now",
+        offline: `No connection to ${appName}. Who is in the folder now is unknown.`,
+        unconfirmed: `Some programs may still be running here: ${appName} could not confirm that they ended.`,
+        last: "Worked here last",
+        lastFailed: "Could not find out who worked here before",
+        task: "Task",
+        more: (count: number) => `${numbers.format(count)} more`,
+        noTask: "No task",
+        tasksFailed: "Could not load the tasks",
+      },
     },
     sandbox: {
       create: "Create sandbox",
@@ -2532,6 +2546,9 @@ export const en = {
     task: {
       branch: "Branch",
       holder: "Currently with",
+      folder: "Folder",
+      noFolder: "No separate folder",
+      folderDeleted: "Folder deleted",
       updated: "Updated",
       path: "Task path",
       history: "Handoffs",

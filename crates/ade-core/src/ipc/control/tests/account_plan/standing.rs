@@ -165,15 +165,10 @@ fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {
     five_hour(core, &pair.first, (100, reset), now() - 110 * MINUTE);
 }
 
+/// One write: a pass that saw the reading as taken just now would not ask the vendor beside it,
+/// and would ask again only a minute later.
 fn five_hour(core: &Core, account: &Account, (used, reset): (u8, i64), read_at: i64) {
-    account.reading(core, used, reset);
-    core.db()
-        .execute(
-            "UPDATE account_readings
-             SET read_at = ?2, reading = json_set(reading, '$.read_at', ?3) WHERE account_id = ?1",
-            params![account.id, read_at, timestamp(read_at)],
-        )
-        .unwrap();
+    account.reading_at(core, used, reset, read_at);
 }
 
 fn stored(core: &Core, account: &Account) -> Value {
@@ -437,16 +432,26 @@ impl Dialogue {
     }
 }
 
-/// Who may bring this role back, and after which stops.
-async fn allow(owner: &mut Client, role: &Role, authority: &str, after: &[&str], revision: u64) {
-    ok(&owner
+/// Who may bring this role back, and after which stops. Returns the revision for the next change:
+/// it rises with the authority, not with a switch.
+async fn allow(
+    owner: &mut Client,
+    role: &Role,
+    authority: &str,
+    after: &[&str],
+    revision: u64,
+) -> u64 {
+    let saved = owner
         .req(
             "role.recovery.set",
             json!({"role_id": role.id, "on_reboot": after.contains(&"reboot"),
                    "on_reset": after.contains(&"reset"), "on_crash": after.contains(&"crash"),
                    "authority": authority, "expect_revision": revision}),
         )
-        .await);
+        .await;
+    let recovery = &ok(&saved)["role"]["recovery"];
+    assert_eq!(recovery["authority"], authority);
+    recovery["revision"].as_u64().unwrap()
 }
 
 /// The limit that ended at `reset` was read while it stood, and the account has had room for more
@@ -537,7 +542,7 @@ async fn a_dialogue_gets_no_line_without_the_switch_or_once_it_is_turned_off() {
     assert_eq!(dialogue.told(), 0);
 
     // The other switches do not stand for this one, and somebody else's authority is not adehq's.
-    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let mut revision = allow(&mut owner, &role, "ade", &["reset"], 0).await;
     core.launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
         .await;
     let all = &["reset", "reboot", "crash"][..];
@@ -546,8 +551,8 @@ async fn a_dialogue_gets_no_line_without_the_switch_or_once_it_is_turned_off() {
         ("duty", all),
         ("none", all),
     ];
-    for (revision, (authority, after)) in (1..).zip(others) {
-        allow(&mut owner, &role, authority, after, revision).await;
+    for (authority, after) in others {
+        revision = allow(&mut owner, &role, authority, after, revision).await;
         let reset = now() - 20 * MINUTE;
         has_room_after(&core, &pair, &role, reset).await;
         waits_for(&mut owner, &pair, &role, "limit_reset").await;
@@ -822,6 +827,37 @@ async fn a_hold_keeps_the_line_back_until_it_is_over() {
     decided(&core, &role, &["account", "sent", "delivered"]).await;
     assert_eq!(dialogue.told(), 1);
     assert_no_launch(&core);
+}
+
+/// A session that already ran on the account goes on during the hold and uses up the new window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_used_up_during_a_hold_is_awaited_when_the_hold_is_over() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    hold(&core, &pair.project, &pair.first).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["account"]).await;
+    let next = now() - 5 * MINUTE;
+    five_hour(&core, &pair.first, (100, next), now() - 6 * MINUTE);
+    two_looks(&core).await;
+
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    two_looks(&core).await;
+    assert_eq!(awaited(&core, &role), Some((next, false)));
+    assert!(waits(&mut owner, &pair, &role).await.is_null());
+    assert_eq!(reasons(&core, &role), ["account"]);
+    assert_eq!(dialogue.told(), 0);
+
+    let after = (2, now() + 300 * MINUTE);
+    five_hour(&core, &pair.first, after, now() - MINUTE - 1000);
+    decided(&core, &role, &["account", "sent", "delivered"]).await;
+    assert_eq!(lines(&core, &role)[1].1, Some(next));
+    two_looks(&core).await;
+    assert_eq!(dialogue.told(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
