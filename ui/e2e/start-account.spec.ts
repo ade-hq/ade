@@ -127,6 +127,8 @@ type Setup = FixtureBuild & {
   after?: Previews;
   /** `hold`: the previews wait for `ADE_NAME_ACCOUNTS`; `refuse`: there are none. */
   naming?: "hold" | "refuse";
+  /** The model lists, by account id. Without them the core cannot give any. */
+  models?: Record<string, Result<"account.model_options">>;
 };
 
 function bridge(setup: Setup) {
@@ -248,6 +250,18 @@ function bridge(setup: Setup) {
         }
         return name();
       }
+      case "account.model_options": {
+        // Only the list of the account asked for, and only as its own client.
+        const { account_id, client } = args as Args<"account.model_options">;
+        const asked = setup.accounts.find((item) => item.id === account_id);
+        return result(
+          (asked?.client === client && setup.models?.[asked.id]) || {
+            default_model: null,
+            models: [],
+            efforts: [],
+          },
+        );
+      }
       case "search.query": {
         // The palette finds a role that has not started yet through the core.
         const { text } = args as Args<"search.query">;
@@ -350,7 +364,12 @@ function bridge(setup: Setup) {
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["accounts", "account_plan", "agents"],
+                features: [
+                  "accounts",
+                  "account_plan",
+                  "agents",
+                  ...(setup.models ? ["account_model_catalog"] : []),
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -371,7 +390,7 @@ async function open(
   language: Language,
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
-    Pick<Setup, "byRole"> &
+    Pick<Setup, "byRole" | "models"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -1550,12 +1569,16 @@ const planOp = "account.plan.preview";
 /** The model list of one account. */
 function modelsOf(
   of: Common_Account,
-  ...ids: string[]
+  ...models: { id: string; display_name?: string }[]
 ): Result<"account.model_options"> {
   const efforts = ["low", "high"];
   return {
-    default_model: ids[0]!,
-    models: ids.map((id) => ({ id, output_micros_per_mtok: null, efforts })),
+    default_model: models[0]!.id,
+    models: models.map((model) => ({
+      ...model,
+      output_micros_per_mtok: null,
+      efforts,
+    })),
     efforts,
     catalog: {
       account_id: of.id,
@@ -1570,8 +1593,16 @@ function modelsOf(
     },
   };
 }
-const codexModels = modelsOf(planned, "gpt-5.6");
-const claudeModels = modelsOf(claude, "claude-sonnet-5-6", "claude-haiku-5-5");
+const models = {
+  [planned.id]: modelsOf(planned, { id: "gpt-5.6" }),
+  [claude.id]: modelsOf(
+    claude,
+    { id: "claude-sonnet-5-6" },
+    { id: "claude-haiku-5-5" },
+    // The list's own name for it, which the id does not give.
+    { id: "claude-opus-5-6", display_name: "Opus 5.6" },
+  ),
+};
 
 /** A form whose account list has the plan's item, opened on Claude Code. */
 async function openPlanForm(
@@ -1589,6 +1620,7 @@ async function openPlanForm(
     390,
     {
       ...scene,
+      models,
       accounts: [own, planned, chosen, claude],
       ...(single
         ? {
@@ -1600,9 +1632,6 @@ async function openPlanForm(
     },
     single ? "common list" : "agents",
   );
-  const listModels = (models: Result<"account.model_options">) =>
-    answerWith(page, "account.model_options", models);
-  await listModels(codexModels);
   let form = page.locator(".single-agent-start");
   if (single)
     await page
@@ -1625,7 +1654,6 @@ async function openPlanForm(
   const access = list(words.rolePermission.label);
   return {
     view,
-    listModels,
     pick,
     client: list(words.terminal.single.client),
     account: list(words.terminal.single.account),
@@ -1685,7 +1713,6 @@ for (const kind of ["new role", "project agent"] as const) {
         });
       }
 
-      await form.listModels(claudeModels);
       await form.pick(account, claude.label);
       await expect(form.lines).toHaveCount(0);
       await expect(form.client).toContainText("Claude Code");
@@ -1701,7 +1728,6 @@ for (const kind of ["new role", "project agent"] as const) {
       });
 
       // Back on the plan's item the picked model is neither shown nor sent.
-      await form.listModels(codexModels);
       await form.pick(account, view.words.byPlan(planned.label));
       await expect(line).toBeVisible();
       await expect(model).toBeDisabled();
@@ -1763,7 +1789,7 @@ for (const kind of ["new role", "project agent"] as const) {
       previews: { ...byPlan, new: claudeByPlan },
     });
     await form.pick(form.client, "Codex");
-    await expect(form.line("Claude Code", "Claude Opus 5.6")).toBeVisible();
+    await expect(form.line("Claude Code", "Opus 5.6")).toBeVisible();
     await form.dialogue.click();
     await expect(form.dialogue).toBeChecked();
     await form.start.click();
@@ -1785,7 +1811,7 @@ for (const kind of ["new role", "project agent"] as const) {
     });
     const { view, start, warning } = form;
     const before = form.line("Codex", "GPT-5.6");
-    const after = form.line("Claude Code", "Claude Opus 5.6");
+    const after = form.line("Claude Code", "Opus 5.6");
     await expect(before).toBeVisible();
     await form.chooseFullAccess();
     await expect(warning).toContainText(codexNote);
@@ -1891,7 +1917,7 @@ test("A form shows a late answer when the window loses the focus during a press"
   await pressThroughAnswer(page, form.start, async () => {
     await expect(before).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-    await expect(form.line("Claude Code", "Claude Opus 5.6")).toBeVisible();
+    await expect(form.line("Claude Code", "Opus 5.6")).toBeVisible();
     await expect(before).toHaveCount(0);
   });
 });
