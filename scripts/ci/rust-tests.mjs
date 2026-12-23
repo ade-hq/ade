@@ -120,6 +120,14 @@ if (
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   const parts = rustTestCommands(JSON.parse(metadata));
+  // PROBE ADE-584, never merged: one test in neither part, one in both.
+  parts["loopback-library"][0].push(
+    "--skip",
+    "homes::codex_process::tests::only_the_recorded_native_process_is_admitted",
+  );
+  parts["loopback-tasks"][0].push(
+    "git::tests::records_follow_worktrees_that_take_each_others_paths",
+  );
   const [part, ...extra] = process.argv.slice(2);
   if (extra.length || !Object.hasOwn(parts, part ?? "")) {
     console.error(`usage: rust-tests.mjs ${Object.keys(parts).join("|")}`);
