@@ -712,6 +712,107 @@ The flag clears as a generation's does, by the clearing rules of 4.5.10. The ope
 
 Settlement details on the operation's error (`interrupted`, `git_failed` or `timeout`): `phase`, and where they apply `leftover_branch`, `leftover_path`, `found` (`foreign` or `gone`), `finding`, and `survivors` (`possible`).
 
+#### 4.4.9 Cleaning up the folders of finished tasks
+
+Feature `worktree_cleanup` (2.7). A finished task leaves its folder on disk. The core judges each folder of a project by one list of reasons, and three callers use that judgement: the person's button, the automatic pass and `ade worktree cleanup`. Every removal is a `worktree.remove` (4.4.5) with all of its checks; there is no second way to delete a folder and no `--force`.
+
+**The judgement.** The core walks the table from the top. The first row that applies is the folder's one main reason. A fact that cannot be read ends the walk at its row with `not_checked` and the row's name in `details.what`: unknown never counts as free. Cheap facts from the registry come first, so a folder that is in use costs no Git call.
+
+These reasons keep a folder from everybody who removes by the list:
+
+| # | `reason` | Proof | What the person can do |
+| --- | --- | --- | --- |
+| 1 | `main_folder` | `location: "main"` | Nothing; it is the project itself. The screens leave it out of the list. |
+| 2 | `pinned` | `pinned_at` is set | Take the pin off. |
+| 3 | `external` | `location: "external"` | Remove it from its own row, which asks for `confirm_external`. |
+| 4 | `busy` | state `creating` or `removing` | Wait. |
+| 5 | `missing` | state `missing`; `details.prunable` holds Git's reason | Connect the disk, or let Git forget the folder with `git worktree prune`. |
+| 6 | `in_use` | a holder of kind `terminal`; `details.terminal_ids` | Open the terminal and end the work. |
+| 7 | `may_be_in_use` | a holder of kind `possible_survivors` or `possible_git_survivors`, after the core tried to clear it (4.5.10) | Restart the computer; the flag then clears. |
+| 8 | `outside_program` | a process of this user whose working directory is inside the folder and that no holder explains; `details.programs`, up to 5 names | Close the program. |
+| 9 | `will_resume` | a role of the folder has an open recovery episode (recovery.md), a place in the committed restore list (4.10), or a running move or handover | Resume the role, or stop it. |
+| 10 | `task_open` | an open task names the folder, or a role of the folder holds an open assignment; `details.task_ids` | Close the task. |
+| 11 | `run_folder` | the project's Run binding names the folder (project-run.md) | Choose another folder for Run. |
+| 12 | `locked` | Git's lock, other than ADE's own creation lock; `details.lock_reason` | `git worktree unlock`. |
+| 13 | `submodules` | the index has an entry of mode 160000. Git refuses to remove such a worktree without `--force`. | Remove it in a terminal. |
+| 14 | `uncommitted` | `git status` lists a modified or untracked entry; `details.modified`, `details.untracked` | Commit or delete the files. |
+| 15 | `not_in_main` | neither merged nor pushed (below); `details.merge_recorded` | Update the main branch on this computer, or push the branch. |
+| 16 | `ignored_files` | an ignored file that may not go by itself (below); `details.groups`, `details.count` | Look at the files, then remove the folder from its own row, which lists them. |
+
+These keep a folder only from the automatic pass. The list offers such a folder unticked and says why:
+
+| # | `reason` | Proof | What the person can do |
+| --- | --- | --- | --- |
+| 17 | `not_by_ade` | `origin: "discovered"` | Remove it by the list. |
+| 18 | `no_closed_task` | no task ever named the folder | Remove it by the list. Event: a lead made the folder a minute ago and has not given it to a role yet. |
+| 19 | `changed_since_close` | branch or head differs from the record made at the close (below); `details.recorded` | Look at what was added, then remove it by the list. |
+| 20 | `pushed_only` | the head is in the remote branch, not in the local main branch; `details.merge_recorded` | Update the main branch on this computer. |
+| 21 | `removal_failed` | the last removal of this folder failed less than a day ago; `details.code` | See the error; the next pass tries again. |
+| 22 | `waiting` | the waiting time has not passed; `details.until` | Wait, or remove it by the list. |
+
+`not_checked` stands where the fact was asked for: up to row 16 it keeps the folder from everybody, from row 17 on only from the pass. It also covers a `path_issue`, an identity that does not match (4.1), a project without a default branch, and a Git read that failed or ran out of time. Two exceptions, both because the fact is unreadable in ordinary use and would hold every folder: a single process whose working directory the system hides (a key agent, for example) is skipped, and on a system where ADE cannot read working directories at all, row 8 keeps folders only from the pass.
+
+**Merged.** With H the folder's head and D the local default branch, the folder is merged when H is an ancestor of `refs/heads/D` (4.4.5, step 7), or when a `merged` receipt of its task (tasks.md 5.5) has `method: "squash"`, names H as that member's head, and its `commit` is an ancestor of `refs/heads/D`. Event for the second: a project squashes every merge, so no branch ever becomes an ancestor and nothing would ever be cleaned. A folder without any commit (`unborn`) counts as merged. The core does not fetch, so a main branch that is behind keeps the folder. `merge_recorded` is true when a `merged` receipt names H and its commit is not in D yet; only then may a screen say that the merge happened.
+
+**The record made at the close.** `tasks.branch` follows the folder, so it cannot show that the folder changed. When a task closes, the pass writes `{task_id, branch, head, at}` to the folder's row, in the repository queue, after the task's roles were put away. A pass that finds a folder whose tasks are all closed and that has no record writes one then, in every mode; a later close of a task in the folder replaces it. The waiting time counts from `at`. So the folders that exist before an update also wait their three days, during which the person can see the list. Event for the comparison: somebody starts new work in the folder of a closed task.
+
+**Ignored files.** Git does not count them as unsaved, and a removal deletes them. In a cleanup these go with the folder:
+
+| What | Goes |
+| --- | --- |
+| a directory named `node_modules`, `target` or `__pycache__`; `.venv` or `venv` with a `pyvenv.cfg`; any directory with a valid `CACHEDIR.TAG` ([specification](https://bford.info/cachedir/)), which Cargo and other tools write | whole. Packages carry sample keys and `.env` files of their own, so names inside are not looked at. |
+| a directory named `dist`, `build`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `.gradle` or `coverage` | unless a file in it has an env or key name |
+| a file named `.DS_Store`, `Thumbs.db`, `.eslintcache`, `*.pyc` or `*.tsbuildinfo` | yes |
+| `.adehq/`, ADE's own | yes, as in 4.4.5 |
+
+Everything else keeps the folder. Env and key names, compared without case: `.env` and `.env.*` (not `.env.example`, `.env.sample`, `.env.template`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `credentials*`, `secrets*`. An entry that ends in `/` in the last check's output is a repository inside the folder and always keeps it. A link with one of the directory names goes as a link; what it points to stays. The names are matched at any depth, and only among what Git ignores: a tracked `build` folder is the project's own. The list is fixed in the core and has no setting.
+
+**Settings** (section 20). Only the local owner sets or resets them; every role, session, `ade` caller and phone gets `permission_denied`, `owner_only`. Event: an agent short of disk space turns the automatic mode on.
+
+| Id | Scope | Values | Default |
+| --- | --- | --- | --- |
+| `worktree_cleanup` | app | `off`, `suggest`, `automatic` | `suggest` |
+| `worktree_cleanup_days` | app | 0 to 90 | 3 |
+| `worktree_cleanup_project` | project | `inherit`, `off`, `suggest`, `automatic` | `inherit` |
+
+- `off`: no pass removes and the tab offers no list. The person can still remove a folder from its row, and `ade worktree cleanup` still answers.
+- `suggest`: the pass judges and stores the counts; the person removes.
+- `automatic`: the pass removes what no reason keeps. Where the system cannot tell the working directories of other programs, it acts as `suggest`, and the plan says so with `automatic_available: false`.
+- The effective mode is the project's value, or the computer's for `inherit`. The pass reads mode, days and pin again for each folder, in the queue, right before admission. A change therefore stops the pass at the next folder; a removal already admitted ends as usual. Settings that cannot be read count as `off`.
+
+**The pass** runs in the core, one at a time for all projects.
+
+- After a task closes, by `task.close` or `merge.record`, once the task's roles were put away (control.md 8): that project's folders.
+- Daily: a project whose stored pass is over 24 hours old, or lies in the future after a clock change, is due. The core looks once a minute and not before 10 minutes after it became `ready`. So a computer that was off or asleep catches up by itself, and the disk is free while the person's agents come back after a start.
+- It takes the queue (4.4.7) for one folder at a time. Event: a project has a hundred folders, and an agent started meanwhile would wait past the queue's 60 s.
+- It never runs beside a start in the same folder: a start commits its terminal in the same queue, so the judgement sees it, and a start that comes later finds the folder gone or not `ready`.
+- Between folders it stops when the core is stopping. A folder that fails does not stop the others.
+- Its requests are the core's own receipts attributed to the owner, like `worktree.unlock` (4.4.6), so revoking a device does not stop them.
+- At the end it stores `{at, mode, removed, freed_bytes, removable, kept}` for the project, `kept` being counts by reason, and publishes `worktree.cleanup.passed`.
+
+**A removal by the list** is `worktree.remove` with `cleanup: {branch, head}`, the values the list showed (null for a detached or unborn one). It excludes `delete_branch`, `confirm_external` and `ignored_digest` (`invalid_argument`): the branch always stays. In the queue, after steps 1 and 2 of 4.4.5, the core walks the judgement again. A reason that holds everybody, or for the pass any reason, refuses with `worktree_kept`, `details.reason` and that reason's details, not admitted; another branch or head than the request names is `worktree_kept` with `reason: "changed_since_plan"`. The last check of 4.4.5 then runs as written, except that the ignored files are judged by the table above in place of a digest; its refusal is an admitted `worktree_kept`. Right before that check the core reads the folder's branch and head once more. So an `.env` that appears after the list was shown keeps the folder. One request removes one folder, with its own `op_id`, approval and outcome; a client that removes ten sends ten, one after another, and shows each result.
+
+**`worktree.cleanup.plan`** `{project_id, worktree_ids?, after?}` returns `{mode, project_mode, days, automatic_available, default_branch, folders, next, last_pass}` and changes nothing, neither on disk nor in the registry. `worktree_ids` has 1 to 20 ids. Each folder has `worktree_id`, `branch`, `head`, `task_ids`, `reason` (null when nothing keeps it), `holds` (`all`, `automatic` or null) and `details`. A page ends after 20 folders or 10 s, whichever comes first; `next` is the cursor for `after`, or null. It takes one queue turn per folder and does not reconcile: where Git's list differs from the row, the folder is `not_checked`. A paired device gets the same answer, because nothing is written. `last_pass` is the stored result, or null. Errors: `not_found`, `repository_identity_mismatch`, `unavailable`, `timeout`.
+
+**`worktree.cleanup.log`** `{project_id, before?, limit?}` (limit 1 to 100, default 20) returns `{entries, next}`, newest first, from the finished receipts of `worktree.remove`: `op_id`, `at`, `path`, `branch`, `task_ids`, `by` (`automatic`, `owner`, `phone`, `role` with its key, or `cli` with the session), `outcome` (`removed`, `leftover` with `leftover_path`, or `failed` with the error's code) and `freed_bytes`. A receipt lasts 30 days (6.6), and so does its entry. Removals from a row and by a role are in it too. Why the other folders stayed is not history: the plan answers it as of now, and `last_pass.kept` has the counts of the last pass.
+
+`freed_bytes` is measured right before Git deletes: the disk blocks of the regular files below the folder, without following links and without files that have another name elsewhere, which a package store shares. It may take 10 s; then it is null and the entry has no size. It is an estimate, because a file system can share blocks between copies.
+
+**`worktree.pin`** `{worktree_id, pinned}` returns `{worktree}`; by value; the owner and a paired phone only (`owner_only` for others). `Worktree.pinned_at` carries the time or null, and `worktree.updated` announces it. A pinned folder is kept by the list, the pass and `ade worktree cleanup`, and a role, session or `ade` caller that names it in a plain `worktree.remove` gets `worktree_kept` with `reason: "pinned"`; the person can still remove it from its own row. The pin follows the row when the folder moves (4.4.6) and goes with it. Main worktrees take no pin (`worktree_is_main`). It is not Git's own lock: Git does not call a locked worktree `prunable` when somebody deletes its folder by hand, and the whole project's list would fail from then on.
+
+**A removal that was cut off.** Git deletes the files first and its own record last, so a power cut, a logout or the 120 s bound can leave a folder with part of its files. Settlement (4.4.5) marks it `failed` with `failure.details.finding: "partly_removed"`. The next `worktree.remove` of that row, from any caller, finishes it: when the folder has the recorded file id and Git's record passes the proof of 4.1, the core runs `git worktree repair <path>` if the folder's `.git` file is gone, and judges it by reading Git's list again, since the command exits 1 also when it mended the link; then `git checkout-index --all`, which puts missing tracked files back and never overwrites a file that is there. After that every check runs from the start. Someone's new file in the folder therefore still keeps it. The automatic pass finishes such a folder under the same conditions as any other.
+
+| Protective measure | Ordinary event |
+| --- | --- |
+| Checks repeated in the queue, branch and head compared | an agent or the person goes on working in the folder while the list is open |
+| Working directories of other programs | a dev server or an editor was started in the folder from the person's own terminal; an agent changed into another task's folder |
+| `will_resume` | after a restart of the computer the agents are not back yet and every folder looks free |
+| Env and key names | a build copies `.env` into `dist` |
+| One queue turn per folder, 10 minutes after a start | many old folders on a slow disk |
+| `partly_removed` | the computer is switched off during the daily pass |
+
+Not covered: a file written in the moment between the last check and Git's own walk (4.4.5), and a program without a working directory in the folder that only opens files there.
+
 ### 4.5 Terminals family (`terminals.schema.json`)
 
 With the agents feature, a plain terminal can include `hand_session` while a supported client runs in its foreground. Its optional fields are `client`, `model`, `effort`, `account_id` (with the accounts feature), and `transcript_path`. The core matches a session file to the client's working directory and launch time and omits the transcript when more than one file matches. `dialogue.read` takes the terminal ID and reads the matched file on the core. Terminal updates carry changes to the facts, and `terminal.dialogue_updated` carries changes to the file length.
