@@ -459,8 +459,12 @@ test("a confirmed session stands only in the tooltip of the state", async ({
     [globalUrl, globalRow],
   ] as const) {
     await show(page, url);
-    for (const item of quiet) await expect(row(page, item)).toBeVisible();
-    await expect(page.locator("[data-hook-status]")).toHaveCount(0);
+    for (const item of quiet) {
+      await expect(row(page, item)).toBeVisible();
+      await expect(row(page, item).locator("[data-hook-status]")).toHaveCount(
+        0,
+      );
+    }
   }
   for (const [index, item] of quiet.entries()) {
     await show(page, tabUrl(item));
@@ -492,7 +496,10 @@ for (const [place, url] of [
     await show(page, url ?? tabUrl(item));
     const row = url === globalUrl ? globalRow : rosterRow;
     await expect(url ? row(page, item) : headerOf(page)).toBeVisible();
-    const status = page.locator("[data-hook-status]");
+    // The project page's other view stays mounted, hidden, with its own mark.
+    const status = url
+      ? row(page, item).locator("[data-hook-status]")
+      : lineOf(page);
     await page.clock.pauseAt(now + 29_000);
     await expect(status).toHaveCount(0);
     await page.clock.runFor(1_000);
