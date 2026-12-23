@@ -104,6 +104,8 @@ struct RolloutState {
     usage_limit_completion: bool,
     completed_turn: Option<String>,
     turn_started: Option<i64>,
+    /// The turn ended by itself, without an error.
+    done: bool,
 }
 
 /// The display state and whether its record ended a turn at a subscription limit.
@@ -186,6 +188,9 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             usage_limit_completion,
             completed_turn,
             turn_started,
+            done: next == AdapterState::WaitingInput
+                && payload["type"] != "turn_aborted"
+                && payload["error"].is_null(),
         });
     }
     shown
@@ -211,6 +216,12 @@ pub(crate) fn completed_turn_started(state: &Generation, id: &str) -> Option<i64
     (rollout.completed_turn.as_deref() == Some(id))
         .then_some(rollout.turn_started)
         .flatten()
+}
+
+/// Whether the last turn the rollout holds ended by itself; `None` when it holds none or cannot
+/// be read. The rollout outlives the process, so this also answers for an ended generation.
+pub(crate) fn last_turn_done(state: &Generation) -> Option<bool> {
+    bound_rollout(state).map(|rollout| rollout.done)
 }
 
 pub(crate) fn running_now(state: &Generation) -> bool {
@@ -600,5 +611,64 @@ mod tests {
         );
         assert!(!observe(&mut state, &done, 2));
         assert_eq!(state.binding.state, AdapterState::Starting);
+    }
+
+    #[test]
+    fn only_a_turn_that_ended_by_itself_is_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = generation();
+        state.home = dir.path().to_path_buf();
+        let start = report(
+            AdapterReportSource::CodexHook,
+            Some("SessionStart"),
+            json!({"session_id": "s-1", "source": "startup"}),
+        );
+        assert!(observe(&mut state, &start, 1));
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let rollout = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
+        assert_eq!(last_turn_done(&state), None);
+        let limit = json!({"codex_error_info": "usage_limit_exceeded"});
+        for (events, done) in [
+            (vec![], None),
+            (vec![json!({"type": "task_started"})], Some(false)),
+            (
+                vec![
+                    json!({"type": "task_started"}),
+                    json!({"type": "task_complete"}),
+                ],
+                Some(true),
+            ),
+            (
+                vec![
+                    json!({"type": "task_started"}),
+                    json!({"type": "turn_aborted"}),
+                ],
+                Some(false),
+            ),
+            (
+                vec![json!({"type": "task_complete", "error": limit})],
+                Some(false),
+            ),
+            (
+                vec![
+                    json!({"type": "task_complete"}),
+                    json!({"type": "task_started"}),
+                ],
+                Some(false),
+            ),
+        ] {
+            let mut text = format!(
+                "{}\n",
+                json!({"type": "session_meta", "payload": {"id": "s-1"}})
+            );
+            for payload in &events {
+                let at = "2026-12-11T00:00:02.000Z";
+                let line = json!({"timestamp": at, "type": "event_msg", "payload": payload});
+                text.push_str(&format!("{line}\n"));
+            }
+            std::fs::write(&rollout, text).unwrap();
+            assert_eq!(last_turn_done(&state), done, "{events:?}");
+        }
     }
 }

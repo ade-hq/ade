@@ -861,3 +861,128 @@ fn an_answer_that_does_not_fit_its_question_is_refused() {
         output.try_recv().unwrap();
     }
 }
+
+#[test]
+fn the_line_of_a_recovery_is_one_turn_of_adehqs_own() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let free = (false, false);
+    runtime.transport.ready = false;
+    assert_eq!(
+        runtime.go_on(id(5), "go on", free, None).unwrap(),
+        GoOn::Later
+    );
+    runtime.transport.ready = true;
+    // A move or a handover holds the queue.
+    let held = runtime.go_on(id(5), "go on", (true, false), None);
+    assert_eq!(held.unwrap(), GoOn::Later);
+    assert!(output.try_recv().is_err());
+
+    assert_eq!(
+        runtime.go_on(id(5), "go on", free, None).unwrap(),
+        GoOn::Submitted
+    );
+    let written = output.try_recv().unwrap();
+    assert_eq!(written["uuid"], id(5).to_string());
+    assert_eq!(written["message"]["content"], "go on");
+    // Saved before Claude could read it, and adehq's own.
+    let saved = Queue::load(&runtime.path).unwrap();
+    assert_eq!(saved.0[0].view.state, State::Submitting);
+    assert_eq!(saved.0[0].from, Some(TaskActor::Core));
+    // A second look, or a reason that comes later, sends nothing more.
+    assert_eq!(
+        runtime.go_on(id(5), "go on", free, None).unwrap(),
+        GoOn::Submitted
+    );
+    let late = runtime.go_on(id(5), "go on", free, Some("policy"));
+    assert_eq!(late.unwrap(), GoOn::Submitted);
+    // A core that stopped now reads the same queue: carried, and not known to have arrived.
+    assert_eq!(saved.received(id(5), None), Some(false));
+    let transcript = root.path().join("transcript.jsonl");
+    fs::write(
+        &transcript,
+        format!("{}\n", json!({"type":"user", "uuid":id(5)})),
+    )
+    .unwrap();
+    assert_eq!(saved.received(id(5), Some(&transcript)), Some(true));
+    assert_eq!(saved.received(id(6), Some(&transcript)), None);
+
+    runtime
+        .frame(&json!({
+            "type":"user", "uuid":id(5), "session_id":id(9), "isReplay":true,
+        }))
+        .unwrap();
+    assert_eq!(
+        runtime.go_on(id(5), "go on", free, None).unwrap(),
+        GoOn::Received
+    );
+    assert!(!runtime.queue.last_complete());
+    runtime
+        .frame(&json!({
+            "type":"result", "session_id":id(9), "subtype":"success", "user_message_uuid":id(5),
+        }))
+        .unwrap();
+    assert!(runtime.queue.last_complete());
+    assert!(output.try_recv().is_err());
+}
+
+#[test]
+fn the_line_of_a_recovery_yields_to_whatever_goes_on_already() {
+    type Set = fn(&mut Runtime);
+    let cases: [(&str, Set, bool, Option<&'static str>, &str); 6] = [
+        (
+            "the person's message waits in the queue",
+            |runtime| {
+                runtime.action(&submit(id(1), "mine")).unwrap();
+            },
+            false,
+            None,
+            "person_wrote",
+        ),
+        (
+            "an earlier turn is uncertain",
+            |runtime| {
+                runtime.queue.0.push(Turn::new(id(1), "first", false));
+                runtime.queue.0[0].view.state = State::Unknown;
+            },
+            false,
+            None,
+            "unconfirmed_turn",
+        ),
+        (
+            "the agent asks for a permission",
+            |runtime| {
+                asks(
+                    runtime,
+                    "approval",
+                    "Read",
+                    &json!({"file_path":"notes.md"}),
+                )
+            },
+            false,
+            None,
+            "waiting",
+        ),
+        ("the agent works", |_| {}, true, None, "working"),
+        ("the switch is off", |_| {}, false, Some("policy"), "policy"),
+        (
+            "the account has no room",
+            |_| {},
+            false,
+            Some("account"),
+            "account",
+        ),
+    ];
+    for (case, set, began, kept, reason) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let (mut runtime, output, _frames) = fixture(root.path());
+        set(&mut runtime);
+        assert_eq!(
+            runtime.go_on(id(5), "go on", (false, began), kept).unwrap(),
+            GoOn::Kept(reason),
+            "{case}"
+        );
+        assert!(output.try_recv().is_err(), "{case}");
+        assert_eq!(runtime.queue.received(id(5), None), None, "{case}");
+    }
+}

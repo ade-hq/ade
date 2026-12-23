@@ -4003,7 +4003,8 @@ export type Common_Waits = {
     | "hooks_question"
     | "limit"
     | "move_blocked"
-    | "start_unconfirmed";
+    | "start_unconfirmed"
+    | "resumed_idle";
   since: Common_Timestamp;
 };
 
@@ -4400,7 +4401,8 @@ export type Common_RecoveryHistoryEntry = {
     | "pm_notice"
     | "owner_notice"
     | "authority"
-    | "policy";
+    | "policy"
+    | "continuation";
   source: "core" | "owner" | "duty";
   cause: Common_RecoveryCause | null;
   from_generation: number | null;

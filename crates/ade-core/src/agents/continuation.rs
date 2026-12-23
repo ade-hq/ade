@@ -1,0 +1,453 @@
+//! The line that tells a role ADE brought back to go on with its work, and what decides whether
+//! a launch carries it (docs/contracts/recovery.md, going on with the work).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{
+    claude::{Generation, Transcript},
+    codex_binding, managed,
+};
+use crate::{
+    notifications::Language,
+    store::{Episode, Store, StoreError},
+    supervisor::Service,
+    wire::agents::{AccountClient, AdapterState, RecoveryCause},
+};
+
+/// Both texts begin so, and neither client writes these words by itself.
+const MARK: &str = "adehq: ";
+/// The line is the first message of a resumed session, so the record's end holds it while the
+/// writer waits for it.
+const TAIL: u64 = 1024 * 1024;
+
+/// What the launch chose. It is saved with the launch, before the process exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Choice {
+    /// The launch's first message is the line.
+    Sent,
+    /// A managed dialogue gets it through its queue once the session is proved.
+    AfterProof,
+    AlreadySent,
+    /// An earlier launch carried it, and nothing says whether it arrived.
+    Unconfirmed,
+    NoTransport,
+    NothingOpen,
+    Duty,
+}
+
+impl Choice {
+    /// The reason in the history when the choice is final at the proof.
+    pub(crate) fn settled(self) -> Option<&'static str> {
+        match self {
+            Self::Sent | Self::AfterProof => None,
+            Self::AlreadySent => Some("already_sent"),
+            Self::Unconfirmed => Some("unconfirmed"),
+            Self::NoTransport => Some("no_transport"),
+            Self::NothingOpen => Some("nothing_open"),
+            Self::Duty => Some("duty"),
+        }
+    }
+}
+
+/// Whether a role with this decision should have gone on and stands (docs/contracts/waiting.md).
+pub(crate) fn leaves_standing(reason: &str) -> bool {
+    matches!(
+        reason,
+        "unconfirmed"
+            | "already_sent"
+            | "no_transport"
+            | "unconfirmed_turn"
+            | "not_ready"
+            | "policy"
+            | "account"
+    )
+}
+
+pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
+    match language {
+        Language::Russian => format!(
+            "{MARK}сессия прервалась и теперь возобновлена. Причина: {}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись.",
+            match cause {
+                RecoveryCause::Reset => "лимит",
+                RecoveryCause::Reboot => "перезапуск компьютера или adehq",
+                RecoveryCause::Crash => "сбой",
+            }
+        ),
+        Language::English => format!(
+            "{MARK}the session was interrupted and is now resumed. Cause: {}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop.",
+            match cause {
+                RecoveryCause::Reset => "a limit",
+                RecoveryCause::Reboot => "a restart of the computer or adehq",
+                RecoveryCause::Crash => "a crash",
+            }
+        ),
+    }
+}
+
+/// The client's own record of the session. The binding of a failed attempt can still be pending,
+/// so this asks by the episode's session and not by the generation's.
+pub(crate) fn record(state: &Generation, session: &str) -> Option<PathBuf> {
+    Transcript::find_for(state.binding.client, &state.home, session)
+        .ok()
+        .flatten()
+        .map(|found| found.path)
+        .filter(|_| state.profile.current())
+}
+
+/// Whether the record holds the line, in either language: the person can change it between two
+/// launches. `None` when the record cannot tell.
+fn holds(
+    client: AccountClient,
+    path: &Path,
+    cause: RecoveryCause,
+    since: i64,
+    tail: Option<u64>,
+) -> Option<bool> {
+    let texts = [Language::English, Language::Russian].map(|language| line(cause, language));
+    crate::dialogue::holds_message(client, path, (MARK, &texts), since, tail).ok()
+}
+
+/// The line of a launch that runs now is in the record.
+pub(crate) fn arrived(
+    client: AccountClient,
+    path: &Path,
+    cause: RecoveryCause,
+    since: i64,
+) -> bool {
+    holds(client, path, cause, since, Some(TAIL)) == Some(true)
+}
+
+/// A generation of the episode, newest first, and whether a limit or a start gate stopped it.
+struct Past {
+    state: Generation,
+    limited: bool,
+}
+
+/// What the store knows of the launches before this one.
+pub(crate) struct Before {
+    generations: Vec<Past>,
+    carried: Option<(u64, i64, bool)>,
+}
+
+impl Before {
+    pub(crate) fn read(store: &Store, episode: &Episode) -> Result<Self, StoreError> {
+        let mut generations = Vec::new();
+        for n in (episode.generation..=episode.current_generation).rev() {
+            let Some(state) = store.claude_generation(&episode.terminal_id, n)? else {
+                continue;
+            };
+            let limited = state.binding.gate_stop.is_some()
+                || store.recovery_mark(&episode.terminal_id, n)?.at_limit
+                || (n == episode.generation && episode.cause == RecoveryCause::Reset);
+            generations.push(Past { state, limited });
+        }
+        Ok(Self {
+            generations,
+            carried: store.carried_line(&episode.role_id, &episode.id)?,
+        })
+    }
+
+    /// Whether the last turn is known to have ended with no limit standing.
+    fn terminal_turn_ended(&self) -> bool {
+        for past in &self.generations {
+            if past.limited {
+                return false;
+            }
+            let state = &past.state;
+            let ended = match state.binding.client {
+                AccountClient::Codex => codex_binding::last_turn_done(state),
+                // One that saw no turn says nothing of the turn before it.
+                _ => state.last_turn().map(|_| {
+                    state.ended_in == Some(AdapterState::WaitingInput)
+                        && state.last_stop > state.last_prompt_submit
+                }),
+            };
+            if let Some(ended) = ended {
+                return ended;
+            }
+        }
+        false
+    }
+
+    /// A terminal's launch: the line at most once in an episode, and again only when the earlier
+    /// one certainly did not arrive.
+    fn terminal(&self, cause: RecoveryCause, session: &str) -> Choice {
+        let Some((generation, at, delivered)) = self.carried else {
+            return Choice::Sent;
+        };
+        if delivered {
+            return Choice::AlreadySent;
+        }
+        let Some(past) = self
+            .generations
+            .iter()
+            .find(|past| past.state.generation == generation)
+        else {
+            return Choice::Unconfirmed;
+        };
+        let held = record(&past.state, session)
+            .and_then(|path| holds(past.state.binding.client, &path, cause, at, None));
+        match held {
+            Some(true) => Choice::AlreadySent,
+            Some(false) if !past.state.began_turn() => Choice::Sent,
+            _ => Choice::Unconfirmed,
+        }
+    }
+
+    /// A managed dialogue: its queue outlives the generation and knows its own turns.
+    fn managed(&self, service: &Service, episode: &Episode, session: &str) -> Choice {
+        // The queue's last turn is of the newest generation that saw one.
+        let limited = self
+            .generations
+            .iter()
+            .find(|past| past.limited || past.state.last_turn().is_some())
+            .is_some_and(|past| past.limited);
+        let paths = service.platform.paths.as_ref();
+        let queue = Uuid::parse_str(session).ok().and_then(|session| {
+            let path = managed::queue_path(paths, &episode.terminal_id, session);
+            managed::Queue::load(&path).ok()
+        });
+        let (Some(queue), Ok(id)) = (queue, Uuid::parse_str(&episode.id)) else {
+            // The launch reads the same queue and reports its trouble.
+            return Choice::AfterProof;
+        };
+        if !limited && queue.last_complete() {
+            return Choice::NothingOpen;
+        }
+        let transcript = self
+            .generations
+            .first()
+            .and_then(|past| record(&past.state, session));
+        match queue.received(id, transcript.as_deref()) {
+            Some(true) => Choice::AlreadySent,
+            Some(false) => Choice::Unconfirmed,
+            None => Choice::AfterProof,
+        }
+    }
+
+    pub(crate) fn choose(
+        &self,
+        service: &Service,
+        episode: &Episode,
+        managed: bool,
+        duty: bool,
+    ) -> Choice {
+        let Some((client, session)) = &episode.session else {
+            return Choice::NoTransport;
+        };
+        if duty {
+            Choice::Duty
+        } else if !matches!(client, AccountClient::ClaudeCode | AccountClient::Codex) {
+            Choice::NoTransport
+        } else if managed {
+            self.managed(service, episode, session)
+        } else if self.terminal_turn_ended() {
+            Choice::NothingOpen
+        } else {
+            self.terminal(episode.cause, session)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        claude::{Confirmation, SessionStartEvidence, StartSource},
+        supervisor::timestamp,
+        wire::agents::{AdapterBinding, AdapterSession, AdapterSessionMode, AdapterVerification},
+    };
+    use RecoveryCause::{Crash, Reboot, Reset};
+
+    const SESSION: &str = "01a254bc-f780-7009-8009-5eed00000044";
+    const AT: i64 = 1_797_000_000_000;
+
+    fn past(client: AccountClient, home: &Path, generation: u64) -> Past {
+        let binding = AdapterBinding {
+            role_id: "role".into(),
+            client,
+            session_mode: AdapterSessionMode::Resume,
+            model: None,
+            effort: None,
+            session: AdapterSession {
+                client,
+                id: Some(SESSION.into()),
+                bound_by: None,
+                verification: AdapterVerification::Verified,
+                resumable: true,
+                bound_at: None,
+            },
+            state: AdapterState::Ended,
+            state_since: timestamp(AT),
+            idle_confirmed_at: None,
+            limit: None,
+            last_error: None,
+            usage: None,
+            notes: vec![],
+            gate_stop: None,
+        };
+        Past {
+            state: Generation::new_unbound(binding, generation, home.into()),
+            limited: false,
+        }
+    }
+
+    /// Writes the client's record of the session with these messages of the person's side.
+    fn write_record(client: AccountClient, home: &Path, messages: &[(&str, i64)]) -> PathBuf {
+        let (dir, name) = if client == AccountClient::Codex {
+            (
+                "sessions",
+                format!("rollout-2026-12-11T00-00-00-{SESSION}.jsonl"),
+            )
+        } else {
+            ("projects/fixture", format!("{SESSION}.jsonl"))
+        };
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+        let mut text = String::new();
+        if client == AccountClient::Codex {
+            let meta = json!({"type": "session_meta", "payload": {"id": SESSION}});
+            text = format!("{meta}\n");
+        }
+        for (message, at) in messages {
+            let row = if client == AccountClient::Codex {
+                json!({"type": "response_item", "timestamp": timestamp(*at), "payload": {
+                    "type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": message}]}})
+            } else {
+                json!({"type": "user", "timestamp": timestamp(*at),
+                    "message": {"role": "user", "content": message}})
+            };
+            text.push_str(&format!("{row}\n"));
+        }
+        let path = home.join(dir).join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_line_names_its_cause_in_the_interface_language() {
+        let russian = |cause| line(cause, Language::Russian);
+        assert_eq!(
+            russian(Reset),
+            "adehq: сессия прервалась и теперь возобновлена. Причина: лимит. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись."
+        );
+        assert!(russian(Reboot).contains("Причина: перезапуск компьютера или adehq."));
+        assert!(russian(Crash).contains("Причина: сбой."));
+        let english = |cause| line(cause, Language::English);
+        assert_eq!(
+            english(Reset),
+            "adehq: the session was interrupted and is now resumed. Cause: a limit. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
+        );
+        assert!(english(Reboot).contains("Cause: a restart of the computer or adehq."));
+        assert!(english(Crash).contains("Cause: a crash."));
+    }
+
+    #[test]
+    fn a_second_launch_decides_by_what_the_record_holds() {
+        for client in [AccountClient::ClaudeCode, AccountClient::Codex] {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            let choose = |carried, change: fn(&mut Generation)| {
+                let mut second = past(client, home, 2);
+                change(&mut second.state);
+                Before {
+                    generations: vec![second, past(client, home, 1)],
+                    carried,
+                }
+                .terminal(Reboot, SESSION)
+            };
+            let carried = Some((2, AT, false));
+            assert_eq!(choose(None, |_| {}), Choice::Sent, "{client:?}: the first");
+            assert_eq!(choose(Some((2, AT, true)), |_| {}), Choice::AlreadySent);
+            // No record to read, and a launch the store no longer has: nothing is known.
+            assert_eq!(choose(carried, |_| {}), Choice::Unconfirmed, "{client:?}");
+            assert_eq!(choose(Some((7, AT, false)), |_| {}), Choice::Unconfirmed);
+
+            // The record is there without it, and the client reported no message.
+            let text = line(Reboot, Language::English);
+            write_record(client, home, &[("Fix the build", AT + 5)]);
+            assert_eq!(choose(carried, |_| {}), Choice::Sent, "{client:?}");
+            // The line of an earlier case, and somebody quoting it, are not this one.
+            let quoted = format!("Why did you get: {text}");
+            write_record(client, home, &[(&text, AT - 1), (&quoted, AT + 5)]);
+            assert_eq!(choose(carried, |_| {}), Choice::Sent, "{client:?}");
+            // A message was reported, and the record does not say which.
+            assert_eq!(
+                choose(carried, |state| state.last_prompt_submit = Some(AT + 5)),
+                Choice::Unconfirmed,
+                "{client:?}"
+            );
+
+            // It is there, also when the person has changed the language since.
+            let path = write_record(client, home, &[(&text, AT + 5), ("And then?", AT + 9)]);
+            assert_eq!(choose(carried, |_| {}), Choice::AlreadySent, "{client:?}");
+            write_record(client, home, &[(&line(Reboot, Language::Russian), AT + 5)]);
+            assert_eq!(choose(carried, |_| {}), Choice::AlreadySent, "{client:?}");
+            // The write of the line itself was cut off.
+            let whole = std::fs::read(&path).unwrap();
+            std::fs::write(&path, &whole[..whole.len() - 20]).unwrap();
+            assert_eq!(choose(carried, |_| {}), Choice::Unconfirmed, "{client:?}");
+        }
+    }
+
+    #[test]
+    fn a_reported_codex_start_says_that_a_message_arrived() {
+        let home = tempfile::tempdir().unwrap();
+        write_record(AccountClient::Codex, home.path(), &[]);
+        let mut second = past(AccountClient::Codex, home.path(), 2);
+        second.state.confirmation = Some(Confirmation::Confirmed(SessionStartEvidence {
+            generation: 2,
+            source: StartSource::Resume,
+            session_id: SESSION.into(),
+            transcript_path: None,
+        }));
+        let before = Before {
+            generations: vec![second],
+            carried: Some((2, AT, false)),
+        };
+        assert_eq!(before.terminal(Reboot, SESSION), Choice::Unconfirmed);
+    }
+
+    #[test]
+    fn a_turn_is_over_only_when_its_end_is_known_and_no_limit_stood() {
+        let home = tempfile::tempdir().unwrap();
+        type Turn = (Option<i64>, Option<i64>, AdapterState);
+        let ended = |turns: &[Turn], limited: bool| {
+            let mut generations: Vec<Past> = turns
+                .iter()
+                .map(|(submit, stop, ended_in)| {
+                    let mut one = past(AccountClient::ClaudeCode, home.path(), 1);
+                    one.state.last_prompt_submit = *submit;
+                    one.state.last_stop = *stop;
+                    one.state.ended_in = Some(*ended_in);
+                    one
+                })
+                .collect();
+            generations[0].limited = limited;
+            Before {
+                generations,
+                carried: None,
+            }
+            .terminal_turn_ended()
+        };
+        use AdapterState::{Running, WaitingApproval, WaitingInput};
+        let over = (Some(AT), Some(AT + 1), WaitingInput);
+        let quiet = (None, None, WaitingInput);
+        assert!(ended(&[over], false));
+        assert!(!ended(&[over], true), "a limit cut the work");
+        assert!(!ended(&[quiet], false), "nothing is known");
+        assert!(!ended(&[(Some(AT + 1), Some(AT), WaitingInput)], false));
+        assert!(!ended(&[(Some(AT), None, Running)], false));
+        // A request that was open is not the end of a turn.
+        assert!(!ended(&[(Some(AT), Some(AT + 1), WaitingApproval)], false));
+        // An attempt that saw no turn leaves the word to the one before it.
+        assert!(ended(&[quiet, over], false));
+        assert!(!ended(&[quiet, (Some(AT), None, Running)], false));
+    }
+}

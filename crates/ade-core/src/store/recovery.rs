@@ -403,6 +403,44 @@ impl Store {
         Ok(())
     }
 
+    /// The newest decision about the line that tells a recovered generation to go on: when and
+    /// which reason (recovery.md, going on with the work).
+    pub(crate) fn continuation(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<Option<(Millis, String)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT at, reason FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'continuation' AND to_generation = ?2
+             ORDER BY seq DESC LIMIT 1",
+            params![role, sqlite_integer(generation)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// The last launch of an episode that carried the line: its generation, when, and whether
+    /// the line is known to have arrived.
+    pub(crate) fn carried_line(
+        &self,
+        role: &str,
+        episode: &str,
+    ) -> Result<Option<(u64, Millis, bool)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT s.to_generation, s.at, EXISTS (SELECT 1 FROM recovery_history d
+                 WHERE d.role_id = s.role_id AND d.episode_id = s.episode_id
+                   AND d.kind = 'continuation' AND d.reason = 'delivered')
+             FROM recovery_history s
+             WHERE s.role_id = ?1 AND s.episode_id = ?2
+               AND s.kind = 'continuation' AND s.reason = 'sent'
+             ORDER BY s.seq DESC LIMIT 1",
+            params![role, episode],
+            |row| Ok((unsigned(row.get(0)?)?, row.get(1)?, row.get(2)?)),
+        )
+    }
+
     pub(crate) fn recovery_history(
         &self,
         role: &str,

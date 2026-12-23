@@ -1838,7 +1838,8 @@ impl Manager {
             let recovery = match &recovery {
                 Some(admission) => Some(admission.admit(service, &store, &row)?),
                 None => crate::supervisor::duty::supersede(&store, &role.id, now())
-                    .map_err(store_failure)?,
+                    .map_err(store_failure)?
+                    .map(|(episode, row)| (episode, vec![row])),
             };
             if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
                 selection.copy_history(&plan.generation.home)?;
@@ -1912,7 +1913,7 @@ impl Manager {
                 changes.push(Change::PutRecovery(crate::store::RecoveryWrite {
                     policy: None,
                     episode: Some(episode),
-                    history: std::slice::from_ref(history),
+                    history,
                     mail: None,
                 }));
             }

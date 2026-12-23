@@ -1,5 +1,6 @@
 //! Owns the service lifetime, one store connection, and the recovery/shutdown order.
 
+mod continuation;
 #[cfg(test)]
 pub(crate) mod dispatch_tests;
 pub(crate) mod duty;

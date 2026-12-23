@@ -35,7 +35,7 @@ use crate::{
 
 pub(crate) use agent::Agent;
 pub(crate) use turns::Typed;
-pub(crate) use waiting::Asks;
+pub(crate) use waiting::{Asks, Language};
 
 const TOKEN_ACCOUNT: &str = "notifications:telegram";
 const PAIR_LIFETIME: Duration = Duration::from_secs(300);

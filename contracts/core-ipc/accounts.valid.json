@@ -2659,6 +2659,76 @@
           }
         }
       }
+    },
+    {
+      "name": "terminal.updated with a resumed role that stands",
+      "ref": "events.schema.json#/$defs/terminal_upserted",
+      "message": {
+        "t": "evt",
+        "sub": 2,
+        "ev": 73,
+        "name": "terminal.updated",
+        "data": {
+          "terminal": {
+            "id": "01a254bc-f780-7006-8006-5eed00000006",
+            "project_id": "01a254bc-f780-7001-8001-5eed00000001",
+            "worktree_id": "01a254bc-f780-7002-8002-5eed00000002",
+            "cwd": "/home/user/project/demo",
+            "shell": {
+              "program": "/usr/bin/claude",
+              "args": []
+            },
+            "title": "fish demo",
+            "title_user": null,
+            "title_program": null,
+            "size": {
+              "cols": 100,
+              "rows": 30
+            },
+            "state": "running",
+            "generation": 2,
+            "process": {
+              "pid": 41237,
+              "started": "8812345",
+              "boot": "6b0f6d2e-61b1-4b8d-9d0f-3c9f0e3f4a11"
+            },
+            "exit": null,
+            "survivors": "none",
+            "output_epoch": "01a254bc-f780-7000-8000-5eed00000000",
+            "seq_head": 0,
+            "attached": 0,
+            "position": 0,
+            "created_at": "2026-12-08T08:25:00.000Z",
+            "agent": {
+              "role_id": "01a254bc-f780-7009-8009-5eed00000009",
+              "client": "claude_code",
+              "session_mode": "resume",
+              "model": null,
+              "effort": null,
+              "session": {
+                "client": "claude_code",
+                "id": "test-session-1",
+                "bound_by": "launch",
+                "verification": "verified",
+                "resumable": true,
+                "bound_at": null
+              },
+              "state": "waiting_input",
+              "state_since": "2026-12-08T08:25:00.000Z",
+              "idle_confirmed_at": null,
+              "limit": null,
+              "last_error": null,
+              "usage": null,
+              "notes": []
+            },
+            "waits": {
+              "id": "resumed_idle:2",
+              "reason": "resumed_idle",
+              "since": "2026-12-08T08:25:30.000Z"
+            }
+          }
+        }
+      }
     }
   ]
 }

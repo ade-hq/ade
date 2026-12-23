@@ -16,15 +16,17 @@ use super::{
 use crate::{
     agents::{
         claude::LaunchPlan,
-        managed::{Permission, Queue, conflict, queue_path},
+        continuation::{self, Choice},
+        managed::{GoOn, Permission, Queue, conflict, queue_path},
         waits::Asked,
     },
     ipc::{error, internal},
+    store::Episode,
     supervisor::Service,
     wire::{
         agents::{
-            AccountClient, AdapterNote, AdapterVerification, DialogueSender, DialogueTurnAction,
-            DialogueTurnArgs, DialogueTurnResult,
+            AccountClient, AdapterNote, AdapterState, AdapterVerification, DialogueSender,
+            DialogueTurnAction, DialogueTurnArgs, DialogueTurnResult,
         },
         common::{ErrorCode, Principal, PrincipalKind},
         tasks::TaskActor,
@@ -192,6 +194,40 @@ impl Manager {
         Ok(senders)
     }
 
+    /// Gives a recovered managed dialogue the line that tells it to go on, as a turn of adehq's
+    /// with the episode's id (recovery.md, going on with the work). `kept` is what the writer
+    /// found against it. A generation that runs no more has nothing to give it to.
+    pub(crate) fn go_on(
+        &self,
+        service: &Service,
+        episode: &Episode,
+        adapter: &crate::claude::Generation,
+        kept: Option<&'static str>,
+    ) -> Result<GoOn> {
+        let offline = || conflict("managed_dialogue_offline");
+        let session = self.get(&episode.terminal_id).ok_or_else(offline)?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let process = session
+            .running()
+            .filter(|process| process.generation == adapter.generation)
+            .ok_or_else(offline)?;
+        let kept = match adapter.binding.state {
+            AdapterState::AtLimit => Some("waiting"),
+            _ => kept,
+        };
+        let id = Uuid::parse_str(&episode.id).map_err(|_| internal())?;
+        let text = continuation::line(
+            episode.cause,
+            crate::notifications::Language::chosen(service),
+        );
+        let held = process.writer.handover_held() || session.moving().is_some();
+        let mut runtime = process.managed.lock().expect("managed transport poisoned");
+        runtime
+            .as_mut()
+            .ok_or_else(offline)?
+            .go_on(id, &text, (held, adapter.began_turn()), kept)
+    }
+
     /// Time alone can begin a wait or end it, with nothing else on the tab to publish.
     pub(crate) fn wait_changed(&self, terminal: &str, generation: u64) {
         if let Some(process) = self
@@ -217,18 +253,24 @@ impl Manager {
             .lock()
             .expect("managed transport poisoned")
             .as_ref()
-            .and_then(|runtime| {
-                let (id, question) = runtime.open_request()?;
-                Some((id.to_owned(), question))
+            .map(|runtime| {
+                let request = runtime
+                    .open_request()
+                    .map(|(id, question)| (id.to_owned(), question));
+                (request, runtime.message_waits())
             });
         let mut asked = process
             .agent
             .as_ref()
             .map(crate::notifications::Agent::asked_in_terminal)
             .unwrap_or_default();
-        if let Some((id, question)) = request {
-            asked.request = Some(id);
-            asked.question = question;
+        asked.addressed = process.writer.owner_input().submissions > 0;
+        if let Some((request, message)) = request {
+            asked.addressed = message;
+            if let Some((id, question)) = request {
+                asked.request = Some(id);
+                asked.question = question;
+            }
         }
         asked
     }
@@ -328,7 +370,11 @@ pub(super) fn tick(
             .claude_generation(&session.id, process.generation)
             .ok()??;
         if adapter.binding.session.verification != AdapterVerification::Verified
-            || adapter.binding.state != crate::wire::agents::AdapterState::WaitingInput
+            || adapter.binding.state != AdapterState::WaitingInput
+            || adapter.continuation == Some(Choice::AfterProof)
+                && service
+                    .recovery
+                    .holds_mail(&store, &adapter.binding.role_id, process.generation)
         {
             return None;
         }

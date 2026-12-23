@@ -30,7 +30,8 @@ wire_enum!(WaitReason {
     HooksQuestion,
     Limit,
     MoveBlocked,
-    StartUnconfirmed
+    StartUnconfirmed,
+    ResumedIdle
 });
 
 /// What a role's tab waits for the person with (docs/contracts/waiting.md).

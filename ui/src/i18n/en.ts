@@ -1330,6 +1330,7 @@ export const en = {
         question: "Answer the agent",
         limit: "Agent limit reached",
         start_unconfirmed: "The agent's start is not confirmed",
+        resumed_idle: "Session resumed, the agent stands still",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -1770,6 +1771,8 @@ export const en = {
     asksAnswer: (role: string) => `${role}: waiting for your answer`,
     atLimit: (role: string) => `${role}: limit reached`,
     startUnconfirmed: (role: string) => `${role}: start not confirmed`,
+    resumedIdle: (role: string) =>
+      `${role}: session resumed, the agent stands still`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
@@ -3570,6 +3573,7 @@ export const en = {
         limit: "limit reached",
         move_blocked: "limit reached",
         start_unconfirmed: "start not confirmed",
+        resumed_idle: "session resumed, the agent stands still",
       },
     },
     badge: {

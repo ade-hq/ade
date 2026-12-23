@@ -51,7 +51,7 @@ A resumed session waits for a message. So the core gives the agent one line of i
 | Claude Code, writing in the dialogue | The managed queue, after the proof, as a turn from `core` (adapters.md 13.6) | The queue's last settled turn is `complete`. |
 | Qwen Code, Antigravity CLI, terminal | None | Not used: without a way in, the person is told instead. |
 
-Nothing is typed into a terminal (adapters.md 6.6). A generation that saw no turn says nothing about the last one; the core then looks at the episode's earlier generations. A held limit means the turn was cut, whatever the record says. When the end is unknown the line is sent, and lets the agent stop.
+Nothing is typed into a terminal (adapters.md 6.6). A generation that saw no turn says nothing about the last one; the core then looks at the episode's earlier generations. A held limit means the turn was cut, whatever the record says. A stop at a start gate, the account's ceiling or the project's share, counts as a limit too: ADE stops the role there between turns, so its last turn had ended, but its work had not, and the line is sent. When the end is unknown the line is sent, and lets the agent stop.
 
 ### Terminal: chosen and recorded before the launch
 

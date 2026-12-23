@@ -2473,7 +2473,7 @@
         "seq": { "type": "integer", "minimum": 1 },
         "episode_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
         "at": { "$ref": "#/$defs/Timestamp" },
-        "kind": { "enum": ["opened", "waiting", "attempt", "proof", "recovered", "failed", "cancelled", "pm_notice", "owner_notice", "authority", "policy"] },
+        "kind": { "enum": ["opened", "waiting", "attempt", "proof", "recovered", "failed", "cancelled", "pm_notice", "owner_notice", "authority", "policy", "continuation"] },
         "source": { "enum": ["core", "owner", "duty"] },
         "cause": { "oneOf": [{ "$ref": "#/$defs/RecoveryCause" }, { "type": "null" }] },
         "from_generation": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
@@ -3915,7 +3915,7 @@
       "required": ["id", "reason", "since"],
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed"] },
+        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle"] },
         "since": { "$ref": "#/$defs/Timestamp" }
       },
       "additionalProperties": false

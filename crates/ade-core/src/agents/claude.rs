@@ -281,6 +281,13 @@ pub struct Generation {
     /// that comes first (accounts.md 5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) quota_mark: Option<i64>,
+    /// The state the generation ended in; `None` when an older core ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_in: Option<AdapterState>,
+    /// What a recovery's launch chose about the line that tells the agent to go on
+    /// (recovery.md, going on with the work); `None` for every other launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) continuation: Option<super::continuation::Choice>,
 }
 
 /// What a launch plan knows about a generation before its first report.
@@ -336,6 +343,8 @@ impl Generation {
             quota_reset: None,
             limit_input: None,
             quota_mark: None,
+            ended_in: None,
+            continuation: None,
         }
     }
 
@@ -370,6 +379,17 @@ impl Generation {
     /// When the agent last began or ended a turn.
     pub(crate) fn last_turn(&self) -> Option<i64> {
         self.last_prompt_submit.max(self.last_stop)
+    }
+
+    /// Whether the client reported a message or a turn of this generation. Codex reports its
+    /// start only with the first message.
+    pub(crate) fn began_turn(&self) -> bool {
+        self.last_turn().is_some()
+            || self.binding.client == AccountClient::Codex
+                && matches!(
+                    self.confirmation,
+                    Some(Confirmation::Confirmed(_) | Confirmation::Mismatch(_))
+                )
     }
 
     pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
@@ -656,6 +676,7 @@ impl Generation {
         if self.binding.state == AdapterState::Ended {
             return;
         }
+        self.ended_in = Some(self.binding.state);
         // A Codex resume that ended before the expected id was reported (homes.md 3.3).
         let codex_resume = self.binding.client == AccountClient::Codex
             && self.binding.session_mode == AdapterSessionMode::Resume

@@ -184,6 +184,13 @@ impl Fixture {
     /// is set, and whose resumes end at once with code 1 while `bad_resume`
     /// is set.
     fn crashing_claude(&self, crash: Arc<AtomicBool>, bad_resume: Arc<AtomicBool>) {
+        self.recorded_claude(crash, bad_resume);
+    }
+
+    /// `crashing_claude`, and the arguments of every session it starts.
+    fn recorded_claude(&self, crash: Arc<AtomicBool>, bad_resume: Arc<AtomicBool>) -> Launches {
+        let launches = Launches::default();
+        let seen = launches.clone();
         let status_home = self.account_home.clone();
         self.machine.register_program(
             self.bin.join("claude"),
@@ -197,6 +204,7 @@ impl Fixture {
                     process.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }
+                seen.0.lock().unwrap().push(args.clone());
                 process.write_out(b"ADE role fixture\n").unwrap();
                 if bad_resume.load(Ordering::Acquire) && args.iter().any(|arg| arg == "--resume") {
                     process.exit(1);
@@ -214,6 +222,30 @@ impl Fixture {
                 }
             }),
         );
+        launches
+    }
+}
+
+/// The arguments of the sessions the fixture's `claude` started, oldest first.
+#[derive(Clone, Default)]
+struct Launches(Arc<Mutex<Vec<Vec<String>>>>);
+
+impl Launches {
+    /// The first message of each launch that resumed `session`.
+    fn resumed(&self, session: &str) -> Vec<Option<String>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|args| {
+                args.windows(2)
+                    .any(|pair| pair[0] == "--resume" && pair[1] == session)
+            })
+            .map(|args| {
+                let at = args.iter().position(|arg| arg == "--")?;
+                Some(args[at + 1].clone())
+            })
+            .collect()
     }
 }
 
@@ -294,6 +326,7 @@ fn a_reboot_resumes_the_same_session_in_the_same_tab() {
             "policy",
             "opened",
             "attempt",
+            "continuation",
             "proof",
             "recovered",
             "pm_notice"
@@ -302,6 +335,7 @@ fn a_reboot_resumes_the_same_session_in_the_same_tab() {
     let history = fixture.recovery_history(&role);
     // A project without a PM still recovers; the history names the missing recipient.
     assert_eq!(reasons(&history, "pm_notice"), [json!("no_recipient")]);
+    assert_eq!(reasons(&history, "continuation"), [json!("sent")]);
     let attempt = history
         .iter()
         .find(|entry| entry["kind"] == "attempt")
@@ -1031,4 +1065,229 @@ fn the_recorded_vendor_reset_schedules_the_check_when_the_reading_has_none() {
     .unwrap();
     assert_eq!(next.timestamp_millis(), resets_at.timestamp_millis());
     assert_eq!(fixture.listed()[0]["generation"], 1);
+}
+
+/// recovery.md, going on with the work: the fixture of a role ADE may bring back after anything.
+struct GoingOn {
+    fixture: Fixture,
+    launches: Launches,
+    crash: Arc<AtomicBool>,
+    first: Value,
+    role: Value,
+    session: String,
+}
+
+impl GoingOn {
+    fn new() -> Self {
+        let (mut fixture, _) = recovering(FakeContainment::Cgroup);
+        // The person chose Russian in Settings, whatever the machine speaks.
+        fs::write(
+            fixture.state.join("ui-settings.json"),
+            json!({"language":"ru"}).to_string(),
+        )
+        .unwrap();
+        let crash = Arc::new(AtomicBool::new(false));
+        let launches = fixture.recorded_claude(crash.clone(), Arc::new(AtomicBool::new(false)));
+        let account = fixture.plan_account();
+        let first = fixture.start();
+        fixture.verify(&first, "startup");
+        let role = first["role"]["id"].clone();
+        ok(fixture.recovery_policy(
+            &role,
+            json!({"on_reboot":true,"on_reset":true,"on_crash":true,"authority":"ade","expect_revision":0}),
+        ));
+        fixture.room(&account);
+        let session = first["terminal"]["agent"]["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        Self {
+            fixture,
+            launches,
+            crash,
+            first,
+            role,
+            session,
+        }
+    }
+
+    fn told(&self) -> Vec<Option<String>> {
+        self.launches.resumed(&self.session)
+    }
+
+    /// What the history says of the line, in order.
+    fn decisions(&mut self) -> Vec<Value> {
+        reasons(&self.fixture.recovery_history(&self.role), "continuation")
+    }
+
+    fn decided(&mut self, expected: &[&str]) {
+        poll(&format!("{expected:?}"), || {
+            (self.decisions().len() == expected.len()).then_some(())
+        });
+        assert_eq!(self.decisions(), expected);
+    }
+
+    fn prove(&mut self, generation: u64) {
+        let tab = self.fixture.tab_at(generation);
+        self.fixture.verify(&json!({"terminal":tab}), "resume");
+    }
+
+    /// Claude Code writes a message it was given into the session.
+    fn records(&self, text: &str) {
+        let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let row = json!({"type":"user","timestamp":at,"sessionId":self.session,
+            "message":{"role":"user","content":text}});
+        let mut record = fs::OpenOptions::new()
+            .append(true)
+            .open(self.fixture.transcript(&self.first))
+            .unwrap();
+        std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+    }
+
+    fn submits(&mut self, generation: u64, text: &str) {
+        let tab = self.fixture.tab_at(generation);
+        let payload = json!({"hook_event_name":"UserPromptSubmit","session_id":self.session,
+            "prompt":text});
+        self.fixture
+            .hook(&json!({"terminal":tab}), "UserPromptSubmit", payload);
+        poll("a turn", || {
+            (self.fixture.listed()[0]["agent"]["state"] == "running").then_some(())
+        });
+    }
+
+    fn waits(&mut self) -> Value {
+        self.fixture.listed()[0]["waits"]["reason"].clone()
+    }
+
+    /// The resumed session gets exactly this line, and never a second one.
+    fn goes_on(mut self, cause: &str) {
+        let line = format!(
+            "adehq: сессия прервалась и теперь возобновлена. Причина: {cause}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись."
+        );
+        self.fixture.tab_at(2);
+        poll("the resuming launch", || {
+            (!self.told().is_empty()).then_some(())
+        });
+        assert_eq!(self.told(), [Some(line.clone())]);
+        self.records(&line);
+        self.prove(2);
+        self.submits(2, &line);
+        self.decided(&["sent", "delivered"]);
+        assert_eq!(self.waits(), Value::Null);
+        // The writer looks again and again.
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(self.told().len(), 1);
+        assert_eq!(self.decisions(), ["sent", "delivered"]);
+        // The next core knows it too, and an end the owner asked for starts nothing.
+        let stop = json!({"role_id":self.role,"expect_generation":2});
+        ok(self.fixture.write("agent.stop", stop));
+        self.fixture.restart();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(self.told().len(), 1);
+        assert_eq!(self.decisions(), ["sent", "delivered"]);
+    }
+}
+
+#[test]
+fn a_role_brought_back_after_a_reboot_is_told_once_to_go_on() {
+    let mut case = GoingOn::new();
+    case.submits(1, "Fix the build");
+    let first = case.first.clone();
+    case.fixture.recover(&first, true, || {});
+    case.goes_on("перезапуск компьютера или adehq");
+}
+
+#[test]
+fn a_role_brought_back_after_a_crash_is_told_once_to_go_on() {
+    let mut case = GoingOn::new();
+    case.submits(1, "Fix the build");
+    case.crash.store(true, Ordering::Release);
+    case.goes_on("сбой");
+}
+
+#[test]
+fn a_role_brought_back_after_a_limit_is_told_once_to_go_on() {
+    let mut case = GoingOn::new();
+    let first = case.first.clone();
+    let limit = case.fixture.at_limit(&first);
+    case.fixture.power_loss_at_limit(&first, &limit);
+    case.goes_on("лимит");
+}
+
+#[test]
+fn a_role_whose_turn_had_ended_is_brought_back_without_a_word() {
+    let mut case = GoingOn::new();
+    case.submits(1, "Fix the build");
+    // The end is told from the message by its later time.
+    std::thread::sleep(Duration::from_millis(5));
+    let first = case.first.clone();
+    let stop = json!({"hook_event_name":"Stop","session_id":case.session});
+    case.fixture.hook(&first, "Stop", stop);
+    poll("the end of the turn", || {
+        (case.fixture.listed()[0]["agent"]["state"] == "waiting_input").then_some(())
+    });
+    case.fixture.recover(&first, true, || {});
+    case.prove(2);
+    case.decided(&["nothing_open"]);
+    assert_eq!(case.told(), [None]);
+    // Nobody has to do anything about it.
+    assert_eq!(case.waits(), Value::Null);
+}
+
+/// The core records the line, starts the launch that carries it and dies before the proof.
+fn dies_with_the_line_on_its_way(case: &mut GoingOn, before_start: impl FnOnce(&GoingOn)) {
+    case.submits(1, "Fix the build");
+    let first = case.first.clone();
+    case.fixture.recover(&first, true, || {});
+    let attempted = case.fixture.tab_at(2);
+    poll("the resuming launch", || {
+        (!case.told().is_empty()).then_some(())
+    });
+    assert!(case.told()[0].is_some());
+    assert_eq!(case.decisions(), ["sent"]);
+    before_start(case);
+    let db = case.fixture.db();
+    case.fixture
+        .recover(&json!({"terminal":attempted}), false, || {
+            db.execute("DELETE FROM recovery_drains", []).unwrap();
+        });
+    case.prove(3);
+}
+
+#[test]
+fn a_line_that_never_reached_the_session_goes_with_the_next_launch() {
+    let mut case = GoingOn::new();
+    // The session's record has no such message, and Claude Code reported none.
+    dies_with_the_line_on_its_way(&mut case, |_| {});
+    let told = case.told();
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[0], told[1]);
+    assert_eq!(case.decisions()[..2], [json!("sent"), json!("sent")]);
+}
+
+#[test]
+fn a_line_the_session_holds_is_not_sent_again_and_the_person_is_told() {
+    let mut case = GoingOn::new();
+    dies_with_the_line_on_its_way(&mut case, |case| {
+        case.records(case.told()[0].as_deref().unwrap());
+    });
+    case.decided(&["sent", "already_sent"]);
+    assert_eq!(case.told()[1], None);
+    // The turn it began died with the core, so the agent stands.
+    assert_eq!(case.waits(), "resumed_idle");
+    case.submits(3, "Go on");
+    assert_eq!(case.waits(), Value::Null);
+}
+
+#[test]
+fn a_line_that_shows_up_nowhere_becomes_a_wait_of_the_person() {
+    let mut case = GoingOn::new();
+    case.submits(1, "Fix the build");
+    let first = case.first.clone();
+    case.fixture.recover(&first, true, || {});
+    case.prove(2);
+    assert_eq!(case.waits(), Value::Null, "it may still arrive");
+    case.decided(&["sent", "unconfirmed"]);
+    assert_eq!(case.waits(), "resumed_idle");
+    assert_eq!(case.told().len(), 1);
 }

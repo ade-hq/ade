@@ -48,3 +48,8 @@ test("of two waits the older one is named, and a finished turn is none", () => {
   expect(leadingAgent([asks, started])?.waits).toBe("start_unconfirmed");
   expect(leadingAgent([tab(0, "waiting_input")])?.waits).toBeUndefined();
 });
+
+test("a resumed role that stands is named before one that works", () => {
+  const stands = tab(1, "waiting_input", wait("resumed_idle", at));
+  expect(leadingAgent([tab(0, "running"), stands])?.waits).toBe("resumed_idle");
+});

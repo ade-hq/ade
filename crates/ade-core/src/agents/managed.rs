@@ -149,6 +149,25 @@ impl Queue {
             .map(|turn| (turn.view.id, turn.view.mail, turn.from.as_ref()))
     }
 
+    /// Whether the last turn that began is known to have ended well.
+    pub(crate) fn last_complete(&self) -> bool {
+        self.0
+            .iter()
+            .rev()
+            .find(|turn| turn.view.state != State::Queued)
+            .is_some_and(|turn| turn.view.state == State::Complete)
+    }
+
+    /// Whether Claude received the turn `id`; `None` when the queue does not have it.
+    pub(crate) fn received(&self, id: Uuid, transcript: Option<&Path>) -> Option<bool> {
+        let turn = self.0.iter().find(|turn| turn.view.id == id)?;
+        Some(match turn.view.state {
+            State::Submitting => transcript.is_some_and(|path| recorded(path, id)),
+            State::Queued | State::Unknown => false,
+            _ => true,
+        })
+    }
+
     fn queued(&self) -> usize {
         self.0
             .iter()
@@ -220,6 +239,18 @@ struct TransportState {
     approvals: VecDeque<Approval>,
     /// The request `permission` last named as waiting.
     named: Option<String>,
+}
+
+/// Where the line that tells a recovered role to go on stands (recovery.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GoOn {
+    /// The transport is not ready, or a move or a handover holds it.
+    Later,
+    /// Written to Claude, which has not repeated its id yet.
+    Submitted,
+    Received,
+    /// Not sent, with the reason of the history row.
+    Kept(&'static str),
 }
 
 /// What became of the vendor's permission requests since the last look.
@@ -692,6 +723,12 @@ impl Runtime {
         (!self.transport.fault).then_some((approval.id.as_str(), approval.tool == QUESTION_TOOL))
     }
 
+    /// A message waits its turn and nothing uncertain stands before it.
+    pub(crate) fn message_waits(&self) -> bool {
+        let any = |state| self.queue.0.iter().any(|turn| turn.view.state == state);
+        any(State::Queued) && !any(State::Unknown)
+    }
+
     /// Whether the latest turn is a message the person sent from the composer. Those have an id
     /// of version 4; a launch prompt gets another, whoever wrote it.
     pub(crate) fn person_started(&self) -> bool {
@@ -726,6 +763,53 @@ impl Runtime {
                 .any(|turn| turn.active() || turn.view.state == State::Queued)
     }
 
+    /// adehq's own line, as the turn `id`: submitted at most once, and only while nothing else
+    /// goes on or goes first. `began` says that this generation has had a turn already, `kept`
+    /// why the line may not go out at all.
+    pub(crate) fn go_on(
+        &mut self,
+        id: Uuid,
+        text: &str,
+        (held, began): (bool, bool),
+        kept: Option<&'static str>,
+    ) -> Result<GoOn, Failure> {
+        match self.queue.received(id, None) {
+            Some(true) => return Ok(GoOn::Received),
+            Some(false) => return Ok(GoOn::Submitted),
+            None => {}
+        }
+        if self.transport.fault || !self.transport.ready || held {
+            return Ok(GoOn::Later);
+        }
+        let any = |state| self.queue.0.iter().any(|turn| turn.view.state == state);
+        let reason = if !self.transport.approvals.is_empty() {
+            Some("waiting")
+        } else if any(State::Unknown) {
+            Some("unconfirmed_turn")
+        } else if any(State::Queued) {
+            Some("person_wrote")
+        } else if began || self.transport.vendor_busy || self.queue.0.iter().any(Turn::active) {
+            Some(if self.person_started() {
+                "person_wrote"
+            } else {
+                "working"
+            })
+        } else {
+            kept
+        };
+        if let Some(reason) = reason {
+            return Ok(GoOn::Kept(reason));
+        }
+        let mut next = self.queue.clone();
+        next.0.push(Turn {
+            from: Some(TaskActor::Core),
+            ..Turn::new(id, text, false)
+        });
+        let last = next.0.len() - 1;
+        self.submit(next, last)?;
+        Ok(GoOn::Submitted)
+    }
+
     pub(crate) fn tick(&mut self, mail: Option<Uuid>, held: bool) -> Result<(), Failure> {
         for _ in 0..64 {
             match self.receive.try_recv() {
@@ -755,13 +839,19 @@ impl Runtime {
         {
             next.0.push(Turn::new(id, MAIL_PROMPT, true));
         }
-        let Some(turn) = next
+        let Some(at) = next
             .0
-            .iter_mut()
-            .find(|turn| turn.view.state == State::Queued)
+            .iter()
+            .position(|turn| turn.view.state == State::Queued)
         else {
             return Ok(());
         };
+        self.submit(next, at)
+    }
+
+    /// Saves the turn as `submitting` before Claude can read it.
+    fn submit(&mut self, mut next: Queue, at: usize) -> Result<(), Failure> {
+        let turn = &mut next.0[at];
         let message = json!({
             "type": "user",
             "uuid": turn.view.id,
