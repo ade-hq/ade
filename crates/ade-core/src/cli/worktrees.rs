@@ -687,10 +687,7 @@ fn why(folder: &Value, plan: &Value, names: &Names, args: &Args) -> Vec<String> 
         "not_in_main" | "pushed_only" => "These changes are not in the main branch on this computer yet. If they are already merged, update it.".into(),
         "ignored_files" => {
             let (next, command) = match folder["ignored_digest"].as_str() {
-                Some(digest) => (
-                    "Then",
-                    format!("ade worktree remove {id} --accept-ignored {digest}"),
-                ),
+                Some(_) => ("Then", format!("ade worktree remove {id}")),
                 // The core gives no digest before the finish. It refuses this one and prints the whole.
                 None if cut_off => (
                     "The next command deletes nothing yet: it lists the files and prints the command that confirms them",
