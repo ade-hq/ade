@@ -265,7 +265,7 @@ On the ADE-228 `origin/main` baseline (`0463df079a85c8657d4d17114dab2af14ee1a95b
 
 | Value | Wire | Default | Labels |
 | --- | --- | --- | --- |
-| Answer language | `profile.answer_language`: `ru`, `en` or `null` | `null`. ADE passes nothing and the client's own settings decide. | **Answer language** («Язык ответов»): **As the client** («Как у клиента»), **Russian** («Русский»), **English** («English») |
+| Answer language | `profile.answer_language`: `ru`, `en` or `null` | `null`. ADE passes nothing and the client's own settings decide. | **Answer language** («Язык ответов»): **As the client** («Как у клиента»), **Russian** («Русский»), **English** («Английский») |
 | Permissions | `profile.permission`: `default` or `full` | `default`. ADE passes no permission flag and the client starts in the mode its own settings choose, as it does today. | **Permissions** («Права»): **As the client** («Как у клиента»), **Full access** («Полный доступ») |
 
 The language list is closed: ADE maps each code to the client's own wording and never sends free text to a client. A role with no stored profile reads as `{answer_language: null, permission: "default"}`, and its launches are the same as before this contract. This holds for every role that exists, whatever the app-wide setting below says at that moment; the setting is read only when a role is created.

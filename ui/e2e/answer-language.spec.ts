@@ -36,7 +36,7 @@ const labels = {
     label: "Язык ответов",
     client: "Как у клиента",
     ru: "Русский",
-    en: "English",
+    en: "Английский",
     next: "Применится при следующем запуске",
     unavailable: "Для OpenCode пока недоступно",
     openCode:

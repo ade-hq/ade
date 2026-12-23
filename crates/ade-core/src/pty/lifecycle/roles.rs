@@ -2772,8 +2772,9 @@ fn apply_profile(
     let Some(language) = profile.answer_language else {
         return;
     };
-    // Only Codex takes it as an argument: one with quotes, which a command file on Windows
-    // refuses, and with the person's own instructions, which can be longer than its line.
+    // Only Codex takes it as an argument: one with quotes, which a Windows command file without
+    // its npm package refuses, and with the person's own instructions, which can be longer than
+    // the line.
     let in_arguments = plan.generation.binding.client == AccountClient::Codex;
     let applied = if in_arguments && start::through_cmd(platform, &plan.spec) {
         false

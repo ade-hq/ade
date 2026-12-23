@@ -14,26 +14,26 @@ use ade_platform::{
 use super::*;
 use crate::homes::codex_process::{self, Procs, Recorded, Shape};
 
-const NODE_LINE: &str = "#!/usr/bin/env node\n";
+pub(crate) const NODE_LINE: &str = "#!/usr/bin/env node\n";
 const CODEX: AccountClient = AccountClient::Codex;
 const CLAUDE: AccountClient = AccountClient::ClaudeCode;
 const QWEN: AccountClient = AccountClient::QwenCode;
 
 /// A folder with a space and Cyrillic letters, as a user's own can have.
-struct Prefix {
+pub(crate) struct Prefix {
     _dir: tempfile::TempDir,
     root: PathBuf,
 }
 
 impl Prefix {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Мои программы");
         fs::create_dir(&root).unwrap();
         Self { _dir: dir, root }
     }
 
-    fn file(&self, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
+    pub(crate) fn file(&self, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
         let mut path = self.root.clone();
         path.extend(name.split('/'));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -42,7 +42,7 @@ impl Prefix {
     }
 
     /// npm's command file. It ends with 9, so a start through it shows.
-    fn launcher(&self, folder: &str, client: AccountClient) -> PathBuf {
+    pub(crate) fn launcher(&self, folder: &str, client: AccountClient) -> PathBuf {
         self.file(
             &format!("{folder}/{}.cmd", client.program()),
             "@echo off\r\nexit /b 9\r\n",
@@ -50,7 +50,7 @@ impl Prefix {
     }
 
     /// The command file and its package, whose command is the file `bin` with `text`.
-    fn install(
+    pub(crate) fn install(
         &self,
         folder: &str,
         client: AccountClient,

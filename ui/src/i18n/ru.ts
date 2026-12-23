@@ -233,7 +233,7 @@ export const ru: typeof en = {
   answerLanguage: {
     label: "Язык ответов",
     asClient: "Как у клиента",
-    names: { ru: "Русский", en: "English" },
+    names: { ru: "Русский", en: "Английский" },
     nextStart: "Применится при следующем запуске",
     unavailable: "Для OpenCode пока недоступно",
     openCode:

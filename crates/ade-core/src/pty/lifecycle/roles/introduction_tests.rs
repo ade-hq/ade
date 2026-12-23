@@ -187,6 +187,28 @@ fn long_own_codex_instructions_leave_the_language_out() {
     }
 }
 
+/// npm's Codex is a command file that ADE starts with Node, so its arguments never reach `cmd.exe`.
+#[test]
+fn an_npm_codex_gets_the_language_and_a_lone_command_file_does_not_on_windows() {
+    use crate::clients::start::tests::{NODE_LINE, Prefix};
+
+    if ade_platform::host_os() != HostOs::Windows {
+        return;
+    }
+    let fixture = Fixture::new();
+    let prefix = Prefix::new();
+    let (npm, _) = prefix.install("npm", AccountClient::Codex, "bin/codex.js", NODE_LINE);
+    prefix.file("npm/node.exe", "MZ");
+    let alone = prefix.launcher("pnpm", AccountClient::Codex);
+    for (program, asked) in [(npm, true), (alone, false)] {
+        let mut plan = fixture.plan(AccountClient::Codex, "codex-cli 0.178.0", None);
+        plan.spec.program = program;
+        let before = plan.spec.args.clone();
+        assert_eq!(ask(&fixture, HostOs::Windows, &mut plan), asked);
+        assert_eq!(plan.spec.args == before, !asked);
+    }
+}
+
 /// An introduction that does not fit takes back only itself.
 #[test]
 fn a_long_introduction_leaves_the_language_in() {
