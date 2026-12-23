@@ -61,7 +61,11 @@
   async function press(label, scope) {
     const target = await until(`button «${label}»`, () => {
       const found = button(label, scope);
-      return found && !found.disabled ? found : null;
+      return found &&
+        !found.disabled &&
+        found.getAttribute("aria-disabled") !== "true"
+        ? found
+        : null;
     });
     target.click();
   }
