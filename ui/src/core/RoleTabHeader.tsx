@@ -524,9 +524,12 @@ export function RoleTabHeader(props: {
     },
     (at) => {
       if (at == null) return;
+      // The longest wait a timer takes. Early, or with the clock set back, the
+      // clock still moves on to `due`, or the same time would set no new timer.
+      const due = Math.min(at, Date.now() + 2_147_483_647);
       const timer = setTimeout(
-        () => setClock(Date.now()),
-        Math.min(2_147_483_647, Math.max(0, at - Date.now())),
+        () => setClock(Math.max(due, Date.now())),
+        Math.max(0, due - Date.now()),
       );
       return () => clearTimeout(timer);
     },
