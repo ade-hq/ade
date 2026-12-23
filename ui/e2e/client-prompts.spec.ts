@@ -443,6 +443,23 @@ test.describe("what the client will ask, the rules of the line", () => {
     expect(
       panel.y + panel.height <= button.y || panel.y >= button.y + button.height,
     ).toBe(true);
+
+    // Closed, the settings change, opened again: the old line is not said while the core reads.
+    await answerNow(page, "reviews");
+    await expect(row).toHaveAccessibleDescription(
+      `${text.asClient}. ${text.clientReviews}`,
+    );
+    await more.click();
+    await expect(menu).toBeHidden();
+    await answerWith(page, OP, { prompts: "does_not_ask" });
+    await holdAnswers(page, OP);
+    await more.click();
+    await answerIsLate(page);
+    await expect(row).toHaveAccessibleDescription(text.asClient);
+    await releaseAnswers(page);
+    await expect(row).toHaveAccessibleDescription(
+      `${text.asClient}. ${text.clientDoesNotAsk}`,
+    );
   });
 
   // Event: the core reads the client's version for the first time while the person presses.

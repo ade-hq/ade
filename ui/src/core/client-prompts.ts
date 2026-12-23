@@ -60,9 +60,14 @@ export function createClientPrompts(input: {
     const args = input.args();
     return args && JSON.stringify(args);
   };
+  let asked: string | undefined;
   createEffect(
     () => ({ core: input.client(), key: key(), returns: returns() }),
     ({ core, key }) => {
+      // Another start, or a menu opened again, is not told the answer of the last one. A person
+      // who only comes back to the window keeps the line until the new answer is in.
+      if (!core || key !== asked) setAnswer(undefined);
+      asked = key;
       if (!core || !key) return;
       let active = true;
       const told = (prompts: ClientPrompts | undefined) => {
