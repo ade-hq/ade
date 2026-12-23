@@ -51,6 +51,47 @@ pub const OWN_WINDOW_FRAME: bool = cfg!(target_os = "linux");
 /// anyway on macOS, where the web view is part of the system.
 pub const WEBVIEW_MUST_BE_FOUND: bool = cfg!(not(target_os = "macos"));
 
+/// Whether the app stays when its last window closes: on macOS, where the Dock opens the window
+/// again and a quit is a request of its own.
+pub const APP_OUTLIVES_WINDOW: bool = cfg!(target_os = "macos");
+
+#[cfg(target_os = "macos")]
+pub use crate::macos::on_quit_request;
+
+/// Elsewhere the app ends with its window, and closing the window is the only way to end it.
+#[cfg(not(target_os = "macos"))]
+pub fn on_quit_request(
+    _may_quit: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<(), crate::PlatformError> {
+    Ok(())
+}
+
+/// A click on the app's Dock icon, as `Some(whether a window of the app is visible)`. A macro keeps
+/// the event only macOS has out of other builds and Tauri out of the core's dependencies.
+#[macro_export]
+#[cfg(target_os = "macos")]
+macro_rules! dock_click {
+    ($event:expr) => {
+        match $event {
+            ::tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => Some(*has_visible_windows),
+            _ => None,
+        }
+    };
+}
+
+/// Only macOS has a Dock.
+#[macro_export]
+#[cfg(not(target_os = "macos"))]
+macro_rules! dock_click {
+    ($event:expr) => {{
+        let _ = $event;
+        None::<bool>
+    }};
+}
+
 /// How the desktop WebView can persist each account in its own browser profile.
 pub enum WebviewProfile {
     Directory,

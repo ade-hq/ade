@@ -1,5 +1,6 @@
 // The rail's pages: «Агенты» with every project's roles (ADE-182), «Лимиты»
-// and «Ресурсы», «Настройки» in sections, and «Обзор» with what waits.
+// and «Ресурсы», «Настройки» in sections, and «Обзор» with what waits and,
+// under it, what each project is doing now.
 import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { CurrentRestoreSummary } from "../core/RestoreSummary";
@@ -8,6 +9,7 @@ import { strings } from "../strings";
 import { GlobalRoster } from "../team/GlobalRoster";
 import { LocalModelsPage } from "../usage/LocalModelsPage";
 import { UsagePage } from "../usage/UsagePages";
+import { ProjectSummary } from "../waiting/ProjectSummary";
 import { useWaiting } from "../waiting/waiting";
 import { WaitingOverview } from "../waiting/WaitingOverview";
 import type { WaitingOpeners } from "../waiting/WaitingRows";
@@ -77,22 +79,30 @@ export function SectionPage(props: {
           </Show>
           <Show when={waiting()}>
             {(known) => (
-              <WaitingOverview
-                waiting={known()}
-                open={props.open}
-                empty={
-                  <Show when={!hasRestore()}>
-                    <LaterNote
-                      title={
-                        core
-                          ? strings.overview.waiting.empty
-                          : text.sectionLater
-                      }
-                      said={text.sectionText.overview}
-                    />
-                  </Show>
-                }
-              />
+              <>
+                <WaitingOverview
+                  waiting={known()}
+                  open={props.open}
+                  empty={
+                    <Show when={!hasRestore()}>
+                      <Show
+                        when={core}
+                        fallback={
+                          <LaterNote
+                            title={text.sectionLater}
+                            said={text.sectionText.overview}
+                          />
+                        }
+                      >
+                        <p class="section-empty waiting-none">
+                          {strings.overview.waiting.empty}
+                        </p>
+                      </Show>
+                    </Show>
+                  }
+                />
+                <ProjectSummary waiting={known()} open={props.open} />
+              </>
             )}
           </Show>
         </Match>

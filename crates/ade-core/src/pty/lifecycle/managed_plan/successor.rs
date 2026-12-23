@@ -1,0 +1,195 @@
+//! The request for work that another account takes over: a move, a failback, a recovery or a
+//! restart whose own account has no room (pick.md, "The agent's own model and effort").
+
+use super::super::roles;
+use super::*;
+use crate::{
+    pick::{Intent, Prior, Purpose, Request, Risk, Successor, Tuple},
+    wire::{agents::AdapterSessionMode, pick::DecisionResult},
+};
+
+/// The pair a role's session runs on and the agent's own one, which an earlier move may have
+/// replaced.
+struct Pairs {
+    running: Tuple,
+    own: Tuple,
+}
+
+impl Pairs {
+    /// `None` for a role without a saved model: nobody knows what its client chose.
+    fn of(store: &Store, role: &AdapterRole) -> Result<Option<Self>> {
+        let Some(model) = &role.model else {
+            return Ok(None);
+        };
+        let row = roles::role_terminal(store, role)?;
+        let level = match role.effort.as_deref().and_then(level) {
+            None => store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?
+                .and_then(|adapter| adapter.binding.effort.as_deref().and_then(level)),
+            named => named,
+        };
+        let running = Tuple {
+            client: role.client,
+            model: model.clone(),
+            // Antigravity writes the effort into the model id.
+            effort: level.filter(|_| role.client != AccountClient::Antigravity),
+        };
+        let own = before(store, role, &row)?.unwrap_or_else(|| running.clone());
+        Ok(Some(Self { running, own }))
+    }
+
+    /// Whether the agent is on another model than its own.
+    fn moved(&self) -> bool {
+        self.running.client != self.own.client || self.running.model != self.own.model
+    }
+
+    /// The order before the table. With one model there is one pair, the agent's own.
+    fn in_order(&self) -> Vec<Tuple> {
+        let running = self.moved().then(|| self.running.clone());
+        running.into_iter().chain([self.own.clone()]).collect()
+    }
+
+    fn request(
+        self,
+        role: &AdapterRole,
+        kind: Kind,
+        account_id: &str,
+        pairs: Vec<Tuple>,
+        table: bool,
+    ) -> Request {
+        let resumable = (role.session.as_ref()).is_some_and(|session| session.resumable);
+        Request {
+            intent: Intent::Successor(Successor {
+                prior: Prior {
+                    kind,
+                    risk: if kind == Kind::Critical {
+                        Risk::High
+                    } else {
+                        Risk::Medium
+                    },
+                    needs: BTreeSet::new(),
+                    tuple: self.running,
+                    tier: None,
+                    account_id: account_id.into(),
+                    session_verified: resumable,
+                },
+                own: self.own,
+                pairs,
+                table,
+                fresh: BTreeSet::new(),
+            }),
+            ..by_table(role, kind)
+        }
+    }
+}
+
+/// The level of a saved effort. The ones above the order count as its last.
+fn level(name: &str) -> Option<Effort> {
+    match name {
+        "ultracode" | "ultra" => Some(Effort::Max),
+        name => effort(name),
+    }
+}
+
+/// The pair the agent had before the plan gave it the one it has. The launches of its session
+/// lead back to that choice; a new session that the plan did not choose ends the search. A
+/// replacement that never started has no launch here, and the role kept its pair.
+fn before(store: &Store, role: &AdapterRole, row: &TerminalRecord) -> Result<Option<Tuple>> {
+    for generation in (1..=row.generation).rev() {
+        let made = store
+            .pick_decision_of(&row.id, generation)
+            .map_err(store_failure)?;
+        if let Some(made) = made
+            && let DecisionResult::Selected { selection } = &made.result
+            && selection.tuple.client == role.client
+            && Some(&selection.tuple.model) == role.model.as_ref()
+            && selection.launch_effort.map(Effort::name) == role.effort.as_deref()
+        {
+            return Ok(made.own);
+        }
+        let began = store
+            .claude_generation(&row.id, generation)
+            .map_err(store_failure)?
+            .is_some_and(|adapter| adapter.binding.session_mode == AdapterSessionMode::New);
+        if began {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// The same work by the kind's table alone, for a role that has no pair of its own.
+fn by_table(role: &AdapterRole, kind: Kind) -> Request {
+    Request {
+        purpose: Purpose::Move,
+        ..new_start(&role.project_id, kind, false)
+    }
+}
+
+/// Another account for work that leaves this one: a move at a limit or a gate, a recovery, or a
+/// restart without room on the session's own account.
+pub(in crate::pty::lifecycle) fn successor(
+    store: &Store,
+    role: &AdapterRole,
+    kind: Kind,
+    account_id: &str,
+) -> Result<Request> {
+    Ok(match Pairs::of(store, role)? {
+        Some(pairs) => {
+            let order = pairs.in_order();
+            pairs.request(role, kind, account_id, order, true)
+        }
+        None => by_table(role, kind),
+    })
+}
+
+/// Back to the account the agent left with this generation, and the accounts of the plan that this
+/// leaves out. `None` when no pair of the agent belongs there.
+pub(in crate::pty::lifecycle) fn failback(
+    store: &Store,
+    plan: &EffectiveAccountPlan,
+    role: &AdapterRole,
+    kind: Kind,
+    account_id: &str,
+    (left, generation): (&str, u64),
+) -> Result<Option<(Request, BTreeSet<String>)>> {
+    let everywhere = BTreeSet::new();
+    let left_client = store
+        .account(left)
+        .map_err(store_failure)?
+        .map(|row| row.account.client);
+    let Some(pairs) = Pairs::of(store, role)? else {
+        return Ok(Some((by_table(role, kind), everywhere)));
+    };
+    let fits = |pair: &&Tuple| Some(pair.client) == left_client;
+    let moved = pairs.moved();
+    let Some(pair) = [&pairs.own, &pairs.running].into_iter().find(fits).cloned() else {
+        // An agent that ran there without a model left the account on one nobody recorded.
+        let row = roles::role_terminal(store, role)?;
+        let unnamed = store
+            .claude_generation(&row.id, generation)
+            .map_err(store_failure)?
+            .is_some_and(|adapter| adapter.binding.model.is_none());
+        return Ok(unnamed.then(|| (by_table(role, kind), everywhere)));
+    };
+    let request = pairs.request(role, kind, account_id, vec![pair], false);
+    let excluded = if moved {
+        // The plan's order says nothing about an agent that is on another model for now.
+        others(plan, left)
+    } else {
+        everywhere
+    };
+    Ok(Some((request, excluded)))
+}
+
+/// This account cannot take the session over, so the work would start a new one there, and what
+/// keeps new sessions out counts. `false` when the choice already said so.
+pub(in crate::pty::lifecycle) fn start_fresh_on(request: &mut Request, chosen: &Pick) -> bool {
+    match &mut request.intent {
+        Intent::Successor(successor) if chosen.selected.session != pick::SessionUse::New => {
+            successor.fresh.insert(chosen.selected.account_id.clone())
+        }
+        _ => false,
+    }
+}

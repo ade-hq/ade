@@ -151,6 +151,7 @@ pub(super) fn window_view(
         ends_by,
         state,
         forecast: None,
+        room_percent: None,
     }
 }
 
@@ -624,6 +625,7 @@ pub(super) fn compute(
             api_grant: None,
             qwen_console_why,
             ceiling,
+            pace: None,
             projects: related,
         };
         let rank = if project.is_some() {

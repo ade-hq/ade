@@ -17,6 +17,7 @@ import {
 import type { JSX } from "@solidjs/web";
 import { strings } from "../strings";
 import { ChevronDown } from "./icons";
+import { pointerMoved } from "./pointer-moved";
 import "./dropdown.css";
 
 export interface DropdownOption<T extends string> {
@@ -460,7 +461,8 @@ export function Dropdown<T extends string>(props: {
                       }
                       lang={option.lang}
                       onPointerMove={() => {
-                        if (!option.disabled) setActive(index);
+                        if (pointerMoved() && !option.disabled)
+                          setActive(index);
                       }}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => choose(index)}

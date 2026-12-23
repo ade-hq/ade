@@ -23,7 +23,7 @@ adehq is an app for working with AI coding agents, alone or as a team. This docu
 
 ## The rail
 
-The left rail has these sections, in order, as the chosen layout draws them: Projects, Agents (the agents of every project and the team members, with their clients, accounts and connection), Overview (everything that waits for the user, across all projects, in one list), Limits, Resources (token usage, a rating of models and how many tasks each closed, and the load on the computer), and the app's Settings. Settings is split into sections with their own list: General, Accounts, Notifications, Access, Projects folder, and a Developer section with the demo data, which the owner's own app shows only when it is switched on in General.
+The left rail has these sections, in order, as the chosen layout draws them: Projects, Agents (the agents of every project and the team members, with their clients, accounts and connection), Overview (everything that waits for the user, across all projects, in one list, and under it what each project is doing now: who stands and why, who works on which task, and what is left of its limits), Limits, Resources (token usage, a rating of models and how many tasks each closed, and the load on the computer), and the app's Settings. Settings is split into sections with their own list: General, Accounts, Notifications, Access, Projects folder, and a Developer section with the demo data, which the owner's own app shows only when it is switched on in General.
 
 ## Folders on disk
 

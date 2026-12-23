@@ -29,6 +29,7 @@ import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   createLaunchPreview,
+  isPaused,
   launchLine,
   shownArgs,
 } from "./launch-account";
@@ -40,7 +41,7 @@ import {
   unverifiedLaunch,
   useRoleControl,
 } from "./RoleControl";
-import { roleStateLabel, UnreadMail } from "./RoleTabHeader";
+import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -163,6 +164,7 @@ function RoleRow(props: {
             shown={props.terminal.unread_mail}
             count={props.terminal.unread_mail_count}
           />
+          <DeafMark shown={props.terminal.deaf} />
           <HookStatusChip
             terminal={props.terminal}
             launchNoticeShown={
@@ -314,8 +316,13 @@ function WaitingRow(props: {
   const naming = () => planMode() === "loading" || launch.loading();
   const account = () =>
     (naming() ? strings.accounts.plan.checking : undefined) ??
-    launchLine(launch.preview(), "new", undefined, (id) =>
-      accountName(props.controls.accounts(), id),
+    launchLine(
+      launch.preview(),
+      "new",
+      undefined,
+      (id) => accountName(props.controls.accounts(), id),
+      // This row has no list of accounts to send the person to.
+      strings.core.paused.noPlanHere,
     ) ??
     live.accountAtLaunch;
   const start = () => {
@@ -356,7 +363,11 @@ function WaitingRow(props: {
             {rosterModel(props.role)}
           </ClientName>
         </span>
-        <span class="agent-row-account" title={account()}>
+        <span
+          class="agent-row-account"
+          data-paused={!naming() && isPaused(launch.preview()) ? "" : undefined}
+          title={account()}
+        >
           {account()}
         </span>
         <span class="agent-row-state">

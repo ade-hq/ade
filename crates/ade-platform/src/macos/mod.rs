@@ -18,6 +18,8 @@ mod paths;
 pub(crate) use paths::path_for_file;
 mod process;
 mod pty;
+mod quit;
+pub use quit::on_quit_request;
 mod secrets;
 mod shell;
 

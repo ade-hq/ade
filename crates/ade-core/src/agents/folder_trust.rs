@@ -154,7 +154,7 @@ fn folder_key(path: &Path) -> io::Result<String> {
     path.to_str().map(str::to_owned).ok_or_else(invalid_config)
 }
 
-fn same_folder(saved: &Path, folder: &Path) -> bool {
+pub(super) fn same_folder(saved: &Path, folder: &Path) -> bool {
     saved.is_absolute()
         && if host_os() == HostOs::Windows {
             saved

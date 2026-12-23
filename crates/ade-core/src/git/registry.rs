@@ -282,7 +282,7 @@ fn list(context: &GitContext<'_>, args: ListArgs, reconciling: bool) -> Result<L
             )?;
             item.status = Some(WorktreeStatus {
                 modified: counts.modified,
-                untracked: counts.untracked,
+                untracked: counts.untracked.len() as u64,
                 ignored: counts.ignored.len() as u64,
                 upstream: counts.upstream,
                 ahead: counts.ahead,
@@ -1019,6 +1019,11 @@ fn refreshed(
     settled: &BTreeSet<String>,
 ) -> WorktreeRecord {
     if item.prunable.is_some() {
+        // Git says this of a folder without its `.git` file too. What a cut-off removal left stays
+        // a failure, or nobody would finish it (§4.4.6).
+        if super::cleanup::cut_off(&row).is_some() && super::cleanup::is_left(context, &row) {
+            return row;
+        }
         row.state = State::Missing;
         row.prunable_reason.clone_from(&item.prunable);
         row.failure = None;

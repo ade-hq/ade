@@ -251,9 +251,19 @@ async fn a_core_lost_between_admission_and_start_leaves_an_interrupted_decision(
     assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
     core.thread.take().unwrap().join().unwrap().unwrap();
     // A new file, not new contents: a connection still open to the old one would hold its lock.
-    fs::remove_file(state.join("ade.sqlite3")).unwrap();
+    // The monitor of the launched generation runs on the test's runtime and can still hold the old
+    // one for a moment after the stop; Windows refuses the removal until it lets go.
+    wait_blocking("the first core's last hold on its store", || {
+        fs::remove_file(state.join("ade.sqlite3")).is_ok()
+    });
     for name in ["ade.sqlite3-wal", "ade.sqlite3-shm"] {
-        let _ = fs::remove_file(state.join(name));
+        if let Err(error) = fs::remove_file(state.join(name)) {
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::NotFound,
+                "{name}: {error}"
+            );
+        }
     }
     fs::copy(&lost, state.join("ade.sqlite3")).unwrap();
     {

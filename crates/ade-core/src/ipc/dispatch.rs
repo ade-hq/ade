@@ -189,6 +189,8 @@ impl Call {
                 | Request::WorktreeRemove(_)
                 | Request::WorktreePin(_)
                 | Request::WorktreeCleanupPlan(_)
+                | Request::WorktreeCleanupLog(_)
+                | Request::WorktreeChanges(_)
                 | Request::EventWait(_)
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
@@ -208,6 +210,7 @@ impl Call {
                 | Request::RoleSetSandbox(_)
                 | Request::RoleSetProfile(_)
                 | Request::RoleApplyPermissionDefault(_)
+                | Request::AgentClientPrompts(_)
                 | Request::RoleSetControl(_)
                 | Request::RoleRecoverySet(_)
                 | Request::RoleKeep(_)
@@ -296,6 +299,7 @@ impl Service {
             || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
             || (crate::wire::worktrees::CLEANUP_OPS.contains(&op.as_str())
                 && !features.worktree_cleanup)
+            || (op == crate::wire::worktrees::CHANGES_OP && !features.worktree_changes)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -409,6 +413,15 @@ impl Service {
                         && self.pty.prompt_phone_hint(self, args, binding.peer_parent);
                     Ok(object(crate::wire::agents::PromptContextResult { phone }))
                 }
+                Ok(Request::AdapterStopContext(request)) if call.agents => {
+                    let args = &request.args;
+                    let text = binding
+                        .admits_generation(&args.terminal_id, args.generation)
+                        .then(|| self.pty.stop_request(self, args))
+                        .flatten()
+                        .map(str::to_owned);
+                    Ok(object(crate::wire::agents::StopContextResult { text }))
+                }
                 Ok(Request::CoreStatus(_)) => Err(refusal),
                 _ => self.trace_control_refusal(principal, &call.trace.op, Err(refusal)),
             };
@@ -417,7 +430,9 @@ impl Service {
         }
         if matches!(
             call.trace.op.as_str(),
-            crate::wire::control::COMPACTION_OP | crate::wire::agents::PROMPT_CONTEXT_OP
+            crate::wire::control::COMPACTION_OP
+                | crate::wire::agents::PROMPT_CONTEXT_OP
+                | crate::wire::agents::STOP_CONTEXT_OP
         ) {
             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
             self.finish_call(connection, id, call.trace, Err(refusal));
@@ -719,6 +734,16 @@ impl Service {
                 "Negotiate accounts before passing terminal bindings",
                 false,
                 json!({"pointer": "/args/accounts"}),
+            ));
+        }
+        if !call.features.worktree_cleanup
+            && matches!(request, Request::WorktreeRemove(call) if call.args.cleanup.is_some())
+        {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "Negotiate worktree_cleanup before removing by the list",
+                false,
+                json!({"pointer": "/args/cleanup"}),
             ));
         }
         let agents = call.agents;
@@ -1872,6 +1897,15 @@ fn dispatch_module(
         Request::WorktreeCleanupPlan(call) => service.with_git_context(store, |context| {
             git_response(git::cleanup_plan(context, &call.args))
         }),
+        Request::WorktreeCleanupLog(call) => service.with_git_context(store, |context| {
+            git_response(git::cleanup_log(context, &call.args))
+        }),
+        Request::WorktreeChanges(call) => {
+            let _permit = task_calls::reading_permit()?;
+            service.with_git_context(store, |context| {
+                git_response(git::worktree_changes(context, &call.args))
+            })
+        }
         Request::WorktreeCreate(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
             let approval = approvals::Request::for_receipt(
@@ -1990,13 +2024,20 @@ fn dispatch_module(
             .pty
             .apply_permission_default(service, store, principal, &call.args)
             .map(object),
+        Request::AgentClientPrompts(call) => {
+            crate::pty::client_prompts(service, store, &call.args).map(object)
+        }
         Request::RoleSetControl(call) => service
             .pty
             .set_role_control(service, store, principal, &call.args)
             .map(object),
-        Request::AdapterCompactionContext(_) | Request::AdapterPromptContext(_) => Err(
-            grants::denied(principal.set, &features.trace.op, "capability_required"),
-        ),
+        Request::AdapterCompactionContext(_)
+        | Request::AdapterPromptContext(_)
+        | Request::AdapterStopContext(_) => Err(grants::denied(
+            principal.set,
+            &features.trace.op,
+            "capability_required",
+        )),
         Request::RoleKeep(call) => {
             let approval = approvals::Request::by_value(
                 principal,

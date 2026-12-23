@@ -252,7 +252,6 @@
               "kind": "subscription",
               "overage": "none",
               "current_ceiling": null,
-              "reserve_ceiling": 95,
               "switch_ceiling": null,
               "ceiling": null,
               "is_default": false

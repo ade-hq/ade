@@ -4,11 +4,21 @@ import { pathToFileURL } from "node:url";
 
 // How many shards each browser engine has in a full run. gate.yml cannot import
 // this, so scripts/check-policy.mjs compares its numbers with these.
-export const browserShards = { webkit: 4, chromium: 3 };
+export const browserShards = { webkit: 5, chromium: 4 };
 
 export function shardNumbers(engine) {
   return Array.from({ length: browserShards[engine] }, (_, index) =>
     String(index + 1),
+  );
+}
+
+export const engineNames = { webkit: "WebKit", chromium: "Chromium" };
+
+// The names of an engine's jobs in a full run, as GitHub lists them.
+export function browserJobNames(engine) {
+  return shardNumbers(engine).map(
+    (shard) =>
+      `Browser e2e (${engineNames[engine]}) shard ${shard}/${browserShards[engine]}`,
   );
 }
 

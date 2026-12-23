@@ -15,6 +15,10 @@ import type {
   Session_SandboxAvailability,
 } from "../src/ipc/wire.generated";
 
+// No case leans on another, so each free worker takes the next one: in one process this file was
+// the longest of its part.
+test.describe.configure({ mode: "parallel" });
+
 const projectId = "01a254bc-f780-7001-8001-5eed00000101";
 const sandboxId = "01a254bc-f780-7001-8001-5eed00000102";
 const terminalId = "01a254bc-f780-7002-8002-5eed00000101";

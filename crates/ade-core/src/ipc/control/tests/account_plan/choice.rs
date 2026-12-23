@@ -6,15 +6,15 @@ use crate::{store::Store, wire::accounts::AccountBinding};
 const HOUR: i64 = 3_600_000;
 
 /// A role of the plan with a verified, idle first session.
-struct Working {
-    started: Value,
-    launch: Launch,
-    peer: Client,
+pub(super) struct Working {
+    pub(super) started: Value,
+    pub(super) launch: Launch,
+    pub(super) peer: Client,
 }
 
 impl Working {
     /// `named`: the person names the account; without it the plan picks one.
-    async fn start(
+    pub(super) async fn start(
         core: &Core,
         owner: &mut Client,
         project: &str,
@@ -43,11 +43,11 @@ impl Working {
         }
     }
 
-    fn terminal(&self) -> &Value {
+    pub(super) fn terminal(&self) -> &Value {
         &self.started["terminal"]
     }
 
-    fn args(&self, generation: u64, extra: Value) -> Value {
+    pub(super) fn args(&self, generation: u64, extra: Value) -> Value {
         let mut args = json!({"role_id":self.started["role"]["id"],
             "expect_generation":generation, "grace_ms":0, "session":"new"});
         for (name, value) in extra.as_object().unwrap() {
@@ -56,7 +56,12 @@ impl Working {
         args
     }
 
-    async fn relaunch(&self, owner: &mut Client, generation: u64, extra: Value) -> Value {
+    pub(super) async fn relaunch(
+        &self,
+        owner: &mut Client,
+        generation: u64,
+        extra: Value,
+    ) -> Value {
         let args = self.args(generation, extra);
         owner.mutation("agent.relaunch", args, Uuid::now_v7()).await
     }
@@ -69,7 +74,7 @@ impl Working {
     }
 
     /// Nothing started and nothing stopped.
-    fn assert_untouched(&self, core: &Core, generation: u64) {
+    pub(super) fn assert_untouched(&self, core: &Core, generation: u64) {
         assert_no_launch(core);
         assert!(terminal_generation(core, self.terminal(), generation).is_some());
     }

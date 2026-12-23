@@ -1,4 +1,4 @@
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use super::{
     Millis, Store, StoreError,
@@ -22,11 +22,30 @@ pub(crate) struct SessionIdentity {
     pub(crate) expires_at: Millis,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct ProjectCompactionSettings {
     pub rule_paths: Vec<String>,
     pub decisions_path: Option<String>,
     pub records_directory: Option<String>,
+}
+
+pub(super) fn put_compaction_settings(
+    connection: &Connection,
+    project: &str,
+    settings: &ProjectCompactionSettings,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO project_compaction_settings VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(project_id) DO UPDATE SET rule_paths = excluded.rule_paths,
+         decisions_path = excluded.decisions_path, records_directory = excluded.records_directory",
+        params![
+            project,
+            serde_json::to_string(&settings.rule_paths)?,
+            settings.decisions_path,
+            settings.records_directory
+        ],
+    )?;
+    Ok(())
 }
 
 impl Store {
@@ -162,14 +181,7 @@ impl Store {
         project: &str,
         settings: &ProjectCompactionSettings,
     ) -> Result<(), StoreError> {
-        self.connection.execute(
-            "INSERT INTO project_compaction_settings VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(project_id) DO UPDATE SET rule_paths = excluded.rule_paths,
-             decisions_path = excluded.decisions_path, records_directory = excluded.records_directory",
-            params![project, serde_json::to_string(&settings.rule_paths)?,
-                settings.decisions_path, settings.records_directory],
-        )?;
-        Ok(())
+        put_compaction_settings(&self.connection, project, settings)
     }
 
     pub(crate) fn control_consents(

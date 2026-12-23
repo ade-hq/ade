@@ -8,8 +8,12 @@ use uuid::Uuid;
 
 use crate::{
     store::HistoryRow,
-    wire::accounts::{
-        AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict, parse_limit_timestamp,
+    wire::{
+        accounts::{
+            AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict,
+            parse_limit_timestamp,
+        },
+        terminals::RestartObstacle,
     },
 };
 
@@ -31,6 +35,9 @@ pub(crate) struct Standings {
     /// The finished passes, so that a test knows when what it wrote has been looked at.
     #[cfg(test)]
     pub looks: std::sync::atomic::AtomicU64,
+    /// Where a test holds the restart of a terminal, right before its stop.
+    #[cfg(test)]
+    pub parked: Mutex<HashMap<String, std::sync::Arc<crate::pty::tests_hook::Gate>>>,
 }
 
 impl Standings {
@@ -198,6 +205,12 @@ pub(crate) struct Standing {
     pub outcome: Option<Outcome>,
     /// How many lines the person had sent to the terminal by then.
     pub submissions: u64,
+    /// Why the core does not restart it, asked again at every look.
+    pub obstacle: Option<RestartObstacle>,
+    /// When a refused restart is tried again.
+    pub retry_at: Option<i64>,
+    /// The core is restarting it now.
+    pub restarting: bool,
 }
 
 impl Standing {
@@ -214,13 +227,17 @@ impl Standing {
             stands_at: None,
             outcome: None,
             submissions: 0,
+            obstacle: None,
+            retry_at: None,
+            restarting: false,
         }
     }
 
-    /// As if the proof had come `by` earlier.
+    /// As if the proof and the last refusal had come `by` earlier.
     #[cfg(test)]
     pub(crate) fn age_proof(&mut self, by: i64) {
         self.proved_at = self.proved_at.map(|at| at - by);
+        self.retry_at = self.retry_at.map(|at| at - by);
     }
 
     pub(crate) fn proved(&self) -> bool {
@@ -262,11 +279,28 @@ impl Standing {
             reading.source != LimitSource::ClaudeStatusline
                 && reading.verdict != LimitVerdict::Unknown
         });
-        !(self.awaited.is_none() && self.nothing_awaited)
-            && at >= self.due
+        !(self.awaited.is_none() && self.nothing_awaited) && self.may_ask(at)
+    }
+
+    /// Whether the account may be read again now.
+    pub(crate) fn may_ask(&self, at: i64) -> bool {
+        at >= self.due
             && self
                 .asked_since
                 .is_none_or(|since| at.saturating_sub(since) < GIVE_UP_MS)
+    }
+
+    /// The last reading decides without a new one. When it shows no room `until` a reset, the
+    /// account is read again only then, with the short delays from the start. Room that came
+    /// before that reset leaves nothing to wait for.
+    pub(crate) fn answered(&mut self, until: Option<i64>, at: i64) {
+        self.asked_since = None;
+        if let Some(until) = until {
+            self.asked = 0;
+            self.due = until;
+        } else {
+            self.due = self.due.min(at.saturating_add(PROBE_DELAYS_MS[0]));
+        }
     }
 
     /// The account was asked at `at`, whatever came of it.
@@ -307,6 +341,11 @@ impl Standing {
             *self = again;
         }
         awaits
+    }
+
+    /// The reset, once the second look found the role standing after it.
+    pub(crate) fn stood(&self) -> Option<i64> {
+        self.stands_at.and_then(|_| self.resets_at())
     }
 
     pub(crate) fn resets_at(&self) -> Option<i64> {
@@ -397,6 +436,17 @@ mod tests {
         assert!(!standing.still_stands(true, read_at + GOES_ON_BOUND));
         assert!(standing.still_stands(false, read_at + GOES_ON_BOUND + 1));
         assert!(!standing.still_stands(false, read_at + GOES_ON_BOUND + 2));
+    }
+
+    #[test]
+    fn room_that_comes_before_the_awaited_reset_is_read_again_within_a_minute() {
+        let mut standing = standing();
+        standing.answered(Some(WEEK), RESET);
+        assert!(!standing.may_ask(WEEK - 1));
+        assert!(standing.may_ask(WEEK));
+        standing.answered(None, RESET);
+        assert!(!standing.may_ask(RESET + MINUTE - 1));
+        assert!(standing.may_ask(RESET + MINUTE));
     }
 
     #[test]

@@ -179,6 +179,38 @@ fn windows_private_file_descriptor() {
     });
 }
 
+/// The removal of a checkout takes out junctions alone: not folders, and not what a junction leads
+/// to (core-ipc 4.4.5).
+#[test]
+fn a_junction_is_told_from_a_folder_and_removed_without_its_target() {
+    bounded(
+        "a_junction_is_told_from_a_folder_and_removed_without_its_target",
+        || {
+            let env = native_own_paths("junction_removal");
+            let (target, link) = (env.dir.join("target"), env.dir.join("link"));
+            fs::create_dir_all(&target).expect("dirs");
+            fs::write(target.join("file"), "somebody's").expect("file");
+            let made = Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([&link, &target])
+                .status()
+                .expect("run mklink");
+            assert!(made.success());
+            let is_junction = |path: &Path| {
+                let metadata = fs::symlink_metadata(path).expect("metadata");
+                ade_platform::is_junction(path, &metadata).expect("the entry can be asked")
+            };
+            assert!(is_junction(&link));
+            assert!(!is_junction(&target));
+            assert!(!is_junction(&target.join("file")));
+            fs::remove_dir(&link).expect("remove the junction");
+            assert!(fs::symlink_metadata(&link).is_err());
+            let kept = fs::read_to_string(target.join("file")).expect("the target stays");
+            assert_eq!(kept, "somebody's");
+        },
+    );
+}
+
 /// A junction (made without any privilege, unlike a symbolic link) is followed by
 /// `canonicalize` and refused by `ensure_private_dir` (4.3, 4.6).
 #[test]

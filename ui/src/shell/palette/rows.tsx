@@ -38,6 +38,7 @@ import {
   UsersIcon,
 } from "../icons";
 import { projectTabRegistry } from "../../team/ProjectTabs";
+import { pointerMoved } from "../pointer-moved";
 import { railRegistry } from "../section-list";
 import type { Row } from "./results";
 
@@ -182,7 +183,7 @@ export function PaletteRow(props: {
         aria-describedby={described()}
         onClick={() => props.onChoose()}
         onPointerMove={() => {
-          if (!props.selected) props.onHover();
+          if (pointerMoved() && !props.selected) props.onHover();
         }}
       >
         <span class="palette-mark" aria-hidden="true">

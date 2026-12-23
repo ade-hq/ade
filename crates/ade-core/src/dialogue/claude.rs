@@ -30,9 +30,18 @@ impl Source for Claude {
         }
         let mut items = Items::new(offset, at(&row["timestamp"]), options);
         match row["type"].as_str() {
+            // Claude's own summary, recorded under the person's role.
+            Some("user") if row["isCompactSummary"] == true => {
+                items.compaction(&result_text(&row["message"]["content"]));
+            }
+            // The output of a finished `/compact`: the hooks' commands and answers.
+            Some("user") if row["repeatsCompactSummary"] == true => {}
             Some("user") => {
                 items.record(&row["uuid"]);
-                user(&row["message"]["content"], &mut items);
+                match compact_command(&row["message"]["content"]) {
+                    Some(typed) => items.message(DialogueRole::User, &typed),
+                    None => user(&row["message"]["content"], &mut items),
+                }
             }
             Some("assistant") => assistant(&row, &mut items),
             Some("system") => {
@@ -51,6 +60,18 @@ impl Source for Claude {
         }
         items.finish()
     }
+}
+
+/// `/compact` as the person typed it, from the row Claude Code writes for the command.
+fn compact_command(content: &Value) -> Option<String> {
+    let row = content
+        .as_str()?
+        .strip_prefix("<command-name>/compact</command-name>")?;
+    let words = row
+        .split_once("<command-args>")
+        .and_then(|(_, rest)| rest.rsplit_once("</command-args>"))
+        .map_or("", |(words, _)| words);
+    Some(format!("/compact {}", words.trim()).trim_end().into())
 }
 
 fn user(content: &Value, items: &mut Items) {

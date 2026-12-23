@@ -162,6 +162,9 @@ pub struct DecisionRecord {
     /// The first candidate that slowing down near a limit kept from being chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slowed_from: Option<SlowedFrom>,
+    /// The agent's own pair, when another account took its work over with another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Tuple>,
     pub considered: Vec<Candidate<String>>,
     pub excluded_makers: Vec<TaskVendor>,
 }

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ade_platform::{
-    BootId, CanonicalPath, ExitStatus, FileId, PlatformError, ProcessIdentity, RecordedTree,
+    BootId, CanonicalPath, ExitStatus, FileId, InstanceGuard, PlatformError, ProcessIdentity,
+    RecordedTree,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -91,6 +92,21 @@ pub enum StoreError {
         revision: i64,
     },
     ManagedAccountPlan,
+}
+
+impl StoreError {
+    /// Whether another connection's lock on the store caused this.
+    pub(crate) fn busy(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        match self {
+            Self::Open { cause, .. } => cause.busy(),
+            Self::Sqlite(error) => matches!(
+                error.sqlite_error_code(),
+                Some(DatabaseBusy | DatabaseLocked)
+            ),
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for StoreError {
@@ -500,8 +516,8 @@ pub struct Retention {
     pub terminals: usize,
 }
 
-/// The core's SQLite connection (§6.2). The supervisor holds the instance
-/// guard while the store is in use.
+/// The core's SQLite connection (§6.2). It shares the supervisor's instance
+/// guard, so the lock outlives the connection whoever drops the store last.
 pub struct Store {
     connection: rusqlite::Connection,
     installation_id: Uuid,
@@ -514,4 +530,12 @@ pub struct Store {
     profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
+    /// Fields drop in order: the instance lock goes only after `connection` has closed.
+    _instance: Option<Arc<InstanceGuard>>,
+}
+
+impl Store {
+    pub(crate) fn hold_instance(&mut self, guard: Arc<InstanceGuard>) {
+        self._instance = Some(guard);
+    }
 }
