@@ -55,14 +55,14 @@ impl Shells for ShellPath {
 
 type Step = Box<dyn FnOnce() -> Result<(), PlatformError> + Send>;
 
-/// Runs a step when the next file is synced, which in a confirmation is the new policy file,
-/// written before the store commits.
-struct OnSync {
+/// Runs a step when the new policy file is there, which in a confirmation is before the store
+/// commits. Other files are written meanwhile, such as the daily backup of a core that starts.
+struct OnStage {
     paths: Arc<dyn Paths>,
     step: Arc<Mutex<Option<Step>>>,
 }
 
-impl Paths for OnSync {
+impl Paths for OnStage {
     fn home(&self) -> &Path {
         self.paths.home()
     }
@@ -112,9 +112,18 @@ impl Paths for OnSync {
     }
 
     fn sync_file(&self, file: &File) -> Result<(), PlatformError> {
-        self.paths.sync_file(file)?;
-        let step = self.step.lock().unwrap().take();
-        step.map_or(Ok(()), |step| step())
+        self.paths.sync_file(file)
+    }
+
+    fn create_private_file(&self, path: &Path) -> Result<File, PlatformError> {
+        let file = self.paths.create_private_file(path)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with(".pick-policy-")
+            && let Some(step) = self.step.lock().unwrap().take()
+        {
+            step()?;
+        }
+        Ok(file)
     }
 
     fn durable_rename(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
@@ -147,7 +156,7 @@ struct Fixture {
     launches: mpsc::Receiver<Vec<String>>,
     /// The pick policy file.
     policy: PathBuf,
-    on_sync: Arc<Mutex<Option<Step>>>,
+    on_stage: Arc<Mutex<Option<Step>>>,
 }
 
 impl Fixture {
@@ -180,10 +189,10 @@ impl Fixture {
             .unwrap()
             .into();
         let paths = platform.paths.clone();
-        let on_sync = Arc::new(Mutex::new(None));
-        platform.paths = Arc::new(OnSync {
+        let on_stage = Arc::new(Mutex::new(None));
+        platform.paths = Arc::new(OnStage {
             paths: paths.clone(),
-            step: on_sync.clone(),
+            step: on_stage.clone(),
         });
         let policy = paths.dirs().config.join("pick-policy.json");
         let db = paths.dirs().state.join("ade.sqlite3");
@@ -230,7 +239,7 @@ impl Fixture {
             work: Value::Null,
             launches,
             policy,
-            on_sync,
+            on_stage,
         };
         let home = fixture.root.path().join("work");
         fs::create_dir(&home).unwrap();
@@ -354,8 +363,8 @@ impl Fixture {
         (*policy).clone()
     }
 
-    fn on_sync(&self, step: impl FnOnce() -> Result<(), PlatformError> + Send + 'static) {
-        *self.on_sync.lock().unwrap() = Some(Box::new(step));
+    fn on_stage(&self, step: impl FnOnce() -> Result<(), PlatformError> + Send + 'static) {
+        *self.on_stage.lock().unwrap() = Some(Box::new(step));
     }
 
     /// Everything the import must leave empty after a refusal.
@@ -853,9 +862,9 @@ fn a_damaged_policy_file_takes_no_rule() {
 fn a_policy_file_that_cannot_be_written_stops_the_whole_import() {
     let mut fixture = Fixture::new();
     let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
-    fixture.on_sync(|| {
+    fixture.on_stage(|| {
         Err(PlatformError::Io {
-            op: "sync a file",
+            op: "write a file",
             source: std::io::Error::other("full"),
         })
     });
@@ -879,7 +888,7 @@ fn the_same_confirmation_writes_the_rules_that_were_left_out() {
     let mut fixture = Fixture::new();
     let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
     let target = fixture.policy.clone();
-    fixture.on_sync(move || {
+    fixture.on_stage(move || {
         fs::create_dir(target).unwrap();
         Ok(())
     });
@@ -914,7 +923,7 @@ fn a_policy_file_edited_meanwhile_keeps_its_bytes() {
     let shown = fixture.rules(&router_rules(), &json!({}), &take(&["fable"]));
     let edited = own_policy(Effort::Medium);
     let (target, bytes) = (fixture.policy.clone(), edited.clone());
-    fixture.on_sync(move || {
+    fixture.on_stage(move || {
         fs::write(target, bytes).unwrap();
         Ok(())
     });

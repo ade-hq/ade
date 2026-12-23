@@ -167,7 +167,7 @@ pub(super) fn build(
         None
     };
     Ok(Rules {
-        view: (!rows.is_empty()).then(|| ImportRules {
+        view: (!rows.is_empty()).then_some(ImportRules {
             damaged: false,
             creates_file: !current.exists,
             rows,
