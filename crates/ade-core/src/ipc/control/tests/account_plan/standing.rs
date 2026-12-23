@@ -1,0 +1,913 @@
+//! A role that stands at its limit: its account is read beside the live session, and a reading
+//! newer than the reset is the proof (docs/contracts/recovery.md, a role that stands at its limit).
+use super::{
+    holds::{assert_held, hold, lift, store, write_hold},
+    *,
+};
+
+const PROVED: &str = "recovery.limit_reset_proved";
+const STANDS: &str = "recovery.stands_after_reset";
+const MINUTE: i64 = 60_000;
+
+/// What the vendor answers to a reading without a turn, and how often it was asked.
+#[derive(Default)]
+struct Vendor {
+    five_hour: Mutex<Option<(u8, i64)>>,
+    asked: AtomicUsize,
+}
+
+impl Vendor {
+    fn says(&self, used: u8, resets_at: i64) {
+        *self.five_hour.lock().unwrap() = Some((used, resets_at));
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+/// The fixture's Claude, which also answers readings. Without figures its answer is unreadable.
+fn with_readings(core: &mut Core) -> Arc<Vendor> {
+    // A reading asks the client for its version in the person's home, which this machine lacks.
+    fs::create_dir_all(core.service().platform.paths.home()).unwrap();
+    let vendor = Arc::new(Vendor::default());
+    let (send, launches) = mpsc::channel();
+    core.launches = launches;
+    let double = vendor.clone();
+    core.machine.register_program(
+        core.root.path().canonicalize().unwrap().join("bin/claude"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            let words: Vec<_> = args.iter().map(String::as_str).collect();
+            match words.as_slice() {
+                ["--version"] => ctx.write_out(b"2.1.318 (Claude Code)\n").unwrap(),
+                ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
+                                        "configDirectory": home.map(PathBuf::from)});
+                    ctx.write_out(status.to_string().as_bytes()).unwrap();
+                }
+                ["--safe-mode", ..] => {
+                    let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
+                    assert_eq!(request["request"]["subtype"], "get_usage");
+                    double.asked.fetch_add(1, Ordering::SeqCst);
+                    let Some((used, reset)) = *double.five_hour.lock().unwrap() else {
+                        ctx.write_out(b"unreadable\n").unwrap();
+                        return;
+                    };
+                    let answer = json!({"type": "control_response", "response": {
+                        "subtype": "success", "request_id": request["request_id"], "response": {
+                            "session": {"total_cost_usd": 0, "total_api_duration_ms": 0,
+                                        "model_usage": {}},
+                            "subscription_type": "pro", "rate_limits_available": true,
+                            "rate_limits": {"five_hour": {
+                                "utilization": used, "resets_at": timestamp(reset),
+                            }},
+                        },
+                    }});
+                    ctx.write_out(format!("{answer}\n").as_bytes()).unwrap();
+                }
+                _ => {
+                    let session = args
+                        .windows(2)
+                        .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                        .unwrap()[1]
+                        .clone();
+                    let input_bytes = Arc::new(AtomicUsize::new(0));
+                    send.send(Launch {
+                        pid: ctx.pid(),
+                        env: ctx.environment().clone(),
+                        session,
+                        args,
+                        input_bytes: input_bytes.clone(),
+                    })
+                    .unwrap();
+                    while let Ok(event) = ctx.next_event(true, BOUND) {
+                        match event {
+                            Event::Input(bytes) => {
+                                input_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
+                            }
+                            Event::Tick | Event::Resize(_) => {}
+                            Event::Eof | Event::Signal(_) => break,
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    vendor
+}
+
+struct Role {
+    id: Value,
+    terminal: Value,
+    launch: Launch,
+    peer: Client,
+}
+
+impl Role {
+    /// A verified session whose turn has just been cut by its limit.
+    async fn limited(core: &Core, owner: &mut Client, pair: &Pair, key: &str) -> Self {
+        let (started, launch) = core
+            .launch(owner, &pair.project, &pair.first.id, key, "worker")
+            .await;
+        Self::reaches_its_limit(core, &started, launch).await
+    }
+
+    async fn reaches_its_limit(core: &Core, started: &Value, launch: Launch) -> Self {
+        let terminal = started["terminal"].clone();
+        let peer = verified_claude(core, &terminal, &launch, false).await;
+        let mut role = Self {
+            id: started["role"]["id"].clone(),
+            terminal,
+            launch,
+            peer,
+        };
+        role.reports("UserPromptSubmit", json!({"prompt": "Fix the build"}))
+            .await;
+        role.reports("StopFailure", json!({"error": "rate_limit"}))
+            .await;
+        wait("the limit", || {
+            (role.state(core) == "at_limit").then_some(())
+        })
+        .await;
+        role
+    }
+
+    async fn reports(&mut self, event: &str, mut payload: Value) {
+        payload["hook_event_name"] = json!(event);
+        payload["session_id"] = json!(self.launch.session);
+        hook(&mut self.peer, &self.terminal, event, payload).await;
+    }
+
+    fn state(&self, core: &Core) -> Value {
+        adapter(core, &self.terminal).unwrap()["binding"]["state"].clone()
+    }
+}
+
+/// Moves the stored times instead of waiting: the roles came to the limit two hours ago, and it
+/// was read then.
+fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {
+    let db = core.db();
+    for role in roles {
+        let moved = db
+            .execute(
+                "UPDATE generations
+                 SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
+                 WHERE terminal_id = ?1",
+                params![
+                    role.terminal["id"].as_str(),
+                    timestamp(now() - 120 * MINUTE)
+                ],
+            )
+            .unwrap();
+        assert_eq!(moved, 1);
+    }
+    five_hour(core, &pair.first, (100, reset), now() - 110 * MINUTE);
+}
+
+/// One write: a pass that saw the reading as taken just now would not ask the vendor beside it,
+/// and would ask again only a minute later.
+fn five_hour(core: &Core, account: &Account, (used, reset): (u8, i64), read_at: i64) {
+    account.reading_at(core, used, reset, read_at);
+}
+
+fn stored(core: &Core, account: &Account) -> Value {
+    let reading: String = core
+        .db()
+        .query_row(
+            "SELECT reading FROM account_readings WHERE account_id = ?1",
+            [&account.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&reading).unwrap()
+}
+
+fn traced(core: &Core, stage: &'static str) -> usize {
+    let trace = core.trace.0.lock().unwrap();
+    trace
+        .iter()
+        .filter(|event| event.stage == Stage::Core(stage))
+        .count()
+}
+
+/// Two more passes over the standing roles. The second began after this call, so it has seen
+/// whatever the case wrote before.
+async fn two_looks(core: &Core) {
+    let service = core.service();
+    let seen = service.pty.limit_looks();
+    wait("two looks at the standing roles", || {
+        (service.pty.limit_looks() >= seen + 2).then_some(())
+    })
+    .await;
+}
+
+/// The reset the core waits for with this role, and whether the role stands after it.
+fn awaited(core: &Core, role: &Role) -> Option<(i64, bool)> {
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let reset = core.service().pty.asked(terminal, generation).reset?;
+    Some((reset.at, reset.stands))
+}
+
+/// Not one byte was typed into the agent.
+fn untyped(role: &Role) {
+    assert_eq!(role.launch.input_bytes.load(Ordering::Relaxed), 0);
+}
+
+async fn fixture() -> (Core, Arc<Vendor>, Client, Pair) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    with_pair(core).await
+}
+
+async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
+    let vendor = with_readings(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    // Without automatic moves, so the roles stay where they stand.
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    (core, vendor, owner, pair)
+}
+
+fn has_a_probe() -> bool {
+    ade_platform::host_os() != ade_platform::HostOs::Windows
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let watched = Role::limited(&core, &mut owner, &pair, "watched").await;
+    let plain = Role::limited(&core, &mut owner, &pair, "plain").await;
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id": watched.id, "on_reboot": false, "on_reset": true,
+                   "on_crash": false, "authority": "ade", "expect_revision": 0}),
+        )
+        .await);
+    vendor.says(2, now() + 300 * MINUTE);
+    // Late enough that the core has seen both roles at their limit.
+    two_hours_ago(&core, &pair, &[&watched, &plain], now() + 3000);
+    let before = stored(&core, &pair.first);
+    if !has_a_probe() {
+        two_looks(&core).await;
+        two_looks(&core).await;
+        assert_eq!((vendor.asked(), traced(&core, PROVED)), (0, 0));
+        assert_eq!(stored(&core, &pair.first), before);
+        return;
+    }
+    wait("the proof for both roles", || {
+        (traced(&core, PROVED) == 2).then_some(())
+    })
+    .await;
+    assert_eq!(vendor.asked(), 1, "one reading serves the account");
+    assert_eq!(stored(&core, &pair.first)["verdict"], "room");
+    for role in [&watched, &plain] {
+        assert_eq!(role.state(&core), "at_limit");
+    }
+    // The agents still have their minute, and nothing was started for them.
+    assert_eq!(traced(&core, STANDS), 0);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_stays() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    let reset = now() - 30 * MINUTE;
+    two_hours_ago(&core, &pair, &[&role], reset);
+    let before = stored(&core, &pair.first);
+    wait("the failed reading", || (vendor.asked() >= 1).then_some(())).await;
+    two_looks(&core).await;
+    assert_eq!(stored(&core, &pair.first), before);
+
+    // Read anew, with the same window as before the reset.
+    for used in [100, 40] {
+        five_hour(&core, &pair.first, (used, reset), now());
+        two_looks(&core).await;
+        assert_eq!(awaited(&core, &role), Some((reset, false)), "{used}%");
+        assert_eq!(traced(&core, PROVED), 0, "{used}%");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let mut goes_on = Role::limited(&core, &mut owner, &pair, "goes-on").await;
+    let stays = Role::limited(&core, &mut owner, &pair, "stays").await;
+    let reset = now() - 30 * MINUTE;
+    two_hours_ago(&core, &pair, &[&goes_on, &stays], reset);
+    wait("both roles to be asked for", || {
+        (vendor.asked() >= 1).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let after = (2, now() + 300 * MINUTE);
+    five_hour(&core, &pair.first, after, now());
+    wait("the proof for both roles", || {
+        (traced(&core, PROVED) == 2).then_some(())
+    })
+    .await;
+    assert_eq!(traced(&core, STANDS), 0);
+    let fired = json!({"notification_type": "quota_auto_resume_fired"});
+    goes_on.reports("Notification", fired).await;
+    wait("the role to go on", || {
+        (goes_on.state(&core) == "running").then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert_eq!(traced(&core, STANDS), 0, "the minute is not over");
+    core.service().pty.age_reset_proofs(MINUTE);
+    wait("the second look", || {
+        (traced(&core, STANDS) > 0).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert_eq!(traced(&core, STANDS), 1);
+    assert_eq!(awaited(&core, &stays), Some((reset, true)));
+    assert_eq!(awaited(&core, &goes_on), None);
+}
+
+/// Claude Code in adehq's dialogue: what it was told, and whether it answers.
+struct Dialogue {
+    told: Mutex<Vec<Value>>,
+    deaf: AtomicBool,
+    launches: Mutex<mpsc::Receiver<Launch>>,
+}
+
+impl Dialogue {
+    async fn install(core: &Core) -> Option<Arc<Self>> {
+        let (program, version) = super::team_dialogue::dialogue_package(core).await?;
+        let (send, launches) = mpsc::channel();
+        let dialogue = Arc::new(Self {
+            told: Mutex::default(),
+            deaf: AtomicBool::new(false),
+            launches: Mutex::new(launches),
+        });
+        let double = dialogue.clone();
+        core.machine.register_program(
+            program,
+            Arc::new(move |ctx: ProcCtx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                        .unwrap();
+                    return;
+                }
+                let session = args
+                    .windows(2)
+                    .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                    .unwrap()[1]
+                    .clone();
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    session: session.clone(),
+                    args,
+                    input_bytes: Default::default(),
+                })
+                .unwrap();
+                double.answer(&ctx, &session);
+            }),
+        );
+        Some(dialogue)
+    }
+
+    fn answer(&self, ctx: &ProcCtx, session: &str) {
+        let write = |frame: Value| {
+            let _ = ctx.write_out(format!("{frame}\n").as_bytes());
+        };
+        let mut buffer = Vec::new();
+        loop {
+            match ctx.next_event(true, BOUND) {
+                Ok(Event::Input(bytes)) => buffer.extend(bytes),
+                Ok(Event::Tick | Event::Resize(_)) => {}
+                _ => return,
+            }
+            while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<_> = buffer.drain(..=end).collect();
+                let frame: Value = serde_json::from_slice(&line).unwrap();
+                if frame["type"] == "control_request" {
+                    write(json!({"type": "control_response", "response": {
+                        "subtype": "success", "request_id": frame["request_id"], "response": {},
+                    }}));
+                } else if frame["type"] == "user" {
+                    let turn = frame["uuid"].clone();
+                    self.told.lock().unwrap().push(frame);
+                    if !self.deaf.load(Ordering::SeqCst) {
+                        write(json!({"type": "user", "uuid": turn, "session_id": session,
+                                     "isReplay": true}));
+                        write(json!({"type": "result", "subtype": "success",
+                                     "session_id": session, "user_message_uuid": turn}));
+                    }
+                }
+            }
+        }
+    }
+
+    fn told(&self) -> usize {
+        self.told.lock().unwrap().len()
+    }
+
+    fn launch(&self) -> Launch {
+        let launches = self.launches.lock().unwrap();
+        launches.recv_timeout(BOUND).expect("the dialogue started")
+    }
+
+    async fn limited(&self, core: &Core, owner: &mut Client, pair: &Pair) -> Role {
+        let args = json!({
+            "project_id": pair.project, "client": "claude_code", "managed": true,
+            "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+            "control": {"set": "worker"},
+        });
+        let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        let launch = self.launch();
+        Role::reaches_its_limit(core, ok(&response), launch).await
+    }
+}
+
+/// Who may bring this role back, and after which stops. Returns the revision for the next change:
+/// it rises with the authority, not with a switch.
+async fn allow(
+    owner: &mut Client,
+    role: &Role,
+    authority: &str,
+    after: &[&str],
+    revision: u64,
+) -> u64 {
+    let saved = owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id": role.id, "on_reboot": after.contains(&"reboot"),
+                   "on_reset": after.contains(&"reset"), "on_crash": after.contains(&"crash"),
+                   "authority": authority, "expect_revision": revision}),
+        )
+        .await;
+    let recovery = &ok(&saved)["role"]["recovery"];
+    assert_eq!(recovery["authority"], authority);
+    recovery["revision"].as_u64().unwrap()
+}
+
+/// The limit that ended at `reset` was read while it stood, and the account has had room for more
+/// than a minute.
+async fn has_room_after(core: &Core, pair: &Pair, role: &Role, reset: i64) {
+    let stood = traced(core, STANDS);
+    two_hours_ago(core, pair, &[role], reset);
+    two_looks(core).await;
+    assert_eq!(awaited(core, role), Some((reset, false)));
+    let after = (2, now() + 300 * MINUTE);
+    five_hour(core, &pair.first, after, now() - MINUTE - 1000);
+    wait("the second look", || {
+        (traced(core, STANDS) > stood).then_some(())
+    })
+    .await;
+}
+
+/// What the history says of the lines to this role: the reason, the reset and the turn.
+fn lines(core: &Core, role: &Role) -> Vec<(String, Option<i64>, Option<String>)> {
+    let db = core.db();
+    let mut rows = db
+        .prepare(
+            "SELECT reason, due_at, op_id FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'continuation' ORDER BY seq",
+        )
+        .unwrap();
+    rows.query_map([role.id.as_str()], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn reasons(core: &Core, role: &Role) -> Vec<String> {
+    lines(core, role).into_iter().map(|row| row.0).collect()
+}
+
+async fn decided(core: &Core, role: &Role, expected: &[&str]) {
+    wait("the decision about the line", || {
+        (reasons(core, role).len() >= expected.len()).then_some(())
+    })
+    .await;
+    assert_eq!(reasons(core, role), expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_gets_one_line_for_a_reset_and_another_for_the_next_window() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = now() - 30 * MINUTE;
+    has_room_after(&core, &pair, &role, reset).await;
+    decided(&core, &role, &["sent", "delivered"]).await;
+    let told = dialogue.told.lock().unwrap()[0].clone();
+    let text = told["message"]["content"].as_str().unwrap();
+    assert!(text.starts_with("adehq: "), "{text}");
+    let turn = told["uuid"].as_str().map(String::from);
+    for (reason, due_at, op_id) in lines(&core, &role) {
+        assert_eq!((due_at, op_id), (Some(reset), turn.clone()), "{reason}");
+    }
+
+    // It came to the same limit again: this reset had its line.
+    has_room_after(&core, &pair, &role, reset).await;
+    decided(&core, &role, &["sent", "delivered", "already_sent"]).await;
+    two_looks(&core).await;
+    assert_eq!(dialogue.told(), 1);
+
+    has_room_after(&core, &pair, &role, reset + 10 * MINUTE).await;
+    let both = ["sent", "delivered", "already_sent", "sent", "delivered"];
+    decided(&core, &role, &both).await;
+    assert_eq!(dialogue.told(), 2);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_gets_no_line_without_the_switch_or_once_it_is_turned_off() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    assert_eq!(dialogue.told(), 0);
+
+    // The other switches do not stand for this one, and somebody else's authority is not adehq's.
+    let mut revision = allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    core.launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
+        .await;
+    let all = &["reset", "reboot", "crash"][..];
+    let others = [
+        ("ade", &["reboot", "crash"][..]),
+        ("duty", all),
+        ("none", all),
+    ];
+    for (authority, after) in others {
+        revision = allow(&mut owner, &role, authority, after, revision).await;
+        let reset = now() - 20 * MINUTE;
+        has_room_after(&core, &pair, &role, reset).await;
+        waits_for(&mut owner, &pair, &role, "limit_reset").await;
+        two_looks(&core).await;
+        assert_eq!(awaited(&core, &role), Some((reset, true)), "{authority}");
+        assert_eq!(dialogue.told(), 0, "{authority} {after:?}");
+    }
+    assert!(lines(&core, &role).is_empty());
+}
+
+/// The core stops while Claude has not said that it got the line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_that_was_on_its_way_when_the_core_stopped_is_not_sent_again() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset", "reboot"], 0).await;
+    dialogue.deaf.store(true, Ordering::SeqCst);
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["sent"]).await;
+    wait("the line", || (dialogue.told() == 1).then_some(())).await;
+
+    drop(role.peer);
+    drop(owner);
+    core.restart();
+    let _owner = core.owner().await;
+    let launch = dialogue.launch();
+    assert!(launch.args.iter().any(|arg| arg == "--resume"));
+    let mut terminal = role.terminal.clone();
+    terminal["generation"] = json!(2);
+    let peer = verified_claude(&core, &terminal, &launch, true).await;
+    let role = Role {
+        id: role.id,
+        terminal,
+        launch,
+        peer,
+    };
+    decided(&core, &role, &["sent", "unconfirmed"]).await;
+    two_looks(&core).await;
+    assert_eq!(dialogue.told(), 1);
+}
+
+const NOTICE: &str = "notifications.owner_limit_reset";
+
+/// What the tab waits for the person with, as a client is shown it.
+async fn waits(owner: &mut Client, pair: &Pair, role: &Role) -> Value {
+    let listed = owner
+        .req("terminal.list", json!({"project_id": pair.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
+    tab.unwrap()["waits"].clone()
+}
+
+async fn waits_for(owner: &mut Client, pair: &Pair, role: &Role, reason: &str) -> Value {
+    let until = Instant::now() + BOUND;
+    loop {
+        let wait = waits(owner, pair, role).await;
+        if wait["reason"] == reason {
+            return wait;
+        }
+        assert!(Instant::now() < until, "waiting for {reason}: {wait}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn go_on(role: &Role, wait: &Value) -> Value {
+    json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
+           "session": "resume", "go_on": wait, "grace_ms": 0})
+}
+
+/// The first generation still runs and stands, and nothing was started in its place.
+async fn untouched(core: &Core, owner: &mut Client, pair: &Pair, role: &Role, wait: &Value) {
+    assert_eq!(role.state(core), "at_limit");
+    assert_eq!(waits(owner, pair, role).await, *wait);
+    assert!(reasons(core, role).is_empty());
+    assert_no_launch(core);
+}
+
+/// The person's press: the same session starts again with adehq's line.
+async fn pressed(core: &Core, owner: &mut Client, role: Role, wait: &Value) -> (Role, String) {
+    let args = go_on(&role, &wait["id"]);
+    let op = Uuid::now_v7();
+    let answer = owner.mutation("agent.relaunch", args.clone(), op).await;
+    let result = ok(&answer).clone();
+    let launch = last_launch(core);
+    assert_eq!(launch.session, role.launch.session);
+    assert!(launch.args.iter().any(|arg| arg == "--resume"));
+    let line = launch.args.iter().find(|arg| arg.starts_with("adehq: "));
+    let line = line.expect("the restart carries the line").clone();
+    // A lost answer that is asked for again, and a second press.
+    let again = owner.mutation("agent.relaunch", args.clone(), op).await;
+    assert_eq!(ok(&again)["terminal"]["generation"], 2);
+    let second = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(second["error"]["code"], "generation_mismatch", "{second}");
+    assert_no_launch(core);
+    let sent = lines(core, &role);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (sent[0].0.as_str(), &sent[0].2),
+        ("sent", &Some(op.to_string()))
+    );
+    let terminal =
+        json!({"id": role.terminal["id"], "generation": result["terminal"]["generation"]});
+    let role = Role {
+        id: role.id,
+        terminal,
+        launch,
+        peer: role.peer,
+    };
+    (role, line)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_says_so() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    super::wait("the notice", || (traced(&core, NOTICE) > 0).then_some(())).await;
+    two_looks(&core).await;
+    assert_eq!(traced(&core, NOTICE), 1, "one wait, one notice");
+    untyped(&role);
+
+    // A press on a button that stands for an earlier limit.
+    let stale = owner
+        .mutation(
+            "agent.relaunch",
+            go_on(&role, &json!("limit_reset:1:1")),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(stale["error"]["code"], "conflict", "{stale}");
+    // The restart brings the session back as it was, with no text of another's.
+    for (field, value) in [
+        ("prompt", json!("Do something else")),
+        ("model", json!("claude-opus-5-5")),
+        ("account_id", json!(pair.second.id)),
+        ("session", json!("new")),
+    ] {
+        let mut args = go_on(&role, &wait["id"]);
+        args[field] = value;
+        let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        assert_eq!(
+            refused["error"]["code"], "invalid_argument",
+            "{field}: {refused}"
+        );
+    }
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+
+    let (mut role, line) = pressed(&core, &mut owner, role, &wait).await;
+    role.peer = verified_claude(&core, &role.terminal, &role.launch, true).await;
+    let path = transcript(&role.launch);
+    let said = json!({"type": "user", "timestamp": timestamp(now()), "uuid": Uuid::now_v7(),
+                      "sessionId": role.launch.session,
+                      "message": {"role": "user", "content": line}});
+    let before = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{before}{said}\n")).unwrap();
+    decided(&core, &role, &["sent", "delivered"]).await;
+    assert!(waits(&mut owner, &pair, &role).await.is_null());
+}
+
+/// The switch lets adehq write into a dialogue, and never into a terminal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_with_the_switch_gets_the_same_offer_and_nothing_typed() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    two_looks(&core).await;
+    untyped(&role);
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let ceiling = |percent: Option<u8>| {
+        core.db()
+            .execute(
+                "UPDATE accounts SET limit_ceiling_percent = ?1 WHERE id = ?2",
+                params![percent, pair.first.id],
+            )
+            .unwrap();
+    };
+    // 2% is used.
+    ceiling(Some(1));
+    let refused = owner
+        .mutation("agent.relaunch", go_on(&role, &wait["id"]), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "account_unusable", "{refused}");
+    assert_eq!(refused["error"]["details"]["reason"], "ceiling_reached");
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+    ceiling(None);
+    pressed(&core, &mut owner, role, &wait).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own() {
+    if !has_a_probe() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 1000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let (core, _vendor, mut owner, pair) = with_pair(core).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let (mut role, _line) = pressed(&core, &mut owner, role, &wait).await;
+    // Its time begins with the proof of the session.
+    two_looks(&core).await;
+    assert_eq!(reasons(&core, &role), ["sent"]);
+    role.peer = verified_claude(&core, &role.terminal, &role.launch, true).await;
+    decided(&core, &role, &["sent", "unconfirmed"]).await;
+    waits_for(&mut owner, &pair, &role, "resumed_idle").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_without_the_switch_waits_and_is_written_to_rather_than_restarted() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let refused = owner
+        .mutation("agent.relaunch", go_on(&role, &wait["id"]), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+    assert_eq!(dialogue.told(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_keeps_the_line_back_until_it_is_over() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    hold(&core, &pair.project, &pair.first).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["account"]).await;
+    waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    // It is decided once, not at every look.
+    two_looks(&core).await;
+    assert_eq!(reasons(&core, &role), ["account"]);
+    assert_eq!(dialogue.told(), 0);
+
+    // The hold runs out, and nobody says so.
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    decided(&core, &role, &["account", "sent", "delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
+    assert_no_launch(&core);
+}
+
+/// A session that already ran on the account goes on during the hold and uses up the new window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_used_up_during_a_hold_is_awaited_when_the_hold_is_over() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    hold(&core, &pair.project, &pair.first).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["account"]).await;
+    let next = now() - 5 * MINUTE;
+    five_hour(&core, &pair.first, (100, next), now() - 6 * MINUTE);
+    two_looks(&core).await;
+
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    two_looks(&core).await;
+    assert_eq!(awaited(&core, &role), Some((next, false)));
+    assert!(waits(&mut owner, &pair, &role).await.is_null());
+    assert_eq!(reasons(&core, &role), ["account"]);
+    assert_eq!(dialogue.told(), 0);
+
+    let after = (2, now() + 300 * MINUTE);
+    five_hour(&core, &pair.first, after, now() - MINUTE - 1000);
+    decided(&core, &role, &["account", "sent", "delivered"]).await;
+    assert_eq!(lines(&core, &role)[1].1, Some(next));
+    two_looks(&core).await;
+    assert_eq!(dialogue.told(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_refuses_the_restart_until_it_is_lifted() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let held = hold(&core, &pair.project, &pair.first).await;
+    let refused = owner
+        .mutation("agent.relaunch", go_on(&role, &wait["id"]), Uuid::now_v7())
+        .await;
+    assert_held(&refused, &pair.first, &held);
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+    lift(&core, &pair.project, &held).await;
+    pressed(&core, &mut owner, role, &wait).await;
+}
+
+/// The restart was admitted and waits for the agent to be idle before it stops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let mut role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let mut args = go_on(&role, &wait["id"]);
+    args["wait_ms"] = json!(60_000);
+    let op = Uuid::now_v7();
+    let mut other = core.owner().await;
+    let press = tokio::spawn(async move { other.mutation("agent.relaunch", args, op).await });
+    super::wait("the restart to be admitted", || {
+        core.db()
+            .query_row(
+                "SELECT state FROM operations WHERE op_id = ?1",
+                [op.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .is_ok_and(|state| state == "running")
+            .then_some(())
+    })
+    .await;
+    let held = hold(&core, &pair.project, &pair.first).await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    assert_held(&press.await.unwrap(), &pair.first, &held);
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+}

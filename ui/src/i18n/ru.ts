@@ -1232,6 +1232,12 @@ export const ru: typeof en = {
       changeAccount: "Сменить аккаунт",
       limitLine: (account: string | null, reset: string | null) =>
         `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+      /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitReset: (account: string | null, restart: boolean) =>
+        `Лимит аккаунта${account ? ` ${account}` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      goOn: "Перезапустить и продолжить",
+      goOnWarning:
+        "Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.",
       limitStartRefused:
         "Запустить на этом аккаунте сейчас не получится: смените аккаунт.",
       closeOptions: "Закрыть параметры",
@@ -1474,6 +1480,7 @@ export const ru: typeof en = {
         limit: "Лимит агента исчерпан",
         start_unconfirmed: "Запуск агента не подтверждён",
         resumed_idle: "Сессия возобновлена, напишите агенту",
+        limit_reset: "Лимит сброшен, напишите агенту",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -1907,6 +1914,7 @@ export const ru: typeof en = {
     startUnconfirmed: (role: string) => `${role}: запуск не подтверждён`,
     resumedIdle: (role: string) =>
       `${role}: сессия возобновлена, напишите агенту`,
+    limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex спрашивает о хуках ${appName}`,
     answerInTerminal: "Ответьте в терминале",
@@ -3741,6 +3749,7 @@ export const ru: typeof en = {
         hold_ended: "запустите снова",
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",
+        limit_reset: "лимит сброшен, нужно сообщение",
       },
     },
     badge: {

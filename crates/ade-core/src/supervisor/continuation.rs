@@ -237,30 +237,41 @@ fn kept(service: &Service, store: &Store, episode: &Episode) -> Result<Option<&'
     let (Some(id), Some((client, _))) = (&episode.account_id, &episode.session) else {
         return Ok(Some("account"));
     };
-    let Some(account) = store.account(id)? else {
-        return Ok(Some("account"));
-    };
-    let selected = crate::accounts::select(
+    let refused = service.refuses_line(
         store,
-        &ResolveArgs {
+        ResolveArgs {
             account_id: Some(id.clone()),
             client: *client,
             role_id: Some(episode.role_id.clone()),
             project_id: Some(episode.project_id.clone()),
         },
-    )
-    .is_ok();
-    let refused = !selected
-        || service.require_account_home(&account).is_err()
-        || metered_refusal(&account).is_some()
-        || service.recovery_verdict(&account) != LimitVerdict::Room
-        || gate::start_refusal(
-            store,
-            &account,
-            Some(&episode.project_id),
-            now(),
-            service.accounts.limits.fresh_ms,
-        )?
-        .is_some();
+    )?;
     Ok(refused.then_some("account"))
+}
+
+impl Service {
+    /// Whether adehq may not start a turn on this account by itself now (accounts.md 4.4 and
+    /// 5.3; pick.md, holds).
+    pub(crate) fn refuses_line(&self, store: &Store, target: ResolveArgs) -> Result<bool> {
+        let account = match &target.account_id {
+            Some(id) => store.account(id)?,
+            None => None,
+        };
+        let Some(account) = account else {
+            return Ok(true);
+        };
+        Ok(crate::accounts::select(store, &target).is_err()
+            || gate::refuse_held(store, &account.account.id).is_err()
+            || self.require_account_home(&account).is_err()
+            || metered_refusal(&account).is_some()
+            || self.recovery_verdict(&account) != LimitVerdict::Room
+            || gate::start_refusal(
+                store,
+                &account,
+                target.project_id.as_deref(),
+                now(),
+                self.accounts.limits.fresh_ms,
+            )?
+            .is_some())
+    }
 }

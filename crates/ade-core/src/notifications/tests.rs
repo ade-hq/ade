@@ -129,6 +129,27 @@ fn each_wait_and_a_finished_turn_have_words_in_both_languages() {
 }
 
 #[test]
+fn a_reset_the_agent_did_not_use_has_words_of_its_own() {
+    use crate::wire::terminals::WaitReason;
+    use waiting::Language::{English, Russian};
+    let asks = Asks::from(WaitReason::LimitReset);
+    assert_eq!(
+        asks.words(English),
+        (
+            "The limit has reset, but the agent did not go on: write to it",
+            "Open in Overview"
+        )
+    );
+    assert_eq!(
+        asks.words(Russian),
+        (
+            "Лимит сброшен, но агент не продолжил: напишите ему",
+            "Открыть в «Обзоре»"
+        )
+    );
+}
+
+#[test]
 fn a_quiet_episode_rearms_on_output_but_an_explicit_wait_does_not() {
     let mut episode = Episode::default();
     assert_eq!(episode.record(Signal::Quiet), Some(Reason::NoOutput));
