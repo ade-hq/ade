@@ -1291,3 +1291,40 @@ test("Both pause lines go across the whole row under the role, 1440", async ({
   }
   await shot(page, { path: info.outputPath("ade-565-rows-ru-1440.png") });
 });
+
+for (const width of [390, 1440])
+  test(`A new role's form keeps the pause in sight when an account is picked, ${width}`, async ({
+    page,
+  }, info) => {
+    const claude: Common_Account = {
+      ...account("Claude 1", 6),
+      client: "claude_code",
+    };
+    const view = await open(
+      page,
+      "ru",
+      width,
+      { previews: paused, accounts: [own, planned, chosen, claude] },
+      "agents",
+    );
+    const { roleForm, roster } = catalogs.ru.team;
+    await page.getByRole("button", { name: roster.add, exact: true }).click();
+    const form = page.getByRole("form", { name: roleForm.title });
+    const field = form.getByRole("combobox", {
+      name: catalogs.ru.terminal.single.account,
+      exact: true,
+    });
+    await expect(field).toContainText(catalogs.ru.core.paused.planItem);
+    await field.click();
+    await page.getByRole("option", { name: claude.label }).click();
+    await expect(field).toContainText(claude.label);
+    const pause = form.getByText(catalogs.ru.accounts.plan.paused, {
+      exact: true,
+    });
+    await expect(pause).toBeVisible();
+    await pause.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-565-new-role-picked-ru-${width}.png`),
+    });
+    expect(await view.changed()).toEqual([]);
+  });
