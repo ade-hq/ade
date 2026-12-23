@@ -252,6 +252,19 @@ test("the form says a worktree is created only until it is removed", async ({
   await row
     .getByRole("button", { name: "Удалить worktree fix-login", exact: true })
     .click();
+  const branchBox = row.locator(".core-confirm-branch input");
+  if (await branchBox.count()) {
+    const original = page.viewportSize()!;
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await branchBox.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-583-worktree-branch-ru-${width}.png`),
+        animations: "disabled",
+      });
+    }
+    await page.setViewportSize(original);
+  }
   await row.getByRole("button", { name: "Да, удалить", exact: true }).click();
   await expect(row).toHaveCount(0);
   // The form stayed open through the removal, so the line had to go by itself.

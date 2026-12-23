@@ -3,6 +3,7 @@
 // (`core.build`) come from this one value, so the «Ядро adehq осталось от
 // другой сборки» banner stays out of every screenshot. `core-build.spec.ts`
 // builds its own mismatched pair: testing the banner is its job.
+import { writeFile } from "node:fs/promises";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 /** The one build both sides of a fixture report. */
@@ -77,5 +78,58 @@ export async function shot(
   await noBuildBanner(page);
   const image = await target.screenshot(options);
   await noBuildBanner(page);
+  if (options?.path) await measureBoxes(page, options.path);
   return image;
+}
+
+/** Probe only: the size and the place of every native box and radio on the page. */
+async function measureBoxes(page: Page, path: string) {
+  const boxes = await page.evaluate(() => {
+    const round = (value: number) => Math.round(value * 10) / 10;
+    return [
+      ...document.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"]:not([role="switch"]), input[type="radio"]:not([role="switch"])',
+      ),
+    ]
+      .filter((input) => input.getClientRects().length > 0)
+      .map((input) => {
+        const box = input.getBoundingClientRect();
+        const label = input.closest("label") ?? input.parentElement!;
+        const around = label.getBoundingClientRect();
+        const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+        let line: DOMRect | undefined;
+        while (!line && walker.nextNode()) {
+          if (!walker.currentNode.textContent?.trim()) continue;
+          const range = document.createRange();
+          range.selectNodeContents(walker.currentNode);
+          line = [...range.getClientRects()].find((rect) => rect.width > 0);
+        }
+        const chain: string[] = [];
+        for (
+          let node: Element | null = input.parentElement;
+          node && chain.length < 6;
+          node = node.parentElement
+        )
+          chain.push(
+            `${node.localName}${[...node.classList].map((name) => `.${name}`).join("")}`,
+          );
+        return {
+          type: input.type,
+          text: label.textContent?.trim().slice(0, 60) ?? "",
+          chain,
+          checked: input.checked,
+          disabled: input.matches(":disabled"),
+          size: [round(box.width), round(box.height)],
+          label: [round(around.width), round(around.height)],
+          left: round(box.left - around.left),
+          top: round(box.top - around.top),
+          gap: line ? round(line.left - box.right) : null,
+          middle: line
+            ? round(box.top + box.height / 2 - line.top - line.height / 2)
+            : null,
+        };
+      });
+  });
+  if (boxes.length)
+    await writeFile(`${path}.boxes.json`, JSON.stringify(boxes));
 }
