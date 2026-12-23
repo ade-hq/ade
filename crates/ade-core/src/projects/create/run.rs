@@ -977,6 +977,7 @@ impl<'a, 'c> Run<'a, 'c> {
             let role = AdapterRole {
                 sandbox: None,
                 sandbox_by: None,
+                profile: None,
                 id: id.clone(),
                 project_id: project_id.clone(),
                 key: wanted.key.clone(),
@@ -1082,6 +1083,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 .and_then(|role| role.account_id.clone());
             let start = StartArgs {
                 sandbox: None,
+                profile: None,
                 managed: None,
                 project_id: project_id.clone(),
                 role: RoleName {

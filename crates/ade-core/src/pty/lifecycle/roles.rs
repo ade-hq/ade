@@ -25,8 +25,8 @@ use crate::{
         accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, RelaunchArgs, SandboxMode,
-            SetSandboxArgs, StartArgs, StopArgs,
+            AdapterSession, AdapterSessionMode, AdapterVerification, RelaunchArgs, RoleProfile,
+            RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
         },
         common::{CoreState, Principal},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -49,6 +49,9 @@ pub(super) struct RoleLaunch {
     pub(super) approval: Option<LaunchApproval>,
     pub(super) sandbox: SandboxMode,
     pub(super) sandbox_override: Option<SandboxMode>,
+    /// The request's own profile, saved with the spawn. A move saves it in its `done`
+    /// transaction and a handover from its record.
+    save_profile: Option<RoleProfile>,
     /// An explicit account becomes the role's saved account (accounts.md 3.4).
     /// A move writes it in its own `done` transaction instead (5.4).
     pub(super) saves_account: bool,
@@ -158,6 +161,23 @@ fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
     }
     if args.prompt.is_some() {
         return Err(refuse("prompt_with_handover"));
+    }
+    Ok(())
+}
+
+/// OpenCode has no way to pass a profile that ADE has seen work, so a request that sets one for it
+/// is refused. A clear is not (control.md 4.1).
+pub(super) fn refuse_profile_client(
+    profile: Option<RoleProfileInput>,
+    client: AccountClient,
+) -> Result<()> {
+    if client == AccountClient::OpenCode2 && profile.is_some_and(RoleProfileInput::sets_a_value) {
+        return Err(error(
+            ErrorCode::Unsupported,
+            "The answer language is not available for OpenCode yet",
+            false,
+            json!({"what": "role_profile_client", "client": client}),
+        ));
     }
     Ok(())
 }
@@ -334,6 +354,45 @@ impl Manager {
         } else {
             self.live_role_view(&store, &mut role);
         }
+        Ok(RoleResult { role })
+    }
+
+    /// The owner's saved profile of a role. It works from the role's next launch
+    /// (control.md 4.1); `grants` has refused every other caller.
+    pub(crate) fn set_role_profile(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        principal: &Principal,
+        args: &SetProfileArgs,
+    ) -> Result<RoleResult> {
+        let project = role_project(store, &args.role_id)?;
+        let operations = self.project_role_operations(&project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let mut store = store.lock().expect("store poisoned");
+        let _pass = service
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        let mut role = live_role(&store, &args.role_id)?;
+        refuse_profile_client(Some(args.patch()), role.client)?;
+        let saved = role.profile;
+        let profile = role.patch_profile(Some(args.patch())).unwrap_or_default();
+        if role.profile == saved {
+            self.live_role_view(&store, &mut role);
+            return Ok(RoleResult { role });
+        }
+        let at = now();
+        store
+            .apply(&[Change::SetRoleProfile(&role.id, profile, at)])
+            .map_err(store_failure)?;
+        role.updated_at = timestamp(at);
+        self.live_role_view(&store, &mut role);
+        service.hub.publish(
+            SubscriptionData::RoleUpdated { role: role.clone() },
+            Some(project),
+        );
         Ok(RoleResult { role })
     }
 
@@ -764,6 +823,7 @@ impl Manager {
             let role = existing.unwrap_or_else(|| AdapterRole {
                 sandbox: None,
                 sandbox_by: None,
+                profile: None,
                 id: Uuid::now_v7().to_string(),
                 project_id: args.project_id.clone(),
                 key: args.role.key.clone(),
@@ -913,6 +973,8 @@ impl Manager {
             select_client(&mut role, args.client, model, effort);
             None
         };
+        refuse_profile_client(args.profile, role.client)?;
+        let save_profile = role.patch_profile(args.profile);
         let account_id = account_pick
             .as_ref()
             .map(|pick| pick.selected.account_id.clone())
@@ -1046,6 +1108,7 @@ impl Manager {
             launch.account_pick = Some(Arc::new(pick));
         }
         launch.task_start = task_start;
+        launch.save_profile = save_profile;
         launch.sandbox_override = args.sandbox;
         launch.approval = Some(
             launch.approval_check(
@@ -1087,7 +1150,7 @@ impl Manager {
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
         if let Some(revision) = args.recovery_revision {
-            if args.sandbox.is_some() {
+            if args.sandbox.is_some() || args.profile.is_some() {
                 return Err(crate::ipc::control::grants::denied(
                     receipt.request.principal.set,
                     "agent.relaunch",
@@ -1115,6 +1178,7 @@ impl Manager {
                         .map(|session| session.client)
                 })
                 .unwrap_or(role.client);
+            refuse_profile_client(args.profile, client)?;
             let prepare = client == AccountClient::ClaudeCode
                 && args.managed != Some(false)
                 && role_project_record(&store, &role.project_id)?.origin != ProjectOrigin::Sandbox
@@ -1246,6 +1310,7 @@ impl Manager {
         if let Some(effort) = &args.effort {
             role.effort.clone_from(effort);
         }
+        let save_profile = role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
         let mut launch = plan_role(
@@ -1266,6 +1331,7 @@ impl Manager {
         if resume.is_some() {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
         }
+        launch.save_profile = save_profile;
         launch.sandbox_override = args.sandbox;
         let mut approval = launch.approval_check(
             receipt,
@@ -1734,6 +1800,7 @@ impl Manager {
             approval,
             sandbox,
             sandbox_override,
+            save_profile,
             saves_account,
             gated,
             rollback,
@@ -2133,6 +2200,7 @@ impl Manager {
                 recovery,
                 account_pick,
                 save_sandbox,
+                save_profile,
                 prompt_from,
             },
         );
@@ -2587,6 +2655,15 @@ fn plan_start(
         std::io::ErrorKind::InvalidInput => invalid("/args"),
         _ => internal(),
     })?;
+    if let Some(profile) = role.profile {
+        apply_profile(
+            ade_platform::host_os(),
+            &service.platform,
+            &mut plan,
+            profile,
+            owner_home,
+        );
+    }
     // Until the native qualification recording, the replay profile is the
     // qualified profile. It exercises the same overlay and IPC as Claude.
     if scenario.is_some()
@@ -2657,6 +2734,7 @@ fn plan_start(
     Ok(RoleLaunch {
         sandbox: role.sandbox.unwrap_or_default(),
         sandbox_override: None,
+        save_profile: None,
         role,
         row,
         plan,
@@ -2678,6 +2756,48 @@ fn plan_start(
         adopting: false,
         past: None,
     })
+}
+
+/// The role's profile at this launch, on every path that starts a client (adapters.md 2.1.2). A
+/// launch that cannot take the language goes on without it, and its notes say so.
+fn apply_profile(
+    host: HostOs,
+    platform: &Platform,
+    plan: &mut LaunchPlan,
+    profile: RoleProfile,
+    owner_home: &std::path::Path,
+) {
+    use crate::{clients::start, wire::agents::AdapterNote};
+
+    let Some(language) = profile.answer_language else {
+        return;
+    };
+    // Only Codex takes it as an argument: one with quotes, which a command file on Windows
+    // refuses, and with the person's own instructions, which can be longer than its line.
+    let in_arguments = plan.generation.binding.client == AccountClient::Codex;
+    let applied = if in_arguments && start::through_cmd(platform, &plan.spec) {
+        false
+    } else {
+        let before = in_arguments.then(|| (plan.spec.args.clone(), plan.recorded.clone()));
+        let applied = plan.answer_in(language, owner_home);
+        match before {
+            Some((args, recorded))
+                if applied
+                    && host == HostOs::Windows
+                    && !start::fits_windows_line(platform, &plan.spec, LATER_ARGS) =>
+            {
+                plan.spec.args = args;
+                plan.recorded = recorded;
+                false
+            }
+            _ => applied,
+        }
+    };
+    let binding = &mut plan.generation.binding;
+    binding.profile = Some(profile);
+    if !applied {
+        binding.notes.push(AdapterNote::LanguageNotApplied);
+    }
 }
 
 /// The stored introduction of a project's one agent goes with every launch (adapters.md 4.6). A

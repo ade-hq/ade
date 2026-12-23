@@ -415,7 +415,8 @@ fn response(example: &Example) -> Value {
         "agents.schema.json#/$defs/handover_confirm_response" => {
             round_trip::<agents::HandoverConfirmResponse>(example)
         }
-        "agents.schema.json#/$defs/role_set_sandbox_response" => {
+        "agents.schema.json#/$defs/role_set_sandbox_response"
+        | "agents.schema.json#/$defs/role_set_profile_response" => {
             round_trip::<Success<control::RoleResult>>(example)
         }
         "agents.schema.json#/$defs/role_list_response" => {

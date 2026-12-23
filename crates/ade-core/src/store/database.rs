@@ -16,7 +16,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 31;
+pub(super) const SCHEMA_VERSION: u64 = 32;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -298,6 +298,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v29(&transaction)?;
     install_v30(&transaction)?;
     install_v31(&transaction)?;
+    install_v32(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -406,6 +407,7 @@ fn migrate_transaction(
         28 => install_v29(&transaction)?,
         29 => install_v30(&transaction)?,
         30 => install_v31(&transaction)?,
+        31 => install_v32(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -627,6 +629,11 @@ fn install_v30(connection: &Connection) -> Result<(), StoreError> {
 /// The introduction of a project's one agent (projects.md 1.2).
 fn install_v31(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("ALTER TABLE roles ADD COLUMN introduction TEXT;")?;
+    Ok(())
+}
+
+fn install_v32(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v32.sql"))?;
     Ok(())
 }
 
@@ -862,15 +869,16 @@ mod tests {
             .unwrap();
         let actual = u64::try_from(actual).unwrap();
         assert_eq!(actual, version);
-        let columns: (bool, bool, bool, bool, bool) = connection
+        let columns: (bool, bool, bool, bool, bool, bool) = connection
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM pragma_table_info('projects') WHERE name = 'terminal_history_lines'),
                         EXISTS (SELECT 1 FROM pragma_table_info('roles') WHERE name = 'sandbox'),
                         EXISTS (SELECT 1 FROM pragma_table_info('roles') WHERE name = 'sandbox_by'),
                         EXISTS (SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'profile_retired'),
-                        EXISTS (SELECT 1 FROM pragma_table_info('roles') WHERE name = 'introduction')",
+                        EXISTS (SELECT 1 FROM pragma_table_info('roles') WHERE name = 'introduction'),
+                        EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'role_profiles')",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
             )
             .unwrap();
         assert_eq!(
@@ -880,7 +888,8 @@ mod tests {
                 version >= 29,
                 version >= 29,
                 version >= 30,
-                version >= 31
+                version >= 31,
+                version >= 32
             )
         );
         check_foreign_keys(connection).unwrap();
@@ -897,8 +906,8 @@ mod tests {
     }
 
     fn assert_sandbox_migration_defaults(store: &Store, history: u32) {
-        assert_eq!(store.status().unwrap().schema_version, Some(31));
-        assert_migration_schema(&store.connection, 31);
+        assert_eq!(store.status().unwrap().schema_version, Some(32));
+        assert_migration_schema(&store.connection, 32);
         let foreign_keys: bool = store
             .connection
             .pragma_query_value(None, "foreign_keys", |row| row.get(0))
@@ -1004,8 +1013,10 @@ mod tests {
             let store = Store::open(paths, &guard).unwrap();
             assert_sandbox_migration_defaults(&store, 1_000);
             assert_eq!(migration_rows(&store.connection), v31_rows);
-            let backups =
-                assert_migration_backups(&store, &[(27, 28), (28, 29), (29, 30), (30, 31)]);
+            let backups = assert_migration_backups(
+                &store,
+                &[(27, 28), (28, 29), (29, 30), (30, 31), (31, 32)],
+            );
             assert_migration_snapshot(&backups[0], 27, &v27_rows);
             assert_migration_snapshot(&backups[1], 28, &v28_rows);
             assert_migration_snapshot(&backups[2], 29, &v29_rows);
@@ -1070,7 +1081,8 @@ mod tests {
             let store = Store::open(paths, &guard).unwrap();
             assert_sandbox_migration_defaults(&store, history);
             assert_eq!(migration_rows(&store.connection), v31_rows);
-            let backups = assert_migration_backups(&store, &[(28, 29), (29, 30), (30, 31)]);
+            let backups =
+                assert_migration_backups(&store, &[(28, 29), (29, 30), (30, 31), (31, 32)]);
             assert_migration_snapshot(&backups[0], 28, &v28_rows);
             assert_migration_snapshot(&backups[1], 29, &v29_rows);
             assert_migration_snapshot(&backups[2], 30, &v29_rows);
@@ -1082,7 +1094,7 @@ mod tests {
             assert_sandbox_migration_defaults(&store, history);
             assert_eq!(migration_rows(&store.connection), v31_rows);
             assert_eq!(
-                assert_migration_backups(&store, &[(28, 29), (29, 30), (30, 31)]),
+                assert_migration_backups(&store, &[(28, 29), (29, 30), (30, 31), (31, 32)]),
                 backups
             );
             store
@@ -1201,6 +1213,7 @@ mod tests {
             install_v28,
             install_v29,
             install_v30,
+            install_v31,
         ];
         for install in &later[..usize::try_from(version - 16).unwrap()] {
             install(&connection).unwrap();
@@ -1320,7 +1333,7 @@ mod tests {
     fn check_profile_history_upgrade(from: u64) {
         use rusqlite::types::Value;
 
-        let steps: Vec<_> = (from..31).map(|version| (version, version + 1)).collect();
+        let steps: Vec<_> = (from..32).map(|version| (version, version + 1)).collect();
         let before = retirement(&[("original", 0), ("removed", 0)]);
         let after = retirement(&[("original", 1), ("removed", 0), ("replacement", 0)]);
         // Every backup of the run is restored once, each in a store of its own.
@@ -1335,9 +1348,9 @@ mod tests {
             };
             assert_stored_rows(&db, from, &expected);
             let assert_upgraded = |store: &Store, retired: &ProfileRows| {
-                assert_eq!(store.status().unwrap().schema_version, Some(31));
+                assert_eq!(store.status().unwrap().schema_version, Some(32));
                 assert_eq!(store.installation_id(), installation);
-                assert_table_rows(&store.connection, 31, &expected);
+                assert_table_rows(&store.connection, 32, &expected);
                 assert_eq!(&profile_rows(&store.connection, RETIREMENT), retired);
                 assert_eq!(
                     profile_rows(
@@ -1397,7 +1410,7 @@ mod tests {
             .unwrap();
             let archived =
                 connect(&archive.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-            assert_table_rows(&archived, 31, &expected);
+            assert_table_rows(&archived, 32, &expected);
             assert_eq!(profile_rows(&archived, RETIREMENT), after);
             drop(archived);
             assert_stored_rows(&db, steps[chosen].0, &expected);
@@ -1429,7 +1442,7 @@ mod tests {
         let paths = platform.paths.as_ref();
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(31));
+        assert_eq!(store.status().unwrap().schema_version, Some(32));
         assert!(store.status().unwrap().last_backup.is_none());
         let connection = &store.connection;
         connection
@@ -1463,20 +1476,20 @@ mod tests {
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let guard = platform.lifetime.acquire_instance().unwrap();
         let fresh = Store::open(platform.paths.as_ref(), &guard).unwrap();
-        for from in 27..31 {
+        for from in 27..32 {
             let root = tempfile::tempdir().unwrap();
             let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
             let paths = platform.paths.as_ref();
             drop(empty_profile_store(paths, from));
             let guard = platform.lifetime.acquire_instance().unwrap();
             let store = Store::open(paths, &guard).unwrap();
-            assert_migration_schema(&store.connection, 31);
+            assert_migration_schema(&store.connection, 32);
             assert_eq!(
                 profile_rows(&store.connection, OBJECTS),
                 profile_rows(&fresh.connection, OBJECTS),
                 "from version {from}"
             );
-            let steps: Vec<_> = (from..31).map(|version| (version, version + 1)).collect();
+            let steps: Vec<_> = (from..32).map(|version| (version, version + 1)).collect();
             assert_migration_backups(&store, &steps);
         }
     }
@@ -1601,7 +1614,7 @@ mod tests {
             };
             let guard = platform.lifetime.acquire_instance().unwrap();
             let store = Store::open(paths, &guard).unwrap();
-            assert_table_rows(&store.connection, 31, &repaired);
+            assert_table_rows(&store.connection, 32, &repaired);
             assert_second_live_account_refused(&store.connection);
         }
     }
@@ -1892,7 +1905,7 @@ mod tests {
 
         let guard = platform.lifetime.acquire_instance().unwrap();
         let mut store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(31));
+        assert_eq!(store.status().unwrap().schema_version, Some(32));
         let backup: String = store
             .connection
             .query_row(
@@ -2648,13 +2661,82 @@ mod tests {
         };
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(paths, &guard).unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(31));
+        assert_eq!(store.status().unwrap().schema_version, Some(32));
         let mut new = old.clone();
         new[1].push(Value::Null);
         assert_eq!(migration_rows(&store.connection), new);
         check_foreign_keys(&store.connection).unwrap();
-        let backups = assert_migration_backups(&store, &[(30, 31)]);
+        let backups = assert_migration_backups(&store, &[(30, 31), (31, 32)]);
         assert_migration_snapshot(&backups[0], 30, &old);
+    }
+
+    #[test]
+    fn a_populated_v31_store_gains_an_empty_role_profiles_table() {
+        use crate::{
+            store::Change,
+            wire::agents::{AnswerLanguage, RoleProfile},
+        };
+        use rusqlite::types::Value;
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let old = table_rows(&populated_profile_store(paths, 31));
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(paths, &guard).unwrap();
+        assert_table_rows(&store.connection, 32, &old);
+        let backups = assert_migration_backups(&store, &[(31, 32)]);
+        assert_stored_rows(&backups[0], 31, &old);
+
+        let rows = |store: &Store| {
+            profile_rows(
+                &store.connection,
+                "SELECT role_id, answer_language, permission FROM role_profiles",
+            )
+        };
+        assert!(rows(&store).is_empty());
+        assert_eq!(store.role_profile("r").unwrap(), None);
+
+        let ru = RoleProfile {
+            answer_language: Some(AnswerLanguage::Ru),
+        };
+        let row = |language: Value, permission: &str| {
+            vec![vec![
+                Value::Text("r".into()),
+                language,
+                Value::Text(permission.into()),
+            ]]
+        };
+        store
+            .apply(&[Change::SetRoleProfile("r", ru, 400)])
+            .unwrap();
+        assert_eq!(rows(&store), row(Value::Text("ru".into()), "default"));
+        assert_eq!(store.role_profile("r").unwrap(), Some(ru));
+        store
+            .apply(&[Change::SetRoleProfile("r", RoleProfile::default(), 500)])
+            .unwrap();
+        assert!(rows(&store).is_empty());
+
+        // A language that is cleared leaves the other value of the row alone.
+        store
+            .connection
+            .execute("INSERT INTO role_profiles VALUES ('r', 'ru', 'full')", [])
+            .unwrap();
+        store
+            .apply(&[Change::SetRoleProfile("r", RoleProfile::default(), 600)])
+            .unwrap();
+        assert_eq!(rows(&store), row(Value::Null, "full"));
+
+        for bad in ["answer_language = 'de'", "permission = 'none'"] {
+            let error = store
+                .connection
+                .execute(&format!("UPDATE role_profiles SET {bad}"), [])
+                .unwrap_err();
+            assert_eq!(
+                error.sqlite_error().unwrap().extended_code,
+                rusqlite::ffi::SQLITE_CONSTRAINT_CHECK
+            );
+        }
     }
 
     #[test]

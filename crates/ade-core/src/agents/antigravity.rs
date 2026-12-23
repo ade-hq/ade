@@ -35,6 +35,8 @@ pub(crate) const WORKSPACE_DIR: &str = "agy-workspace";
 const PLUGIN_DIR: &str = ".agents/plugins/ade";
 /// The introduction, relative to the plugin (adapters.md 4.6).
 const RULE_FILE: &str = "rules/introduction.md";
+/// The answer language, relative to the plugin (adapters.md 2.1.2).
+const LANGUAGE_FILE: &str = "rules/AGENTS.md";
 const EVENTS: &[&str] = &[
     "SessionStart",
     "PreInvocation",
@@ -75,7 +77,7 @@ pub(crate) fn agy_home(owner_home: &Path) -> PathBuf {
 }
 
 /// The files of a generation that ADE wrote, relative to its directory, for the clean-up.
-pub(crate) fn generated_files() -> [PathBuf; 4] {
+pub(crate) fn generated_files() -> [PathBuf; 5] {
     [
         PathBuf::from(SETTINGS_FILE),
         Path::new(WORKSPACE_DIR)
@@ -83,6 +85,9 @@ pub(crate) fn generated_files() -> [PathBuf; 4] {
             .join("plugin.json"),
         Path::new(WORKSPACE_DIR).join(PLUGIN_DIR).join("hooks.json"),
         Path::new(WORKSPACE_DIR).join(PLUGIN_DIR).join(RULE_FILE),
+        Path::new(WORKSPACE_DIR)
+            .join(PLUGIN_DIR)
+            .join(LANGUAGE_FILE),
     ]
 }
 
@@ -254,6 +259,7 @@ pub(crate) fn launch(
         usage: None,
         notes,
         gate_stop: None,
+        profile: None,
     };
     let reports_enabled = settings.is_some();
     Ok(LaunchPlan {
@@ -343,6 +349,17 @@ pub(super) fn introduction_rule(text: &str) -> (PathBuf, String) {
         format!(
             "---\ntrigger: always_on\ndescription: \"The project and the app this agent runs in\"\n---\n\n{text}\n"
         ),
+    )
+}
+
+/// The rule of the answer language, `name` in English. No run with one is recorded yet
+/// (adapters.md 2.1.2).
+pub(super) fn language_rule(name: &str) -> (PathBuf, String) {
+    (
+        Path::new(WORKSPACE_DIR)
+            .join(PLUGIN_DIR)
+            .join(LANGUAGE_FILE),
+        format!("Always answer in {name}.\n"),
     )
 }
 

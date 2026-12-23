@@ -339,6 +339,7 @@ fn build_pack(root: &Path, generation: &Generation) -> Pack {
     let role = AdapterRole {
         sandbox: None,
         sandbox_by: None,
+        profile: None,
         id: "fixture-role".into(),
         project_id: "fixture-project".into(),
         key: "worker".into(),

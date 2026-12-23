@@ -8,7 +8,7 @@ use super::{
     TerminalRecord, Uuid, WorktreeRecord,
 };
 use crate::wire::{
-    agents::{AccountClient, AdapterRole},
+    agents::{AccountClient, AdapterRole, AnswerLanguage, RoleProfile},
     control::{ControlRole, ControlSet, ControlStartedBy},
 };
 
@@ -52,7 +52,21 @@ impl Store {
         .transpose()
     }
 
+    pub(crate) fn role_profile(&self, role: &str) -> Result<Option<RoleProfile>, StoreError> {
+        let language = read_one(
+            &self.connection,
+            "SELECT answer_language FROM role_profiles WHERE role_id = ?1",
+            [role],
+            |row| optional_text::<AnswerLanguage>(row, "answer_language"),
+        )?
+        .flatten();
+        Ok(language.map(|language| RoleProfile {
+            answer_language: Some(language),
+        }))
+    }
+
     fn project_role(&self, mut role: AdapterRole) -> Result<AdapterRole, StoreError> {
+        role.profile = self.role_profile(&role.id)?;
         role.recovery = self.role_recovery_view(&role.id)?;
         role.handover = self
             .latest_handover(&role.id)?
@@ -457,6 +471,13 @@ pub(super) fn apply_changes(
                     ],
                 )?;
             }
+            Change::SetRoleProfile(id, profile, at) => {
+                put_profile(connection, id, *profile)?;
+                connection.execute(
+                    "UPDATE roles SET updated_at = ?2 WHERE id = ?1",
+                    params![id, at],
+                )?;
+            }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
             Change::PutHandover(record) => super::handovers::put_handover(connection, record)?,
             Change::PutMove(record) => super::moves::put_move(connection, record)?,
@@ -475,6 +496,25 @@ pub(super) fn apply_changes(
     Ok(())
 }
 
+/// A role that asks for nothing has no row, as before it was ever asked.
+pub(super) fn put_profile(
+    connection: &Connection,
+    role: &str,
+    profile: RoleProfile,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO role_profiles (role_id, answer_language) VALUES (?1, ?2)
+         ON CONFLICT(role_id) DO UPDATE SET answer_language = excluded.answer_language",
+        params![role, optional_enum_text(profile.answer_language)?],
+    )?;
+    connection.execute(
+        "DELETE FROM role_profiles
+         WHERE role_id = ?1 AND answer_language IS NULL AND permission = 'default'",
+        [role],
+    )?;
+    Ok(())
+}
+
 fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     use crate::supervisor::timestamp;
     let key: String = row.get("key")?;
@@ -482,6 +522,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     Ok(AdapterRole {
         sandbox: Some(from_text(row, "sandbox")?),
         sandbox_by: optional_json(row, "sandbox_by")?,
+        profile: None,
         id: row.get("id")?,
         project_id: row.get("project_id")?,
         key,

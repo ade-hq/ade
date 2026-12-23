@@ -333,6 +333,7 @@ mod tests {
             usage: None,
             notes: vec![AdapterNote::SessionPending],
             gate_stop: None,
+            profile: None,
         };
         Generation::new_unbound(binding, 1, PathBuf::from("/fixture/codex"))
     }

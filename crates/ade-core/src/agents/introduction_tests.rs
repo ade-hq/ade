@@ -16,7 +16,7 @@ use crate::{
 const TEXT: &str =
     "Ты единственный агент \"проекта\".\n\n- `ade context`: 100% %PATH%\r\n-- C:\\dir\\";
 const SESSION: &str = "01a254bc-f780-7006-8006-5eed00000006";
-const CLIENTS: [AccountClient; 4] = [
+pub(in crate::agents) const CLIENTS: [AccountClient; 4] = [
     AccountClient::ClaudeCode,
     AccountClient::Codex,
     AccountClient::QwenCode,
@@ -24,24 +24,24 @@ const CLIENTS: [AccountClient; 4] = [
 ];
 const RULE: &str = "agy-workspace/.agents/plugins/ade/rules/introduction.md";
 
-struct Folder {
+pub(in crate::agents) struct Folder {
     _dir: tempfile::TempDir,
-    root: PathBuf,
+    pub(in crate::agents) root: PathBuf,
 }
 
 impl Folder {
-    fn new() -> Self {
+    pub(in crate::agents) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         fs::create_dir(root.join("codex")).unwrap();
         Self { _dir: dir, root }
     }
 
-    fn codex_config(&self, text: &str) {
+    pub(in crate::agents) fn codex_config(&self, text: &str) {
         fs::write(self.root.join("codex/config.toml"), text).unwrap();
     }
 
-    fn plan(
+    pub(in crate::agents) fn plan(
         &self,
         client: AccountClient,
         version: &str,
@@ -92,7 +92,7 @@ impl Folder {
     }
 }
 
-fn version(client: AccountClient) -> &'static str {
+pub(in crate::agents) fn version(client: AccountClient) -> &'static str {
     match client {
         AccountClient::ClaudeCode => "2.1.345",
         AccountClient::Codex => "codex-cli 0.178.0",
@@ -101,7 +101,7 @@ fn version(client: AccountClient) -> &'static str {
     }
 }
 
-fn args(plan: &LaunchPlan) -> Vec<String> {
+pub(in crate::agents) fn args(plan: &LaunchPlan) -> Vec<String> {
     plan.spec
         .args
         .iter()

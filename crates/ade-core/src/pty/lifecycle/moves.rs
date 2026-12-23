@@ -2229,6 +2229,13 @@ impl Run {
                 if let Some(sandbox) = &sandbox {
                     changes.push(Change::SetRoleSandbox(&role.id, sandbox, at));
                 }
+                if relaunch.profile.is_some() {
+                    changes.push(Change::SetRoleProfile(
+                        &role.id,
+                        role.profile.unwrap_or_default(),
+                        at,
+                    ));
+                }
                 changes.push(Change::PutRole(&role, at));
                 store
                     .complete_operation(

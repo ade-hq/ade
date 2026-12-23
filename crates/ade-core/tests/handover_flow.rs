@@ -1100,6 +1100,53 @@ fn a_refused_launch_and_a_failed_spawn_keep_preferences_and_binding() {
     }
 }
 
+/// The request's language goes to the successor and is saved with it, not before.
+#[test]
+fn a_handover_brings_its_language_with_the_successor() {
+    const ASKED: &str = "Answer the user in English.";
+    for fail_spawn in [false, true] {
+        let mut fixture = Fixture::new();
+        let source = fixture.start("claude_code");
+        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+        fixture.bind(&source["terminal"], &launch);
+        let role = source["role"]["id"].clone();
+        let set = fixture.read(
+            "role.set_profile",
+            json!({"role_id": role, "answer_language": "ru"}),
+        );
+        let ru = json!({"answer_language": "ru"});
+        assert_eq!(ok(&set)["role"]["profile"], ru);
+
+        let codex = fixture.account("codex");
+        let reply = fixture.write(
+            "agent.relaunch",
+            json!({
+                "role_id": role, "expect_generation": 1, "session": "new", "client": "codex",
+                "account_id": codex, "profile": {"answer_language": "en"},
+                "handover": {"confirm": true, "note": "skip"}
+            }),
+        );
+        let pending = ok(&reply).clone();
+        assert_eq!(pending["handover"]["phase"], "confirming", "{pending}");
+        assert_eq!(fixture.role()["profile"], ru);
+
+        fixture.fail_spawn.store(fail_spawn, Ordering::Release);
+        let result = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));
+        if fail_spawn {
+            assert_eq!(result["error"]["code"], "spawn_failed", "{result}");
+            assert_eq!(fixture.role()["profile"], ru);
+            continue;
+        }
+        let en = json!({"answer_language": "en"});
+        assert_eq!(ok(&result)["role"]["profile"], en);
+        assert_eq!(ok(&result)["terminal"]["agent"]["profile"], en);
+        assert_eq!(fixture.role()["profile"], en);
+        let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
+        let asked = incoming.args.iter().filter(|arg| arg.contains(ASKED));
+        assert_eq!(asked.count(), 1, "{:?}", incoming.args);
+    }
+}
+
 #[test]
 fn a_failed_spawn_keeps_its_reason_and_an_old_record_reads_without_one() {
     let mut fixture = Fixture::new();
@@ -2033,7 +2080,7 @@ fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let mut store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(31));
+    assert_eq!(status.schema_version, Some(32));
     let connection = Connection::open(database).unwrap();
     let v12_backup: String = connection
         .query_row(

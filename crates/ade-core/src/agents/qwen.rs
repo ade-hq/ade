@@ -225,6 +225,7 @@ pub(crate) fn launch(
         usage: None,
         notes,
         gate_stop: None,
+        profile: None,
     };
     let reports_enabled = settings.is_some();
     Ok(LaunchPlan {
@@ -446,6 +447,27 @@ impl Sources {
             load(&self.defaults),
         ]
     }
+}
+
+/// Whether a layer of this launch's settings already names the language of the output: the
+/// person's choice stands. ADE's defaults file starts as a copy of theirs and is not written yet.
+pub(super) fn sets_output_language(plan: &LaunchPlan, owner_home: &Path) -> bool {
+    let account_home = plan
+        .spec
+        .env
+        .get(OsStr::new("QWEN_HOME"))
+        .map(PathBuf::from);
+    let global = global_dir(owner_home, account_home.as_deref());
+    Sources::new(&plan.spec.env, &plan.spec.cwd, &global)
+        .layers()
+        .iter()
+        .flatten()
+        .chain(&plan.settings)
+        .any(|settings| !settings["general"]["outputLanguage"].is_null())
+}
+
+pub(super) fn set_output_language(settings: &mut Map<String, Value>, name: &str) {
+    object(settings, "general").insert("outputLanguage".into(), name.into());
 }
 
 pub(crate) fn billing_settings(env: &Environment, cwd: &Path, home: &Path) -> [PathBuf; 4] {

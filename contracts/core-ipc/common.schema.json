@@ -2230,10 +2230,31 @@
       "description": "Why a role tab shows less than usual (adapters.md 6.1).",
       "enum": [
         "hooks_disabled", "hooks_pending", "launch_shape", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
-        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable"
+        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable", "language_not_applied"
       ]
     },
     "SandboxMode": { "enum": ["off", "worktree"] },
+    "AnswerLanguage": { "enum": ["ru", "en"] },
+    "RoleProfile": {
+      "description": "What a role's launches ask of its client (control.md 4.1). null: as the client's own settings say.",
+      "type": "object",
+      "required": ["answer_language"],
+      "properties": { "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] } },
+      "additionalProperties": false
+    },
+    "RoleProfileInput": {
+      "description": "A patch over the saved profile: a member left out keeps its value, null clears it. Owner only.",
+      "type": "object",
+      "minProperties": 1,
+      "properties": { "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] } },
+      "additionalProperties": false
+    },
+    "role_set_profile_args": {
+      "type": "object",
+      "required": ["role_id", "answer_language"],
+      "properties": { "role_id": { "$ref": "#/$defs/Uuid7" }, "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] } },
+      "additionalProperties": false
+    },
     "SandboxAuthority": {
       "oneOf": [
         { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false },
@@ -2256,6 +2277,7 @@
       ],
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
+        "profile": { "$ref": "#/$defs/RoleProfile" },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "session_mode": { "$ref": "#/$defs/AdapterSessionMode" },
@@ -2304,6 +2326,7 @@
       ],
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
+        "profile": { "$ref": "#/$defs/RoleProfile" },
         "control": {"$ref":"#/$defs/ControlRole"},
         "id": { "$ref": "#/$defs/Uuid7" },
         "project_id": { "$ref": "#/$defs/Uuid7" },
@@ -2968,6 +2991,7 @@
       "required": ["project_id", "role", "client"],
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
+        "profile": { "$ref": "#/$defs/RoleProfileInput" },
         "managed": { "type": "boolean" },
         "control": {"$ref":"#/$defs/ControlStart"},
         "task": { "$ref": "#/$defs/task_assign_args" },
@@ -3012,6 +3036,7 @@
       "required": ["role_id", "expect_generation", "session"],
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
+        "profile": { "$ref": "#/$defs/RoleProfileInput" },
         "managed": { "type": "boolean" },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "expect_generation": { "type": "integer", "minimum": 1 },

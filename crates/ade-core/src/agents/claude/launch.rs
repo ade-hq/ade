@@ -511,6 +511,7 @@ impl LaunchPlan {
                     usage: None,
                     notes,
                     gate_stop: None,
+                    profile: None,
                 },
                 generation,
                 failback_plan: None,

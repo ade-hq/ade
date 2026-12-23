@@ -559,6 +559,7 @@ impl Manager {
                 expect_generation(terminal.generation, Some(args.expect_generation))?;
                 let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
                 let mut snapshot = Snapshot::read(&db, &role.id, &target, None)?;
+                super::roles::refuse_profile_client(args.profile, snapshot.to.client)?;
                 if matches!(args.model, Some(None)) {
                     snapshot.to.model = None;
                 }
@@ -621,6 +622,7 @@ impl Manager {
             request_record.explicit_account = args.account_id.is_some();
             request_record.sandbox = args.sandbox.map(|_| sandbox);
             request_record.sandbox_saved = Some(role.sandbox_preference());
+            request_record.profile = args.profile;
             let receipt = role_receipt(receipt, &terminal, &role, location.task);
             let mut row = HandoverRecord {
                 id: id.to_string(),
@@ -1252,6 +1254,7 @@ impl Flow<'_> {
         role.client = to.client;
         role.model.clone_from(&to.model);
         role.effort.clone_from(&to.effort);
+        role.patch_profile(self.row.request.profile);
         let prompt = handover::first_prompt(
             &role.title,
             &self.row.request.from,
