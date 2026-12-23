@@ -19,7 +19,9 @@ fn start() -> Core {
     Core::start_with_claude_managed_settings(r#"{"disableAllHooks":false}"#)
 }
 
+/// The owner once the core is ready, with the feature that opens the plan.
 async fn person(core: &Core) -> Client {
+    core.owner().await;
     let features = [FEATURES, &[FEATURE]].concat();
     core.hello(core.owner_pid, None, &features).await.0
 }
@@ -173,12 +175,12 @@ async fn a_value_outside_the_allowed_ones_is_refused_and_changes_nothing() {
         (
             CLEANUP_MODE,
             vec![json!("inherit"), json!("weekly"), json!(true)],
-            "off, suggest, automatic",
+            "off, suggest",
         ),
         (
             CLEANUP_PROJECT_MODE,
             vec![json!("weekly"), json!(0)],
-            "inherit, off, suggest, automatic",
+            "inherit, off, suggest",
         ),
     ] {
         for value in values {
