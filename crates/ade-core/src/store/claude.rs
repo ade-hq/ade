@@ -1907,6 +1907,65 @@ mod tests {
     }
 
     #[test]
+    fn the_overloads_of_the_last_half_hour_come_from_subscriptions_only() {
+        const MINUTE: i64 = 60_000;
+        const NOW: i64 = 100 * MINUTE;
+        let fixture = fixture();
+        let db = &fixture.store.connection;
+        for (id, client, kind) in [
+            ("claude", "claude_code", "subscription"),
+            ("codex", "codex", "subscription"),
+            ("key", "claude_code", "api_key"),
+        ] {
+            db.execute(
+                "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical,
+                 home_file_id, home_location, home_origin, projection, sign_in, created_at, updated_at)
+                 VALUES (?1, ?2, ?1, ?3, ?1, ?1, ?1, 'ade', 'created', 'none', '{}', 1, 1)",
+                params![id, client, kind],
+            )
+            .unwrap();
+        }
+        let noted = |n: i64, account: &str, ended: Option<i64>, overloads: serde_json::Value| {
+            db.execute(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                 core_instance, started_at, ended_at, launch)
+                 VALUES (?1, ?2, CASE WHEN ?4 IS NULL THEN 'running' ELSE 'ended' END, 'boot',
+                 'session', '/', 'core', 0, ?4,
+                 json_object('account_id', ?3, 'adapter', json_object('overloads', json(?5))))",
+                params![TERMINAL, n, account, ended, overloads.to_string()],
+            )
+            .unwrap();
+        };
+        let entry = |model: &str, at: i64| serde_json::json!({"model": model, "at": at});
+        let old = NOW - 30 * MINUTE;
+        let running = [
+            entry("now", NOW),
+            entry("last", old + 1),
+            entry("over", old),
+            entry("ahead", NOW + 1),
+        ];
+        noted(2, "claude", None, serde_json::json!(running));
+        let mut high = entry("sol", NOW - MINUTE);
+        high["effort"] = serde_json::json!("high");
+        noted(3, "codex", Some(NOW), serde_json::json!([high]));
+        noted(4, "key", None, serde_json::json!([entry("metered", NOW)]));
+
+        let mut found: Vec<_> = (fixture.store.overloaded_models(NOW).unwrap().into_iter())
+            .map(|block| (block.model, block.client, block.effort, block.at))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        let (claude, high) = (AccountClient::ClaudeCode, Some(crate::pick::Effort::High));
+        assert_eq!(
+            found,
+            [
+                ("last".to_owned(), claude, None, old + 1),
+                ("now".to_owned(), claude, None, NOW),
+                ("sol".to_owned(), AccountClient::Codex, high, NOW - MINUTE),
+            ]
+        );
+    }
+
+    #[test]
     fn an_adapter_state_that_is_stored_writes_nothing() {
         let mut fixture = fixture();
         let mut state = generation();
