@@ -347,7 +347,8 @@ impl AppServer for ChildServer {
 
 impl Launcher for ProcessLauncher {
     fn start(&self, home: &Path) -> Result<Box<dyn AppServer>, Unavailable> {
-        let mut child = std::process::Command::new(&self.program)
+        let mut command = std::process::Command::new(&self.program);
+        let mut child = ade_platform::without_console(&mut command)
             .arg("app-server")
             .env("CODEX_HOME", home)
             .stdin(std::process::Stdio::piped())
