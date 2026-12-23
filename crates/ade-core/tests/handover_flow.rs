@@ -1143,7 +1143,8 @@ fn a_handover_brings_its_language_with_the_successor() {
         }
         let en = json!({"answer_language": "en"});
         assert_eq!(ok(&result)["role"]["profile"], en);
-        assert_eq!(ok(&result)["terminal"]["agent"]["profile"], en);
+        let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+        assert_eq!(ok(&tabs)["terminals"][0]["agent"]["profile"], en);
         assert_eq!(fixture.role()["profile"], en);
         let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
         let asked = incoming.args.iter().filter(|arg| arg.contains(ASKED));
