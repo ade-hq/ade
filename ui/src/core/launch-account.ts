@@ -101,27 +101,9 @@ export function shownArgs(preview: LaunchPreview | undefined) {
 export function planItem(preview: LaunchPreview | undefined, name: Name) {
   if (!preview) return strings.accounts.plan.title;
   const next = preview.next;
-  return next ? text.byPlan(name(next.account_id)) : noAccount(preview);
+  if (next) return text.byPlan(name(next.account_id));
+  return isPaused(preview) ? paused.planItem : text.byPlanNone;
 }
-
-const noAccount = (preview: LaunchPreview) =>
-  isPaused(preview) ? paused.planItem : text.byPlanNone;
-
-/**
- * A press while the plan's item names no account starts nothing, it asks the plan again.
- * `waiting`: from such a press until an account comes or another start is picked.
- */
-export function createUnnamedPress(unnamed: () => boolean) {
-  const [waiting, setWaiting] = createSignal(false);
-  createEffect(unnamed, (still) => {
-    if (!still) setWaiting(false);
-  });
-  return { waiting, made: () => setWaiting(unnamed()) };
-}
-
-/** Why such a press started nothing; without a preview the core gave no answer. */
-export const unnamedReason = (preview: LaunchPreview | undefined) =>
-  preview ? noAccount(preview) : strings.terminal.single.limitsUnavailable;
 
 /**
  * What a new agent on the plan's item starts with, whatever client the form is on: the plan sets

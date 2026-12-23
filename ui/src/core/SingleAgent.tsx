@@ -76,15 +76,13 @@ import {
 import {
   accountName,
   changedAccount,
-  createUnnamedPress,
   planClient,
   planItem,
   planPick,
   type LaunchPreview,
-  unnamedReason,
 } from "./launch-account";
 import { StartError } from "./StartError";
-import { createAction, ErrorMessage, PressNote, Progress } from "./parts";
+import { createAction, ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import {
@@ -1054,18 +1052,6 @@ export function StartForm(props: {
     const choice = picked();
     return choice?.client === client() ? choice.id : "";
   };
-  const unnamed = createUnnamedPress(
-    () =>
-      planMode() !== "none" &&
-      !past.selected() &&
-      !account() &&
-      !plannedAccount(),
-  );
-  const unnamedWhy = press.hold(() =>
-    unnamed.waiting() && !naming()
-      ? unnamedReason(selection()?.preview)
-      : undefined,
-  );
   /** On the plan's item the plan sets the client, the model and the effort. */
   const byPlan = press.hold(
     () => planMode() === "managed" && !past.selected() && !account(),
@@ -1148,7 +1134,6 @@ export function StartForm(props: {
           if (!resume && !account && planMode() !== "none" && !expected) {
             setAsked((times) => times + 1);
             selection()?.again();
-            unnamed.made();
             return;
           }
           props.controls.mutateRole(
@@ -1397,9 +1382,7 @@ export function StartForm(props: {
             disabled={busy() || Boolean(blocked()) || sandboxBlocked()}
             aria-disabled={past.loading() || naming() ? "true" : undefined}
             aria-busy={past.loading() || naming() ? "true" : undefined}
-            aria-describedby={
-              blocked() || unnamedWhy() ? ids.reason : undefined
-            }
+            aria-describedby={blocked() ? ids.reason : undefined}
           >
             <ClientMark client={startClient()} />
             {past.selected()
@@ -1422,13 +1405,6 @@ export function StartForm(props: {
           >
             <NoAccount client={client()} id={ids.reason} />
           </Show>
-        )}
-      </Show>
-      <Show when={!props.collapsed && !blocked() && unnamedWhy()}>
-        {(why) => (
-          <PressNote id={ids.reason} presses={asked()}>
-            {why()}
-          </PressNote>
         )}
       </Show>
     </>
