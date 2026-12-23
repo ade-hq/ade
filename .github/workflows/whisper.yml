@@ -10,7 +10,7 @@ name: Whisper transcription
 # failed download, a passed deadline or a wrong transcription.
 on:
   push:
-    branches: ["full/**"]
+    branches: ["full/**", "DXVSI/probe-ade-475-*"]
   schedule:
     - cron: "47 21 * * *"
   workflow_dispatch:
@@ -96,6 +96,15 @@ jobs:
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
+      - name: Time both servers
+        if: always()
+        shell: bash
+        run: |
+          for url in https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-ubuntu-x64.tar.gz https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin; do
+            for n in 1 2 3; do
+              curl -sSL --max-time 30 -o /dev/null -w '%{http_code} %{size_download} B, first byte %{time_starttransfer} s, total %{time_total} s, %{remote_ip}\n' "$url" || true
+            done
+          done
       # A filter that matches nothing passes too, so the one test must be counted.
       - name: Download the engine and the model and transcribe
         id: case
