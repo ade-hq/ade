@@ -24,6 +24,7 @@ use crate::{
     supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
     wire::{
         agents::AdapterAgentMode,
+        common::CoreState,
         projects::{ProjectOrigin, ProjectState},
     },
 };
@@ -538,6 +539,68 @@ fn report(launch: &Value, session: &str, transcript: &std::path::Path) -> Value 
         "terminal_id":launch["terminal"]["id"], "generation":launch["terminal"]["generation"],
         "source":"claude_hook", "event":"SessionStart", "payload":payload, "truncated":false, "payload_bytes":payload.to_string().len()
     }})
+}
+
+/// Event: the core starts again while the last connection of the one before it is still closing,
+/// and the store is free a second later. This records what the core does today, not what it
+/// should do: it never opens the store by itself, and only its next start does. A core that waits
+/// for the store turns the second half of this case round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn today_a_core_started_on_a_held_store_stays_degraded_once_the_store_is_free() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    let store = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ade.sqlite3");
+    assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+    core.thread.take().unwrap().join().unwrap().unwrap();
+    let held = Connection::open(&store).unwrap();
+    held.busy_timeout(BOUND).unwrap();
+    // In WAL mode only the exclusive locking mode keeps readers out too, as a closing
+    // connection does.
+    held.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .unwrap();
+
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, None);
+    core.service = service;
+    core.thread = Some(thread);
+    tokio::time::timeout(BOUND, async {
+        while core.service().status_data().core.state == CoreState::Starting {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let steps = core.start_steps();
+    assert!(
+        steps.starts_with("core Degraded, store Unavailable; endpoint.serving at "),
+        "{steps}"
+    );
+    assert!(steps.contains(", store.locked at "), "{steps}");
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(held);
+    // The store is free: another connection can write.
+    Connection::open(&store)
+        .unwrap()
+        .execute_batch("BEGIN IMMEDIATE; COMMIT;")
+        .unwrap();
+    let until = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < until {
+        let service = core.service();
+        assert_eq!(service.status_data().core.state, CoreState::Degraded);
+        assert!(service.store_handle().is_none());
+        drop(service);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    core.restart();
+    core.owner().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

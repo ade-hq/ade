@@ -564,6 +564,7 @@ impl Service {
                 }
             }
             Err(cause) => {
+                self.trace(store_failure(&cause));
                 let status = match cause {
                     StoreError::Open { status, .. } => *status,
                     _ => StoreInfo {
@@ -577,6 +578,24 @@ impl Service {
                 None
             }
         }
+    }
+}
+
+/// The marker of a start that ends without its store. The error itself can name a path, so the
+/// trace says only whether another connection held the store.
+fn store_failure(cause: &StoreError) -> &'static str {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    match cause {
+        StoreError::Open { cause, .. } => store_failure(cause),
+        StoreError::Sqlite(error)
+            if matches!(
+                error.sqlite_error_code(),
+                Some(DatabaseBusy | DatabaseLocked)
+            ) =>
+        {
+            "store.locked"
+        }
+        _ => "store.failed",
     }
 }
 
