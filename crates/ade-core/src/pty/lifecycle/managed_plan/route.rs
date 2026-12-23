@@ -278,7 +278,6 @@ impl Press {
         }
         press.model = args.model.clone().flatten();
         press.keep_model_client();
-        press.effort = args.effort.clone().flatten();
         press.role.patch_profile(args.profile);
         press.managed = args.managed.is_some();
         press.stays = args.go_on.is_some();
