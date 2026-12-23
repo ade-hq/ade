@@ -873,12 +873,6 @@ impl Manager {
                 generation.final_seq = Some(seq);
                 // The launch can fail after its private server started.
                 drop(opencode.take());
-                if let Some(left) = server.as_mut().and_then(Lease::end) {
-                    generation.unit_kind = unit_kind(left.tree.containment());
-                    generation.tree = left.record;
-                    generation.survivors = Survivors::Possible;
-                    self.keep(&row.id, row.generation, vec![left.tree]);
-                }
                 let gone = generation.survivors == Survivors::None;
                 let mut store = store.lock().expect("store poisoned");
                 if let Some(mut adapter) = store
@@ -1430,7 +1424,7 @@ impl Manager {
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
-        let mut end = if let Some(status) = status
+        let end = if let Some(status) = status
             && session.ring.is_closed()
             && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
         {
@@ -1475,7 +1469,6 @@ impl Manager {
         {
             monitor.reconcile_at_exit();
         }
-        end_server(&process, &mut end);
         let mut store = store.lock().expect("store poisoned");
         let mut row = terminal(&store, &session.id)?;
         let mut generation = store
@@ -2466,6 +2459,7 @@ fn stop_generation(process: &Running, grace: Duration) -> End {
 /// End the private server of the generation, if it has one, and wait for it: it writes the session,
 /// so the generation leaves no survivors only when its tab and this server are both proved gone.
 /// The tab has ended and the server has answered the last look at its session.
+#[allow(dead_code)]
 fn end_server(process: &Running, end: &mut End) {
     let mut server = process.server.lock().expect("OpenCode server poisoned");
     let Some(lease) = server.as_mut() else {

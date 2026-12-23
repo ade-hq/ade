@@ -230,8 +230,12 @@ impl Snapshot {
             && generation.binding.session.verification == AdapterVerification::Pending
         {
             // The generation holds the session from here until its end is proved.
-            generation.bind(session, AdapterBoundBy::Launch, now());
-            generation.binding.session.resumable = true;
+            let binding = &mut generation.binding.session;
+            binding.id = Some(session.to_owned());
+            binding.bound_by = Some(AdapterBoundBy::Launch);
+            binding.verification = AdapterVerification::Verified;
+            binding.resumable = true;
+            binding.bound_at = Some(Some(timestamp(now())));
         }
         if let Some(state) = snapshot
             .state
