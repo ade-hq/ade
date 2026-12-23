@@ -273,7 +273,12 @@
         "reason": { "oneOf": [{ "$ref": "#/$defs/FolderReason" }, { "type": "null" }] },
         "holds": { "enum": ["all", "automatic", null] },
         "details": { "$ref": "#/$defs/FolderDetails" },
-        "partly_removed": { "type": "boolean" }
+        "partly_removed": { "type": "boolean" },
+        "ignored_digest": {
+          "description": "Only with reason ignored_files, and not for a cut-off removal: what worktree.remove takes as ignored_digest for these files.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
       },
       "allOf": [
         {
