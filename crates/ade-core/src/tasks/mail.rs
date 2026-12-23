@@ -347,6 +347,14 @@ pub(crate) fn role_unread(
 
 /// Publish a change of the task feature with the reach a message has now.
 pub(crate) fn publish(service: &Service, store: &Store, mut data: SubscriptionData) {
+    if let SubscriptionData::TaskUpdated(update) = &mut data
+        && service
+            .ci_receipts
+            .show_standing(store, &mut update.task)
+            .is_err()
+    {
+        service.trace("tasks.ci_standing_failed");
+    }
     let mail = matches!(data, SubscriptionData::MailUpdated(_));
     if let SubscriptionData::MailUpdated(update) = &mut data {
         update.message.delivery.reach = reach(service, store, &update.message);
@@ -712,12 +720,13 @@ pub(crate) fn sent(service: &Arc<Service>, store: &Store, mail: &NewMail) {
     if let Some(task_id) = task_id
         && let Ok(Some(task)) = store.task(&TaskRef::Id { task_id })
     {
-        service.hub.publish(
+        publish(
+            service,
+            store,
             SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData {
                 task: task.summary,
                 event: None,
             })),
-            None,
         );
     }
 }

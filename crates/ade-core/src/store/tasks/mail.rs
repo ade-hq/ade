@@ -528,6 +528,7 @@ fn fail(
         assignment_id: None,
         receipt_id: None,
         result: Some(reason.clone()),
+        run: None,
     };
     connection.execute(
         "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,

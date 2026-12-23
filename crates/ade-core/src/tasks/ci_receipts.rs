@@ -20,6 +20,7 @@ use crate::{
     supervisor::{Service, now},
     wire::{
         common::ErrorCode,
+        events::SubscriptionData,
         tasks::{
             EventWaitArgs, EventWaitResultMetItem, EventWaitResultMetItemCi,
             EventWaitResultMetItemCiState, TaskCiChecks, TaskCiReceipt,
@@ -32,6 +33,8 @@ use crate::{
 
 use super::TaskFault;
 
+pub(crate) mod standing;
+
 const OPEN_PERIOD: Duration = Duration::from_secs(60);
 const FAILED_PERIOD: Duration = Duration::from_secs(300);
 const FAILED_WINDOW: Duration = Duration::from_secs(24 * 3600);
@@ -42,6 +45,9 @@ pub(crate) struct CiEvidence {
     pub receipt: TaskCiReceipt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) workflow: Option<WorkflowReading>,
+    /// Absent in a receipt saved before the times were read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) times: Option<standing::CheckTimes>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -229,6 +235,29 @@ impl CiResult {
     }
 }
 
+/// The newest eligible receipt of each check, by name.
+fn deciding<'a>(
+    checks: &TaskCiChecks,
+    rows: &'a [CiEvidence],
+) -> BTreeMap<&'a str, &'a CiEvidence> {
+    let mut deciding = BTreeMap::new();
+    for receipt in rows.iter().filter(|receipt| eligible(checks, receipt)) {
+        deciding.entry(receipt.check.as_str()).or_insert(receipt);
+    }
+    deciding
+}
+
+/// A check that may still change. With mode `all` a finished job waits for the
+/// other jobs of its workflow run.
+fn unfinished(receipt: &CiEvidence, all: bool, attempt: Option<&TaskWaitForAttempt>) -> bool {
+    receipt.status != Status::Completed
+        || (all
+            && receipt.run.is_some()
+            && !receipt.workflow.is_some_and(|run| {
+                run.completed || attempt.is_some_and(|pinned| run.latest_attempt > pinned.attempt)
+            }))
+}
+
 pub(crate) fn assess(head: &str, checks: &TaskCiChecks, rows: &[CiEvidence]) -> CiResult {
     assess_checks(head, checks, rows, None)
 }
@@ -242,10 +271,7 @@ fn assess_checks(
     if matches!(checks, TaskCiChecks::None) {
         return CiResult::without_receipts(State::None);
     }
-    let mut deciding = BTreeMap::new();
-    for receipt in rows.iter().filter(|receipt| eligible(checks, receipt)) {
-        deciding.entry(&receipt.check).or_insert(receipt);
-    }
+    let deciding = deciding(checks, rows);
     let all = matches!(checks, TaskCiChecks::All);
     let mut failing_check = None::<u64>;
     let mut running = false;
@@ -257,13 +283,7 @@ fn assess_checks(
             if refusal(receipt, head, rule, all).is_some() {
                 failing_check = Some(failing_check.unwrap_or(0).max(receipt.check_id));
             }
-            running |= receipt.status != Status::Completed
-                || (all
-                    && receipt.run.is_some()
-                    && !receipt.workflow.is_some_and(|run| {
-                        run.completed
-                            || attempt.is_some_and(|pinned| run.latest_attempt > pinned.attempt)
-                    }));
+            running |= unfinished(receipt, all, attempt);
             let mut receipt = receipt.receipt.clone();
             receipt.refused = refusal(&receipt, head, rule, false);
             receipt.accepted = receipt.status == Status::Completed && receipt.refused.is_none();
@@ -276,7 +296,7 @@ fn assess_checks(
         || match checks {
             TaskCiChecks::Required { required } => required
                 .iter()
-                .any(|rule| !deciding.contains_key(&rule.check)),
+                .any(|rule| !deciding.contains_key(rule.check.as_str())),
             _ => false,
         };
     let state = if failing_check.is_some() {
@@ -338,6 +358,7 @@ impl Target {
 pub(crate) struct Reader {
     reads: Mutex<()>,
     observed: Mutex<HashMap<Target, Observation>>,
+    standing: Mutex<HashMap<Target, standing::Seen>>,
     waits: Mutex<Waits>,
     stopping: AtomicBool,
     updated: tokio::sync::Notify,
@@ -448,7 +469,7 @@ impl Reader {
             task.ci = observed.summary();
             store.settle_task_status(task)?;
         }
-        Ok(())
+        self.show_standing(store, task)
     }
 }
 
@@ -507,8 +528,9 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
         Ok(service.hosts.bind("origin", remote.as_deref()))
     });
     let at = now();
+    let publish = background && target.scope == TaskWaitForChecks::Merge;
     let reading = binding.and_then(|binding| {
-        service.hosts.read_commit_checks(
+        let reading = service.hosts.read_commit_checks(
             &service.platform,
             binding.as_ref(),
             CommitChecks {
@@ -518,7 +540,11 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
                 at,
                 cached: if background { &old } else { &[] },
             },
-        )
+        )?;
+        let standing = binding.filter(|_| publish).and_then(|binding| {
+            standing::read(service, &store, &binding, target, &checks, &reading, at)
+        });
+        Ok((reading.receipts, standing))
     });
     let previous = assess(&target.head, &checks, &old);
     let before = service
@@ -544,9 +570,8 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
     {
         return Err(());
     }
-    let publish = background && target.scope == TaskWaitForChecks::Merge;
     let result = match reading {
-        Ok(mut receipts) => {
+        Ok((mut receipts, standing)) => {
             let (result, events) = store
                 .save_ci(
                     &target.project,
@@ -565,8 +590,30 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
                 &previous,
                 background,
             );
+            let shown = standing
+                .as_ref()
+                .is_some_and(|found| service.ci_receipts.stand(target, &checks, found));
+            let updated = events
+                .iter()
+                .any(|event| matches!(event, SubscriptionData::TaskUpdated(_)));
             for event in events {
                 publish_ci_event(service, &store, event);
+            }
+            if shown && !updated {
+                for event in store
+                    .ci_state_updates(&target.project, &target.head, result.state)
+                    .map_err(|_| ())?
+                {
+                    publish_ci_event(service, &store, event);
+                }
+            }
+            for stalled in standing.iter().flatten().filter(|found| found.stalled()) {
+                for event in store
+                    .stall_notices(&target.project, &target.head, stalled, at)
+                    .map_err(|_| ())?
+                {
+                    publish_ci_event(service, &store, event);
+                }
             }
             result
         }
@@ -592,12 +639,8 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
 }
 
 /// Publish a CI event, keeping the status-only per-task comparison current.
-fn publish_ci_event(
-    service: &Service,
-    store: &Store,
-    event: crate::wire::events::SubscriptionData,
-) {
-    if let crate::wire::events::SubscriptionData::TaskUpdated(updated) = &event {
+fn publish_ci_event(service: &Service, store: &Store, event: SubscriptionData) {
+    if let SubscriptionData::TaskUpdated(updated) = &event {
         crate::tasks::status::record_published(
             service,
             &updated.task.id,
@@ -643,6 +686,12 @@ fn poll(service: &Service) {
     observed.retain(|target, observation| {
         targets.contains_key(target) || observation.read.elapsed() < FAILED_WINDOW
     });
+    service
+        .ci_receipts
+        .standing
+        .lock()
+        .expect("CI standings poisoned")
+        .retain(|target, _| observed.contains_key(target));
     // Read the oldest eligible target first so a busy project cannot starve another.
     let at = now();
     let due = targets

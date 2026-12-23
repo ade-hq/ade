@@ -648,6 +648,7 @@ fn put_mail(connection: &Connection, mail: &RecoveryMail) -> Result<(), StoreErr
         assignment_id: None,
         receipt_id: None,
         result: None,
+        run: None,
     };
     connection.execute(
         "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,

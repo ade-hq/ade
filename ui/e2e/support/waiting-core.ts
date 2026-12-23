@@ -37,6 +37,9 @@ export const oldQuestion = uuid(20);
 export const newQuestion = uuid(21);
 export const readyTask = uuid(30);
 export const pendingTask = uuid(31);
+export const stalledTask = uuid(32);
+export const heldTask = uuid(33);
+export const watchedTask = uuid(34);
 
 /** Longer than a phone's screen is wide, so its rows wrap. */
 export const longProject =
@@ -188,6 +191,44 @@ function mergeCheck(id: string, ready: boolean): Common_TaskMergeCheck {
   };
 }
 
+/** A task whose work `authorRole` returned, with its checks as `ci` says. */
+function ciTask(
+  id: string,
+  key: string,
+  title: string,
+  authorRole: string,
+  ci: Pick<Common_TaskDetail, "ci" | "ci_standing">,
+): Common_TaskDetail {
+  return {
+    ...mergeTask(id, key, title),
+    step: "lead",
+    assignments: [
+      {
+        id: uuid(5),
+        task_id: id,
+        parent_id: uuid(3),
+        holder: { kind: "role", role_id: authorRole },
+        purpose: "work",
+        attempt: 1,
+        by: { kind: "role", role_id: leadRole },
+        note: null,
+        subject: null,
+        continues: null,
+        same_maker_id: null,
+        state: "ended",
+        end: { reason: "returned", result: "ready", at: ago(130) },
+        worker_ended: null,
+        generations: [],
+        started_at: ago(290),
+      },
+    ],
+    ...ci,
+  };
+}
+
+const runLink = (id: number) =>
+  `https://github.com/example/payments/actions/runs/${String(id)}`;
+
 /** The single project's agent writes in the dialogue and asks to run a command. */
 const asking = (terminal: Common_Terminal): Common_Terminal =>
   terminal.id === agentTerminal && terminal.agent
@@ -337,6 +378,40 @@ export const besideOtherTabs = () => {
   setup.waiting.terminals = [
     ...others,
     ...setup.waiting.terminals.map((item) => ({ ...item, position: 1 })),
+  ];
+  return setup;
+};
+
+/**
+ * CI nobody looks at: a check that stands still, written by a role that does
+ * not run, and a run that this owner can approve. The third task is red, and
+ * its author runs, so it waits for the author.
+ */
+export const ciWaits = () => {
+  const setup = nothingWaits();
+  setup.waiting.tasks = [
+    ciTask(stalledTask, "PAY-9", "Возврат на закрытую карту", leadRole, {
+      ci: "running",
+      ci_standing: {
+        state: "not_started",
+        check: "gate",
+        since: ago(95),
+        url: runLink(41),
+      },
+    }),
+    ciTask(heldTask, "PAY-10", "Выгрузка сверки в банк", workerRole, {
+      ci: "missing",
+      ci_standing: {
+        state: "approval",
+        check: "deploy",
+        since: ago(40),
+        url: runLink(42),
+        can_approve: true,
+      },
+    }),
+    ciTask(watchedTask, "PAY-11", "Округление комиссии", workerRole, {
+      ci: "failed",
+    }),
   ];
   return setup;
 };

@@ -1558,6 +1558,7 @@ export const en = {
       approvals: "Approval requests",
       moves: "Blocked account moves",
       merges: "Ready to merge",
+      ci: "Checks that need you",
     },
     /** Said where the kind's rows would stand. */
     failed: {
@@ -1570,6 +1571,8 @@ export const en = {
       moves: () => "Could not read the blocked account moves.",
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
+      ci: (project: string) =>
+        `Could not read who works on the checks of “${project}”.`,
     },
     retry: "Retry",
     loading: "Checking what is waiting for you…",
@@ -1578,6 +1581,13 @@ export const en = {
     openDialogue: "Open dialogue",
     requestUnread: "Could not read the agent’s request.",
     openTask: "Open task",
+    /** Why a task's checks need the owner. */
+    ciNeeds: {
+      failed: "checks failed, no agent is running",
+      not_started: "a check has not started, no agent is running",
+      no_change: "a check stands still, no agent is running",
+      approval: "a run waits for your approval",
+    },
     /** The count in the left panel, as it is read out. */
     count: (count: number) => `Waiting for you: ${count}`,
     countFailed: (count: number) =>
@@ -2308,6 +2318,23 @@ export const en = {
         failed: "failed",
         unavailable: "GitHub not answering",
       } satisfies Record<NonNullable<Task["ci"]>, string>,
+      /** Beside the CI state while a check stands still (tasks.md 5.3). */
+      standing: {
+        short: {
+          not_started: "not started",
+          no_change: "no change",
+          approval: "waiting for approval",
+        } satisfies Record<NonNullable<Task["ciStanding"]>["state"], string>,
+        not_started: (check: string, at: string) =>
+          `The check ${check} has not started. Nothing has changed since ${at}.`,
+        no_change: (check: string, at: string) =>
+          `The check ${check} started, but nothing has changed since ${at}.`,
+        approval: (check: string, at: string, yours: boolean) =>
+          yours
+            ? `GitHub holds ${check} until you approve it, since ${at}.`
+            : `GitHub holds ${check} until a person approves it, since ${at}.`,
+        open: "Open on GitHub",
+      },
       mergeItems: "Merge conditions",
       mergeWhole: "Conditions for the whole merge",
       memberItems: (key: string) => `Conditions of task ${key}`,

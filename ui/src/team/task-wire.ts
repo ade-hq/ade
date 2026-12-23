@@ -124,6 +124,7 @@ export function summaryTask(
     outcome: summary.outcome,
     offers: summary.head ? "commit" : summary.report_id ? "report" : null,
     ci: summary.ci,
+    ciStanding: summary.ci_standing ?? null,
   };
 }
 
