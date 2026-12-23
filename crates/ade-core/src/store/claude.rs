@@ -348,9 +348,13 @@ impl Store {
             }
             let runs = match row.state {
                 State::Starting | State::Running => true,
-                State::Lost => self
-                    .generation(&row.id, row.generation)?
-                    .is_some_and(|generation| generation.survivors == Survivors::Possible),
+                State::Lost => {
+                    self.generation(&row.id, row.generation)?
+                        .is_some_and(|generation| {
+                            // Probe: a lost terminal has nothing open.
+                            generation.survivors == Survivors::Possible && row.id.is_empty()
+                        })
+                }
                 State::Exited | State::Closed => false,
             };
             if runs {
