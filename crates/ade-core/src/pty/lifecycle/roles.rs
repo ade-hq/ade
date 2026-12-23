@@ -38,7 +38,7 @@ use crate::{
 };
 
 use super::managed_plan::{
-    check_pause, is_person, refuse_paused,
+    check_pause, is_person, paused, refuse_paused,
     route::{self, Choice},
 };
 use super::*;
@@ -2194,6 +2194,11 @@ impl Manager {
             if let Some(project) = &unless_paused {
                 refuse_paused(service, &store, project)?;
             }
+            // A replacement that a pause saved since the stop lets through never costs money. Rules
+            // that cannot be read may hold a pause.
+            let paused_since_stop = replaces_running
+                && !by_person
+                && paused(service, &store, &role.project_id).unwrap_or(true);
             if let Some(pick) = &account_pick {
                 pick.recheck(service, &store, None)?;
             }
@@ -2214,7 +2219,7 @@ impl Manager {
                 // commits the spawn, because the planning before it ran without
                 // the store's lock and the owner can edit the account meanwhile.
                 if gated
-                    && non_metered
+                    && (non_metered || paused_since_stop)
                     && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
                 {
                     return Err(refusal);
