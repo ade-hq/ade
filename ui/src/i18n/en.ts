@@ -1317,7 +1317,7 @@ export const en = {
       start: "Start",
       changeAccount: "Switch account",
       limitLine: (account: string | null, reset: string | null) =>
-        `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+        `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Limit reset",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */

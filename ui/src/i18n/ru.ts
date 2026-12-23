@@ -1313,7 +1313,7 @@ export const ru: typeof en = {
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
       limitLine: (account: string | null, reset: string | null) =>
-        `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */

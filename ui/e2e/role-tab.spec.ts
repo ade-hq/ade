@@ -2345,7 +2345,7 @@ test.describe("starting a stopped role", () => {
         `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
-      const line = "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00.";
+      const line = "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00.";
       await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
       await expect(
         header.getByText("Достигнут", { exact: true }),
@@ -2456,7 +2456,7 @@ test.describe("starting a stopped role", () => {
         "Потолок 90% достигнут, сброс в 14:00",
       );
       const line =
-        "Лимит аккаунта Рабочий аккаунт исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
+        "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
       await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
       const start = page.locator(".stopped-role").getByRole("button", {
         name: "Запустить",
