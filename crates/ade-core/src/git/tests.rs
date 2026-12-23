@@ -913,6 +913,251 @@ fn reconcile_reverifies_file_id_only_with_the_same_git_admin_directory() {
     assert_eq!(replaced.branch.as_deref(), Some("alternate"));
 }
 
+/// Remove a worktree and add it again outside ADE at the same path and on the same branch.
+fn add_again(f: &Fixture, path: &Path, branch: &str) {
+    let path = path.to_str().unwrap();
+    f.git(&f.repo, &["worktree", "remove", path]);
+    // The kernel stamps files by its tick, up to 10 ms behind the clock the row was stored by.
+    std::thread::sleep(Duration::from_millis(20));
+    f.git(&f.repo, &["worktree", "add", path, branch]);
+}
+
+#[test]
+fn a_new_worktree_at_an_old_path_with_the_old_file_id_gets_its_own_record() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let path = f.target("again");
+    f.add(&path, "again");
+    let first = f.list(&context, &project).worktrees.pop().unwrap();
+    add_again(&f, &path, "again");
+
+    // The system may give the new folder the old number. Here the record always holds it.
+    let mut row = registry::worktree(&context, &first.id).unwrap();
+    row.file_id = Some(f.runner.platform.paths.file_id(&path).unwrap());
+    store
+        .lock()
+        .unwrap()
+        .apply(&[Change::PutWorktree(&row)])
+        .unwrap();
+    let listed = read_git_worktrees(&f.runner, &f.repo).unwrap();
+    let checkout = registry::inspect_checkout(&context, &listed[1]).unwrap();
+    assert_eq!(row.canonical_path.as_ref(), Some(&checkout.path));
+    assert_eq!(row.file_id.as_ref(), Some(&checkout.file_id));
+    assert_eq!(row.admin_dir.as_ref(), Some(&checkout.admin_dir));
+    assert_eq!(row.branch, checkout.branch);
+    assert_eq!(row.head, checkout.head);
+
+    let refusal = remove_worktree(
+        &context,
+        &request("worktree.remove"),
+        remove_args(&first.id),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, "worktree_identity_mismatch");
+    assert!(path.join(".git").is_file());
+
+    let second = f.list(&context, &project).worktrees.pop().unwrap();
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.path, first.path);
+    assert!(store.lock().unwrap().worktree(&first.id).unwrap().is_none());
+    assert_eq!(
+        f.list(&context, &project).worktrees.pop().unwrap().id,
+        second.id
+    );
+    remove_worktree(
+        &context,
+        &request("worktree.remove"),
+        remove_args(&second.id),
+    )
+    .unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_worktree_replaced_while_its_folder_was_away_gets_its_own_record() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let path = f.target("disk");
+    f.add(&path, "disk");
+    let first = f.list(&context, &project).worktrees.pop().unwrap();
+    add_again(&f, &path, "disk");
+    let away = f.root.path().join("away");
+    fs::rename(&path, &away).unwrap();
+    let missing = f.list(&context, &project).worktrees.pop().unwrap();
+    assert_eq!(missing.id, first.id);
+    assert_eq!(missing.state, State::Missing);
+    fs::rename(&away, &path).unwrap();
+    let back = f.list(&context, &project).worktrees.pop().unwrap();
+    assert_ne!(back.id, first.id);
+    assert_eq!(back.state, State::Ready);
+}
+
+#[test]
+fn moves_repairs_and_branch_changes_keep_a_worktrees_record() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let path = f.target("first");
+    f.add(&path, "first");
+    let id = f.list(&context, &project).worktrees.pop().unwrap().id;
+    let listed = || {
+        let listed = f.list(&context, &project).worktrees;
+        assert_eq!(listed.len(), 2);
+        listed.into_iter().next_back().unwrap()
+    };
+
+    f.git(&path, &["branch", "-m", "renamed"]);
+    let renamed = listed();
+    assert_eq!(renamed.id, id);
+    assert_eq!(renamed.branch.as_deref(), Some("renamed"));
+    f.git(&path, &["switch", "-c", "switched"]);
+    let switched = listed();
+    assert_eq!(switched.id, id);
+    assert_eq!(switched.branch.as_deref(), Some("switched"));
+
+    let second = f.target("second");
+    f.git(
+        &f.repo,
+        &[
+            "worktree",
+            "move",
+            path.to_str().unwrap(),
+            second.to_str().unwrap(),
+        ],
+    );
+    let moved = listed();
+    assert_eq!(moved.id, id);
+    assert_eq!(moved.path, second.to_str().unwrap());
+    assert_eq!(moved.task.as_deref(), Some("second"));
+
+    // Moved by hand, it is missing until the person repairs Git's links.
+    let outside = f.projects.as_path().join("outside");
+    fs::rename(&second, &outside).unwrap();
+    assert_eq!(listed().state, State::Missing);
+    f.git(&f.repo, &["worktree", "repair", outside.to_str().unwrap()]);
+    let repaired = listed();
+    assert_eq!(repaired.id, id);
+    assert_eq!(repaired.state, State::Ready);
+    assert_eq!(repaired.path, outside.to_str().unwrap());
+    assert_eq!(
+        repaired.location,
+        crate::wire::worktrees::Location::External
+    );
+    assert_eq!(repaired.task, None);
+}
+
+#[test]
+fn records_follow_worktrees_that_take_each_others_paths() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let (one, two, aside) = (f.target("one"), f.target("two"), f.target("aside"));
+    f.add(&one, "one");
+    f.add(&two, "two");
+    let id_on = |branch: &str| {
+        f.list(&context, &project)
+            .worktrees
+            .into_iter()
+            .find(|tree| tree.branch.as_deref() == Some(branch))
+            .map(|tree| (tree.id, tree.path))
+            .unwrap()
+    };
+    let (first, _) = id_on("one");
+    let (second, _) = id_on("two");
+    let move_to = |from: &Path, to: &Path| {
+        f.git(
+            &f.repo,
+            &[
+                "worktree",
+                "move",
+                from.to_str().unwrap(),
+                to.to_str().unwrap(),
+            ],
+        );
+    };
+    move_to(&one, &aside);
+    move_to(&two, &one);
+    move_to(&aside, &two);
+    assert_eq!(id_on("one"), (first.clone(), two.to_str().unwrap().into()));
+    assert_eq!(id_on("two"), (second, one.to_str().unwrap().into()));
+
+    // Moved aside, with a new worktree in its place.
+    move_to(&two, &aside);
+    f.add(&two, "three");
+    let (third, path) = id_on("three");
+    assert_eq!(path, two.to_str().unwrap());
+    assert_ne!(third, first);
+    assert_eq!(id_on("one"), (first, aside.to_str().unwrap().into()));
+}
+
+#[test]
+fn worktree_records_survive_a_moved_project_folder_and_a_restored_copy() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let path = f.target("kept");
+    f.add(&path, "kept");
+    let ids = |project: &ProjectRecord| {
+        f.list(&context, project)
+            .worktrees
+            .into_iter()
+            .map(|tree| tree.id)
+            .collect::<Vec<_>>()
+    };
+    let before = ids(&project);
+    assert_eq!(before.len(), 2);
+
+    // A copy on another disk, or out of a backup, has the same paths, content and times and
+    // new file ids.
+    let backup = f.root.path().join("backup");
+    fs::create_dir(&backup).unwrap();
+    for (place, name) in [(&f.repo, "repo"), (&path, "tree")] {
+        let kept = backup.join(name);
+        let old = f.runner.platform.paths.file_id(place).unwrap();
+        fs::rename(place, &kept).unwrap();
+        f.utility(
+            "cp",
+            &[OsStr::new("-a"), kept.as_os_str(), place.as_os_str()],
+        );
+        assert_ne!(f.runner.platform.paths.file_id(place).unwrap(), old);
+    }
+    assert_eq!(ids(&project), before);
+
+    // The project's folder moves, the person repairs Git's links and registers the new place.
+    let moved = f.projects.as_path().join("moved");
+    fs::rename(&f.repo, &moved).unwrap();
+    f.git(&moved, &["worktree", "repair"]);
+    let relocated = ProjectRecord {
+        id: project.id.clone(),
+        ..f.project_record(&moved, "demo")
+    };
+    store
+        .lock()
+        .unwrap()
+        .apply(&[Change::PutProject(&relocated)])
+        .unwrap();
+    assert_eq!(ids(&relocated), before);
+    let row = registry::worktree(&context, &before[1]).unwrap();
+    assert!(
+        row.admin_dir
+            .unwrap()
+            .as_path()
+            .starts_with(relocated.common_dir.as_path())
+    );
+}
+
 #[test]
 fn verify_identity_persists_missing_moved_and_bare_projects() {
     let Some(f) = Fixture::new() else {

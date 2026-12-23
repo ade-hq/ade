@@ -16,7 +16,9 @@ use crate::wire::worktrees::{
 use super::create::{admitted, owns_creation_lock, path_exists, resolve_ref};
 use super::operation::{CheckoutIdentity, Effect, Pending, RemovePlan, lookup};
 use super::porcelain::{GitStatus, status};
-use super::registry::{find_listed, inspect_checkout, project, read_for_project, worktree};
+use super::registry::{
+    find_listed, inspect_checkout, is_recorded, project, read_for_project, worktree,
+};
 use super::runner::git_failure;
 use super::{
     Error, GitContext, GitRunner, PorcelainWorktree, error, git, internal, now, read_git_worktrees,
@@ -55,7 +57,12 @@ pub(crate) fn remove_worktree_with_approval(
     let found =
         find_listed(context, &row, &listed)?.ok_or_else(|| worktree_mismatch(&row, None))?;
     let checkout = inspect_checkout(context, found).map_err(|_| worktree_mismatch(&row, None))?;
-    if row.file_id.as_ref() != Some(&checkout.file_id) {
+    // Added again outside ADE since the last reconciliation, a worktree can have the row's path and,
+    // on Linux, its file id: the removal would delete another worktree.
+    let same_checkout = |row: &WorktreeRecord| {
+        row.file_id.as_ref() == Some(&checkout.file_id) && is_recorded(row, &checkout)
+    };
+    if !same_checkout(&row) {
         return Err(worktree_mismatch(&row, Some(&checkout)));
     }
 
@@ -77,7 +84,7 @@ pub(crate) fn remove_worktree_with_approval(
     super::recovery::clear_for_removal(context, &turn, &project, &listed)?;
     row = worktree(context, &args.worktree_id)?;
     check_row(&row, &args)?;
-    if row.file_id.as_ref() != Some(&checkout.file_id) {
+    if !same_checkout(&row) {
         return Err(worktree_mismatch(&row, Some(&checkout)));
     }
     holders = super::project_holders(context, &project.id)?
