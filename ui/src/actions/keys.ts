@@ -146,8 +146,8 @@ const otherWords: Record<Modifier, string> = {
 
 const modifierOrder: readonly Modifier[] = [
   "control",
-  "option",
   "shift",
+  "option",
   "command",
 ];
 
@@ -181,7 +181,7 @@ export function shortcutLabel(id: ShortcutId, platform: Platform): string {
  */
 export const terminalKeys = {
   /** Moves the focus from the terminal to its toolbar. */
-  leave: { modifiers: ["control", "shift"], key: "F6" },
+  leave: { modifiers: ["command", "shift"], key: "F6" },
   /** Sends Ctrl+K where Ctrl+K opens the palette (`terminalNeedsCtrlKHelp`). */
   shellCtrlK: { modifiers: ["control", "shift"], key: "K" },
   /** What `shellCtrlK` sends. */
