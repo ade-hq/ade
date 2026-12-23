@@ -1157,9 +1157,16 @@ impl GoingOn {
             "prompt":text});
         self.fixture
             .hook(&json!({"terminal":tab}), "UserPromptSubmit", payload);
-        poll("a turn", || {
-            (self.fixture.listed()[0]["agent"]["state"] == "running").then_some(())
-        });
+        poll("a turn", || self.reported_message(generation).then_some(()));
+    }
+
+    /// Whether Claude Code reported a message to this generation. Its state does not say: a launch
+    /// with a message is shown as running from the start.
+    fn reported_message(&self, generation: u64) -> bool {
+        self.fixture.count(&format!(
+            "SELECT COUNT(*) FROM generations WHERE n = {generation}
+             AND json_extract(launch, '$.adapter.last_prompt_submit') IS NOT NULL"
+        )) == 1
     }
 
     fn waits(&mut self) -> Value {
@@ -1311,7 +1318,7 @@ fn the_wait_of_a_resumed_role_goes_as_soon_as_the_person_writes() {
     ok(person.type_text(&case.fixture, 2, "\r"));
     assert_eq!(case.waits(), Value::Null);
     // The message alone ended it: the agent has reported no turn.
-    assert_eq!(case.fixture.listed()[0]["agent"]["state"], "waiting_input");
+    assert!(!case.reported_message(2));
     assert_eq!(case.told(1).len(), 1);
 }
 

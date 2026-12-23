@@ -257,7 +257,7 @@ impl Manager {
                 let request = runtime
                     .open_request()
                     .map(|(id, question)| (id.to_owned(), question));
-                (request, runtime.message_waits())
+                (request, runtime.addressed())
             });
         let mut asked = process
             .agent

@@ -986,3 +986,41 @@ fn the_line_of_a_recovery_yields_to_whatever_goes_on_already() {
         assert_eq!(runtime.queue.received(id(5), None), None, "{case}");
     }
 }
+
+#[test]
+fn the_persons_message_counts_from_the_queue_until_claude_reports_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let received =
+        |id: Uuid| json!({"type":"user","uuid":id,"session_id":self::id(9),"isReplay":true});
+    assert!(!runtime.addressed());
+    // adehq's own line was submitted, and Claude never repeats it.
+    let line = runtime.go_on(id(5), "go on", (false, false), None);
+    assert_eq!(line.unwrap(), GoOn::Submitted);
+    assert!(!runtime.addressed());
+    runtime.frame(&received(id(5))).unwrap();
+    assert!(!runtime.addressed());
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, _output, _frames) = fixture(root.path());
+    runtime.action(&submit(id(1), "mine")).unwrap();
+    assert!(runtime.addressed());
+    runtime.tick(None, false).unwrap();
+    assert_eq!(runtime.queue.0[0].view.state, State::Submitting);
+    assert!(runtime.addressed());
+    runtime.frame(&received(id(1))).unwrap();
+    assert_eq!(runtime.queue.0[0].view.state, State::Running);
+    assert!(runtime.addressed());
+
+    // An earlier turn is uncertain: the message is held back, and the agent stands.
+    runtime.queue = Queue::default();
+    runtime
+        .queue
+        .0
+        .push(Turn::new(id(2), "before the stop", false));
+    runtime.queue.0[0].view.state = State::Unknown;
+    runtime.action(&submit(id(3), "mine too")).unwrap();
+    runtime.tick(None, false).unwrap();
+    assert!(!runtime.addressed());
+    drop(output);
+}

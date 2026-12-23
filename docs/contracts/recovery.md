@@ -47,7 +47,7 @@ A resumed session waits for a message. So the core gives the agent one line of i
 | Client and mode | Way | How the end of the last turn is known |
 | --- | --- | --- |
 | Claude Code, terminal | The first message of the launch that resumes the exact verified session | The ended generation stood in `waiting_input` and its `Stop` is newer than its last prompt. The core saves the state a generation ended in, so an open permission or question is not an ended turn. |
-| Codex, terminal | The same | The last turn record of the saved rollout is `task_complete` without an error. Codex keeps it and flushes it, and a shutdown inside a turn writes `turn_aborted` ([kept events](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/rollout/src/policy.rs#L153-L155), [shutdown](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/core/src/session/handlers.rs#L462-L482)), so this holds after a core stop. An open permission leaves the turn without an end. |
+| Codex, terminal | The same | The last turn record of the saved rollout is `task_complete` without an error, written after that generation reported the session: the rollout is the session's, and an older end belongs to an older generation. Codex keeps it and flushes it, and a shutdown inside a turn writes `turn_aborted` ([kept events](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/rollout/src/policy.rs#L153-L155), [shutdown](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/core/src/session/handlers.rs#L462-L482)), so this holds after a core stop. An open permission leaves the turn without an end. |
 | Claude Code, writing in the dialogue | The managed queue, after the proof, as a turn from `core` (adapters.md 13.6) | The queue's last settled turn is `complete`. |
 | Qwen Code, Antigravity CLI, terminal | None | Not used: without a way in, the person is told instead. |
 
@@ -62,7 +62,7 @@ An episode has up to three launches. A later one looks for the line that an earl
 | The record | The next launch |
 | --- | --- |
 | holds the line | does not carry it. It was received once. |
-| was read whole and does not hold it, and the client reported no message in that generation | carries it, with a new `sent` row. The process is proved gone before any launch, so the earlier line can no longer arrive. |
+| was read whole, to a finished last row, and does not hold it, and the client reported no message in that generation | carries it, with a new `sent` row. The process is proved gone before any launch, so the earlier line can no longer arrive. |
 | cannot be read, or lacks the line although the client reported a message | does not carry it. Whether it arrived is unknown. |
 
 This also settles a core that dies between the row and the launch.
@@ -92,7 +92,7 @@ Rows other than `sent` are written after the proof, at most one for a generation
 
 ### A role that stands
 
-A role that was brought back, should have gone on and stands is a wait of the person: `resumed_idle` in waiting.md, for the reasons marked above. Losing the line is therefore never silent. The wait ends when the agent starts a turn or the person sends it a message.
+A role that was brought back, should have gone on and stands is a wait of the person: `resumed_idle` in waiting.md, for the reasons marked above. Losing the line is therefore never silent. The wait ends when the agent starts a turn or the person sends it a message; in a dialogue it stays while an earlier uncertain turn holds that message back.
 
 ### The text
 

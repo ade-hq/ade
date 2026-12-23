@@ -218,10 +218,26 @@ pub(crate) fn completed_turn_started(state: &Generation, id: &str) -> Option<i64
         .flatten()
 }
 
-/// Whether the last turn the rollout holds ended by itself; `None` when it holds none or cannot
-/// be read. The rollout outlives the process, so this also answers for an ended generation.
+/// When the generation's own process reported the session. The rollout is the session's, so an
+/// earlier record in it belongs to an earlier generation.
+fn bound_at(state: &Generation) -> Option<i64> {
+    let at = state.binding.session.bound_at.as_ref()?.as_deref()?;
+    parse_limit_timestamp(at)
+}
+
+/// Whether the last turn is known to have ended by itself in this generation; `None` when the
+/// generation reported no session: Codex does so with the first message, so it saw no turn. The
+/// rollout outlives the process, so this also answers for an ended generation.
 pub(crate) fn last_turn_done(state: &Generation) -> Option<bool> {
-    bound_rollout(state).map(|rollout| rollout.done)
+    if state.binding.session.verification != AdapterVerification::Verified {
+        return None;
+    }
+    let own_end = bound_rollout(state)
+        .filter(|rollout| rollout.done)
+        .zip(bound_at(state));
+    Some(own_end.is_some_and(|(rollout, bound)| {
+        parse_limit_timestamp(&rollout.recorded).is_some_and(|recorded| recorded >= bound)
+    }))
 }
 
 pub(crate) fn running_now(state: &Generation) -> bool {
@@ -254,14 +270,7 @@ pub(crate) fn limit_prompt_at(
     {
         return Err("not_idle");
     }
-    let bound_at = state
-        .binding
-        .session
-        .bound_at
-        .as_ref()
-        .and_then(Option::as_deref)
-        .and_then(parse_limit_timestamp)
-        .ok_or("no_session_id")?;
+    let bound_at = bound_at(state).ok_or("no_session_id")?;
     if !rollout.usage_limit_completion || recorded < bound_at || recorded > at {
         return Err("not_at_limit");
     }
@@ -627,10 +636,11 @@ mod tests {
         let sessions = dir.path().join("sessions");
         std::fs::create_dir(&sessions).unwrap();
         let rollout = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
-        assert_eq!(last_turn_done(&state), None);
+        // It has begun, and no end of it can be read.
+        assert_eq!(last_turn_done(&state), Some(false));
         let limit = json!({"codex_error_info": "usage_limit_exceeded"});
         for (events, done) in [
-            (vec![], None),
+            (vec![], Some(false)),
             (vec![json!({"type": "task_started"})], Some(false)),
             (
                 vec![
@@ -670,5 +680,34 @@ mod tests {
             std::fs::write(&rollout, text).unwrap();
             assert_eq!(last_turn_done(&state), done, "{events:?}");
         }
+    }
+
+    #[test]
+    fn a_resumed_generation_does_not_take_the_end_of_an_earlier_one_for_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let rollout = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
+        let meta = json!({"type": "session_meta", "payload": {"id": "s-1"}});
+        let end = |at: &str| json!({"timestamp": at, "type": "event_msg", "payload": {"type": "task_complete"}});
+        let earlier = end("2026-12-11T00:00:02.000Z");
+        std::fs::write(&rollout, format!("{meta}\n{earlier}\n")).unwrap();
+
+        let mut state = generation();
+        state.home = dir.path().to_path_buf();
+        state.binding.session_mode = AdapterSessionMode::Resume;
+        state.binding.session.id = Some("s-1".into());
+        assert_eq!(last_turn_done(&state), None, "it has reported nothing");
+        let resumed = report(
+            AdapterReportSource::CodexHook,
+            Some("SessionStart"),
+            json!({"session_id": "s-1", "source": "resume"}),
+        );
+        let bound = parse_limit_timestamp("2026-12-11T00:01:00.000Z").unwrap();
+        assert!(observe(&mut state, &resumed, bound));
+        assert_eq!(last_turn_done(&state), Some(false));
+        let own = end("2026-12-11T00:01:05.000Z");
+        std::fs::write(&rollout, format!("{meta}\n{earlier}\n{own}\n")).unwrap();
+        assert_eq!(last_turn_done(&state), Some(true));
     }
 }

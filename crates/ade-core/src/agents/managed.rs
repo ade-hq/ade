@@ -92,6 +92,12 @@ impl Turn {
         self.text = None;
     }
 
+    /// A message the person sent from the composer. Those have an id of version 4; a launch prompt
+    /// gets another, whoever wrote it.
+    fn of_person(&self) -> bool {
+        !self.view.mail && self.from.is_none() && self.view.id.get_version_num() == 4
+    }
+
     fn active(&self) -> bool {
         matches!(
             self.view.state,
@@ -723,23 +729,24 @@ impl Runtime {
         (!self.transport.fault).then_some((approval.id.as_str(), approval.tool == QUESTION_TOOL))
     }
 
-    /// A message waits its turn and nothing uncertain stands before it.
-    pub(crate) fn message_waits(&self) -> bool {
+    /// A message waits its turn, or the person's own is with Claude, and nothing uncertain stands
+    /// before it. adehq's own turn does not count once it is submitted: it can stay unconfirmed.
+    pub(crate) fn addressed(&self) -> bool {
         let any = |state| self.queue.0.iter().any(|turn| turn.view.state == state);
-        any(State::Queued) && !any(State::Unknown)
+        let sent = self.queue.0.iter().any(|turn| {
+            turn.of_person() && matches!(turn.view.state, State::Submitting | State::Running)
+        });
+        (any(State::Queued) || sent) && !any(State::Unknown)
     }
 
-    /// Whether the latest turn is a message the person sent from the composer. Those have an id
-    /// of version 4; a launch prompt gets another, whoever wrote it.
+    /// Whether the latest turn is a message the person sent from the composer.
     pub(crate) fn person_started(&self) -> bool {
         self.queue
             .0
             .iter()
             .rev()
             .find(|turn| turn.view.state != State::Queued)
-            .is_some_and(|turn| {
-                !turn.view.mail && turn.from.is_none() && turn.view.id.get_version_num() == 4
-            })
+            .is_some_and(Turn::of_person)
     }
 
     pub(crate) fn noticed(&self) -> Vec<String> {

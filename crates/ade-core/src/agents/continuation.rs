@@ -173,9 +173,12 @@ impl Before {
         false
     }
 
-    /// A terminal's launch: the line at most once in an episode, and again only when the earlier
-    /// one certainly did not arrive.
+    /// A terminal's launch: no line after a turn that is known to have ended, else at most one in
+    /// an episode, and another only when the earlier one certainly did not arrive.
     fn terminal(&self, cause: RecoveryCause, session: &str) -> Choice {
+        if self.terminal_turn_ended() {
+            return Choice::NothingOpen;
+        }
         let Some((generation, at, delivered)) = self.carried else {
             return Choice::Sent;
         };
@@ -245,8 +248,6 @@ impl Before {
             Choice::NoTransport
         } else if managed {
             self.managed(service, episode, session)
-        } else if self.terminal_turn_ended() {
-            Choice::NothingOpen
         } else {
             self.terminal(episode.cause, session)
         }
@@ -389,10 +390,29 @@ mod tests {
             assert_eq!(choose(carried, |_| {}), Choice::AlreadySent, "{client:?}");
             write_record(client, home, &[(&line(Reboot, Language::Russian), AT + 5)]);
             assert_eq!(choose(carried, |_| {}), Choice::AlreadySent, "{client:?}");
-            // The write of the line itself was cut off.
+            // The write of the line itself was cut off, after its mark or before it.
+            let earlier = write_record(client, home, &[("Fix the build", AT + 5)]);
+            let kept = std::fs::read(&earlier).unwrap().len();
+            write_record(client, home, &[("Fix the build", AT + 5), (&text, AT + 7)]);
             let whole = std::fs::read(&path).unwrap();
-            std::fs::write(&path, &whole[..whole.len() - 20]).unwrap();
-            assert_eq!(choose(carried, |_| {}), Choice::Unconfirmed, "{client:?}");
+            let mark = whole
+                .windows(MARK.len())
+                .position(|part| part == MARK.as_bytes());
+            for end in [whole.len() - 20, mark.unwrap(), kept + 1] {
+                std::fs::write(&path, &whole[..end]).unwrap();
+                assert_eq!(
+                    choose(carried, |_| {}),
+                    Choice::Unconfirmed,
+                    "{client:?} cut at {end}"
+                );
+                assert!(!arrived(client, &path, Reboot, AT), "{client:?}");
+            }
+            // A running launch finds the whole line while the client writes a later row.
+            let mut growing = whole;
+            growing.extend_from_slice(b"{\"type\":\"assis");
+            std::fs::write(&path, &growing).unwrap();
+            assert!(arrived(client, &path, Reboot, AT), "{client:?}");
+            assert_eq!(choose(carried, |_| {}), Choice::AlreadySent, "{client:?}");
         }
     }
 
@@ -449,5 +469,72 @@ mod tests {
         // An attempt that saw no turn leaves the word to the one before it.
         assert!(ended(&[quiet, over], false));
         assert!(!ended(&[quiet, (Some(AT), None, Running)], false));
+    }
+
+    /// Codex keeps one rollout for the session, whichever generation wrote to it.
+    #[test]
+    fn an_end_of_an_earlier_codex_generation_leaves_the_work_open() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = write_record(AccountClient::Codex, home, &[("Fix the build", AT + 5)]);
+        let ends = |at: i64| {
+            let row = json!({"type": "event_msg", "timestamp": timestamp(at),
+                "payload": {"type": "task_complete"}});
+            let mut record = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+        };
+        ends(AT + 10);
+        // Stopped at a ceiling once its turn had ended.
+        let stopped = || {
+            let mut one = past(AccountClient::Codex, home, 1);
+            one.state.binding.session.bound_at = Some(Some(timestamp(AT)));
+            one.limited = true;
+            one
+        };
+        // Brought back and ended again before any turn: Codex had reported the session, or not
+        // even that.
+        let resumed = |reported: bool| {
+            let mut one = past(AccountClient::Codex, home, 2);
+            if reported {
+                one.state.binding.session.bound_at = Some(Some(timestamp(AT + 100)));
+                one.state.confirmation = Some(Confirmation::Confirmed(SessionStartEvidence {
+                    generation: 2,
+                    source: StartSource::Resume,
+                    session_id: SESSION.into(),
+                    transcript_path: None,
+                }));
+            } else {
+                one.state.binding.session.verification = AdapterVerification::Pending;
+            }
+            one
+        };
+        let choose = |generations, carried| {
+            Before {
+                generations,
+                carried,
+            }
+            .terminal(Reset, SESSION)
+        };
+        // A retry in the same episode, whose line went out with generation 2.
+        let carried = Some((2, AT + 90, false));
+        let retry = |reported| choose(vec![resumed(reported), stopped()], carried);
+        assert_eq!(retry(false), Choice::Sent);
+        assert_eq!(retry(true), Choice::Unconfirmed, "a wait of the person");
+        // An episode of its own that begins with the resumed generation.
+        assert_eq!(choose(vec![resumed(false)], None), Choice::Sent);
+        assert_eq!(choose(vec![resumed(true)], None), Choice::Sent);
+        // Without the ceiling, the end of generation 1 still counts while 2 saw no turn.
+        let mut free = stopped();
+        free.limited = false;
+        assert_eq!(
+            choose(vec![resumed(false), free], None),
+            Choice::NothingOpen
+        );
+        // Its own end counts.
+        ends(AT + 200);
+        assert_eq!(choose(vec![resumed(true)], None), Choice::NothingOpen);
     }
 }

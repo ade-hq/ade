@@ -106,8 +106,8 @@ fn read_line(
 }
 
 /// Whether a line from `from` on yields an item that `wanted` accepts. Only lines with `mark`
-/// are decoded, so a long record costs one read. A last line that was cut off while it was
-/// written and has `mark` may be the wanted one: an error, not a no.
+/// are decoded, so a long record costs one read. A last line without its end was cut off or is
+/// being written, and may be the wanted one wherever it stops: an error, not a no.
 pub(super) fn any(
     path: &Path,
     source: &dyn Source,
@@ -126,17 +126,18 @@ pub(super) fn any(
         if consumed == 0 {
             return Ok(false);
         }
-        if kept && line.windows(mark.len()).any(|part| part == mark) {
-            if source
+        if kept
+            && line.windows(mark.len()).any(|part| part == mark)
+            && source
                 .decode_with(&line, position, options)
                 .iter()
                 .any(&wanted)
-            {
-                return Ok(true);
-            }
-            if line.last() != Some(&b'\n') {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
+        {
+            return Ok(true);
+        }
+        // A row over `MAX_LINE` is dropped, and is longer than any message looked for here.
+        if kept && line.last() != Some(&b'\n') {
+            return Err(io::ErrorKind::UnexpectedEof.into());
         }
         position += consumed;
     }
