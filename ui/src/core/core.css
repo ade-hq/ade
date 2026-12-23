@@ -904,6 +904,11 @@
   color: var(--danger);
 }
 
+/* After both colours above, which outweigh the common rule for buttons. */
+.role-tab-menu .role-tab-action > button:disabled {
+  color: var(--text-muted);
+}
+
 .role-tab-menu .role-tab-action > button .icon {
   flex: none;
   inline-size: 1rem;
