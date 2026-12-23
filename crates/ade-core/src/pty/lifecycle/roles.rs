@@ -5,6 +5,8 @@ mod adoption;
 mod introduction_tests;
 #[cfg(test)]
 mod launchers_in_use_tests;
+#[cfg(test)]
+mod lease_tests;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
 

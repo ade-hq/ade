@@ -198,6 +198,16 @@ impl Monitor {
     }
 }
 
+/// What the monitor records of a new launch once the server showed its session.
+#[cfg(test)]
+pub(crate) fn confirm(session: &str, generation: &mut Generation) {
+    let mut snapshot = Snapshot {
+        confirmed: true,
+        ..Snapshot::default()
+    };
+    snapshot.apply(session, generation, |_| Ok(())).unwrap();
+}
+
 impl Snapshot {
     fn apply(
         &mut self,
@@ -219,12 +229,9 @@ impl Snapshot {
         if snapshot.confirmed
             && generation.binding.session.verification == AdapterVerification::Pending
         {
-            let binding = &mut generation.binding.session;
-            binding.id = Some(session.to_owned());
-            binding.bound_by = Some(AdapterBoundBy::Launch);
-            binding.verification = AdapterVerification::Verified;
-            binding.resumable = true;
-            binding.bound_at = Some(Some(timestamp(now())));
+            // The generation holds the session from here until its end is proved.
+            generation.bind(session, AdapterBoundBy::Launch, now());
+            generation.binding.session.resumable = true;
         }
         if let Some(state) = snapshot
             .state
