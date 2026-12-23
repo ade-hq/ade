@@ -12,6 +12,8 @@ import {
   onSettled,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
+import { createModelOptions } from "../clients/ModelPicker";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientModel } from "../team/session";
 import type {
@@ -352,6 +354,23 @@ function WaitingRow(props: {
   );
 }
 
+/** The row starts at one press, with no form to say what Codex will ask. */
+function WaitingRowQuestion(props: {
+  controls: ProjectTerminalActions;
+  role: Common_AdapterRole;
+}) {
+  const options = createModelOptions(props.controls.accounts, () =>
+    props.role.client === "codex"
+      ? {
+          client: props.role.client,
+          project_id: props.controls.projectId(),
+          role_id: props.role.id,
+        }
+      : undefined,
+  );
+  return <HooksQuestion live={options} />;
+}
+
 /**
  * How the project's role list was read: not answered yet, answered, or
  * refused with the core's error (ADE-182 shows its reason and waits for it).
@@ -614,6 +633,7 @@ export function CoreRoster(props: {
               {(item) => (
                 <li class="roster-item">
                   <WaitingRow controls={props.controls} role={item()} />
+                  <WaitingRowQuestion controls={props.controls} role={item()} />
                 </li>
               )}
             </For>

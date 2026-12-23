@@ -15,6 +15,7 @@ import {
 import type { JSX } from "@solidjs/web";
 import { createStarts, type Start } from "../accounts/StartAccounts";
 import { ClientMark } from "../clients/ClientMark";
+import { HooksQuestion } from "../clients/HooksQuestion";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import type { Args } from "../ipc/wire";
 import type {
@@ -587,6 +588,7 @@ export function HandoverPanel(props: {
                 onEffort={setEffort}
               />
             </div>
+            <HooksQuestion live={modelOptions} />
             {props.worktreeSandbox}
           </Show>
           <fieldset class="handover-choice">

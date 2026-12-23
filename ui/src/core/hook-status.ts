@@ -36,6 +36,8 @@ export type HookStatusKind =
   | "off"
   /** The client is below the version that has hooks (`unsupported_version`). */
   | "too_old"
+  /** Codex: its startup question about hooks is open and waits for the person. */
+  | "asks_about_hooks"
   /** Codex: its hooks are not yet trusted (`hooks_pending`). */
   | "not_approved"
   /** Codex: ADE could not recognise the process (`launch_shape`). */
@@ -84,6 +86,7 @@ const PLACES: Readonly<Record<HookStatusKind, HookStatusPlace>> = {
   reported_unmatched: "problem",
   off: "problem",
   too_old: "problem",
+  asks_about_hooks: "problem",
   not_approved: "problem",
   not_recognised: "problem",
   silent: "problem",
@@ -103,6 +106,22 @@ function elapsed(now: number, since: Common_Timestamp): number | null {
   return Number.isNaN(at) ? null : now - at;
 }
 
+/**
+ * Codex shows an approval only in a confirmed session. Before that the core
+ * sets `waiting_approval` for one thing: Codex's startup question about hooks.
+ */
+export function codexAsksAboutHooks(
+  terminal: HookStatusInput["terminal"],
+): boolean {
+  const agent = terminal.agent;
+  return (
+    terminal.state === "running" &&
+    agent?.client === "codex" &&
+    agent.state === "waiting_approval" &&
+    agent.session.verification === "pending"
+  );
+}
+
 export function hookStatus(input: HookStatusInput): HookStatus {
   const { terminal, now } = input;
   const agent = terminal.agent;
@@ -115,6 +134,7 @@ export function hookStatus(input: HookStatusInput): HookStatus {
   // it verifies the session, so while that note stands there was no report.
   if (has("unsupported_version")) return status("too_old");
   if (has("hooks_disabled")) return status("off");
+  if (codexAsksAboutHooks(terminal)) return status("asks_about_hooks");
   if (agent.client === "codex") {
     if (has("launch_shape")) return status("not_recognised");
     if (has("hooks_pending")) return status("not_approved");

@@ -7,6 +7,7 @@ use chrono::{SecondsFormat, Utc};
 use super::*;
 
 const SESSION_ID: &str = "00000000-0000-7000-8000-000000000137";
+const LAUNCH_HOOKS: [&str; 3] = ["session_start", "permission_request", "user_prompt_submit"];
 
 #[cfg(feature = "test-loopback")]
 struct CodexProcesses {
@@ -49,7 +50,26 @@ impl MoveFixture {
         source_used: u8,
         old_source: bool,
         old_target: bool,
+        native_target: bool,
+    ) -> Self {
+        Self::build(
+            source_used,
+            (old_source, old_target),
+            native_target,
+            "codex-cli 0.177.0",
+        )
+    }
+
+    /// Both accounts at a reached limit of the source, with a Codex that prints `version`.
+    fn on(version: &'static str) -> Self {
+        Self::build(100, (false, false), true, version)
+    }
+
+    fn build(
+        source_used: u8,
+        (old_source, old_target): (bool, bool),
         #[cfg_attr(not(feature = "test-loopback"), allow(unused_variables))] native_target: bool,
+        version: &'static str,
     ) -> Self {
         let configure = |config: &mut FakeConfig| {
             let dir = config.root.join("ade/config");
@@ -98,7 +118,7 @@ impl MoveFixture {
                     .map(PathBuf::from);
                 let source = home.is_some() && home == *homes.lock().unwrap();
                 if args == ["--version"] {
-                    ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+                    ctx.write_out(format!("{version}\n").as_bytes()).unwrap();
                 } else if args == ["app-server"] {
                     let method = if source {
                         Some("chatgpt")
@@ -112,6 +132,9 @@ impl MoveFixture {
                         interactive.lock().unwrap().push(ctx.pid());
                     }
                     send.send((ctx.environment().clone(), args)).unwrap();
+                    if version.ends_with("asks") {
+                        ask_about_hooks(&ctx, &home.unwrap());
+                    }
                     let _ = ctx.sleep(Duration::from_secs(60));
                 }
             }),
@@ -256,6 +279,18 @@ impl MoveFixture {
         fs::write(home.join("config.toml"), config.to_string()).unwrap();
     }
 
+    #[cfg(feature = "test-loopback")]
+    fn allow(&mut self, accounts: &[&Value]) {
+        let allowed: Vec<_> = accounts
+            .iter()
+            .map(|account| json!({"account_id":account["id"],"spend_cap":null}))
+            .collect();
+        ok(self.fixture.read(
+            "account.project.set",
+            json!({"project_id":self.fixture.project,"auto_move":true,"allowed":allowed}),
+        ));
+    }
+
     fn assert_no_manifest(&self) {
         let paths = &self.fixture.core.client.paths;
         let manifests = ManifestStore::new(paths.dirs().data.join("projection"), paths.clone());
@@ -307,6 +342,24 @@ fn home(account: &Value) -> PathBuf {
     PathBuf::from(account["home"]["canonical_path"].as_str().unwrap())
 }
 
+/// What Codex saves when the person trusts ADE's launch hooks.
+fn approve_launch_hooks(account: &Value, labels: &[&str], enabled: Option<bool>) {
+    let source = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        r"C:\<session-flags>\config.toml"
+    } else {
+        "/<session-flags>/config.toml"
+    };
+    let mut config = toml_edit::DocumentMut::new();
+    for label in labels {
+        let trust = &mut config["hooks"]["state"][&format!("{source}:{label}:0:0")];
+        trust["trusted_hash"] = toml_edit::value("fixture approval");
+        if let Some(enabled) = enabled {
+            trust["enabled"] = toml_edit::value(enabled);
+        }
+    }
+    fs::write(home(account).join("config.toml"), config.to_string()).unwrap();
+}
+
 fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>) {
     let mut buffer = Vec::new();
     if line(ctx, &mut buffer).is_none() {
@@ -329,6 +382,20 @@ fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>) {
         _ => return,
     };
     let _ = ctx.write_out(format!("{}\n", json!({"id":1,"result":result})).as_bytes());
+}
+
+/// The status record Codex sends while its hook review is open, until the config has an approval.
+fn ask_about_hooks(ctx: &ProcCtx, home: &Path) {
+    ctx.write_out(b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/hooks\x1b\\")
+        .unwrap();
+    while !fs::read_to_string(home.join("config.toml"))
+        .is_ok_and(|config| config.contains("trusted_hash"))
+    {
+        if !matches!(ctx.sleep(Duration::from_millis(10)), Ok(None)) {
+            return;
+        }
+    }
+    let _ = ctx.write_out(b"\x1b]7501;state=clear:id=startup/hooks\x1b\\");
 }
 
 fn line(ctx: &ProcCtx, buffer: &mut Vec<u8>) -> Option<Value> {
@@ -520,6 +587,160 @@ fn a_codex_target_is_admitted_after_approval_in_codex_config_without_a_manifest(
     let started = ok(setup.request());
     assert_eq!(started["move"]["to_account_id"], setup.target["id"]);
     setup.assert_no_manifest();
+}
+
+#[test]
+fn a_created_account_carries_the_launch_hooks_from_codex_0_178() {
+    for (version, carried) in [
+        ("codex-cli 0.177.0", false),
+        ("codex-cli 0.178.0", true),
+        ("codex-cli 0.181.2", true),
+        ("no version here", false),
+    ] {
+        let setup = MoveFixture::on(version);
+        let (_, args) = setup.launches.recv_timeout(BOUND).unwrap();
+        for event in ["SessionStart", "PermissionRequest", "UserPromptSubmit"] {
+            let flag = format!("hooks.{event}=");
+            assert_eq!(
+                args.windows(2)
+                    .any(|pair| pair[0] == "-c" && pair[1].starts_with(&flag)),
+                carried,
+                "{version} {event}: {args:?}"
+            );
+        }
+        // The approval stays the person's: no launch passes one or goes around it.
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("trusted_hash") || arg.contains("bypass-hook-trust")),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn a_codex_target_is_admitted_after_the_approval_of_its_launch_hook() {
+    let mut setup = MoveFixture::on("codex-cli 0.178.0");
+    setup.at_limit();
+    setup.refused("codex_trust_pending");
+    // Only SessionStart confirms a session, so a move by hand asks for no other approval.
+    approve_launch_hooks(&setup.target, &LAUNCH_HOOKS[..1], None);
+    let started = ok(setup.request());
+    assert_eq!(started["move"]["to_account_id"], setup.target["id"]);
+}
+
+#[test]
+fn a_launch_hook_that_is_switched_off_or_unknown_to_codex_admits_no_move() {
+    for (version, enabled) in [
+        ("codex-cli 0.178.0", Some(false)),
+        ("codex-cli 0.177.0", None),
+    ] {
+        let mut setup = MoveFixture::on(version);
+        setup.at_limit();
+        approve_launch_hooks(&setup.target, &LAUNCH_HOOKS, enabled);
+        setup.refused("codex_trust_pending");
+    }
+}
+
+#[test]
+#[cfg(feature = "test-loopback")]
+fn an_automatic_move_passes_over_an_account_where_codex_would_ask() {
+    let mut setup = MoveFixture::on("codex-cli 0.178.0");
+    // Enough for a move by hand, and Codex still asks about its launch hooks at the start.
+    setup.write_hook_approval(None);
+    let next = create(&mut setup.fixture, "Codex next", false);
+    approve_launch_hooks(&next, &LAUNCH_HOOKS, None);
+    let target = setup.target.clone();
+    setup.allow(&[&target, &next]);
+    setup.at_limit();
+    let to = poll("automatic Codex move", || {
+        setup
+            .fixture
+            .db()
+            .query_row(
+                "SELECT to_account_id FROM account_moves WHERE trigger = 'limit_prompt'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+    });
+    assert_eq!(next["id"], to);
+}
+
+#[test]
+#[cfg(feature = "test-loopback")]
+fn an_automatic_move_without_an_approved_account_names_the_missing_approval() {
+    for version in ["codex-cli 0.177.0", "codex-cli 0.178.0"] {
+        let mut setup = MoveFixture::on(version);
+        let target = setup.target.clone();
+        setup.allow(&[&target]);
+        setup.at_limit();
+        let skipped = poll("automatic move blocked", || {
+            setup
+                .fixture
+                .db()
+                .query_row("SELECT skipped FROM account_move_blocks", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .ok()
+        });
+        assert_eq!(
+            serde_json::from_str::<Value>(&skipped).unwrap(),
+            json!([{"account_id":target["id"],"reason":"codex_trust_pending"}]),
+            "{version}"
+        );
+        setup.still_running();
+    }
+}
+
+#[test]
+#[cfg(feature = "test-loopback")]
+fn a_role_waits_for_the_person_while_codex_asks_and_stops_saying_so_after_the_approval() {
+    let mut setup = MoveFixture::on("codex-cli 0.178.0 asks");
+    let agent = |setup: &mut MoveFixture| {
+        let agent = setup.fixture.listed()[0]["agent"].clone();
+        let pending = agent["notes"]
+            .as_array()
+            .is_some_and(|notes| notes.iter().any(|note| note == "hooks_pending"));
+        (agent["state"].as_str().unwrap().to_owned(), pending)
+    };
+    poll("the open question", || {
+        (agent(&mut setup) == ("waiting_approval".into(), true)).then_some(())
+    });
+    approve_launch_hooks(&setup.source, &LAUNCH_HOOKS, None);
+    poll("the answered question", || {
+        (agent(&mut setup) == ("unknown".into(), false)).then_some(())
+    });
+    assert_eq!(
+        setup.fixture.listed()[0]["agent"]["session"]["verification"],
+        "pending"
+    );
+}
+
+#[test]
+fn the_question_is_announced_only_where_codex_will_ask() {
+    let setup = MoveFixture::on("codex-cli 0.178.0");
+    approve_launch_hooks(&setup.target, &LAUNCH_HOOKS, None);
+    let mut picker = setup.fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["accounts", "account_model_catalog"]);
+    setup.fixture.core.write(&mut *picker, &greeting);
+    assert_eq!(
+        setup.fixture.core.read(&mut *picker)["features"],
+        greeting["features"]
+    );
+    for (id, account, asked) in [
+        (1, &setup.source, json!(true)),
+        (2, &setup.target, Value::Null),
+    ] {
+        let options = ok(setup.fixture.core.request(
+            &mut *picker,
+            id,
+            "account.model_options",
+            json!({"client":"codex","account_id":account["id"]}),
+        ));
+        assert_eq!(options["codex_hooks_question"], asked);
+    }
 }
 
 #[test]

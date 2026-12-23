@@ -34,6 +34,8 @@ function problemText(kind: HookStatusKind, client: Common_AccountClient) {
       return client === "claude_code" ? text.offInSettings : text.off(name);
     case "too_old":
       return text.tooOld(name);
+    case "asks_about_hooks":
+      return text.asks;
     case "not_approved":
       return text.notApproved;
     case "not_recognised":
