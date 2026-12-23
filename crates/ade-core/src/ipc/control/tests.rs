@@ -74,6 +74,8 @@ struct Core {
     trace: Arc<Trace>,
     root: tempfile::TempDir,
     program_files: Option<PathBuf>,
+    /// ADE-49: the base environment names no `ProgramFiles`, as no Windows profile block does.
+    without_program_files: bool,
     machine: Arc<FakeHandle>,
     owner_pid: u32,
 }
@@ -89,6 +91,16 @@ impl Core {
 
     fn start_with_claude_managed_settings(settings: &str) -> Self {
         Self::start_fixture(FakeContainment::Cgroup, "", Some(settings))
+    }
+
+    /// A core whose base environment names no `ProgramFiles`. On a Windows host the fake names
+    /// one, as a real profile block does; without it a launch finds no root for Claude Code's
+    /// managed settings.
+    fn start_without_program_files() -> Self {
+        let mut core = Self::start(FakeContainment::Cgroup);
+        core.without_program_files = true;
+        core.restart();
+        core
     }
 
     fn start_fixture(
@@ -184,7 +196,7 @@ impl Core {
         let client = machine.another_instance();
         let owner_pid = client.processes.current().unwrap().pid;
         let lifetime = client.lifetime;
-        let (service, thread) = Self::serve(platform, &bin, program_files.as_deref(), None);
+        let (service, thread) = Self::serve(platform, &bin, program_files.as_deref(), false, None);
         Self {
             service,
             lifetime,
@@ -193,6 +205,7 @@ impl Core {
             trace,
             root,
             program_files,
+            without_program_files: false,
             machine: Arc::new(machine),
             owner_pid,
         }
@@ -202,12 +215,15 @@ impl Core {
         mut platform: Platform,
         bin: &Path,
         program_files: Option<&Path>,
+        without_program_files: bool,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin);
         if let Some(program_files) = program_files {
             env.set("ProgramFiles", program_files);
+        } else if without_program_files {
+            env.remove(OsStr::new("ProgramFiles"));
         }
         platform.shells = Arc::new(FixtureShells {
             delegate: platform.shells,
@@ -253,6 +269,7 @@ impl Core {
             self.machine.another_instance(),
             &bin,
             self.program_files.as_deref(),
+            self.without_program_files,
             codex_processes,
         );
         self.service = service;
