@@ -498,6 +498,114 @@ fn a_removal_that_git_refused_whole_leaves_the_folder_as_it_was() {
     case.free(&folder);
 }
 
+/// Once the tracked files are back, the ignore rules that are there now decide, not the record.
+#[test]
+fn a_new_file_that_no_rule_ignores_any_more_keeps_a_recorded_build_folder() {
+    let Some(case) = case() else {
+        return;
+    };
+    let rules = case.f.repo.join(".git/info/exclude");
+    write(&rules, "build/\n");
+    let folder = case.done("rule-gone");
+    write(&folder.path.join("build/out.js"), "made\n");
+    case.git_does("rm tracked.txt", 255);
+    let failure = case.remove_by_list(&folder).unwrap_err();
+    assert_eq!(failure.details["build_folders"], json!(["build"]));
+    case.git_as_always();
+
+    write(&rules, "");
+    let draft = folder.path.join("build/draft.txt");
+    write(&draft, "mine\n");
+    let failure = case.remove_by_list(&folder).unwrap_err();
+    assert_eq!(failure.code, "worktree_kept");
+    assert_eq!(
+        Value::Object(failure.details),
+        with_reason(
+            FolderReason::Uncommitted,
+            json!({"modified": 0, "untracked": 2})
+        )
+    );
+    assert_eq!(fs::read_to_string(&draft).unwrap(), "mine\n");
+
+    fs::remove_file(&draft).unwrap();
+    write(&rules, "build/\n");
+    case.goes(&folder);
+}
+
+/// Nothing brings back the untracked `.gitignore` by which a build folder ignored itself, so the
+/// list does not offer what the removal would refuse.
+#[test]
+fn a_build_folder_that_lost_its_own_ignore_file_is_not_offered() {
+    let Some(case) = case() else {
+        return;
+    };
+    let folder = case.done("own-rules");
+    // As `python -m venv` makes it.
+    let venv = folder.path.join(".venv");
+    write(&venv.join(".gitignore"), "*\n");
+    write(&venv.join("pyvenv.cfg"), "home = /usr/bin\n");
+    write(&venv.join("bin/tool"), "made\n");
+    case.git_does("rm tracked.txt .venv/.gitignore", 255);
+    let failure = case.remove_by_list(&folder).unwrap_err();
+    assert_eq!(failure.details["build_folders"], json!([".venv"]));
+    case.git_as_always();
+
+    let details = json!({"modified": 0, "untracked": 2});
+    case.keeps_all(&folder, FolderReason::Uncommitted, details.clone());
+    let failure = case.remove_by_list(&folder).unwrap_err();
+    assert_eq!(failure.code, "worktree_kept");
+    assert_eq!(
+        Value::Object(failure.details),
+        with_reason(FolderReason::Uncommitted, details)
+    );
+    assert!(venv.join("bin/tool").is_file());
+
+    fs::remove_dir_all(&venv).unwrap();
+    case.goes(&folder);
+}
+
+/// The finish put the file back, so its absence at the last check is not Git's work.
+#[test]
+fn a_tracked_file_deleted_after_the_finish_keeps_the_folder() {
+    let Some(case) = case() else {
+        return;
+    };
+    let folder = case.done("deleted-again");
+    builds(&folder);
+    case.git_does("rm tracked.txt", 255);
+    case.remove_by_list(&folder).unwrap_err();
+    case.git_as_always();
+
+    // Git would leave a mark if it were started.
+    case.git_does("true", 0);
+    let shown = case.shown(&folder);
+    let publish = |event: SubscriptionData| {
+        if matches!(&event, SubscriptionData::WorktreeUpdated { worktree }
+            if worktree.state == State::Removing)
+        {
+            fs::remove_file(folder.path.join("tracked.txt")).unwrap();
+        }
+    };
+    let mut context = case.context();
+    context.publish = &publish;
+    let failure = case.remove_shown(&context, &folder, shown).unwrap_err();
+    assert_eq!(failure.code, "worktree_kept", "{failure:?}");
+    assert!(failure.admitted);
+    assert_eq!(
+        Value::Object(failure.details),
+        with_reason(
+            FolderReason::Uncommitted,
+            json!({"modified": 1, "untracked": 0})
+        )
+    );
+    assert!(!case.started().exists(), "Git was started");
+    assert!(folder.path.join("dist/index.js").is_file());
+    let row = case.row(&folder).unwrap();
+    assert_eq!(row.failure.unwrap().details["finding"], "partly_removed");
+    case.git_as_always();
+    case.goes(&folder);
+}
+
 /// What Git's exit proves where the system itself cannot say that a process tree ended (4.4.8): the
 /// named codes do, and no other. Each command of a removal is asked.
 #[test]

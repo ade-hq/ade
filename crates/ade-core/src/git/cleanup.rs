@@ -1,7 +1,7 @@
 //! Which task folders may go, what keeps the others, and the person's pin (§4.4.9).
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -273,6 +273,10 @@ pub(super) struct CutOff {
     branch: Option<String>,
     head: Option<String>,
     build_folders: BTreeSet<Vec<u8>>,
+    /// The finish has put the tracked files back, `.gitignore` among them. What is missing or
+    /// untracked now is somebody's doing, and the record stands only for the marks: Git does not
+    /// track those, so nothing brings them back.
+    mended: bool,
 }
 
 impl CutOff {
@@ -319,6 +323,15 @@ pub(super) fn cut_off(row: &WorktreeRecord) -> Option<CutOff> {
             .filter_map(Value::as_str)
             .map(|path| path.trim_end_matches('/').as_bytes().to_vec())
             .collect(),
+        mended: false,
+    })
+}
+
+/// The same for the checks of a removal, which come after `mend`.
+pub(super) fn mended(row: &WorktreeRecord) -> Option<CutOff> {
+    cut_off(row).map(|cut_off| CutOff {
+        mended: true,
+        ..cut_off
     })
 }
 
@@ -434,7 +447,11 @@ fn walk(
     let tasks = context
         .store()
         .and_then(|store| store.folder_tasks(&row.id).map_err(store_error));
-    let cut_off = cut_off(row);
+    let cut_off = if listed.is_some() {
+        mended(row)
+    } else {
+        cut_off(row)
+    };
     let mut walk = Walk {
         context,
         project,
@@ -524,14 +541,18 @@ fn saved(read: &CheckoutRead<'_>, cut_off: Option<&CutOff>) -> Result<(Index, Gi
             "--ignored=traditional",
         ])
         .map_err(|_| unread(FolderReason::Uncommitted))?;
-    if let Some(cut_off) = cut_off {
+    if let Some(cut_off) = cut_off.filter(|cut_off| !cut_off.mended) {
         // Tracked files that are only gone are the work of Git's own removal.
         status.modified -= status.absent;
-        let (known, new): (Vec<_>, Vec<_>) = std::mem::take(&mut status.untracked)
-            .into_iter()
-            .partition(|path| cut_off.let_go(path));
-        status.untracked = new;
-        status.ignored.extend(known);
+        // Only rules that the finish brings back can explain these. A folder that Git ignored by a
+        // file of its own stays, and the list says so before the removal has to.
+        if !status.untracked.is_empty() && lost_rules(read)? {
+            let (known, new): (Vec<_>, Vec<_>) = std::mem::take(&mut status.untracked)
+                .into_iter()
+                .partition(|path| cut_off.let_go(path));
+            status.untracked = new;
+            status.ignored.extend(known);
+        }
     }
     if status.modified != 0 || !status.untracked.is_empty() {
         return Err(keeps_all(
@@ -540,6 +561,16 @@ fn saved(read: &CheckoutRead<'_>, cut_off: Option<&CutOff>) -> Result<(Index, Gi
         ));
     }
     Ok((index, status))
+}
+
+/// Whether a `.gitignore` that Git tracks is missing.
+fn lost_rules(read: &CheckoutRead<'_>) -> Result<bool, Kept> {
+    let missing = read
+        .missing()
+        .map_err(|_| unread(FolderReason::Uncommitted))?;
+    Ok(missing
+        .iter()
+        .any(|name| Path::new(name).file_name() == Some(OsStr::new(".gitignore"))))
 }
 
 /// Row 17: the build folders that go with the checkout, unless another ignored file keeps it.
@@ -582,7 +613,7 @@ fn weigh_ignored(
         tracked: &tracked,
         ignored: &ignored,
         whole: &whole,
-        build_folders: cut_off.map(|cut_off| &cut_off.build_folders),
+        cut_off,
     }
     .weigh();
     let going = going
@@ -1129,7 +1160,7 @@ struct Ignored<'a> {
     /// With a slash at the end: the folders that Git ignores themselves, not only files in them.
     whole: &'a [Vec<u8>],
     /// What the last check of a cut-off removal let go: Git may have deleted the mark first.
-    build_folders: Option<&'a BTreeSet<Vec<u8>>>,
+    cut_off: Option<&'a CutOff>,
 }
 
 impl<'a> Ignored<'a> {
@@ -1181,12 +1212,14 @@ impl<'a> Ignored<'a> {
     fn goes(&self, dir: &[u8]) -> Option<&'static Build> {
         let (parent, name) = split(dir);
         let build = build(name)?;
-        // Git ignored it and it had its mark then. Both can be gone by now.
-        let marked = self
-            .build_folders
-            .is_some_and(|folders| folders.contains(dir));
+        // Git ignored it and it had its mark then. Both can be gone before the finish.
+        let recorded = self
+            .cut_off
+            .filter(|cut_off| cut_off.build_folders.contains(dir));
+        let marked = recorded.is_some();
+        let was_ignored = recorded.is_some_and(|cut_off| !cut_off.mended);
         if self.tracked_below(dir).next().is_some()
-            || !(marked || self.is_ignored(dir) || self.ignores_itself(dir))
+            || !(was_ignored || self.is_ignored(dir) || self.ignores_itself(dir))
         {
             return None;
         }

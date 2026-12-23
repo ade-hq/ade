@@ -212,7 +212,7 @@ pub(crate) fn remove_worktree_with_approval(
             ..Default::default()
         }
     };
-    let cut_off = cleanup::cut_off(&row);
+    let cut_off = cleanup::mended(&row);
     let effect = Effect::Remove(Box::new(RemovePlan {
         evidence,
         repository: (&project).into(),
