@@ -924,6 +924,7 @@ export function RoleTabHeader(props: {
   // The line above the actions comes and goes in an open menu; the actions
   // stay where they are, under the pointer too.
   let rowsAt: number | undefined;
+  let menuScroll = { at: 0, forLine: 0 };
   createEffect(
     () => (menuOpen() ? (menuLine() ?? "") : undefined),
     (line) => {
@@ -936,8 +937,9 @@ export function RoleTabHeader(props: {
         first.getBoundingClientRect().top -
         menuPanel.getBoundingClientRect().top +
         menuPanel.scrollTop;
-      if (rowsAt !== undefined && at !== rowsAt)
-        growAbove(menuPanel, at - rowsAt);
+      if (rowsAt === undefined)
+        menuScroll = { at: menuPanel.scrollTop, forLine: 0 };
+      else if (at !== rowsAt) growAbove(menuPanel, at - rowsAt, menuScroll);
       rowsAt = at;
     },
   );
@@ -1490,6 +1492,9 @@ export function RoleTabHeader(props: {
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}
+            onScroll={(event) => {
+              menuScroll.at = event.currentTarget.scrollTop;
+            }}
           >
             <Show when={menuOpen() && menuLine()}>
               <p id={menuLineId} class="role-menu-line">

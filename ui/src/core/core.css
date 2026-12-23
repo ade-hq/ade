@@ -813,6 +813,8 @@
   inset-block-start: 0;
   inset-inline-start: 0;
   overflow-y: auto;
+  /* growAbove keeps the rows in place; the browser would do it a second time. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
   display: grid;
   gap: 0.125rem;

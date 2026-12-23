@@ -2076,7 +2076,8 @@ test.describe("actions that wait", () => {
         // Opened during the start, the menu has the same items, and they
         // stay where they are when the agent runs.
         const toggle = header.getByRole("button", { name: more, exact: true });
-        await toggle.click();
+        // The panel may cover the button now: close it from the keyboard.
+        await toggle.press("Escape");
         await expect(menu).toBeHidden();
         await toggle.click();
         await expectBusy();
@@ -2087,6 +2088,50 @@ test.describe("actions that wait", () => {
         for (const item of items) await expect(item).toBeEnabled();
         expect((await actionMenuLayout(menu)).rows).toEqual(busy.rows);
         await frame(page, info, "menu-became-free");
+      });
+
+      test(`a low window's menu keeps its rows as the reason comes and goes, ${language} ${width}`, async ({
+        page,
+      }) => {
+        await start(page, width, running);
+        const header = page.locator(".project-terminals .role-tab-header");
+        const toggle = header.getByRole("button", { name: more, exact: true });
+        const menu = header.getByRole("group", { name: more, exact: true });
+        const line = menu.locator(".role-menu-line");
+        await toggle.click();
+        const { height } = (await actionMenuLayout(menu)).panel;
+        await toggle.press("Escape");
+        await expect(menu).toBeHidden();
+
+        // The button stands low, so the menu opens above it with 12 px to
+        // spare over the window's margin, less than the line needs.
+        const top = Math.ceil(height) + 24;
+        await page.addStyleTag({
+          content: `.role-tab-more { position: fixed; inset-block-start: ${top}px; }`,
+        });
+        await page.setViewportSize({ width, height: top + 80 });
+        await toggle.click();
+        const before = await actionMenuLayout(menu);
+        expect(before.panel.y + before.panel.height).toBeLessThanOrEqual(top);
+        expect(before.panel.y).toBeGreaterThan(8);
+
+        for (let round = 0; round < 2; round++) {
+          await update(page, { ...running, state: "starting" });
+          await expect(line).toBeInViewport({ ratio: 1 });
+          const busy = await actionMenuLayout(menu);
+          expect(busy.rows).toEqual(before.rows);
+          expect((await line.boundingBox())!.height).toBeGreaterThan(
+            before.panel.y - 8,
+          );
+          expect(busy.panel.y).toBeGreaterThanOrEqual(8);
+          expect(busy.panel.y + busy.panel.height).toBeCloseTo(
+            before.panel.y + before.panel.height,
+            1,
+          );
+          await update(page, running);
+          await expect(line).toHaveCount(0);
+          expect(await actionMenuLayout(menu)).toEqual(before);
+        }
       });
 
       test(`Start after the limit's reset says what still holds it, ${language} ${width}`, async ({
