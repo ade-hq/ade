@@ -1319,6 +1319,8 @@ export const ru: typeof en = {
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      notRestarted: (reason: string) =>
+        `adehq не перезапустил его сам: ${reason}.`,
       goOn: "Перезапустить и продолжить",
       goOnWarning:
         "Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.",
@@ -2006,6 +2008,27 @@ export const ru: typeof en = {
     resumedIdle: (role: string) =>
       `${role}: сессия возобновлена, напишите агенту`,
     limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
+    /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
+    restartObstacle: {
+      off: "перезапуск после сброса лимита выключен в настройках роли",
+      other_authority: "роль возвращает не adehq",
+      unsupported: "этот клиент нельзя перезапустить с сообщением",
+      unverified: "сессия не подтверждена",
+      metered: "аккаунт может тратить сверх плана",
+      account_held: "аккаунт на паузе",
+      home: "папка аккаунта недоступна",
+      already_restarted: "после этого сброса его уже перезапускали",
+      typed: "после остановки в терминале печатали",
+      unsent:
+        "в терминале может быть неотправленный текст или сообщение в очереди",
+      background: "работает фоновая команда агента",
+      background_unknown: "неизвестно, остались ли фоновые команды",
+      limit_again: "лимит аккаунта снова исчерпан",
+      no_reading: "нет свежих данных о лимите",
+      gate: "достигнут потолок аккаунта или доля проекта",
+      paused: "проект на паузе",
+      refused: "запуск сейчас не разрешён",
+    },
     asksAboutHooks: (role: string) =>
       `${role}: Codex спрашивает о хуках ${appName}`,
     answerInTerminal: "Ответьте в терминале",
@@ -6466,6 +6489,8 @@ export const ru: typeof en = {
         reason: string | null,
         at: string,
       ) => `${outcome} ${cause}${reason ? `: ${reason}` : ""}, ${moment(at)}`,
+      restarted: (at: string) =>
+        `adehq перезапустил роль после сброса лимита, ${moment(at)}`,
       saved: (title: string) => `«${title}»: восстановление сохранено.`,
     },
     mode: {

@@ -1,39 +1,77 @@
 //! The core's look at the roles that stand at their limit (docs/contracts/recovery.md, a role
 //! that stands at its limit). Every such role is looked at, whatever its recovery switches say;
-//! the switch decides only whether a dialogue gets the line.
+//! the switch decides only whether adehq makes it go on by itself: with the line in a dialogue,
+//! with a restart in a terminal.
 
-use serde_json::json;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    Manager, Result, Running, Store, StoreError, lifecycle::SharedStore, store_failure,
-    terminal as terminal_row,
+    Failure, Manager, Result, Running, Session, Store, StoreError, lifecycle::SharedStore,
+    store_failure, terminal as terminal_row,
 };
 use crate::{
     accounts::{gate, moves::metered_refusal},
     agents::{
+        codex_binding,
         continuation::{self, leaves_standing},
         managed::{GoOn, conflict},
         standing::{Line, Outcome, Standing},
+        turn_end::OwnWork,
         waits::{Reset, limit_reset_id},
     },
-    ipc::{error, not_found},
+    claude::Generation,
+    ipc::{error, not_found, object, receipts::Receipt},
     notifications::Language,
     pick::Hold,
-    store::{Change, HistoryRow, RecoveryWrite},
+    store::{
+        Change, EndReason, HistoryRow, OperationRequest, OperationScope, RecoveryWrite,
+        hash_arguments,
+    },
     supervisor::{Service, duty, now},
     wire::{
-        accounts::{ResolveArgs, parse_limit_timestamp},
+        accounts::{AccountLimitReading, LimitVerdict, ResolveArgs, parse_limit_timestamp},
         agents::{
-            AccountClient, AdapterState, AdapterVerification, RecoveryCause, RecoveryHistoryKind,
-            RecoverySource,
+            AccountClient, AdapterSessionMode, AdapterState, AdapterVerification,
+            RecoveryAuthority, RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs,
         },
-        common::{CoreState, ErrorCode},
+        common::{AuthScheme, CoreState, ErrorCode, Principal, PrincipalKind},
+        terminals::RestartObstacle as Obstacle,
     },
 };
 
 /// How long a restarted session may take to prove itself before its line is judged.
 const PROOF_BOUND: i64 = 600_000;
+/// How long after a refused restart the core tries again.
+const RETRY_MS: i64 = 60_000;
+/// Why a restart of the core's stopped before it took anything down: the next look decides again.
+const LOOK_AGAIN: &str = "look_again";
+
+/// Whether the core itself asks for this restart. No person and no agent has this kind, so every
+/// admission that a person may pass by holds for the core.
+pub(super) fn by_core(principal: &Principal) -> bool {
+    principal.kind == PrincipalKind::Duty
+}
+
+fn look_again() -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "Something changed before the core restarted the agent",
+        true,
+        json!({"reason": LOOK_AGAIN}),
+    )
+}
+
+fn wait_over() -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The agent no longer waits after its limit",
+        false,
+        json!({"reason": "wait_over"}),
+    )
+}
 
 /// A running role whose client is in `at_limit`.
 struct AtLimit {
@@ -91,7 +129,7 @@ impl Manager {
 
     /// One pass over the standing roles: called every second, and a pass that still waits for a
     /// vendor skips it.
-    pub(crate) fn look_at_limits(&self, service: &Service) {
+    pub(crate) fn look_at_limits(&self, service: &Arc<Service>) {
         let Ok(_turn) = self.standing.looking.try_lock() else {
             return;
         };
@@ -129,7 +167,12 @@ impl Manager {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn look_at_limit(&self, service: &Service, store: &SharedStore, role: &AtLimit) -> Result<()> {
+    fn look_at_limit(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        role: &AtLimit,
+    ) -> Result<()> {
         let (reading, held) = {
             let store = store.lock().expect("store poisoned");
             let reading = store
@@ -139,7 +182,7 @@ impl Manager {
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
             (reading, hold.is_some())
         };
-        let (read, proved, stands, undecided) = self.with_standing(role, |one| {
+        let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
             let before = one.proved();
             let read = one.look(reading.as_ref(), at);
@@ -152,13 +195,10 @@ impl Manager {
         if stands {
             service.trace("recovery.stands_after_reset");
         }
-        if let Some(reset) = undecided {
-            let outcome = if role.dialogue {
-                self.tell(service, store, role, reset)?
-            } else {
-                // Nothing is typed into a terminal.
-                Some(Outcome::Waits)
-            };
+        if !role.dialogue {
+            read |= self.restart(service, store, role, reading.as_ref())?;
+        } else if let Some(reset) = undecided {
+            let outcome = self.tell(service, store, role, reset)?;
             if outcome.is_some() {
                 self.with_standing(role, |one| {
                     one.outcome = outcome;
@@ -181,6 +221,278 @@ impl Manager {
         act(roles
             .entry(role.terminal.clone())
             .or_insert_with(|| Standing::new(role.generation, role.since)))
+    }
+
+    /// Restarts a terminal that stands after its reset, as the person's button does, or keeps why
+    /// not. Nothing is typed into it. An obstacle that passes lets the next look restart it. Says
+    /// whether the account has to be read first.
+    fn restart(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        role: &AtLimit,
+        reading: Option<&AccountLimitReading>,
+    ) -> Result<bool> {
+        let at = now();
+        let (stood, refused) = self.with_standing(role, |one| {
+            let waits = one.retry_at.is_some_and(|retry_at| at < retry_at);
+            (one.stood(), one.obstacle.filter(|_| waits))
+        });
+        let Some(reset) = stood.filter(|_| !role.busy) else {
+            return Ok(false);
+        };
+        let target = (role.terminal.as_str(), role.generation);
+        let mut retry_at = None;
+        let obstacle = match refused {
+            Some(_) => return Ok(false),
+            None => {
+                let store = store.lock().expect("store poisoned");
+                self.find_obstacle(service, &store, target, reset, &role.account)?
+            }
+        };
+        let read = self.with_standing(role, |one| {
+            if obstacle == Some(Obstacle::NoReading) {
+                return one.may_ask(at);
+            }
+            one.answered(used_up_until(service, reading, at), at);
+            false
+        });
+        if read {
+            return Ok(true);
+        }
+        let obstacle = match obstacle {
+            Some(obstacle) => obstacle,
+            None => match self.press(service, store, role) {
+                Ok(()) => {
+                    service.trace("recovery.standing_restart");
+                    return Ok(false);
+                }
+                Err(refusal) => {
+                    service.trace("recovery.standing_restart_refused");
+                    // Only a role that is down by now is looked at there.
+                    service.recovery.ended();
+                    let Some(obstacle) = refused_for(&refusal) else {
+                        return Ok(false);
+                    };
+                    retry_at = Some(at.saturating_add(RETRY_MS));
+                    obstacle
+                }
+            },
+        };
+        let changed = self.with_standing(role, |one| {
+            if one.outcome.is_none() {
+                one.outcome = Some(Outcome::Waits);
+                one.submissions = role.submissions;
+            }
+            one.retry_at = retry_at;
+            one.obstacle.replace(obstacle) != Some(obstacle)
+        });
+        if changed {
+            self.wait_changed(&role.terminal, role.generation);
+        }
+        Ok(false)
+    }
+
+    /// The restart of `agent.relaunch` with `go_on`, asked for by the core.
+    fn press(&self, service: &Arc<Service>, store: &SharedStore, role: &AtLimit) -> Result<()> {
+        let (role_id, project_id) = {
+            let store = store.lock().expect("store poisoned");
+            let adapter = store
+                .claude_generation(&role.terminal, role.generation)
+                .map_err(store_failure)?
+                .ok_or_else(look_again)?;
+            let row = terminal_row(&store, &role.terminal)?;
+            (
+                adapter.binding.role_id,
+                row.project_id.ok_or_else(look_again)?,
+            )
+        };
+        // Another role of the project can be waiting there for minutes, and so would every look.
+        if self
+            .project_role_operations(&project_id)
+            .try_lock()
+            .is_err()
+        {
+            return Err(look_again());
+        }
+        let args = RelaunchArgs {
+            sandbox: None,
+            profile: None,
+            managed: None,
+            role_id: role_id.clone(),
+            expect_generation: role.generation,
+            session: AdapterSessionMode::Resume,
+            client: None,
+            account_id: None,
+            by_plan: false,
+            expect_account_id: None,
+            model: None,
+            effort: None,
+            prompt: None,
+            wait_ms: None,
+            grace_ms: None,
+            handover: None,
+            recovery_revision: None,
+            go_on: Some(limit_reset_id(role.generation, role.since)),
+        };
+        let receipt = Receipt {
+            request: OperationRequest {
+                op_id: Uuid::now_v7(),
+                op: "agent.relaunch".into(),
+                args_hash: hash_arguments(&object(&args)).map_err(store_failure)?,
+                target: None,
+                scope: OperationScope::default(),
+                principal: Principal {
+                    kind: PrincipalKind::Duty,
+                    via: AuthScheme::RoleCapability,
+                    role_id: Some(role_id),
+                    project_id: Some(project_id),
+                    generation: Some(role.generation),
+                    device_id: None,
+                    set: None,
+                    session: None,
+                },
+                core_instance: service.status_data().core.instance_id,
+            },
+        };
+        self.with_standing(role, |one| one.restarting = true);
+        let restarted = self.relaunch_role(service, store, &receipt, &args, None);
+        self.with_standing(role, |one| one.restarting = false);
+        restarted.map(drop)
+    }
+
+    /// Whether the core is restarting this standing role now.
+    pub(crate) fn restarts(&self, terminal: &str) -> bool {
+        self.standing
+            .roles
+            .lock()
+            .expect("standing roles poisoned")
+            .get(terminal)
+            .is_some_and(|one| one.restarting)
+    }
+
+    /// Why the core does not restart this generation by itself: the first thing that holds. What
+    /// cannot be told holds too.
+    fn find_obstacle(
+        &self,
+        service: &Service,
+        store: &Store,
+        (terminal, generation): (&str, u64),
+        reset: i64,
+        account: &str,
+    ) -> Result<Option<Obstacle>> {
+        let process = self
+            .get(terminal)
+            .and_then(|session| session.running())
+            .filter(|process| process.generation == generation)
+            .ok_or_else(look_again)?;
+        let adapter = store
+            .claude_generation(terminal, generation)
+            .map_err(store_failure)?
+            .ok_or_else(look_again)?;
+        let binding = &adapter.binding;
+        let since = parse_limit_timestamp(&binding.state_since).ok_or_else(look_again)?;
+        let policy = store
+            .recovery_policy(&binding.role_id)
+            .map_err(store_failure)?;
+        let other = policy.as_ref().is_some_and(|policy| {
+            matches!(
+                policy.authority,
+                RecoveryAuthority::Duty | RecoveryAuthority::Outside
+            )
+        });
+        if other {
+            return Ok(Some(Obstacle::OtherAuthority));
+        }
+        if !policy.is_some_and(|policy| policy.writes_after(RecoveryCause::Reset)) {
+            return Ok(Some(Obstacle::Off));
+        }
+        if !matches!(
+            binding.client,
+            AccountClient::ClaudeCode | AccountClient::Codex
+        ) {
+            return Ok(Some(Obstacle::Unsupported));
+        }
+        if binding.session.verification != AdapterVerification::Verified {
+            return Ok(Some(Obstacle::Unverified));
+        }
+        let record = store
+            .account(account)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", account))?;
+        if metered_refusal(&record).is_some() {
+            return Ok(Some(Obstacle::Metered));
+        }
+        if Hold::on(store, account, now())
+            .map_err(store_failure)?
+            .is_some()
+        {
+            return Ok(Some(Obstacle::AccountHeld));
+        }
+        if service.require_account_home(&record).is_err() {
+            return Ok(Some(Obstacle::Home));
+        }
+        if store
+            .restarted_after(&binding.role_id, reset)
+            .map_err(store_failure)?
+        {
+            return Ok(Some(Obstacle::AlreadyRestarted));
+        }
+        if process.writer.typed().is_some_and(|typed| typed >= since) {
+            return Ok(Some(Obstacle::Typed));
+        }
+        if message_left(&process, &adapter) {
+            return Ok(Some(Obstacle::Unsent));
+        }
+        match own_work(service, &process, &adapter, terminal) {
+            OwnWork::GoesOn => return Ok(Some(Obstacle::Background)),
+            OwnWork::Unknown => return Ok(Some(Obstacle::BackgroundUnknown)),
+            OwnWork::Nothing => {}
+        }
+        // Figures without room hold until their reset, however old they are. Only room has to be
+        // fresh.
+        let at = now();
+        let verdict = service.start_verdict(&record);
+        if verdict == LimitVerdict::Full
+            || used_up_until(service, record.account.limits.as_ref(), at).is_some()
+        {
+            return Ok(Some(Obstacle::LimitAgain));
+        }
+        let project = terminal_row(store, terminal)?.project_id;
+        let gates = |fresh_ms| {
+            gate::checks(store, &record, project.as_deref(), at, fresh_ms).map_err(store_failure)
+        };
+        if gate::stopping(gates(i64::MAX)?).is_some() {
+            return Ok(Some(Obstacle::Gate));
+        }
+        if verdict != LimitVerdict::Room {
+            return Ok(Some(Obstacle::NoReading));
+        }
+        let unknown = gates(service.accounts.limits.fresh_ms)?
+            .iter()
+            .any(|check| check.reason().is_some());
+        Ok(unknown.then_some(Obstacle::Gate))
+    }
+
+    /// The core's own stop before it restarts the role: only if nothing came to the terminal since
+    /// `position` was read, before the last check. It is written down as the core's, so a start
+    /// that fails after it leaves the role to its recovery (recovery.md, qualifying stops).
+    pub(super) fn stop_to_restart(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        session: &Session,
+        position: u64,
+    ) -> Result<()> {
+        #[cfg(test)]
+        super::tests_hook::before_restart_stop(&session.id);
+        let process = session.running().ok_or_else(look_again)?;
+        if !process.writer.stop_after_return(position) {
+            return Err(look_again());
+        }
+        let exit = (EndReason::CoreStop, None, self.grace);
+        self.finalize(service, store, session, process, exit, None)
+            .map(drop)
     }
 
     /// Gives a dialogue that stands after the reset the line, where the person allowed that.
@@ -379,6 +691,55 @@ impl Manager {
     }
 }
 
+/// Why a restart that was refused before its stop leaves the role standing. `None`: the next look
+/// decides again.
+fn refused_for(refusal: &Failure) -> Option<Obstacle> {
+    let named = refusal.details.get("obstacle").cloned();
+    if let Some(obstacle) = named.and_then(|named| serde_json::from_value(named).ok()) {
+        return Some(obstacle);
+    }
+    match refusal.details.get("reason").and_then(Value::as_str) {
+        Some(LOOK_AGAIN | "wait_over") => None,
+        Some("project_paused") => Some(Obstacle::Paused),
+        _ => Some(Obstacle::Refused),
+    }
+}
+
+/// When the windows that the last reading shows as used up will all have reset, if they have not.
+fn used_up_until(service: &Service, reading: Option<&AccountLimitReading>, at: i64) -> Option<i64> {
+    let until = service.accounts.limits.closed_until(reading?)?;
+    (until > at).then_some(until)
+}
+
+/// Whether a text of the person's may be lost with the process: one that was not sent, or one that
+/// the client still holds in its queue.
+fn message_left(process: &Running, adapter: &Generation) -> bool {
+    if adapter.binding.client == AccountClient::Codex {
+        // Codex reports no message. One sent before the turn is the turn's own.
+        return process.writer.typed().is_some_and(|typed| {
+            codex_binding::turn_began(adapter).is_none_or(|began| typed > began)
+        });
+    }
+    process.writer.line_stands() || process.writer.message_queued()
+}
+
+/// Whether work of the agent's own would be cut. Its own open `event.wait` is none: the line tells
+/// it to open one again.
+fn own_work(service: &Service, process: &Running, adapter: &Generation, terminal: &str) -> OwnWork {
+    let work = adapter.turn.own_work();
+    if work == OwnWork::Nothing || !adapter.turn.asks_processes() {
+        return work;
+    }
+    let calls = service.mail.waits.calls(terminal, process.generation);
+    let waits = service
+        .control_roles
+        .peers(terminal, process.generation, &calls);
+    if waits.is_empty() {
+        return work;
+    }
+    process.left_by_turns(&waits)
+}
+
 /// Whether the line of a restart is in the client's own record. Its wait begins with the proof of
 /// the session: a client can stand at a question of its own before that.
 fn restarted(
@@ -434,28 +795,39 @@ impl Manager {
         })
     }
 
+    /// Why the core did not restart this generation after its reset.
+    pub(super) fn obstacle(&self, terminal: &str, generation: u64) -> Option<Obstacle> {
+        let roles = self.standing.roles.lock().expect("standing roles poisoned");
+        roles
+            .get(terminal)
+            .filter(|one| one.generation == generation)?
+            .obstacle
+    }
+
+    /// The reset after which this generation was found standing at the limit it reached at `since`.
+    fn stood(&self, terminal: &str, generation: u64, since: i64) -> Option<i64> {
+        let roles = self.standing.roles.lock().expect("standing roles poisoned");
+        roles
+            .get(terminal)
+            .filter(|one| one.generation == generation && one.since == since)?
+            .stood()
+    }
+
     /// Everything that can refuse the restart, asked before the process is stopped: the wait still
-    /// holds, and the account may start a turn. Returns the reset.
+    /// holds, and the account may start a turn. `core` says that nobody pressed the button: then
+    /// nothing may stand in the way of the core's own restart. Returns the reset.
     pub(super) fn check_go_on(
         &self,
         service: &Service,
         store: &Store,
         (terminal, generation): (&str, u64),
-        wait: &str,
+        (wait, core): (&str, bool),
         account: Option<&str>,
     ) -> Result<i64> {
-        let over = || {
-            error(
-                ErrorCode::Conflict,
-                "The agent no longer waits after its limit",
-                false,
-                json!({"reason": "wait_over"}),
-            )
-        };
         let adapter = store
             .claude_generation(terminal, generation)
             .map_err(store_failure)?
-            .ok_or_else(over)?;
+            .ok_or_else(wait_over)?;
         let binding = &adapter.binding;
         if super::managed::writes_in_dialogue(&adapter)
             || !matches!(
@@ -471,14 +843,20 @@ impl Manager {
                 json!({"what": "agent.relaunch.go_on"}),
             ));
         }
-        let since = parse_limit_timestamp(&binding.state_since).ok_or_else(over)?;
-        let reset = self
-            .asked(terminal, generation)
-            .reset
-            .filter(|reset| reset.stands && !reset.written)
+        let since = parse_limit_timestamp(&binding.state_since).ok_or_else(wait_over)?;
+        let reset = if core {
+            // The core restarts a role before anybody waits for the person.
+            self.stood(terminal, generation, since)
+        } else {
+            self.asked(terminal, generation)
+                .reset
+                .filter(|reset| reset.stands && !reset.written)
+                .map(|reset| reset.at)
+        };
+        let reset = reset
             .filter(|_| binding.state == AdapterState::AtLimit)
             .filter(|_| wait == limit_reset_id(generation, since))
-            .ok_or_else(over)?;
+            .ok_or_else(wait_over)?;
         if let Some(account) = account {
             gate::refuse_held(store, account)?;
             let record = store
@@ -501,8 +879,20 @@ impl Manager {
             {
                 return Err(refusal);
             }
+            let target = (terminal, generation);
+            if core
+                && let Some(obstacle) =
+                    self.find_obstacle(service, store, target, reset, account)?
+            {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "Something keeps the core from restarting the agent",
+                    true,
+                    json!({"reason": "restart_obstacle", "obstacle": obstacle}),
+                ));
+            }
         }
-        Ok(reset.at)
+        Ok(reset)
     }
 }
 
@@ -518,5 +908,28 @@ impl Manager {
     pub(crate) fn age_reset_proofs(&self, by: i64) {
         let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
         roles.values_mut().for_each(|one| one.age_proof(by));
+    }
+
+    pub(crate) fn age_typing(&self, terminal: &str, by: i64) {
+        let process = self.get(terminal).unwrap().running().unwrap();
+        process.writer.age_typing(by);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_restart_says_what_the_person_is_told() {
+        let refusal = |details| refused_for(&error(ErrorCode::Conflict, "", false, details));
+        let paused = refusal(json!({"reason": "project_paused"}));
+        assert_eq!(paused, Some(Obstacle::Paused));
+        let other = refusal(json!({"reason": "missing"}));
+        assert_eq!(other, Some(Obstacle::Refused));
+        let named = refusal(json!({"reason": "restart_obstacle", "obstacle": "typed"}));
+        assert_eq!(named, Some(Obstacle::Typed));
+        assert_eq!(refused_for(&look_again()), None);
+        assert_eq!(refused_for(&wait_over()), None);
     }
 }

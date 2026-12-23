@@ -30,7 +30,7 @@ import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import "../team/owner-pages.css";
 import { moveBlockedText } from "../core/moves";
-import { waitTitle } from "./agent-wait";
+import { restartObstacle, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
 import "./waiting.css";
@@ -276,7 +276,7 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
           id={props.terminal.id}
           icon={<Icon />}
           title={waitTitle(props.terminal, props.wait)}
-          where={[props.project]}
+          where={[props.project, restartObstacle(props.wait)]}
           at={props.wait.since}
           action={
             asks() || props.wait.reason === "hooks_question"

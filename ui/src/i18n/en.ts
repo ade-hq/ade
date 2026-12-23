@@ -42,6 +42,7 @@ import type {
   Common_ControlApprovalReason,
   Common_ControlSet,
   Common_OwnSkillsVersion,
+  Common_RestartObstacle,
 } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
 import type { Dimension, Period, ResourcePart } from "../usage/address";
@@ -1323,6 +1324,8 @@ export const en = {
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
         `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+      notRestarted: (reason: string) =>
+        `adehq did not restart it by itself: ${reason}.`,
       goOn: "Restart and go on",
       goOnWarning:
         "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost.",
@@ -2016,6 +2019,27 @@ export const en = {
     resumedIdle: (role: string) =>
       `${role}: session resumed, write to the agent`,
     limitReset: (role: string) => `${role}: limit reset, write to the agent`,
+    /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
+    restartObstacle: {
+      off: "restart after a limit reset is off in the role's settings",
+      other_authority: "adehq is not the one who brings this role back",
+      unsupported: "this client cannot be restarted with a message",
+      unverified: "the session is not confirmed",
+      metered: "the account can spend past its plan",
+      account_held: "the account is on hold",
+      home: "the account's folder is not usable",
+      already_restarted: "it was already restarted after this reset",
+      typed: "someone typed in the terminal after the agent stopped",
+      unsent: "the terminal may hold unsent text or a queued message",
+      background: "the agent's background command is still running",
+      background_unknown:
+        "it is not known whether background commands are left",
+      limit_again: "the account's limit is used up again",
+      no_reading: "there is no fresh limit reading",
+      gate: "the account's ceiling or the project's share is reached",
+      paused: "the project is paused",
+      refused: "a start is not allowed right now",
+    } satisfies Record<Common_RestartObstacle, string>,
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
@@ -6446,6 +6470,8 @@ export const en = {
         reason: string | null,
         at: string,
       ) => `${outcome} ${cause}${reason ? `: ${reason}` : ""}, ${moment(at)}`,
+      restarted: (at: string) =>
+        `adehq restarted the role after a limit reset, ${moment(at)}`,
       saved: (title: string) => `“${title}”: recovery saved.`,
     },
     mode: {

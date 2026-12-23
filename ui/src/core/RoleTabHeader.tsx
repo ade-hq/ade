@@ -60,6 +60,7 @@ import {
   hookReportDue,
 } from "./HookStatusLine";
 import { strings } from "../strings";
+import { restartObstacle } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import {
   blockedByHold,
@@ -841,12 +842,16 @@ export function RoleTabHeader(props: {
         restore: true,
         describes: false,
       };
-    if (resetWait())
+    const reset = resetWait();
+    if (reset) {
+      const line = text.limitReset(currentAccountLabel(), canGoOn());
+      const why = restartObstacle(reset);
       return {
-        line: text.limitReset(currentAccountLabel(), canGoOn()),
+        line: why ? `${line} ${text.notRestarted(why)}` : line,
         restore: false,
         describes: false,
       };
+    }
     const reached = reachedLimit();
     if (!reached) return undefined;
     const line = text.limitLine(currentAccountLabel(), reached.resetsAt);

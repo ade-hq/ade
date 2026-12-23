@@ -277,6 +277,7 @@ impl Manager {
             written: reset.written || in_dialogue && asked.addressed,
             ..reset
         });
+        asked.obstacle = self.obstacle(terminal, generation);
         asked
     }
 

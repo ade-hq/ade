@@ -35,6 +35,26 @@ wire_enum!(WaitReason {
     LimitReset
 });
 
+wire_enum!(RestartObstacle {
+    Off,
+    OtherAuthority,
+    Unsupported,
+    Unverified,
+    Metered,
+    AccountHeld,
+    Home,
+    AlreadyRestarted,
+    Typed,
+    Unsent,
+    Background,
+    BackgroundUnknown,
+    LimitAgain,
+    NoReading,
+    Gate,
+    Paused,
+    Refused
+});
+
 /// What a role's tab waits for the person with (docs/contracts/waiting.md).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waits {
@@ -42,6 +62,9 @@ pub struct Waits {
     pub id: String,
     pub reason: WaitReason,
     pub since: Timestamp,
+    /// Why adehq did not restart the role by itself: with `limit_reset` in a terminal only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obstacle: Option<RestartObstacle>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

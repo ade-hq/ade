@@ -63,6 +63,8 @@ struct State {
     quiet: HashMap<String, GenerationWaits>,
     /// Waits whose answer was not sent yet, by ticket.
     owed: HashMap<u64, Answer>,
+    /// The open `event.wait` calls of the roles' tabs, with the connection of each.
+    calls: Vec<(GenerationKey, ConnectionId)>,
 }
 
 struct Main {
@@ -156,6 +158,14 @@ impl Registry {
     /// Reaping protects the whole role while any of its waits is open.
     pub(crate) fn open_for_role(&self, role: &str) -> bool {
         self.state().open.contains_key(role)
+    }
+
+    /// The connections on which this tab has an open `event.wait`.
+    pub(crate) fn calls(&self, terminal: &str, generation: u64) -> Vec<ConnectionId> {
+        let state = self.state();
+        let own = |key: &GenerationKey| key.terminal == terminal && key.generation == generation;
+        let calls = state.calls.iter().filter(|(key, _)| own(key));
+        calls.map(|(_, connection)| *connection).collect()
     }
 
     pub(crate) fn quiet_activity(
@@ -354,6 +364,30 @@ impl Drop for RoleWait {
     }
 }
 
+/// An `event.wait` of a role's tab, kept while it is open.
+struct Call<'a> {
+    waits: &'a Registry,
+    call: (GenerationKey, ConnectionId),
+}
+
+impl<'a> Call<'a> {
+    fn open(waits: &'a Registry, place: Option<&Place>, connection: ConnectionId) -> Option<Self> {
+        let key = place?.role.as_ref()?.generation.clone()?;
+        let call = (key, connection);
+        waits.state().calls.push(call.clone());
+        Some(Self { waits, call })
+    }
+}
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        let mut state = self.waits.state();
+        if let Some(at) = state.calls.iter().position(|call| *call == self.call) {
+            state.calls.swap_remove(at);
+        }
+    }
+}
+
 enum Condition {
     Mail,
     Task(String),
@@ -475,6 +509,7 @@ pub(crate) fn prepare(
 impl EventWait {
     pub(crate) async fn finish(self, connection: ConnectionId) -> Finished {
         let waits = &self.service.mail.waits;
+        let _call = Call::open(waits, self.place.as_ref(), connection);
         loop {
             let changed = waits.changed.notified();
             let read = self.service.ci_receipts.updated().notified();

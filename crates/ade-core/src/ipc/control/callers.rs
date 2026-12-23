@@ -1,7 +1,7 @@
 //! Local caller identity and the lifetime of a role capability.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -62,7 +62,8 @@ struct Generation {
     project_id: String,
     tree: Arc<dyn ProcessTree>,
     capability: Option<Capability>,
-    connections: HashSet<ConnectionId>,
+    /// With the process behind each.
+    connections: HashMap<ConnectionId, u32>,
 }
 
 struct Capability {
@@ -82,6 +83,7 @@ pub(in crate::ipc) struct Binding {
     pub(in crate::ipc) peer_parent: Option<crate::homes::codex_process::ProcessStamp>,
     session: Option<[u8; 32]>,
     starting_peer: Option<u32>,
+    peer: u32,
 }
 
 pub(crate) fn availability(pty: &dyn PtySystem) -> ControlAvailability {
@@ -159,7 +161,7 @@ impl Roles {
                 project_id: project_id.to_owned(),
                 tree: child.tree.clone(),
                 capability: Some(capability),
-                connections: HashSet::new(),
+                connections: HashMap::new(),
             },
         );
         Ok(child)
@@ -226,7 +228,7 @@ impl Roles {
         let key = (terminal.to_owned(), generation);
         if let Some(entry) = roles.get_mut(&key) {
             entry.capability = None;
-            for conn in entry.connections.drain() {
+            for (conn, _) in entry.connections.drain() {
                 service.hub.close(conn, Fault::CapabilityRevoked);
             }
         }
@@ -297,7 +299,7 @@ impl Roles {
                 .get_mut(key)
                 .filter(|entry| entry.capability.is_some())
                 .ok_or(Fault::CapabilityRevoked)?;
-            entry.connections.insert(conn);
+            entry.connections.insert(conn, binding.peer);
         }
         Ok(())
     }
@@ -312,6 +314,21 @@ impl Roles {
         {
             entry.connections.remove(&conn);
         }
+    }
+
+    /// The processes behind these connections of a tab.
+    pub(crate) fn peers(
+        &self,
+        terminal: &str,
+        generation: u64,
+        connections: &[ConnectionId],
+    ) -> Vec<u32> {
+        let live = self.live.lock().expect("role capabilities poisoned");
+        let Some(entry) = live.get(&(terminal.to_owned(), generation)) else {
+            return Vec::new();
+        };
+        let peer = |conn| entry.connections.get(conn).copied();
+        connections.iter().filter_map(peer).collect()
     }
 
     fn authenticated_role(
@@ -414,6 +431,7 @@ pub(in crate::ipc) fn local(
         principal.project_id = Some(project_id);
         principal.generation = Some(key.1);
         binding.generation = Some(key);
+        binding.peer = pid;
     } else if scheme == AuthScheme::CliApproval {
         principal.kind = PrincipalKind::Cli;
         if let Some(proof) = proof {

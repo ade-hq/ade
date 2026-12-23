@@ -1,0 +1,238 @@
+// ADE-536: adehq restarts a role in a terminal by itself after its limit has
+// reset (docs/contracts/recovery.md). When something keeps it from that, the
+// offer and the row in «Обзор» say what; when it did, the role's recovery says
+// when.
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type {
+  Common_RestartObstacle,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
+import { shot } from "./support/core-build";
+import {
+  addControlCore,
+  ago,
+  publishTerminal,
+  teamId,
+  terminals,
+  workerRole,
+  workerTerminal,
+} from "./support/control-core";
+import { nothingWaits } from "./support/waiting-core";
+
+const labels = {
+  ru: {
+    line: "Лимит аккаунта «Claude, основной» сброшен, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».",
+    why: (reason: string) => `adehq не перезапустил его сам: ${reason}.`,
+    button: "Перезапустить и продолжить",
+    more: "Ещё действия",
+    menu: "Восстановление",
+    form: "Восстановление без вас",
+    restarted: /^adehq перезапустил роль после сброса лимита, .*\d{1,2}:\d{2}/,
+    reasons: {
+      off: "перезапуск после сброса лимита выключен в настройках роли",
+      other_authority: "роль возвращает не adehq",
+      unsupported: "этот клиент нельзя перезапустить с сообщением",
+      unverified: "сессия не подтверждена",
+      metered: "аккаунт может тратить сверх плана",
+      account_held: "аккаунт на паузе",
+      home: "папка аккаунта недоступна",
+      already_restarted: "после этого сброса его уже перезапускали",
+      typed: "после остановки в терминале печатали",
+      unsent:
+        "в терминале может быть неотправленный текст или сообщение в очереди",
+      background: "работает фоновая команда агента",
+      background_unknown: "неизвестно, остались ли фоновые команды",
+      limit_again: "лимит аккаунта снова исчерпан",
+      no_reading: "нет свежих данных о лимите",
+      gate: "достигнут потолок аккаунта или доля проекта",
+      paused: "проект на паузе",
+      refused: "запуск сейчас не разрешён",
+    },
+  },
+  en: {
+    line: "The limit of account “Claude, основной” has reset, but the agent has not gone on yet. Write to it or press “Restart and go on”.",
+    why: (reason: string) => `adehq did not restart it by itself: ${reason}.`,
+    button: "Restart and go on",
+    more: "More actions",
+    menu: "Recovery",
+    form: "Unattended recovery",
+    restarted: /^adehq restarted the role after a limit reset, .*\d{1,2}:\d{2}/,
+    reasons: {
+      off: "restart after a limit reset is off in the role's settings",
+      other_authority: "adehq is not the one who brings this role back",
+      unsupported: "this client cannot be restarted with a message",
+      unverified: "the session is not confirmed",
+      metered: "the account can spend past its plan",
+      account_held: "the account is on hold",
+      home: "the account's folder is not usable",
+      already_restarted: "it was already restarted after this reset",
+      typed: "someone typed in the terminal after the agent stopped",
+      unsent: "the terminal may hold unsent text or a queued message",
+      background: "the agent's background command is still running",
+      background_unknown:
+        "it is not known whether background commands are left",
+      limit_again: "the account's limit is used up again",
+      no_reading: "there is no fresh limit reading",
+      gate: "the account's ceiling or the project's share is reached",
+      paused: "the project is paused",
+      refused: "a start is not allowed right now",
+    },
+  },
+} satisfies Record<
+  string,
+  { reasons: Record<Common_RestartObstacle, string> } & Record<string, unknown>
+>;
+
+/** The worker's tab, which stands after its limit has reset. */
+function stands(obstacle?: Common_RestartObstacle): Common_Terminal {
+  const source = terminals.find((item) => item.id === workerTerminal)!;
+  return {
+    ...source,
+    waits: {
+      id: "limit_reset:1:1796720400000",
+      reason: "limit_reset",
+      since: ago(90),
+      ...(obstacle ? { obstacle } : {}),
+    },
+    agent: {
+      ...source.agent!,
+      state: "at_limit",
+      state_since: ago(90),
+      session: {
+        ...source.agent!.session,
+        verification: "verified",
+        resumable: true,
+      },
+    },
+  };
+}
+
+for (const width of [390, 1024, 1200, 1440] as const)
+  for (const language of ["ru", "en"] as const) {
+    const text = labels[language];
+    const at = `${language}-${String(width)}`;
+
+    const open = async (
+      page: Page,
+      url: string,
+      tab: Common_Terminal,
+      own: Partial<Parameters<typeof addControlCore>[1]> = {},
+    ) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const setup = nothingWaits();
+      setup.waiting.terminals = [tab];
+      await addControlCore(page, {
+        available: true,
+        sessions: [],
+        consents: [],
+        ...own,
+        ...setup,
+      });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await page.goto(url);
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    };
+    const frame = async (page: Page, info: TestInfo, name: string) => {
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await expectColumns(page);
+      await shot(page, {
+        path: info.outputPath(`ade-536-${name}-${at}.png`),
+        animations: "disabled",
+      });
+    };
+    const row = (page: Page) =>
+      page.locator(`[data-waiting="${workerTerminal}"]`);
+    const offer = (page: Page) =>
+      page.locator(".role-tab-header .role-tab-limit");
+
+    test(`the row and the offer say why adehq did not restart it, ${at}`, async ({
+      page,
+    }, info) => {
+      // The longest of the Russian reasons.
+      await open(page, "/?section=overview", stands("unsent"));
+      await expect(row(page).locator(".waiting-where")).toContainText(
+        ` · ${text.reasons.unsent}`,
+      );
+      await frame(page, info, "row");
+      await row(page).getByRole("button").click();
+      await expect(offer(page).locator("p")).toHaveText(
+        `${text.line} ${text.why(text.reasons.unsent)}`,
+      );
+      const button = offer(page).getByRole("button", { name: text.button });
+      await expect(button).toBeEnabled();
+      // The words of the button stay whole beside the longer line.
+      expect(
+        await button.evaluate((one) => one.scrollWidth <= one.clientWidth),
+      ).toBe(true);
+      await frame(page, info, "offer");
+    });
+
+    test(`each reason has its words, and none is made up, ${at}`, async ({
+      page,
+    }) => {
+      const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
+      await open(page, url, stands());
+      await expect(offer(page).locator("p")).toHaveText(text.line);
+      for (const [obstacle, reason] of Object.entries(text.reasons)) {
+        await publishTerminal(page, stands(obstacle as Common_RestartObstacle));
+        await expect(offer(page).locator("p")).toHaveText(
+          `${text.line} ${text.why(reason)}`,
+        );
+      }
+      // The obstacle has passed.
+      await publishTerminal(page, stands());
+      await expect(offer(page).locator("p")).toHaveText(text.line);
+    });
+
+    test(`the recovery says when adehq restarted the role, ${at}`, async ({
+      page,
+    }, info) => {
+      const works = terminals.find((item) => item.id === workerTerminal)!;
+      const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
+      const recovery = {
+        on_reboot: false,
+        on_reset: true,
+        on_crash: false,
+        pm_role_id: null,
+        authority: "ade" as const,
+        revision: 1,
+        duty_role_id: null,
+        state: "idle" as const,
+        cause: null,
+        attempts: 0,
+        waiting: null,
+        next_check_at: null,
+        deadline_at: null,
+        last: null,
+      };
+      const header = page.locator(".project-terminals .role-tab-header");
+      const form = header.getByRole("form", { name: text.form });
+      const openForm = async () => {
+        await header.getByRole("button", { name: text.more }).click();
+        await header.getByRole("button", { name: text.menu }).click();
+        await expect(form).toBeVisible();
+      };
+      await open(page, url, works, { recovery: { [workerRole]: recovery } });
+      await openForm();
+      await expect(form.locator("[data-restarted]")).toHaveCount(0);
+
+      await open(page, url, works, {
+        recovery: { [workerRole]: { ...recovery, restarted_at: ago(30) } },
+      });
+      await openForm();
+      const line = form.locator("[data-restarted]");
+      await expect(line).toHaveText(text.restarted);
+      expect(
+        await line.evaluate((one) => one.scrollWidth <= one.clientWidth + 1),
+      ).toBe(true);
+      await line.scrollIntoViewIfNeeded();
+      await frame(page, info, "history");
+    });
+  }

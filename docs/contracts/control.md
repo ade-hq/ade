@@ -161,7 +161,7 @@ In the first two cases `--project` is not needed, and one that names another pro
 | `ade` outside, without one | `cli-approval` without `proof` | `cli` via `cli-approval` |
 | Anything else in a role tab that connects as `peer` | `peer`, or no `auth` | `role` via `peer`, with the bound hook grants of 3.3 |
 
-`set` and `session` are new optional fields of `Principal`, and `role` may now come via `peer`. The kind `duty` and the scheme `owner-credential` stay reserved: a duty role is a `role` whose set is `duty`.
+`set` and `session` are new optional fields of `Principal`, and `role` may now come via `peer`. The scheme `owner-credential` stays reserved. No connection has the kind `duty`: a duty role is a `role` whose set is `duty`, and the kind marks the core's own restart of a role inside the core (recovery.md).
 
 The feature is `control` (core-ipc 2.7). A core enables it only together with `agents` and `accounts`, and only where 3.3 allows it. Principals `role` and `cli` may negotiate `agents`, `accounts`, `usage`, `control` and `tasks`. Use the hook grants of 3.3 for a role via `peer` and the operation sets of 4.3 and tasks 7.3 for capability and CLI principals.
 

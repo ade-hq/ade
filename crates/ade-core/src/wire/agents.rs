@@ -484,6 +484,9 @@ pub struct RoleRecovery {
     pub next_check_at: Option<Timestamp>,
     pub deadline_at: Option<Timestamp>,
     pub last: Option<RecoveryLast>,
+    /// When adehq last restarted the role by itself because it stood after a limit reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

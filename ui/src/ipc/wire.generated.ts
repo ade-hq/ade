@@ -4128,6 +4128,7 @@ export type Common_Waits = {
     | "resumed_idle"
     | "limit_reset";
   since: Common_Timestamp;
+  obstacle?: Common_RestartObstacle;
 };
 
 export type Projects_ci_run = {
@@ -6536,6 +6537,25 @@ export type Common_AccountMoveSkip = {
   until?: Common_Timestamp;
 };
 
+export type Common_RestartObstacle =
+  | "off"
+  | "other_authority"
+  | "unsupported"
+  | "unverified"
+  | "metered"
+  | "account_held"
+  | "home"
+  | "already_restarted"
+  | "typed"
+  | "unsent"
+  | "background"
+  | "background_unknown"
+  | "limit_again"
+  | "no_reading"
+  | "gate"
+  | "paused"
+  | "refused";
+
 export type Projects_ci_job = {
   name: string;
   status:
@@ -6651,6 +6671,7 @@ export type Common_RoleRecovery = {
     reason: string | null;
     at: Common_Timestamp;
   } | null;
+  restarted_at?: Common_Timestamp;
 };
 
 export type Common_AdapterHandoverKind = "other_client" | "fresh_session";

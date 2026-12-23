@@ -43,6 +43,7 @@ use super::managed_plan::{
     route::{self, Choice},
 };
 use super::*;
+use crate::pty::standing::by_core;
 
 pub(super) struct RoleLaunch {
     pub(super) role: AdapterRole,
@@ -1467,6 +1468,8 @@ impl Manager {
         }
         refuse_go_on_arguments(args)?;
         refuse_handover_arguments(args)?;
+        // Nobody pressed: the core restarts a role that stands after its limit has reset.
+        let core = by_core(&receipt.request.principal);
         if let Some(request) = &args.handover {
             return self.relaunch_handover(service, store, receipt, args, request);
         }
@@ -1606,7 +1609,7 @@ impl Manager {
                 }
                 if let Some(wait) = &args.go_on {
                     let target = (row.id.as_str(), row.generation);
-                    reset = Some(self.check_go_on(service, &store, target, wait, None)?);
+                    reset = Some(self.check_go_on(service, &store, target, (wait, core), None)?);
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
@@ -1711,7 +1714,11 @@ impl Manager {
             episode_id: None,
             at: now(),
             kind: RecoveryHistoryKind::Continuation,
-            source: RecoverySource::Owner,
+            source: if core {
+                RecoverySource::Core
+            } else {
+                RecoverySource::Owner
+            },
             cause: Some(RecoveryCause::Reset),
             from_generation: Some(args.expect_generation),
             to_generation: Some(launch.row.generation),
@@ -1736,7 +1743,7 @@ impl Manager {
                 service,
                 store,
                 (launch.row.id.as_str(), args.expect_generation),
-                wait,
+                (wait, core),
                 Some(&account.account_id),
             )
             .map(|_| ())
@@ -1781,6 +1788,8 @@ impl Manager {
             launch.approval = Some(approval);
             publish_receipt(service, &store, &receipt)?;
         }
+        // What the person had typed when the last check began.
+        let position = std::cell::Cell::new(None);
         let result = (|| {
             let _fence = self.wait_and_fence(
                 service,
@@ -1788,6 +1797,10 @@ impl Manager {
                 &session,
                 args.wait_ms.unwrap_or(0),
                 |store| {
+                    if core {
+                        let process = session.running();
+                        position.set(process.map(|one| one.writer.owner_input().position));
+                    }
                     check_waiting_resume(
                         service,
                         store,
@@ -1808,7 +1821,11 @@ impl Manager {
                     Ok(())
                 },
             )?;
-            self.stop_role_process(service, store, &session, args.grace_ms, None)?;
+            if let Some(position) = position.get() {
+                self.stop_to_restart(service, store, &session, position)?;
+            } else {
+                self.stop_role_process(service, store, &session, args.grace_ms, None)?;
+            }
             let turn = repository_turn(service, store, &project)?;
             {
                 let store = store.lock().expect("store poisoned");
@@ -2610,8 +2627,9 @@ impl Manager {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
         let is_handover = handover.is_some();
+        let by_core = sent.is_some_and(|sent| sent.source == RecoverySource::Core);
         let prompt_from = super::super::managed::prompt_from(
-            is_handover || recovery.is_some(),
+            is_handover || recovery.is_some() || by_core,
             approval
                 .as_ref()
                 .map(|approval| &approval.principal)

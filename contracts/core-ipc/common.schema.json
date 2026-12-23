@@ -2513,6 +2513,10 @@
             },
             { "type": "null" }
           ]
+        },
+        "restarted_at": {
+          "description": "When adehq last restarted the role by itself because it stood after a limit reset (recovery.md). Absent if it never did.",
+          "$ref": "#/$defs/Timestamp"
         }
       },
       "additionalProperties": false
@@ -3472,7 +3476,7 @@
         "generation": { "type": "integer", "minimum": 1 },
         "device_id": { "$ref": "#/$defs/Uuid7" }
       },
-      "description": "The local endpoint sends kind owner via peer (loopback-token in test builds). The LAN listener (section 4.7) sends phone via phone-session for a paired device and pairing via phone-pairing for a browser that is pairing. The remote endpoint (section 4.8) sends phone via remote-session for a paired endpoint and pairing via remote-pairing for one that is pairing. Role and CLI principals are defined by control.md section 3. The duty kind remains reserved.",
+      "description": "The local endpoint sends kind owner via peer (loopback-token in test builds). The LAN listener (section 4.7) sends phone via phone-session for a paired device and pairing via phone-pairing for a browser that is pairing. The remote endpoint (section 4.8) sends phone via remote-session for a paired endpoint and pairing via remote-pairing for one that is pairing. Role and CLI principals are defined by control.md section 3. No connection has the kind duty: inside the core it marks the core's own restart of a role (recovery.md).",
       "allOf": [
         {
           "if": { "properties": { "kind": { "const": "owner" } } },
@@ -4046,9 +4050,14 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 200 },
         "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle", "limit_reset"] },
-        "since": { "$ref": "#/$defs/Timestamp" }
+        "since": { "$ref": "#/$defs/Timestamp" },
+        "obstacle": { "$ref": "#/$defs/RestartObstacle" }
       },
       "additionalProperties": false
+    },
+    "RestartObstacle": {
+      "description": "agents feature: with the wait `limit_reset` in a terminal, why adehq did not restart the role by itself (recovery.md, a role that stands at its limit). Absent in a dialogue.",
+      "enum": ["off", "other_authority", "unsupported", "unverified", "metered", "account_held", "home", "already_restarted", "typed", "unsent", "background", "background_unknown", "limit_again", "no_reading", "gate", "paused", "refused"]
     },
     "AccountMoveBlocked": {
       "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",

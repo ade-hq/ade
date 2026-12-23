@@ -1873,6 +1873,7 @@ pub(crate) mod tests_hook {
     static REDRAW: Mutex<Option<(u16, u64)>> = Mutex::new(None);
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
+    static RESTART: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
 
     /// Parks the first request that is about to apply a size of exactly `cols`
     /// columns, until `Gate::open`.
@@ -1921,6 +1922,26 @@ pub(crate) mod tests_hook {
     pub(super) fn before_install(terminal: &str) {
         let gate = {
             let mut slot = INSTALL.lock().expect("gate poisoned");
+            match slot.as_ref() {
+                Some((id, _)) if id == terminal => slot.take().map(|(_, gate)| gate),
+                _ => None,
+            }
+        };
+        if let Some(gate) = gate {
+            gate.park();
+        }
+    }
+
+    /// Parks the core's own restart of this terminal after its last check and before its stop.
+    pub(crate) fn park_restart_of(terminal: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        *RESTART.lock().expect("gate poisoned") = Some((terminal.to_owned(), gate.clone()));
+        gate
+    }
+
+    pub(super) fn before_restart_stop(terminal: &str) {
+        let gate = {
+            let mut slot = RESTART.lock().expect("gate poisoned");
             match slot.as_ref() {
                 Some((id, _)) if id == terminal => slot.take().map(|(_, gate)| gate),
                 _ => None,

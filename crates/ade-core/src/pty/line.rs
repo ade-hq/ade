@@ -26,6 +26,11 @@ pub(super) struct Line {
     paste: Option<usize>,
     /// The last byte was a backslash, which makes Enter a line break.
     backslash: bool,
+    /// A turn runs, by the client's reports.
+    turn: bool,
+    /// The person's last message was reported during a turn. The client reports it at its Enter
+    /// and never says when it takes it, so it may still be queued.
+    queued: bool,
 }
 
 enum Key {
@@ -42,9 +47,17 @@ impl Line {
         self.text || self.sent
     }
 
-    pub fn typed(&mut self, mut data: &[u8]) {
+    pub fn queued(&self) -> bool {
+        self.queued
+    }
+
+    /// Whether the person typed. The mouse, the focus and what else a terminal reports by itself are
+    /// no typing, and neither are the arrows: a wheel sends them too.
+    pub fn typed(&mut self, mut data: &[u8]) -> bool {
+        let mut pressed = false;
         while !data.is_empty() {
             let (key, length) = self.key(data);
+            pressed |= !(matches!(key, Key::Silent) && data[0] == 0x1b);
             self.backslash = data[0] == b'\\';
             data = &data[length..];
             let answers = self.requests > 0 && !self.text;
@@ -58,6 +71,7 @@ impl Line {
                 Key::Escape | Key::Silent => {}
             }
         }
+        pressed
     }
 
     /// The next key and its length in bytes.
@@ -118,9 +132,13 @@ impl Line {
             }
             // The person's own prompt, reported at its Enter, a queued one too. The client's
             // notice took nothing from the line.
-            Some("UserPromptSubmit" | "PreInvocation") if !client_began(report) => {
-                // With no line sent, the keys went to a question that is gone.
-                self.question &= std::mem::take(&mut self.sent);
+            Some("UserPromptSubmit" | "PreInvocation") => {
+                let turn = std::mem::replace(&mut self.turn, true);
+                if !client_began(report) {
+                    // With no line sent, the keys went to a question that is gone.
+                    self.question &= std::mem::take(&mut self.sent);
+                    self.queued = turn;
+                }
             }
             // `/clear` and `/compact` went out and reported no prompt.
             Some("SessionStart") => self.sent = false,
@@ -128,6 +146,7 @@ impl Line {
             Some("Stop" | "StopFailure" | "Interrupt") => {
                 self.requests = 0;
                 self.question = false;
+                self.turn = false;
             }
             _ => {}
         }
@@ -201,6 +220,41 @@ mod tests {
         let mut line = typed(&[b"Queued\r", b"Next"]);
         report(&mut line, "UserPromptSubmit", "Queued");
         assert!(line.stands());
+    }
+
+    #[test]
+    fn a_message_sent_during_a_turn_may_be_queued_until_the_person_begins_one() {
+        let mut line = Line::default();
+        report(&mut line, "UserPromptSubmit", "Fix the build");
+        assert!(!line.queued());
+        report(&mut line, "UserPromptSubmit", NOTICE);
+        assert!(!line.queued(), "the client's own notice is no message");
+        report(&mut line, "UserPromptSubmit", "And the tests");
+        for event in ["Notification", "StopFailure", "Stop"] {
+            report(&mut line, event, "");
+            assert!(line.queued(), "{event}");
+        }
+        report(&mut line, "UserPromptSubmit", "Go on");
+        assert!(!line.queued());
+    }
+
+    #[test]
+    fn what_a_terminal_sends_by_itself_is_no_typing() {
+        let mut line = Line::default();
+        let alone: [&[u8]; 5] = [
+            b"\x1b[I",
+            b"\x1b[O",
+            b"\x1b[<35;10;10M",
+            b"\x1b[M !!",
+            b"\x1b[A",
+        ];
+        for data in alone {
+            assert!(!line.typed(data), "{data:?}");
+        }
+        let keys: [&[u8]; 6] = [b"h", b"\r", b"\x7f", b"\x03", b"\x1b", b"\x1b[Ih"];
+        for data in keys {
+            assert!(line.typed(data), "{data:?}");
+        }
     }
 
     #[test]
