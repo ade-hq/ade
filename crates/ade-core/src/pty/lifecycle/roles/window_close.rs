@@ -401,6 +401,8 @@ impl Manager {
         )?;
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
+        // The person closed the window with this agent in it and has opened it again.
+        launch.by_person = true;
         self.launch_role(service, store, None, &session, (launch, turn), false)?;
         Ok(if resume.is_none() {
             RestoreOutcome::StartedNew

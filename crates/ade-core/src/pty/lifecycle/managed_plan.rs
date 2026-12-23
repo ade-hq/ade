@@ -12,6 +12,7 @@ use crate::{
     wire::{
         accounts::{AccountClient, AccountKind, LimitVerdict, ResolveArgs},
         agents::AdapterRole,
+        common::{Principal, PrincipalKind},
         control::ControlSet,
         terminals::Cwd,
     },
@@ -29,6 +30,8 @@ pub(super) mod route;
 const EXCLUDED: &str = "source_account";
 /// The evaluator's reason for an account on hold.
 const HELD: &str = "account_held";
+/// The evaluator's reason for a project on pause.
+pub(super) const PAUSED: &str = "project_paused";
 
 fn held_until(blockers: &[pick::Blocker]) -> Option<String> {
     blockers.iter().find_map(|blocker| match blocker.lifts {
@@ -948,6 +951,48 @@ fn load(service: &Service, store: &Store) -> Result<pick::ActivePolicy> {
     ))
 }
 
+/// The owner, at the computer or on their paired phone.
+pub(super) fn is_person(principal: &Principal) -> bool {
+    matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+}
+
+pub(super) fn paused(service: &Service, store: &Store, project: &str) -> Result<bool> {
+    let policy = load(service, store)?;
+    Ok(policy.projects.get(project).is_some_and(|rule| rule.paused))
+}
+
+/// The one check of a project's pause for a launch that the person did not ask for, on whatever
+/// account (pick.md, calling from role and worker starts). The picker refuses its own choice
+/// there to everyone.
+pub(super) fn refuse_paused(service: &Service, store: &Store, project: &str) -> Result<()> {
+    if paused(service, store, project)? {
+        return Err(error(
+            ErrorCode::Conflict,
+            PAUSED_WORDS,
+            false,
+            json!({"reason": PAUSED}),
+        ));
+    }
+    Ok(())
+}
+
+/// `refuse_paused` for a request: the person may start in a paused project.
+pub(super) fn check_pause(
+    service: &Service,
+    store: &Store,
+    asks: &Principal,
+    project: &str,
+) -> Result<()> {
+    if is_person(asks) {
+        return Ok(());
+    }
+    refuse_paused(service, store, project)
+}
+
+/// Agents and the CLI read these words as they are.
+const PAUSED_WORDS: &str = "The project is paused. The pause can be lifted on the owner's \
+     computer: Settings → Model selection.";
+
 fn changed() -> super::Failure {
     error(
         ErrorCode::Conflict,
@@ -1006,7 +1051,9 @@ fn no_room(decision: &Decision, own: Option<&OwnAccount>) -> super::Failure {
     let held = reasons.iter().any(|row| row["reasons"] == json!([HELD]));
     let mut failure = error(
         ErrorCode::NoAccount,
-        if held {
+        if code == PAUSED {
+            PAUSED_WORDS
+        } else if held {
             "The project account plan has no eligible launch while an account is on hold"
         } else {
             "The project account plan has no eligible launch"

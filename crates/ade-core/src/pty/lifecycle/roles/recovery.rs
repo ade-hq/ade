@@ -8,7 +8,7 @@ use crate::{
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
     ipc::receipts::Receipt,
-    pick::{Hold, Purpose},
+    pick::{Hold, PolicyError, Purpose},
     store::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
         account_plan::EffectiveAccountPlan,
@@ -28,6 +28,7 @@ use crate::{
 const CRASH_EPISODES: u32 = 3;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
+use super::super::managed_plan::PAUSED;
 use super::*;
 
 /// What one due check of a waiting episode came to.
@@ -728,7 +729,15 @@ impl Manager {
                 if admitted {
                     return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
                 }
+                let policy = failure
+                    .details
+                    .get("reason")
+                    .and_then(|value| value.as_str());
                 Ok(match reason {
+                    _ if policy == Some(PAUSED) => wait(PAUSED, None, false),
+                    _ if policy == Some(PolicyError::CODE) => {
+                        Attempt::GiveUp(PolicyError::CODE.into())
+                    }
                     Some("changed") => Attempt::Cancel("superseded"),
                     Some("stopped") => Attempt::Cancel("stopped"),
                     Some("policy") => Attempt::Cancel("authority_changed"),

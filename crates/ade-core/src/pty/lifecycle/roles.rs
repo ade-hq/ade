@@ -37,7 +37,10 @@ use crate::{
     },
 };
 
-use super::managed_plan::route::{self, Choice};
+use super::managed_plan::{
+    check_pause, is_person, refuse_paused,
+    route::{self, Choice},
+};
 use super::*;
 
 pub(super) struct RoleLaunch {
@@ -60,6 +63,8 @@ pub(super) struct RoleLaunch {
     pub(super) saves_account: bool,
     /// What the launch does to the account the person chose (accounts.md 3.4).
     pub(super) choice: Choice,
+    /// The person asked for it without a receipt here, so a paused project lets it through.
+    pub(super) by_person: bool,
     /// The start checks the ceiling and the share again before the spawn.
     pub(super) gated: bool,
     /// A move's rollback resumes the binding the move began with, which the
@@ -235,6 +240,7 @@ fn relaunchable(
         resumes,
     )?;
     let role = live_role(store, &args.role_id)?;
+    check_pause(service, store, principal, &role.project_id)?;
     super::handovers::refuse(store, &role.id)?;
     let row = role_terminal(store, &role)?;
     expect_generation(row.generation, Some(args.expect_generation))?;
@@ -914,6 +920,7 @@ impl Manager {
                     existing.as_ref(),
                 )?;
             }
+            check_pause(service, &store, principal, &args.project_id)?;
             if mode == AdapterAgentMode::Single
                 && existing.is_none()
                 && (has_role || args.role.key != "agent")
@@ -1707,6 +1714,7 @@ impl Manager {
                         store,
                         resume.as_ref().map(|expected| (&launch, expected)),
                     )?;
+                    check_pause(service, store, &receipt.request.principal, &project)?;
                     if let Some(pick) = &launch.account_pick {
                         pick.recheck(service, store, None)?;
                     }
@@ -2136,6 +2144,7 @@ impl Manager {
             save_profile,
             saves_account,
             choice,
+            by_person,
             gated,
             rollback,
             non_metered,
@@ -2154,6 +2163,12 @@ impl Manager {
             .or(task);
         let receipt = receipt.map(|receipt| role_receipt(receipt, &row, &role, task));
         let generation = spawning(service, &row, receipt.as_ref());
+        // A move's rollback returns to work that was already running.
+        let by_person = by_person
+            || receipt
+                .as_ref()
+                .is_some_and(|receipt| is_person(&receipt.request.principal));
+        let unless_paused = (!by_person && !rollback).then(|| role.project_id.clone());
         let mut progress = progress("spawning");
         let prepared;
         let assignment_id;
@@ -2169,6 +2184,9 @@ impl Manager {
                 && let Some(result) = receipt.check(&*store)?
             {
                 return Ok(result);
+            }
+            if let Some(project) = &unless_paused {
+                refuse_paused(service, &store, project)?;
             }
             if let Some(pick) = &account_pick {
                 pick.recheck(service, &store, None)?;
@@ -2541,6 +2559,7 @@ impl Manager {
                 }),
                 recovery,
                 account_pick,
+                unless_paused,
                 save_sandbox,
                 save_profile,
                 prompt_from,
@@ -3097,6 +3116,7 @@ fn plan_start(
         approval: None,
         saves_account: true,
         choice: Choice::Keep,
+        by_person: false,
         gated: options.gated,
         rollback: false,
         non_metered: false,

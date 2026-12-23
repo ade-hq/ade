@@ -763,7 +763,13 @@ fn schedule_wait(
         // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
         if at.saturating_sub(started) >= DAY_MS {
-            return finish_failed(service, store, &mut episode, "no_evidence", Vec::new(), at);
+            // A day on pause says nothing about a reading.
+            let why = if reason == "project_paused" {
+                reason
+            } else {
+                "no_evidence"
+            };
+            return finish_failed(service, store, &mut episode, why, Vec::new(), at);
         }
         let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
         episode.probe = episode
