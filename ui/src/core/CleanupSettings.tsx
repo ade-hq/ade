@@ -73,6 +73,16 @@ async function readSaved(
   };
 }
 
+/**
+ * An older core's answer: it has no such setting, no such request, or none of it
+ * for a phone. Any other refusal may pass: the core starts, its window closes.
+ */
+const unknownToCore = (error: unknown) =>
+  error instanceof CoreError &&
+  (error.code === "unsupported" ||
+    error.code === "permission_denied" ||
+    (error.code === "not_found" && error.payload.details.kind === "setting"));
+
 /** The saved values, read again while they are on screen, and their change. */
 function createSaved(props: {
   core: CoreActions;
@@ -109,8 +119,7 @@ function createSaved(props: {
           const next = await readSaved(client, projectId);
           if (active && began === changes) setSaved(next);
         } catch (error) {
-          // An older core does not know the settings; it need not be asked again.
-          if (error instanceof CoreError) clearInterval(timer);
+          if (unknownToCore(error)) clearInterval(timer);
         } finally {
           reading = false;
         }

@@ -35,15 +35,21 @@ const labels = {
 
 type Saved = Record<string, unknown>;
 type Change = { id: string; project_id?: string; value: unknown };
+type Refusal = { code: string; details: Record<string, unknown> };
 
 /**
  * Lets the fake core of `control-core.ts` know the three settings. It refuses
  * them as unknown; here that answer is replaced on its way to the page, so the
- * order of the frames stays the core's own.
+ * order of the frames stays the core's own. The first reads get `refusals`.
  */
-function cleanupCore(setup: { saved: Saved; phone: boolean }) {
-  const { saved, phone } = setup;
+function cleanupCore(setup: {
+  saved: Saved;
+  phone: boolean;
+  refusals: Refusal[];
+}) {
+  const { saved, phone, refusals } = setup;
   const changes: Change[] = [];
+  const reads: string[] = [];
   const answers = new Map<number, unknown>();
   const internals = Reflect.get(window, "__TAURI_INTERNALS__") as {
     transformCallback: (callback: (message: unknown) => void) => number;
@@ -64,15 +70,14 @@ function cleanupCore(setup: { saved: Saved; phone: boolean }) {
       if (message instanceof Uint8Array && message[0] === 0) {
         const frame = decode(message);
         if (frame.t === "res" && answers.has(frame.id)) {
-          const result = answers.get(frame.id);
+          const answer = answers.get(frame.id);
           answers.delete(frame.id);
           const body = new TextEncoder().encode(
             JSON.stringify({
               t: "res",
               id: frame.id,
               ev: frame.ev,
-              ok: true,
-              result,
+              ...(answer as object),
             }),
           );
           const changed = new Uint8Array(body.length + 1);
@@ -91,13 +96,32 @@ function cleanupCore(setup: { saved: Saved; phone: boolean }) {
         if (frame.op === "settings.set") changes.push(change);
         if (frame.op === "settings.set" && !phone)
           saved[change.id] = change.value;
-        if (frame.op === "settings.get" || !phone)
-          answers.set(frame.id, { value: saved[change.id], configured: true });
+        const refusal =
+          frame.op === "settings.get" ? refusals.shift() : undefined;
+        if (frame.op === "settings.get") reads.push(change.id);
+        if (refusal)
+          answers.set(frame.id, {
+            ok: false,
+            error: {
+              message: "Refused",
+              retryable: false,
+              admitted: false,
+              ...refusal,
+            },
+          });
+        else if (frame.op === "settings.get" || !phone)
+          answers.set(frame.id, {
+            ok: true,
+            result: { value: saved[change.id], configured: true },
+          });
       }
     }
     return invoke(command, args);
   };
-  Object.assign(window, { ADE_CLEANUP_CHANGES: changes });
+  Object.assign(window, {
+    ADE_CLEANUP_CHANGES: changes,
+    ADE_CLEANUP_READS: reads,
+  });
 }
 
 const changes = (page: Page) =>
@@ -107,7 +131,19 @@ const changes = (page: Page) =>
         .ADE_CLEANUP_CHANGES,
   );
 
-async function open(page: Page, url: string, saved?: Saved, phone = false) {
+const reads = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { ADE_CLEANUP_READS: string[] }).ADE_CLEANUP_READS,
+  );
+
+async function open(
+  page: Page,
+  url: string,
+  saved?: Saved,
+  phone = false,
+  refusals: Refusal[] = [],
+) {
   await addControlCore(page, {
     available: true,
     approvals: [],
@@ -115,7 +151,7 @@ async function open(page: Page, url: string, saved?: Saved, phone = false) {
     consents: [],
     phone,
   });
-  if (saved) await page.addInitScript(cleanupCore, { saved, phone });
+  if (saved) await page.addInitScript(cleanupCore, { saved, phone, refusals });
   await page.goto(url);
 }
 
@@ -260,5 +296,40 @@ for (const language of ["ru", "en"] as const) {
 test("a core without the settings shows no row for them", async ({ page }) => {
   await open(page, folderPage);
   await expect(page.locator(".projects-root-settings")).toBeVisible();
+  await expect(page.locator(".cleanup-settings")).toHaveCount(0);
+});
+
+test("a refusal that passes does not hide the settings for good", async ({
+  page,
+}) => {
+  await open(page, folderPage, { ...first }, false, [
+    { code: "shutting_down", details: {} },
+    { code: "internal", details: {} },
+  ]);
+  // Two reads are refused, and the page asks every two seconds.
+  await expect(page.locator(".cleanup-settings")).toBeVisible({
+    timeout: 10_000,
+  });
+  expect((await reads(page)).length).toBeGreaterThanOrEqual(3);
+});
+
+test("a core that does not know the setting is asked once", async ({
+  page,
+}) => {
+  const unknown = {
+    code: "not_found",
+    details: { kind: "setting", id: "worktree_cleanup" },
+  };
+  await open(
+    page,
+    folderPage,
+    { ...first },
+    false,
+    Array.from({ length: 5 }, () => unknown),
+  );
+  await expect.poll(() => reads(page)).toEqual(["worktree_cleanup"]);
+  // Longer than the page waits between two reads.
+  await page.waitForTimeout(2500);
+  expect(await reads(page)).toEqual(["worktree_cleanup"]);
   await expect(page.locator(".cleanup-settings")).toHaveCount(0);
 });
