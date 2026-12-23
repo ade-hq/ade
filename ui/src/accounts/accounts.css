@@ -449,8 +449,8 @@
   font-weight: 600;
 }
 
-.accounts-form .accounts-choice label,
-.accounts-form .accounts-check {
+:is(.accounts-form, .accounts-generator) .accounts-choice label,
+:is(.accounts-form, .accounts-generator) .accounts-check {
   display: flex;
   align-items: center;
   gap: var(--space-2);
