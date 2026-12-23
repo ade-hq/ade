@@ -56,11 +56,26 @@ pub(crate) fn prompt_text(report: &ReportArgs) -> Option<&str> {
 }
 
 /// Whether Claude Code began this turn itself: a background command of the agent ended, and the
-/// client wakes the agent with a notice where a person's words would be.
+/// client wakes the agent with a notice where a person's words would be. A prompt that holds
+/// anything beside notices is a person's.
 pub(crate) fn client_began(report: &ReportArgs) -> bool {
     report.source == AdapterReportSource::ClaudeHook
         && report.event.as_deref() == Some("UserPromptSubmit")
-        && prompt_text(report).is_some_and(|text| text.starts_with("<task-notification>"))
+        && prompt_text(report).is_some_and(only_notices)
+}
+
+fn only_notices(prompt: &str) -> bool {
+    let mut rest = prompt.trim();
+    while let Some((_, after)) = rest
+        .strip_prefix("<task-notification>")
+        .and_then(|block| block.split_once("</task-notification>"))
+    {
+        rest = after.trim_start();
+        if rest.is_empty() {
+            return true;
+        }
+    }
+    false
 }
 
 const FORWARD_BOUND: Duration = Duration::from_secs(2);

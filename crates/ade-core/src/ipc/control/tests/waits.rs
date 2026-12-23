@@ -55,6 +55,24 @@ impl Agent {
         service.pty.adapter_report(&service, &report, None);
     }
 
+    /// The status line with a used-up window that resets at `reset`, in seconds.
+    fn status_line(&self, core: &Core, reset: i64) {
+        let window = json!({"used_percentage": 100, "resets_at": reset});
+        let payload = json!({"session_id": self.session, "rate_limits": {"five_hour": window}});
+        let service = core.service();
+        let report = ReportArgs {
+            terminal_id: self.terminal.clone(),
+            generation: 1,
+            source: AdapterReportSource::ClaudeStatusline,
+            event: None,
+            payload_bytes: payload.to_string().len() as u64,
+            payload: object(payload),
+            truncated: false,
+            host: None,
+        };
+        service.pty.adapter_report(&service, &report, None);
+    }
+
     /// One whole turn, begun by `message`.
     fn turn(&self, core: &Core, message: &str) {
         self.report(core, "UserPromptSubmit", json!({"prompt": message}));
@@ -233,6 +251,65 @@ async fn a_turn_the_client_began_right_after_enter_is_not_the_persons() {
     assert_eq!(told(&core, TURN_ENDED), 0);
     pm.turn(&core, "How is it going?");
     assert_eq!(told(&core, TURN_ENDED), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_with_the_persons_words_after_a_notice_is_theirs() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let pm = Agent::start(&core, &mut owner, &project, &account, "pm").await;
+
+    pm.types(&core, "And the tests?");
+    pm.turn(&core, &format!("{NOTICE}\n{NOTICE}\n"));
+    assert_eq!(told(&core, TURN_ENDED), 0);
+    pm.turn(&core, &format!("{NOTICE}\nAnd the tests?"));
+    assert_eq!(told(&core, TURN_ENDED), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_is_told_once_when_a_turn_the_client_began_fails_at_it_again() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("solo");
+    core.service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .apply(&[Change::SetAgentMode {
+            project: &project,
+            mode: AdapterAgentMode::Single,
+        }])
+        .unwrap();
+    let account = core.account(&mut owner).await;
+    let agent = Agent::start(&core, &mut owner, &project, &account, "agent").await;
+    let hours = |hours: i64| Some(crate::supervisor::now() / 1000 + hours * 3600);
+    let (first, second) = (hours(1), hours(2));
+
+    // The prompt, the reset that the status line shows, and how often the limit is told by then.
+    for (prompt, reset, times) in [
+        ("Go on", None, 1),
+        (NOTICE, None, 1),
+        (NOTICE, first, 2),
+        (NOTICE, first, 2),
+        (NOTICE, second, 3),
+        // The person's own turn at the same limit is told as before.
+        ("Try again", second, 4),
+    ] {
+        agent.report(&core, "UserPromptSubmit", json!({"prompt": prompt}));
+        agent.report(&core, "StopFailure", json!({"error": "rate_limit"}));
+        if let Some(reset) = reset {
+            agent.status_line(&core, reset);
+        }
+        let idle = json!({"notification_type": "idle_prompt"});
+        agent.report(&core, "Notification", idle);
+        wait_until_told(&core, LIMIT, times).await;
+        // The tab is looked at once a second.
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert_eq!(told(&core, LIMIT), times, "{prompt} {reset:?}");
+    }
 }
 
 /// Types and waits until the tab has it, at a time of its own.

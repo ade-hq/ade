@@ -269,6 +269,11 @@ pub struct Generation {
     /// `None` when the latest turn was not one of those, and in a state an older core stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) before_notice: Option<(Option<i64>, Option<i64>)>,
+    /// The start and the reset of the limit that the session stood at when the client began a
+    /// turn itself. When that turn fails at the same limit, the limit keeps its start, and with it
+    /// the id of its wait (waiting.md 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice_limit: Option<(String, Option<String>)>,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
@@ -344,6 +349,7 @@ impl Generation {
             last_prompt_submit: None,
             last_stop: None,
             before_notice: None,
+            notice_limit: None,
             last_status: None,
             quota_reset: None,
             limit_input: None,
@@ -593,9 +599,15 @@ impl Generation {
             Some("UserPromptSubmit") => {
                 if !super::client_began(report) {
                     self.before_notice = None;
+                    self.notice_limit = None;
                 } else if !matches!(self.binding.state, Running | WaitingApproval) {
                     // A notice that comes while a turn runs does not make that turn the client's.
                     self.before_notice = Some(self.own_turn());
+                    self.notice_limit = (self.binding.state == AtLimit).then(|| {
+                        let limit = self.binding.limit.as_ref();
+                        let reset = limit.and_then(|limit| limit.resets_at.clone());
+                        (self.binding.state_since.clone(), reset)
+                    });
                 }
                 self.first_prompt_submit
                     .get_or_insert(self.last_prompt_submit.unwrap_or(at));
@@ -631,6 +643,7 @@ impl Generation {
                 Some("elicitation_dialog" | "elicitation_url_dialog") => WaitingApproval,
                 Some("quota_auto_resume_fired") => {
                     self.binding.limit = None;
+                    self.notice_limit = None;
                     Running
                 }
                 Some("idle_prompt") => {
@@ -648,6 +661,11 @@ impl Generation {
             _ => return,
         };
         self.state(state, at);
+        if state == AtLimit
+            && let Some((since, _)) = &self.notice_limit
+        {
+            self.binding.state_since.clone_from(since);
+        }
     }
 
     fn statusline(&mut self, report: &ReportArgs, at: i64) {
@@ -694,9 +712,16 @@ impl Generation {
                 })
                 .max()
         {
+            let resets_at = Some(timestamp(resets_at));
+            // Only now is it known whether a turn of the client's own failed at another limit.
+            if let Some((_, reset)) = self.notice_limit.take()
+                && reset != resets_at
+            {
+                self.binding.state_since = timestamp(at);
+            }
             self.binding.limit = Some(AdapterLimit {
                 kind: AdapterLimitKind::UsageLimit,
-                resets_at: Some(timestamp(resets_at)),
+                resets_at,
                 source: AdapterLimitSource::Forwarder,
             });
         }
