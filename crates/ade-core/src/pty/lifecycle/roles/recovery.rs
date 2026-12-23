@@ -538,7 +538,7 @@ impl Manager {
             ..
         } = &exact;
         let mut order = Some(_order);
-        let mut replace = |otherwise| {
+        let mut replace = |otherwise: Attempt| {
             if !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
                 return Ok(otherwise);
             }
