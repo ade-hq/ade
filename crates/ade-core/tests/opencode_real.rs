@@ -11,7 +11,9 @@
 //! `.github/workflows/opencode-real.yml` downloads both programs, checks their hashes and runs
 //! these cases without a network, on Linux. They are ignored in every other run. The first case
 //! needs neither program and runs with the ordinary tests: it holds what the others ask of the
-//! core against the core.
+//! core against the core. The second needs neither program too and runs before the others: a
+//! session goes on only when the end of its last process is proved, and the core can prove an end
+//! only inside a delegated unit of the user's systemd.
 #![cfg(feature = "test-loopback")]
 
 use std::{
@@ -48,8 +50,8 @@ const OWNER_EMAIL: &str = "owner@example.invalid";
 const MANAGED_CONFIG: &str = "/etc/opencode/opencode.json";
 /// The core's own trace of its terminals, in the scratch home.
 const TRACE: &str = "trace.jsonl";
-/// What this file asks the core for. `control` is not among it: the core grants it only with a
-/// delegated cgroup, which a hosted runner does not have.
+/// What this file asks the core for. `control` is not among it: the core grants it only inside a
+/// delegated unit, and the first case also runs outside of one.
 const FEATURES: [&str; 2] = ["agents", "accounts"];
 
 /// The core's own reading of requests.
@@ -444,8 +446,9 @@ impl Core {
             .env("SHELL", "/bin/bash")
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_RUNTIME_DIR", root.join("xdg"))
+            // The address of the user's bus stays: through it the core learns that it may keep
+            // each tab in a unit of its own.
             .env("ADE_PLATFORM_TRACE", root.join(TRACE))
-            .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
@@ -1182,6 +1185,33 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
     wait("the words that were typed", &mut || {
         shown(&core.platform, &mut link, &project, "typed words") == 2
     });
+}
+
+#[test]
+#[ignore = "needs a delegated unit; opencode-real.yml runs it before the others"]
+fn the_core_can_prove_here_that_a_tab_is_gone() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let (_core, mut link) = Core::start(&root, scratch_home(&root), None);
+    let deadline = Instant::now() + BOUND;
+    let status = loop {
+        let status = link.read("core.status", json!({}));
+        if status["core"]["state"] == "ready" {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the core is not ready: {status}");
+        thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(status["control"]["available"], true, "{status}");
+    let project = Project::make(&mut link, &root, "one");
+    let shell = json!({"program": "/bin/sh", "args": ["-c", "sleep 600 & exec cat"]});
+    let created = link.write(
+        "terminal.create",
+        json!({"cwd": {"kind": "project", "project_id": project.id}, "shell": shell}),
+    );
+    let tab = json!({"terminal_id": created["terminal"]["id"]});
+    let closed = link.write("terminal.close", tab);
+    assert_eq!(closed["terminal"]["survivors"], "none", "{closed}");
 }
 
 #[test]

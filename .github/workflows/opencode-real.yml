@@ -3,10 +3,12 @@ name: real opencode
 # ADE-537: the official OpenCode 2 builds that ADE pins, started, stopped, killed and resumed by
 # ADE's own adapter. The model provider is a local stand-in (aimock, MIT), so there is no account,
 # no sign-in, no key and nothing to pay. The network is used for the downloads and the build; the
-# cases themselves run in a network namespace that has only loopback. Not part of the merge gate.
+# cases themselves run in a network namespace that has only loopback, inside a delegated unit of the
+# user's systemd, where the core can prove that a process tree is gone. Not part of the merge gate.
 # Only a push to real/<branch> that changes the OpenCode code, the pins or the case file starts it.
 # A push to the branch itself starts nothing here. The push that creates real/<branch> starts
-# nothing either, so a fresh real/<branch> gets main first and then, once, the reviewed head.
+# nothing either. So a fresh real/<branch> first gets the commit of main that the reviewed head
+# contains (`git merge-base origin/main <head>`), and then, once and without force, that head.
 on:
   push:
     branches: ["real/**"]
@@ -87,7 +89,7 @@ jobs:
       - name: Name the package cache entry
         id: packages
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh package-key build
+        run: bash scripts/ci/hosted-setup.sh package-key build user-bus
 
       - name: Restore the Ubuntu packages
         continue-on-error: true
@@ -97,9 +99,9 @@ jobs:
           key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
           restore-keys: ${{ steps.packages.outputs.list }}-
 
-      - name: Install pinned Bun and the build libraries
+      - name: Install pinned Bun, the build libraries and a user bus
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build
+        run: bash scripts/ci/hosted-setup.sh bun build user-bus
 
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -146,11 +148,20 @@ jobs:
           echo "the build says: $have"
           [[ $have == "opencode v$ADE_OPENCODE_VERSION" ]] || { echo '::error title=Wrong answer::--version does not say what ADE reads'; exit 1; }
           cd crates/ade-core
-          "$CASES" --ignored --nocapture --test-threads=3
+          proof=the_core_can_prove_here_that_a_tab_is_gone
+          "$CASES" --ignored --list | grep -x "$proof: test"
+          "$CASES" --ignored --nocapture --exact "$proof" || {
+            echo '::error title=Wrong setup::the core cannot prove here that a tab is gone, so no session could go on'
+            exit 1
+          }
+          "$CASES" --ignored --nocapture --test-threads=3 --skip "$proof"
           EOF
+          runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
             CI=true HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
             CASES="$CASES" RUST_BACKTRACE=1 \
             ADE_OPENCODE="$RUNNER_TEMP/opencode/opencode" ADE_OPENCODE_VERSION="$VERSION" \
             ADE_AIMOCK="$RUNNER_TEMP/aimock/dist/cli.js" \
+            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$RUNNER_TEMP/cases.sh"
