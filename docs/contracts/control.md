@@ -683,7 +683,7 @@ Request: `{project_id, role_ids?, dry_run?}`, with 1 to 20 `role_ids`.
 | Considers | the named roles in the caller's scope | `worker` and `reviewer` roles in the caller's scope, up to 20 per call | the `worker` and `reviewer` roles that held a `work` or `review` assignment of that task |
 | Never removes | a standing role; a role that still holds an open assignment | the same, and a role the owner started, one that ever held a `work` or `review` assignment for a task that is open now, and one that never had a task | as unnamed |
 
-A standing role is one whose set is not `worker` or `reviewer`, or that has the `standing` record of projects 5, whatever its set. Event: a designer with the set `worker` finishes one task, and the close removes the seat the owner set up for the project.
+A standing role is one whose set is not `worker` or `reviewer`, or that has the `standing` record of projects 5 or of an [import](import.md), whatever its set. Event: a designer with the set `worker` finishes one task, and the close removes the seat the owner set up for the project.
 
 In every case the role goes only if its generation has ended or never started, or if it is at rest (7.1) at the moment of removal. Each removal runs under the tab's lifecycle lock with the check of 7.1 and the writer's "only if no input arrived" (`stop_if_unchanged`), then does what `role.remove` does. Event: the lead sends one more question in the same second.
 

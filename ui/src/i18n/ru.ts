@@ -702,6 +702,8 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      planPick: (client: string, model: string) =>
+        `Клиента и модель выберет план: ${client}, ${model}.`,
       newByPlan: (account: string) =>
         `Начнётся на «${account}» по плану проекта`,
       newChosen: (account: string) =>
@@ -2030,6 +2032,65 @@ export const ru: typeof en = {
       not_started: "проверка не началась, ни автор, ни ПМ не запущены",
       no_change: "проверка стоит без изменений, ни автор, ни ПМ не запущены",
       approval: "прогон ждёт вашего одобрения",
+    },
+    /** «Обзор» under what waits: each project's agents and limits in short. */
+    now: {
+      title: "Сейчас в проектах",
+      stands: (count: number) =>
+        counted(count, {
+          one: "встал",
+          few: "встали",
+          many: "встали",
+          other: "встали",
+        }),
+      works: (count: number) =>
+        counted(count, {
+          one: "работает",
+          few: "работают",
+          many: "работают",
+          other: "работают",
+        }),
+      idle: (count: number) =>
+        counted(count, {
+          one: "свободен",
+          few: "свободны",
+          many: "свободны",
+          other: "свободны",
+        }),
+      stopped: "остановлен",
+      lost: "прерван",
+      noTask: "нет задачи",
+      tasksLoading: "читаю задачи…",
+      tasksFailed: "задачи не прочитаны",
+      openProject: "Открыть проект",
+      openLimits: "Открыть лимиты проекта",
+      left: (percent: string) => `осталось ${percent}`,
+      reached: "лимит исчерпан",
+      unknown: "лимит неизвестен",
+      noAccounts: "нет аккаунтов",
+      limitLoading: "читаю лимит…",
+      /** The rest of the card was read, so the line names the limits. */
+      limitsFailed: "Не удалось получить лимиты от ядра adehq.",
+      others: (count: number) => `ещё ${numbers.format(count)}`,
+      othersUnknown: (count: number) =>
+        counted(count, {
+          one: "неизвестен",
+          few: "неизвестны",
+          many: "неизвестны",
+          other: "неизвестны",
+        }),
+      withoutAgents: (count: number) =>
+        `Без агентов: ${counted(count, {
+          one: "проект",
+          few: "проекта",
+          many: "проектов",
+          other: "проекта",
+        })}`,
+      noProjects: "Проектов пока нет.",
+      /** Around the link to the section «Проекты». */
+      createIn: { before: "Новый проект создаётся в разделе «", after: "»." },
+      away: "Нет связи с ядром adehq. Кто чем занят, сейчас неизвестно.",
+      loading: "Загружаем проекты…",
     },
     /** The count in the left panel, as it is read out. */
     count: (count: number) => `Ждёт вас: ${count}`,
@@ -5107,8 +5168,6 @@ export const ru: typeof en = {
       notImported: "Не переносится",
       withoutEffect: `Эти правила в ${appName} не действуют`,
       withoutEffectHelp: `В файлах заданы бюджеты, ограничения или запреты, которые ${appName} не применяет. Настройте нужные до перехода.`,
-      burstPlace: (section: string, json: string) =>
-        `${appName} ограничивает новые сессии для каждого аккаунта: Настройки → ${section} → «${json}», burst_max в account_rules.`,
       refreshed:
         "Предпросмотр обновлён. Выбор для неизменившихся строк сохранён.",
       removed: (rows: string) => `Больше нет в предпросмотре: ${rows}`,
@@ -5119,7 +5178,7 @@ export const ru: typeof en = {
       homePolicy:
         "Аккаунты используют существующие папки. После перехода сохраните доступ к ним. Вход проверяется отдельно.",
       deferred:
-        "Бюджеты API, веса, правила кредитов, восстановление и компакция переносятся отдельно. Сессии сохраняются для будущего восстановления. Клиенты при импорте не запускаются.",
+        "Бюджеты API, веса аккаунтов, правила кредитов и восстановление импорт не переносит. Сессии сохраняются для будущего восстановления. Клиенты при импорте не запускаются.",
       holds:
         "Я проверил временные паузы в роутере. Их нужно обработать отдельно.",
       preview: "Предпросмотр",
@@ -5153,12 +5212,8 @@ export const ru: typeof en = {
       makeDefault: "Назначить первым аккаунтом клиента по умолчанию",
       default: "Аккаунт клиента по умолчанию",
       ceiling: "Потолок подписки (%)",
-      ceilingHint: (
-        cap: number,
-        reserve: number | null,
-        threshold: number | null,
-      ) =>
-        `Предложено ${cap}%. Потолок из резерва ${reserve ?? "не задан"}, из порога Claude ${threshold ?? "не задан"}.`,
+      ceilingHint: (cap: number) =>
+        `Предложено ${cap}%: при таком расходе роутер переключает аккаунт Claude.`,
       paused:
         "Нулевой потолок приостанавливает аккаунт до изменения в настройках.",
       change: (before: string, after: string) =>
@@ -5216,9 +5271,110 @@ export const ru: typeof en = {
       share: "Доля лимитов подписок для проекта (%)",
       project: "Проект",
       session: "Сессия для восстановления",
-      effortDeferred: `Для переноса усилия нужна поддерживаемая модель. Сохраняется текущее усилие ${appName}.`,
+      take: "Взять из роутера",
+      keepOwn: "Оставить",
+      left: (count: number) => `Осталось выбрать: ${count}`,
+      rules: {
+        title: "Правила выбора моделей",
+        intro:
+          "В роутере заданы другие правила. Выберите для каждого: взять из роутера или оставить.",
+        now: (value: string) => `Сейчас в ${appName}: ${value}`,
+        router: (value: string) => `В роутере: ${value}`,
+        fable: "Модели Fable",
+        allowed: "разрешены",
+        notAllowed: "запрещены",
+        effort: "Самое высокое усилие",
+        noLevel: (level: string) =>
+          `В правилах ${appName} нет уровня ${level}, вместо него будет max.`,
+        claudeReserve: "Беречь недельный лимит Claude",
+        reserveOn: (kinds: string) =>
+          kinds ? `да, на Claude остаются: ${kinds}` : "да",
+        reserveOff: "нет",
+        burst: "Новые сессии на аккаунт за 20 минут",
+        burstHelp: "Если число меняли на время, оставьте своё.",
+        burstNone: `В роутере 0, новые сессии запрещены. В ${appName} наименьшее значение 1, правило не переносится.`,
+        accountReserve: (account: string) => `Запас аккаунта «${account}»`,
+        accountReserveHelp: (percent: number) =>
+          `Когда свободно ${percent}% или меньше, новая работа не начинается, начатая продолжается.`,
+        project: (project: string) => `Проект «${project}»`,
+        paused: "на паузе",
+        active: "работает",
+        pauseHelp: `На паузе ${appName} не запускает агентов по плану.`,
+        createsFile: `Вместе с правилами сохранится нынешний список моделей по видам работы. Новые версии ${appName} его не изменят.`,
+        damaged:
+          "Файл правил выбора повреждён, перенести правила нельзя. Исправьте его в настройках.",
+        saved: (count: number) => `Сохранено правил выбора: ${count}.`,
+        notSaved: `Правила выбора не сохранены. ${appName} работает по прежним правилам.`,
+        saveAgain: "Сохранить правила ещё раз",
+        changed:
+          "Правила выбора изменились во время импорта. Откройте импорт ещё раз и сравните их.",
+        expired: "Откройте импорт ещё раз и сравните правила выбора.",
+      },
+      /** What a rule without effect is about, beside its place in the files. */
+      fields: {
+        noClaudeReviews: "Claude не делает ревью",
+        standingAstra: "Отдельное усилие для постоянных ролей на Astra",
+        grantOnly: "Ключ API тратит только грант",
+        ceiling: "Потолок расходов",
+        exclude: "Кого не брать на работу по гранту",
+        dutyNotes: "Указания дежурному",
+      },
+      reread: {
+        title: "После сжатия контекста",
+        corrections: "Поправки",
+        restart: "Состояние",
+        notChosen: "Не выбрано",
+        left: "Не перечитываются:",
+        enabled: (setting: string) =>
+          `После сжатия контекста роль получит эти файлы. Импорт включит «${setting}».`,
+        incomplete: "Роль не получит файлы после сжатия, пока не выбраны оба.",
+        kept: "У роли уже выбраны оба файла, импорт их не меняет.",
+        client: (client: string) =>
+          `У ${client} ${appName} не возвращает файлы после сжатия.`,
+        standingOnly: "Файлы после сжатия получает только постоянная роль.",
+        tooLong: (limit: number) =>
+          `Файлов для перечитывания больше ${limit}, импорт их не переносит.`,
+        project: (project: string) => `Проект «${project}»: файлы правил`,
+        none: "нет",
+        decisions: "решения",
+        noDecisions: "файла решений нет",
+        projectHelp: (setting: string) =>
+          `Эти файлы получат роли, у которых включено «${setting}».`,
+        whole:
+          "Берётся весь файл, а не отдельные разделы. Роль получит начало и указание прочитать остальное.",
+        outside: "вне папки проекта, не переносится.",
+        native: "Claude перечитает сам.",
+        missing: "файла нет, не переносится.",
+        notMarkdown: (file: string) =>
+          `Файл решений ${file} не переносится: ${appName} читает только .md.`,
+      },
+      model: {
+        question: (role: string) => `Модель и усилие роли «${role}»`,
+        row: (model: string | null, effort: string | null) =>
+          model
+            ? `Модель: ${model}${effort ? `, усилие ${effort}` : ""}`
+            : `Усилие: ${effort ?? "по умолчанию"}`,
+        pair: (model: string | null, effort: string | null) =>
+          `${model ?? "модель по умолчанию"}${effort ? `, усилие ${effort}` : ""}`,
+        now: (pair: string) => `Сейчас: ${pair}`,
+        router: (pair: string) => `В роутере: ${pair}`,
+        notListed: (client: string) =>
+          `Этой модели нет в списке ${client} для аккаунта.`,
+        notChecked: "Есть ли эта модель у аккаунта, импорт не проверял.",
+        effortUnsupported: (client: string, effort: string) =>
+          `У ${client} нет уровня усилия ${effort}, будет уровень по умолчанию.`,
+        startWith: "Запускать с ней",
+        clientDefault: (client: string) => `Модель по умолчанию ${client}`,
+      },
+      byPlan: "По плану проекта",
+      byPlanHelp: "Модель и усилие выберет план.",
+      ownAccount: (plan: boolean) =>
+        `Роль будет запускаться на этом аккаунте.${plan ? " Вернуть её на план можно при запуске." : ""}`,
       roleKey: "Ключ роли (pm, lead или ключ воркера)",
       useKey: "Подтвердить ключ роли",
+      standing: "Постоянная роль",
+      standingRoleHelp:
+        "Постоянная роль продолжает работать после сданной задачи.",
       roleAccount: "Аккаунт роли",
       suggested: "Предложен",
       seats: {
@@ -5243,8 +5399,15 @@ export const ru: typeof en = {
         row: (permission: string) => `Права: ${permission}`,
         saved: "Права этих ролей:",
       },
-      receipt: (accounts: number, pins: number, roles: number) =>
-        `Сохранено аккаунтов: ${accounts}, настроек проектов: ${pins}, ролей: ${roles}.`,
+      /** Names what was saved; an import that changed nothing names all three. */
+      receipt: (accounts: number, pins: number, roles: number) => {
+        const nothing = accounts + pins + roles === 0;
+        return `Сохранено ${[
+          ...(nothing || accounts > 0 ? [`аккаунтов: ${accounts}`] : []),
+          ...(nothing || pins > 0 ? [`настроек проектов: ${pins}`] : []),
+          ...(nothing || roles > 0 ? [`ролей: ${roles}`] : []),
+        ].join(", ")}.`;
+      },
       dispositions: {
         new: "Новый",
         reuse: "Использовать существующий",
@@ -5284,6 +5447,8 @@ export const ru: typeof en = {
         source_changed:
           "Выбранные файлы изменились. Откройте новый предпросмотр.",
         destination_changed: `Настройки ${appName} или идентификаторы папок изменились. Откройте новый предпросмотр.`,
+        rules_not_written:
+          "Не удалось записать файл правил. Ничего не сохранено.",
         preview_expired: "Срок предпросмотра истёк. Проверьте выбор заново.",
         choices_required:
           "Заполните обязательные поля и проверьте выбор заново.",
@@ -5302,8 +5467,6 @@ export const ru: typeof en = {
         hold_requires_zero_or_skip:
           "Установите нулевой потолок подписки или пропустите аккаунт.",
         invalid_ceiling: "Укажите целый процент потолка от 0 до 100.",
-        project_paused:
-          "Проект на паузе в роутере. Пропустите строку или снимите паузу в источнике.",
         duplicate_project: "Несколько списков совпали с этим проектом.",
         project_unavailable: `Зарегистрируйте или восстановите проект в ${appName} и повторите предпросмотр.`,
         pin_empty:
@@ -5316,6 +5479,8 @@ export const ru: typeof en = {
         choose_role_project: "Выберите проект роли.",
         source_project_unavailable: `Добавьте исходный проект роли в ${appName} и снова проверьте выбор.`,
         choose_role_account: "Выберите аккаунт роли.",
+        choose_role_model: "Выберите, с какой моделью запускать роль.",
+        invalid_model: "Недопустимое имя модели.",
         duplicate_role_key:
           "Несколько ролей претендуют на этот ключ в проекте.",
         ambiguous_seat: "Выберите ключ PM, лида или воркера.",
