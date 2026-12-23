@@ -1,7 +1,8 @@
 #requires -Version 7.4
 # Builds the Windows installer and takes it through its life on a GitHub-hosted machine
 # (platform.md 9.4): install, start, an update over the running core, a core that does not stop, a
-# move to another folder, removal. Every step has a time limit and prints one line, `ok` or `FAIL`.
+# program in use during the copy, a move to another folder, removal. Every step has a time limit and
+# prints one line, `ok` or `FAIL`.
 #
 #   pwsh scripts/ci/windows/installer-check.ps1                 builds first (needs what
 #                                                               scripts/bundle-windows.ps1 needs)
@@ -207,6 +208,38 @@ function Start-Ade([string] $folder, [bool] $window) {
     $core
 }
 
+# Makes a program of another build out of an installed one, by the commit it names.
+function Set-OtherBuild([string] $program) {
+    $before = (Invoke-Bounded $program '--version' -Capture).Text
+    $commit = ($before -split '\+')[-1]
+    $latin = [Text.Encoding]::Latin1
+    $bytes = $latin.GetBytes($latin.GetString([IO.File]::ReadAllBytes($program)).Replace($commit, '0' * $commit.Length))
+    # Windows lets go of a program a moment after its end.
+    $null = Wait-For "$program could not be changed" { [IO.File]::WriteAllBytes($program, $bytes); $true }
+    $after = (Invoke-Bounded $program '--version' -Capture).Text
+    Assert ($after -match '^ade-core .*\+0+$' -and $after -ne $before) "the changed program names its build as '$after'"
+    $after
+}
+
+# While a file is mapped, Windows lets others open it for writing but not cut it to nothing. So the
+# installer finds the program free, and its copy fails, whatever the timing.
+function Invoke-WithMapped([string] $file, [scriptblock] $action) {
+    $read = [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read
+    $stream = [IO.FileStream]::new($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $map = $view = $null
+    try {
+        $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile(
+            $stream, [NullString]::Value, 0, $read, [IO.HandleInheritability]::None, $true)
+        $view = $map.CreateViewAccessor(0, 0, $read)
+        & $action
+    }
+    finally {
+        if ($view) { $view.Dispose() }
+        if ($map) { $map.Dispose() }
+        $stream.Dispose()
+    }
+}
+
 function Assert-Stopped([Diagnostics.Process] $core, [string] $folder) {
     Assert $core.HasExited 'the old core still runs'
     Assert ($core.ExitCode -eq 0) "the old core ended with exit code $($core.ExitCode): it was killed"
@@ -272,6 +305,27 @@ function Test-Installer([bool] $window) {
         Assert ($state.Core.WaitForExit((Get-Left))) 'the core did not end after it was resumed'
         Assert ($state.Core.ExitCode -eq 0) "the core ended with exit code $($state.Core.ExitCode): it was killed"
         Assert-Registration $first $true
+    }
+    Step 'a program in use during the copy: the installer says so and registers nothing' 180 {
+        $program = "$first\ade-core.exe"
+        $whole = (Get-FileHash $program).Hash
+        # Gone before, so that a task or a login entry afterwards is this installer's work.
+        $code = (Invoke-Bounded $program '--installer unregister').Code
+        Assert ($code -eq 0) "unregister: exit code $code"
+        $other = Set-OtherBuild $program
+        $code = Invoke-WithMapped $program { Install '' }
+        Assert ($code -eq 3) "exit code $code, not 3"
+        $now = (Invoke-Bounded $program '--version' -Capture).Text
+        Assert ($now -eq $other) "the core was replaced after all, by $now"
+        $left = Get-Registration
+        Assert (-not $left.Task -and -not $left.Entry) 'the core was registered'
+
+        $code = Install ''
+        Assert ($code -eq 0) "the installer run again: exit code $code"
+        Assert ((Get-FileHash $program).Hash -eq $whole) 'the installer run again left another core'
+        Assert-Registration $first $false
+        $code = (Invoke-Bounded $program '--installer register-at-login').Code
+        Assert ($code -eq 0) "register-at-login: exit code $code"
     }
     Step 'the core starts once more' 90 { $state.Core = Start-Ade $first $window }
     Step "install over the running core into another folder, $(Split-Path $second -NoQualifier)" 180 {
