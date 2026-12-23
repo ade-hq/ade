@@ -83,7 +83,7 @@ pub async fn desktop_notification(title: &str, body: &str, link: Option<(&str, &
 /// The body with the link on a line of its own. The center shows plain text.
 fn text(body: &str, link: Option<&str>) -> String {
     match link {
-        Some(link) => format!("{body}\n{link}"),
+        Some(link) => format!("{body} {link}"),
         None => body.into(),
     }
 }
@@ -103,7 +103,7 @@ fn options() -> UNAuthorizationOptions {
 /// Objective-C objects stay in the two steps, so the future can move between threads.
 async fn post(title: &str, body: &str, address: Option<&str>) -> bool {
     let Some(permitted) = ask() else {
-        return false;
+        return true;
     };
     if !matches!(timeout(BOUND, permitted).await, Ok(Ok(true))) {
         return false;
@@ -163,7 +163,7 @@ fn answer() -> (impl Fn(bool) + 'static, oneshot::Receiver<bool>) {
 /// The notice's `userInfo` for the row at `address`.
 fn user_info(address: &str) -> Retained<NSDictionary> {
     let info = NSDictionary::from_slices(
-        &[&*NSString::from_str(ADDRESS)],
+        &[&*NSString::from_str("row")],
         &[&*NSString::from_str(address)],
     );
     // SAFETY: an `NSDictionary` of strings is an `NSDictionary` of objects.
@@ -173,9 +173,13 @@ fn user_info(address: &str) -> Retained<NSDictionary> {
 /// What a press on a notice with this `userInfo` opens.
 fn opening_of(info: &NSDictionary) -> Option<Opening> {
     let key: Retained<AnyObject> = NSString::from_str(ADDRESS).into();
-    let address = info.objectForKey(&key)?.downcast::<NSString>().ok()?;
+    let address = info
+        .objectForKey(&key)
+        .and_then(|object| object.downcast::<NSString>().ok())
+        .map(|address| address.to_string())
+        .unwrap_or_default();
     Some(Opening {
-        address: address.to_string(),
+        address,
         token: None,
     })
 }
