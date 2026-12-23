@@ -366,15 +366,10 @@ impl LaunchPlan {
             .home
             .clone()
             .unwrap_or_else(|| owner_home.join(".claude"));
-        let paths = [
-            cwd.join(".claude/settings.local.json"),
-            cwd.join(".claude/settings.json"),
-            home.join("settings.json"),
-        ];
-        let user_settings: Vec<Value> = if scenario.is_some() {
+        let user_settings = if scenario.is_some() {
             Vec::new()
         } else {
-            paths.iter().filter_map(|path| load(path)).collect()
+            owner_settings(&home, cwd)
         };
         let managed = scenario.is_none().then(|| managed_settings(&env)).flatten();
         let disabled = managed.as_ref().is_some_and(|settings| {
@@ -710,6 +705,33 @@ fn settings(os: HostOs, forwarder: &str, owner_line: Option<&Value>) -> Value {
     json!({ "hooks": hooks, "statusLine": line })
 }
 
+/// The settings files the person can write, the strongest first.
+fn owner_settings(home: &Path, cwd: &Path) -> Vec<Value> {
+    [
+        cwd.join(".claude/settings.local.json"),
+        cwd.join(".claude/settings.json"),
+        home.join("settings.json"),
+    ]
+    .iter()
+    .filter_map(|path| load(path))
+    .collect()
+}
+
+const NO_BYPASS: &str = "disableBypassPermissionsMode";
+
+fn forbids_bypass(settings: &Value) -> bool {
+    settings["permissions"][NO_BYPASS] == "disable"
+}
+
+/// Whether Claude Code's own settings forbid the mode that full access asks for. The key locks the
+/// mode from any of the files, so no file outweighs another here.
+pub(crate) fn forbids_full_access(home: &Path, cwd: &Path, env: &Environment) -> bool {
+    owner_settings(home, cwd)
+        .iter()
+        .chain(&managed_settings(env))
+        .any(forbids_bypass)
+}
+
 fn load(path: &Path) -> Option<Value> {
     serde_json::from_slice::<Value>(&fs::read(path).ok()?)
         .ok()
@@ -723,6 +745,10 @@ fn managed_settings(env: &Environment) -> Option<Value> {
         "windows" => Path::new(env.get(OsStr::new("ProgramFiles"))?).join("ClaudeCode"),
         _ => return None,
     };
+    Some(managed_settings_in(&dir))
+}
+
+fn managed_settings_in(dir: &Path) -> Value {
     let mut settings = load(&dir.join("managed-settings.json")).unwrap_or_else(|| json!({}));
     let mut drop_ins: Vec<_> = fs::read_dir(dir.join("managed-settings.d"))
         .ok()
@@ -744,9 +770,12 @@ fn managed_settings(env: &Environment) -> Option<Value> {
                     settings[key] = value.clone();
                 }
             }
+            if forbids_bypass(&overlay) {
+                settings["permissions"] = json!({ NO_BYPASS: "disable" });
+            }
         }
     }
-    Some(settings)
+    settings
 }
 
 fn utf8(path: &Path) -> io::Result<&str> {
@@ -758,6 +787,8 @@ fn utf8(path: &Path) -> io::Result<&str> {
     })
 }
 
+#[cfg(test)]
+mod bypass_tests;
 #[cfg(test)]
 mod hook_shape_tests;
 #[cfg(test)]

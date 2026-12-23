@@ -21,7 +21,11 @@ import { ClientMark, ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
-import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
+import type {
+  Common_Account,
+  Common_RolePermission,
+  Common_Terminal,
+} from "../ipc/wire.generated";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import {
@@ -70,14 +74,28 @@ import {
   signInBars,
 } from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
-import { AnswerLanguageField, WorktreeSandboxField } from "./RoleControl";
+import {
+  AnswerLanguageField,
+  PermissionField,
+  RoleProfileFields,
+  WorktreeSandboxField,
+} from "./RoleControl";
 import {
   languageName,
-  languagePatch,
   savedLanguageNote,
   shownLanguage,
+  takesLanguage,
   type RoleLanguage,
 } from "./answer-language";
+import {
+  openCodeNote,
+  permissionName,
+  profilePatch,
+  savedPermissionNote,
+  shownPermission,
+  marksFullAccess,
+  runningTrustNote,
+} from "./role-permission";
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
@@ -292,7 +310,13 @@ export function RoleTabHeader(props: {
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
   const [setForm, setSetForm] = createSignal(false);
   const [panel, setPanel] = createSignal<
-    "replace" | "move" | "recovery" | "compaction" | "sandbox" | "language"
+    | "replace"
+    | "move"
+    | "recovery"
+    | "compaction"
+    | "sandbox"
+    | "language"
+    | "permission"
   >();
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
@@ -307,6 +331,8 @@ export function RoleTabHeader(props: {
         return strings.worktreeSandbox.label;
       case "language":
         return strings.answerLanguage.label;
+      case "permission":
+        return strings.rolePermission.label;
       case "compaction":
         return strings.control.role.compactionSettings;
       default:
@@ -885,13 +911,14 @@ export function RoleTabHeader(props: {
     if (kind === "replace") {
       setReplacementSandbox(undefined);
       setReplacementLanguage(undefined);
+      setReplacementPermission(undefined);
     }
     setPanel(kind);
     if (kind === "replace" || kind === "move") {
       props.controls.clearHandoverError(agent().role_id);
       focusOptions(field);
     }
-    if (kind === "language")
+    if (kind === "language" || kind === "permission")
       onSettled(() =>
         focusQuietly(
           optionsPanel?.querySelector<HTMLElement>('[role="combobox"]'),
@@ -902,10 +929,20 @@ export function RoleTabHeader(props: {
   const [replacementSandbox, setReplacementSandbox] = createSignal<
     "off" | "worktree"
   >();
-  const savedLanguage = () => props.controls.savedLanguage(agent().role_id);
-  const languageNote = () => savedLanguageNote(agent(), savedLanguage());
+  const saved = () => props.controls.savedProfile(agent().role_id);
+  const languageNote = () => savedLanguageNote(agent(), saved().language);
+  const permissionNote = () => savedPermissionNote(agent(), saved());
+  /** OpenCode leaves both out: the permission's row names them in one note. */
+  const languageHint = () =>
+    saved().language &&
+    saved().permission === "full" &&
+    !takesLanguage(agent().client)
+      ? undefined
+      : languageNote();
   const [replacementLanguage, setReplacementLanguage] =
     createSignal<RoleLanguage>();
+  const [replacementPermission, setReplacementPermission] =
+    createSignal<Common_RolePermission>();
   const linkedCheckout = () =>
     props.controls
       .worktrees()
@@ -932,11 +969,10 @@ export function RoleTabHeader(props: {
         ...request,
         args: {
           ...request.args,
-          ...languagePatch(
-            request.args.client ?? agent().client,
-            savedLanguage(),
-            replacementLanguage(),
-          ),
+          ...profilePatch(request.args.client ?? agent().client, saved(), {
+            language: replacementLanguage(),
+            permission: replacementPermission(),
+          }),
         },
       };
     const send = (at: RoleTarget) => {
@@ -1460,6 +1496,16 @@ export function RoleTabHeader(props: {
                 {strings.worktreeSandbox.mark}
               </span>
             </Show>
+            <Show
+              when={
+                !props.sandbox &&
+                marksFullAccess(props.terminal, agent(), saved().permission)
+              }
+            >
+              <span class="worktree-sandbox-mark">
+                {strings.rolePermission.full}
+              </span>
+            </Show>
             <span
               class="role-tab-state"
               data-state={agent().state}
@@ -1645,10 +1691,27 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={strings.answerLanguage.label}
                     icon={<ChatIcon />}
-                    hint={[languageName(savedLanguage()), languageNote()]
+                    hint={[languageName(saved().language), languageHint()]
                       .filter(Boolean)
                       .join(". ")}
                     run={closeThen(() => toggleOptions("language"))}
+                  />
+                  <RoleAction
+                    label={strings.rolePermission.label}
+                    icon={<ShieldIcon />}
+                    hint={[
+                      permissionName(saved().permission),
+                      permissionNote(),
+                      runningTrustNote(
+                        props.terminal,
+                        agent(),
+                        saved().permission,
+                        props.controls.folderTrustOff(),
+                      ),
+                    ]
+                      .filter(Boolean)
+                      .join(". ")}
+                    run={closeThen(() => toggleOptions("permission"))}
                   />
                 </Show>
                 <Show when={!props.sandbox && control()}>
@@ -1782,11 +1845,27 @@ export function RoleTabHeader(props: {
               <AnswerLanguageField
                 anchored
                 client={agent().client}
-                value={savedLanguage()}
+                value={saved().language}
                 busy={props.controls.busy()}
                 note={languageNote()}
+                openCodeNote={openCodeNote(saved())}
                 change={(language) =>
-                  props.controls.setLanguage(agent().role_id, language)
+                  props.controls.setProfile(agent().role_id, {
+                    answer_language: language,
+                  })
+                }
+              />
+            </Match>
+            <Match when={panel() === "permission"}>
+              <PermissionField
+                anchored
+                client={agent().client}
+                value={saved().permission}
+                busy={props.controls.busy()}
+                note={permissionNote()}
+                folderTrustOff={props.controls.folderTrustOff()}
+                change={(permission) =>
+                  props.controls.setProfile(agent().role_id, { permission })
                 }
               />
             </Match>
@@ -1818,16 +1897,23 @@ export function RoleTabHeader(props: {
                   />
                 }
                 answerLanguage={(client) => (
-                  <AnswerLanguageField
+                  <RoleProfileFields
                     anchored
                     client={client()}
-                    value={shownLanguage(
+                    language={shownLanguage(
                       client(),
-                      savedLanguage(),
+                      saved().language,
                       replacementLanguage(),
                     )}
+                    permission={shownPermission(
+                      client(),
+                      saved().permission,
+                      replacementPermission(),
+                    )}
                     busy={props.controls.busy()}
-                    change={setReplacementLanguage}
+                    folderTrustOff={props.controls.folderTrustOff()}
+                    changeLanguage={setReplacementLanguage}
+                    changePermission={setReplacementPermission}
                   />
                 )}
                 blocked={inPanel(

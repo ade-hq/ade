@@ -67,5 +67,7 @@ export function launchLanguageLine(
   const language =
     patch?.answer_language === undefined ? saved : patch.answer_language;
   if (!takesLanguage(client)) return language ? text.openCode : undefined;
-  return language || patch ? text.willBe(languageName(language)) : undefined;
+  return language || patch?.answer_language === null
+    ? text.willBe(languageName(language))
+    : undefined;
 }

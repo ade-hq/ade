@@ -362,6 +362,11 @@ impl Pending<'_> {
         hold: Option<InputHold>,
     ) -> Result<(MoveRecord, Option<i64>, Option<InputHold>)> {
         let src = self.source;
+        let permission = {
+            let mut role = live_role(&self.store.lock().expect("store poisoned"), &src.role.id)?;
+            launch.preferences(&mut role, false);
+            role.permission()
+        };
         self.service.admit_move_target(&TargetRequest {
             role_key: &src.role.id,
             source: &src.account,
@@ -371,6 +376,7 @@ impl Pending<'_> {
             project: Some(&src.role.project_id),
             confirm_spend: false,
             billing: None,
+            permission,
         })?;
         let mut db = self.store.lock().expect("store poisoned");
         if let Some(approval) = &launch.approval {

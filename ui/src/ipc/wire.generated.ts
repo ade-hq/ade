@@ -2182,7 +2182,8 @@ export type Common_control_role_set_control_result = {
 
 export type Common_role_set_profile_args = {
   role_id: Common_Uuid7;
-  answer_language: Common_AnswerLanguage | null;
+  answer_language?: Common_AnswerLanguage | null;
+  permission?: Common_RolePermission;
 };
 
 export type Common_adapter_role_list_args = {
@@ -2362,6 +2363,11 @@ export type Accounts_import_receipt = {
     role_id: Common_Uuid7;
     title: string;
     answer_language: Common_AnswerLanguage;
+  }[];
+  permissions?: {
+    role_id: Common_Uuid7;
+    title: string;
+    permission: Common_RolePermission;
   }[];
 };
 
@@ -4229,6 +4235,7 @@ export type Common_SandboxMode = "off" | "worktree";
 
 export type Common_RoleProfileInput = {
   answer_language?: Common_AnswerLanguage | null;
+  permission?: Common_RolePermission;
 };
 
 export type Common_ControlStart = {
@@ -4411,6 +4418,8 @@ export type Common_DialogueItem =
     };
 
 export type Common_AnswerLanguage = "ru" | "en";
+
+export type Common_RolePermission = "default" | "full";
 
 export type Common_RecoveryAuthority = "none" | "ade" | "duty" | "outside";
 
@@ -4622,6 +4631,7 @@ export type Accounts_import_role_row = {
     status: "copied" | "kept" | "unknown" | "client_unavailable";
     answer_language: Common_AnswerLanguage | null;
   };
+  permission?: Common_RolePermission;
 };
 
 export type Common_OwnSkillsVersion = {
@@ -6278,6 +6288,7 @@ export type Common_EndReason =
 
 export type Common_RoleProfile = {
   answer_language: Common_AnswerLanguage | null;
+  permission?: Common_RolePermission;
 };
 
 export type Common_AdapterSession = {

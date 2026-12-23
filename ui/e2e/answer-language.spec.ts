@@ -206,18 +206,13 @@ for (const language of ["ru", "en"] as const) {
   const text = labels[language];
   for (const width of [390, 1024, 1200, 1440]) {
     const frame = async (page: Page, info: TestInfo, name: string) => {
-      if (width === 1024)
-        // Keep both desktop rails at the layout breakpoint.
-        await page.addStyleTag({
-          content: `
-            .workspace { grid-template-columns: var(--sections-width) minmax(0, 1fr); }
-            .sections { grid-row: 2; grid-column: 1; display: flex; }
-            .shell { grid-row: 2; grid-column: 2; }
-            .topbar-menu { display: none; }
-          `,
-        });
+      // At 1024 the sections are behind the menu button; their column joins at 1200.
       if (width > 390) {
-        await expect(page.locator(".workspace > .sections")).toBeVisible();
+        const sections = page.locator(".workspace > .sections");
+        await expect(sections).toBeVisible({ visible: width >= 1200 });
+        await expect(page.locator(".topbar-menu")).toBeVisible({
+          visible: width < 1200,
+        });
         await expect(page.locator(".shell > .rail")).toBeVisible();
       }
       await page.evaluate(() => document.fonts.ready);

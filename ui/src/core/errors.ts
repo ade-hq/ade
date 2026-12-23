@@ -62,7 +62,11 @@ export function reasonText(
     unusableText(code, details) ??
     (details.what === "role_profile_client"
       ? strings.answerLanguage.unavailable
-      : undefined)
+      : details.what === "permission_profile_blocked"
+        ? strings.rolePermission.blocked
+        : details.what === "permission_profile_launcher"
+          ? strings.rolePermission.launcher
+          : undefined)
   );
 }
 

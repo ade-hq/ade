@@ -10,7 +10,7 @@ use crate::{
     wire::{
         agents::{
             AccountClient, AdapterAgentMode, AdapterSession, AdapterVerification, PastSessionRef,
-            RoleName, StartArgs,
+            RoleName, RolePermission, StartArgs,
         },
         common::{Principal, PrincipalKind},
         projects::ProjectOrigin,
@@ -458,6 +458,7 @@ impl Selection {
         service: &Service,
         project: &str,
         role: &str,
+        permission: RolePermission,
         cwd: &Path,
     ) -> Result<()> {
         if cwd != self.origin.cwd {
@@ -495,6 +496,7 @@ impl Selection {
             project: Some(project),
             confirm_spend: false,
             billing: None,
+            permission,
         })?;
         // The actual Claude copy waits for the launch-time gate checks.
         if !self.carries_file()
@@ -592,7 +594,9 @@ impl Manager {
             source,
             args.target_account_id.as_deref(),
         )?;
-        selection.prepare(service, &project, "", &selection.origin.cwd)?;
+        // The answer is a command for the person to run, which asks the client for nothing.
+        let permission = RolePermission::Default;
+        selection.prepare(service, &project, "", permission, &selection.origin.cwd)?;
         let option = if source.client == AccountClient::Codex {
             "resume"
         } else {

@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// What the launch asks Claude Code for, in the settings file ADE wrote for it.
-fn language(launch: &Launch) -> Value {
+pub(super) fn language(launch: &Launch) -> Value {
     let at = launch
         .args
         .iter()
@@ -19,12 +19,17 @@ fn language(launch: &Launch) -> Value {
     serde_json::from_str::<Value>(&settings).unwrap()["language"].clone()
 }
 
-fn start_args(pair: &Pair, key: &str) -> Value {
+pub(super) fn start_args(pair: &Pair, key: &str) -> Value {
     json!({"project_id":pair.project, "role":{"key":key,"title":key}, "client":"claude_code",
            "cwd":{"kind":"project"}, "control":{"set":"worker"}})
 }
 
-async fn relaunch(owner: &mut Client, launch: &Value, session: &str, more: Value) -> Value {
+pub(super) async fn relaunch(
+    owner: &mut Client,
+    launch: &Value,
+    session: &str,
+    more: Value,
+) -> Value {
     ok(&owner
         .mutation("agent.stop", stop(launch), Uuid::now_v7())
         .await);
@@ -218,7 +223,7 @@ async fn only_the_owner_brings_or_saves_a_language() {
         for profile in [
             json!({}),
             json!({"answer_language":"de"}),
-            json!({"permission":"full"}),
+            json!({"permission":"none"}),
         ] {
             let mut start = start_args(&pair, "child");
             start["profile"] = profile.clone();

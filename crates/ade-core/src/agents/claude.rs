@@ -12,7 +12,7 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
-pub(crate) use launch::{launch_home, random_uuid, version_at_least};
+pub(crate) use launch::{forbids_full_access, launch_home, random_uuid, version_at_least};
 pub use usage::{Transcript, UsageRecord};
 
 use std::{

@@ -946,6 +946,7 @@ impl Roles<'_, '_> {
                             answer_language: None,
                         },
                     ),
+                    permission: None,
                 },
             ));
         }
@@ -959,6 +960,7 @@ impl Roles<'_, '_> {
                 let old = existing
                     .iter()
                     .find(|role| role.project_id == project.id && role.key == view.key);
+                view.permission = Some(old.map(AdapterRole::permission).unwrap_or_default());
                 // A word the import does not know leaves the role the language it has.
                 if let Some(language) = &mut view.language {
                     language.answer_language = old.and_then(saved_language);
@@ -1192,6 +1194,7 @@ fn copy_language(view: &mut ImportRoleRow, source: &Value, row: &mut AdapterRole
     } else {
         row.profile = Some(RoleProfile {
             answer_language: Some(language),
+            ..row.profile.unwrap_or_default()
         });
         plan.languages.push(ImportedLanguage {
             role_id: row.id.clone(),

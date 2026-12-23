@@ -11,6 +11,8 @@ type Setup = FixtureBuild & {
   expiry?: "review" | "confirm";
   /** The roles whose answer language the confirmed import saved. */
   languages?: Accounts_import_receipt["languages"];
+  /** What each role the confirmed import wrote may do (ADE-418). */
+  permissions?: Accounts_import_receipt["permissions"];
 };
 
 function bridge(setup: Setup) {
@@ -238,6 +240,9 @@ function bridge(setup: Setup) {
                   pins: 1,
                   roles: 1,
                   ...(setup.languages ? { languages: setup.languages } : {}),
+                  ...(setup.permissions
+                    ? { permissions: setup.permissions }
+                    : {}),
                 });
                 break;
               case "account.import.cancel":
@@ -542,6 +547,77 @@ for (const locale of ["en", "ru"] as const) {
       ru ? "Fixture PM: Русский" : "Fixture PM: Russian",
     );
   });
+}
+
+// ADE-418 (import.md): the permission a role has, before the import and after.
+for (const locale of ["en", "ru"] as const) {
+  const ru = locale === "ru";
+  const asClient = ru ? "Как у клиента" : "As the client";
+  for (const width of [390, 1024, 1200, 1440])
+    test(`router import names the permissions at ${width} in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, bridge, {
+        locale,
+        preview: { ...preview, roles: [{ ...pmRole, permission: "default" }] },
+        permissions: [
+          { role_id: project, title: "Fixture PM", permission: "default" },
+          { role_id: project, title: "Fixture lead", permission: "full" },
+        ],
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      const press = (name: string) =>
+        page.getByRole("button", { name, exact: true }).click();
+      await press(ru ? "Импорт настроек роутера" : "Import router settings");
+      const dialog = page.getByRole("dialog");
+      const frame = async (name: string) => {
+        await expect
+          .poll(() =>
+            dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+          )
+          .toBe(0);
+        await shot(page, {
+          path: info.outputPath(`ade-418-${name}-${locale}-${width}.png`),
+          animations: "disabled",
+        });
+      };
+      await dialog.getByRole("button", { name: /accounts\.json/ }).click();
+      await dialog.getByRole("button", { name: /compact\.json/ }).click();
+      await press(ru ? "Предпросмотр" : "Preview");
+      const line = dialog.getByText(
+        `${ru ? "Права" : "Permissions"}: ${asClient}`,
+        { exact: true },
+      );
+      await expect(line).toBeVisible();
+      await line.scrollIntoViewIfNeeded();
+      await frame("import-preview");
+      for (const name of [
+        ru ? /временные паузы/ : /active timed holds/,
+        ru ? "Сохранить сокращённый список" : "Apply this reduced list",
+      ])
+        await dialog.getByRole("checkbox", { name }).check();
+      await press(ru ? "Подтвердить ключ роли" : "Confirm this role key");
+      await dialog
+        .getByRole("combobox", {
+          name: ru ? "Аккаунт роли" : "Role account",
+          exact: true,
+        })
+        .selectOption("source:0");
+      await press(ru ? "Проверить выбор" : "Review choices");
+      await press(ru ? "Подтвердить импорт" : "Confirm import");
+      await expect(
+        dialog.getByText(
+          ru ? "Права этих ролей:" : "Permissions of these roles:",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(dialog.getByRole("listitem")).toHaveText([
+        `Fixture PM: ${asClient}`,
+        `Fixture lead: ${ru ? "Полный доступ" : "Full access"}`,
+      ]);
+      await frame("import-result");
+    });
 }
 
 const rules = [
