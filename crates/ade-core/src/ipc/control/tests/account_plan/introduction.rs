@@ -83,7 +83,7 @@ fn assert_introduced(launch: &Launch, times: usize) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_launch_of_the_one_agent_has_the_introduction_once() {
-    let core = Core::start(FakeContainment::Cgroup);
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     waiting_agent(&core, &pair.project);
@@ -117,7 +117,7 @@ async fn every_launch_of_the_one_agent_has_the_introduction_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_new_session_of_a_handover_has_the_introduction_once() {
-    let core = Core::start(FakeContainment::Cgroup);
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     pack_git(&core, true);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
