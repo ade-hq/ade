@@ -867,7 +867,7 @@ CREATE UNIQUE INDEX accounts_live_home ON accounts(client, home_canonical)
   WHERE removed_at IS NULL AND profile_retired = 0;
 ```
 
-"One live account per home" now counts accounts that are neither removed nor retired. A retired row keeps its ID, settings and every reference to it. Retiring it and adding the new account on the same home is one transaction, so a refused insert leaves the old account as it was. Every existing account starts as not retired. A store that already holds two live accounts on one home, which the index of version 3 prevents, fails this step under core-ipc 6.4: the store stays at version 29 with all its rows, `store.last_backup` names the copy made before the step, and the core merges or removes neither account.
+"One live account per home" now counts accounts that are neither removed nor retired. A retired row keeps its ID, settings and every reference to it. Retiring it and adding the new account on the same home is one transaction, so a refused insert leaves the old account as it was. Every existing account starts as not retired. A store that already holds two live accounts of the same client on one home, which the index of version 3 prevents, fails this step under core-ipc 6.4: the store stays at version 29 with all its rows, `store.last_backup` names the copy made before the step, and the core merges or removes neither account.
 
 S10-l (ADE-90) adds no table and no config key: an install record lives in the core's memory (2.7), and its bounds are constants of 2.7.
 

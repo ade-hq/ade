@@ -1300,10 +1300,8 @@ mod tests {
         let steps: Vec<_> = (from..30).map(|version| (version, version + 1)).collect();
         let before = retirement(&[("original", 0), ("removed", 0)]);
         let after = retirement(&[("original", 1), ("removed", 0), ("replacement", 0)]);
-        // The first and the latest backup, which are one file when a single step ran.
-        let mut restored_from = vec![0, steps.len() - 1];
-        restored_from.dedup();
-        for chosen in restored_from {
+        // Every backup of the run is restored once, each in a store of its own.
+        for chosen in 0..steps.len() {
             let root = tempfile::tempdir().unwrap();
             let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
             let paths = platform.paths.as_ref();
@@ -1477,6 +1475,8 @@ mod tests {
 
     #[test]
     fn a_failed_profile_history_step_leaves_the_v29_store_as_it_was() {
+        const LIVE_HOME_INDEX: &str =
+            "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'accounts_live_home'";
         // The unique index already refuses a second live account on a home, so the fixture has to
         // replace it to get one.
         let two_live = (
@@ -1499,11 +1499,12 @@ mod tests {
             let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
             let paths = platform.paths.as_ref();
             let db = paths.dirs().state.join(DATABASE);
-            let expected = {
+            let (expected, index) = {
                 let old = populated_profile_store(paths, from);
                 old.execute_batch(damage).unwrap();
-                table_rows(&old)
+                (table_rows(&old), profile_rows(&old, LIVE_HOME_INDEX))
             };
+            assert_eq!(index.len(), 1);
             let assert_kept = |path: &Path, version: u64| {
                 let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
                 let actual: i64 = connection
@@ -1514,6 +1515,15 @@ mod tests {
                     connection
                         .prepare("SELECT profile_retired FROM accounts")
                         .is_err()
+                );
+                assert_eq!(profile_rows(&connection, LIVE_HOME_INDEX), index);
+                // The failed step left no entry of its own backup.
+                assert!(
+                    profile_rows(
+                        &connection,
+                        "SELECT 1 FROM backups WHERE from_version = 29 AND to_version = 30"
+                    )
+                    .is_empty()
                 );
                 for (sql, rows) in &expected {
                     assert_eq!(&sorted_rows(&connection, sql), rows, "{sql}");
