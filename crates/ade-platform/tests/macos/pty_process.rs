@@ -8,8 +8,10 @@ use std::ffi::CStr;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
-use ade_platform::{BootId, Containment, PipedStdio, RecordedTree, UserId};
-use suite::harness::{WAIT, bounded, marker_pid, native, wait_marker};
+use std::time::Duration;
+
+use ade_platform::{BootId, Containment, PipedStdio, RecordedTree, UnitState, UserId};
+use suite::harness::{WAIT, bounded, marker_pid, native, wait_marker, wait_until};
 
 crate::pty_tests!(crate::suite::harness::native);
 crate::contract_group!(process, crate::suite::harness::native, process:
@@ -102,6 +104,77 @@ fn survivors_session_mode() {
             .find_survivors(&records[2..])
             .expect("own unit fence");
         assert!(found[0].related.is_empty(), "{found:?}");
+    });
+}
+
+/// Mac-3: a member that left the session stays evidence after its parent, the root, has ended,
+/// because a check saw it (platform.md 1.5.1, step 2).
+#[test]
+fn unit_not_empty_while_a_seen_member_lives_outside_the_session() {
+    bounded(
+        "unit_not_empty_while_a_seen_member_lives_outside_the_session",
+        || {
+            let env = native("unit_not_empty_while_a_seen_member_lives_outside_the_session");
+            let marker = env.marker("escape");
+            let mut child = env.spawn_piped(
+                &[
+                    "--grandchild",
+                    "--setsid",
+                    "--marker",
+                    marker.to_str().unwrap(),
+                ],
+                PipedStdio {
+                    stdin: true,
+                    stdout: false,
+                    stderr: false,
+                },
+            );
+            let escapee = marker_pid(
+                &wait_marker(&marker, WAIT, |line| line.starts_with("grandchild "))
+                    .expect("escapee"),
+            );
+            let members = child.tree.members().expect("members while the root lives");
+            assert!(
+                members.processes.iter().any(|member| member.pid == escapee),
+                "{members:?}"
+            );
+            drop(child.stdin.take());
+            assert!(
+                child.tree.wait(WAIT).expect("wait").is_some(),
+                "the root exits"
+            );
+            let unit = child.tree.unit().expect("unit");
+            assert!(!unit.proves_empty(), "the escapee lives: {unit:?}");
+            // SAFETY: the pid is the fixture's escapee, which ignores HUP and TERM and still lives.
+            assert_eq!(
+                unsafe { libc::kill(escapee as libc::pid_t, libc::SIGKILL) },
+                0
+            );
+            let mut last = unit;
+            assert!(
+                wait_until(WAIT, || {
+                    last = child.tree.unit().expect("unit after the kill");
+                    last == UnitState::Empty
+                }),
+                "the unit clears once the escapee is reaped: {last:?}"
+            );
+        },
+    );
+}
+
+/// Mac-3: the close of a PTY whose root ended cleanly proves the unit empty (platform.md 1.5.1).
+#[test]
+fn pty_close_proves_empty_after_a_clean_exit() {
+    bounded("pty_close_proves_empty_after_a_clean_exit", || {
+        let env = native("pty_close_proves_empty_after_a_clean_exit");
+        let (child, _sink) = env.spawn_pty(&["--exit", "0"]);
+        assert!(
+            child.tree.wait(WAIT).expect("wait").is_some(),
+            "the root exits"
+        );
+        let report = child.control.close(Duration::from_secs(1)).expect("close");
+        assert_eq!(report.unit, UnitState::Empty, "{report:?}");
+        assert!(!report.forced, "{report:?}");
     });
 }
 

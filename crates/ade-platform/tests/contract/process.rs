@@ -114,11 +114,13 @@ pub fn tree_normal_end_session(env: &Env) {
     assert!(child.tree.wait(WAIT).expect("wait").is_some());
     let root_exited = Instant::now();
     let unit = child.tree.unit().expect("unit");
-    if session_mode(child.tree.as_ref()) {
+    // macOS proves an empty session and groups (1.5.1, Mac-3); Linux session mode cannot.
+    let proves = !session_mode(child.tree.as_ref()) || cfg!(target_os = "macos");
+    if !proves {
         assert_eq!(
             unit,
             UnitState::NoneFound,
-            "session mode never proves Empty"
+            "Linux session mode never proves Empty"
         );
     } else {
         assert_eq!(
@@ -131,7 +133,7 @@ pub fn tree_normal_end_session(env: &Env) {
             describe_normal_end(child.tree.as_ref())
         );
     }
-    assert_eq!(unit.proves_empty(), !session_mode(child.tree.as_ref()));
+    assert_eq!(unit.proves_empty(), proves);
 }
 
 fn describe_normal_end(tree: &dyn ProcessTree) -> String {
