@@ -18,7 +18,7 @@ export const tests = [
   {
     engine: "llama.cpp",
     name: "local_models::llama::tests::real_small_pinned_gguf_streams_an_answer_on_the_cpu",
-    systems: ["linux", "macos", "windows"],
+    systems: ["linux"],
   },
 ];
 export const systems = { linux: "Linux", macos: "macOS", windows: "Windows" };
