@@ -73,6 +73,7 @@ impl Store {
             pending_cursors: Default::default(),
             profile_paths: None,
             usage_sink: None,
+            _instance: None,
         })
     }
 
@@ -167,7 +168,7 @@ fn open(
                 "the database does not belong to ADE",
             ));
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(held(status, error)),
     };
     status.schema_version = version;
 
@@ -183,16 +184,21 @@ fn open(
     let connection = match version {
         None => initialize(paths, path)?,
         Some(SCHEMA_VERSION) => {
-            let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            configure_connection(&connection)?;
-            enable_wal(&connection)?;
+            let (connection, recorded) = open_free(path)
+                .and_then(|connection| {
+                    enable_wal(&connection)?;
+                    let recorded = recorded_backups(&connection, &backups)?;
+                    Ok((connection, recorded))
+                })
+                .map_err(|error| held(status, error))?;
             // The core starts again on the version of the last update, so older updates let go.
-            kept = update_starts(&recorded_backups(&connection, &backups)?)?;
+            kept = update_starts(&recorded)?;
             connection
         }
         Some(version) => {
-            let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            configure_connection(&connection)?;
+            let mut connection = open_free(path).map_err(|error| held(status, error))?;
+            // From the first copy on a lock ends this open. Repeated, it would find the version of a
+            // finished update and let go of copies that stay until the core starts again.
             let steps = version..SCHEMA_VERSION;
             let updated = update(paths, &mut connection, &backups, steps, status, unconfirmed);
             // Until the core starts on the new version, every copy a finished step recorded stays.
@@ -212,7 +218,11 @@ fn open(
         }
     };
     status.state = StoreState::Unavailable;
-    let last_backup = latest_backup(&connection, &backups)?;
+    let last_backup = latest_backup(&connection, &backups).map_err(|error| match version {
+        // This open has changed nothing yet.
+        Some(SCHEMA_VERSION) => held(status, error),
+        _ => error,
+    })?;
     kept.extend(last_backup.clone());
     kept.extend_from_slice(unconfirmed);
     prune_backups(&backups, &kept, BACKUP_BYTES_TO_KEEP)?;
@@ -221,6 +231,35 @@ fn open(
         status.last_backup = Some(last_backup.to_string_lossy().into_owned());
     }
     Ok(connection)
+}
+
+/// Marks a store that another connection holds. Only for steps before this open's first change of
+/// the store and its backups: the supervisor repeats the whole open on this state (§6.2).
+fn held(status: &mut StoreInfo, error: StoreError) -> StoreError {
+    if error.busy() {
+        status.state = StoreState::Locked;
+    }
+    error
+}
+
+/// Opens an existing store for writing once no other connection writes to it.
+fn open_free(path: &Path) -> Result<Connection, StoreError> {
+    let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    configure_connection(&connection)?;
+    try_write_lock(&connection)?;
+    Ok(connection)
+}
+
+/// Take the write lock and let it go, so that another writer is found before a backup, a
+/// migration or any other write of this open. Every other refusal is left to the step it stops.
+fn try_write_lock(connection: &Connection) -> Result<(), StoreError> {
+    match connection
+        .execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+        .map_err(StoreError::from)
+    {
+        Err(error) if error.busy() => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Takes the store through `steps`, each with its own copy and transaction. The rows of one run
@@ -1647,6 +1686,89 @@ mod tests {
             inspect(&paths.dirs().state.join(DATABASE)).unwrap(),
             Some((APPLICATION_ID, 27, true))
         );
+    }
+
+    fn refused_open(paths: &dyn Paths, guard: &InstanceGuard) -> StoreInfo {
+        match Store::open(paths, guard) {
+            Err(StoreError::Open { status, .. }) => *status,
+            Err(error) => panic!("the refusal carries no status: {error}"),
+            Ok(_) => panic!("another connection holds the store"),
+        }
+    }
+
+    /// Event: the core of an update, and later the same core again, starts while another
+    /// connection still closes or writes. The core repeats such an open, so none of them may
+    /// change the store or its copies, and together with the one that succeeds they are one start.
+    #[test]
+    fn a_held_store_and_its_copies_stay_as_they_are_until_it_is_free() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let db = paths.dirs().state.join(DATABASE);
+        drop(empty_profile_store(paths, 20));
+        drop(update_to(paths, 22));
+        drop(update_to(paths, 27));
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        for (version, left) in [
+            (27, (20..34).collect::<Vec<_>>()),
+            (34, vec![22, 27, 29, 30, 31, 32, 33]),
+        ] {
+            let before = kept_backups(paths);
+            for lock in [
+                "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;",
+                "BEGIN IMMEDIATE;",
+            ] {
+                let holder = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+                holder.execute_batch(lock).unwrap();
+                for _ in 0..2 {
+                    assert_eq!(refused_open(paths, &guard).state, StoreState::Locked);
+                    assert_eq!(kept_backups(paths), before);
+                }
+                drop(holder);
+                assert_eq!(inspect(&db).unwrap().unwrap().1, version);
+            }
+            drop(Store::open(paths, &guard).unwrap());
+            assert_eq!(kept_versions(paths), left);
+        }
+    }
+
+    /// Event: another program reads a store that is not in WAL mode, as a restored copy is, while
+    /// the core starts. A reader leaves the write lock free and stops only the change to WAL: in an
+    /// update after its first copy, and on the current version before any change.
+    #[test]
+    fn a_lock_met_after_the_first_copy_ends_the_update() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let db = paths.dirs().state.join(DATABASE);
+        let read = || {
+            let reader = connect(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            reader
+                .execute_batch("BEGIN; SELECT count(*) FROM projects;")
+                .unwrap();
+            reader
+        };
+        drop(empty_profile_store(paths, 33));
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let reader = read();
+        assert_eq!(
+            refused_open(paths, &guard).state,
+            StoreState::MigrationFailed
+        );
+        assert_eq!(kept_versions(paths), [33]);
+        drop(reader);
+        drop(Store::open(paths, &guard).unwrap());
+        assert_eq!(kept_versions(paths), [33, 33]);
+
+        connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode = DELETE;")
+            .unwrap();
+        let reader = read();
+        assert_eq!(refused_open(paths, &guard).state, StoreState::Locked);
+        drop(reader);
+        drop(Store::open(paths, &guard).unwrap());
+        assert_eq!(kept_versions(paths), [33, 33]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod holds;
 mod introduction;
 mod new_roles;
 mod past_sessions;
+mod paused;
 mod permission;
 mod role_profile;
 mod standing;

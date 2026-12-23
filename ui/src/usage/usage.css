@@ -251,6 +251,18 @@
   grid-area: 1 / 4;
 }
 
+/* On the line of the reset, so the name keeps its room above. It spans the
+   flexible column too, so its length does not move the meter of its row. */
+.usage-limit > .usage-chip[data-slowed] {
+  grid-area: 2 / 2 / auto / -1;
+  justify-self: end;
+}
+
+.usage-limit:has(> .usage-chip[data-slowed]) > .usage-limit-text {
+  grid-area: 2 / 2;
+  margin-inline-end: var(--space-3);
+}
+
 .usage-limit-value {
   grid-area: 1 / 3;
   display: grid;
@@ -517,9 +529,21 @@
   opacity: 0.6;
 }
 
-.usage-window-text {
+:is(.usage-window-text, .usage-window-room) {
   color: var(--text-muted);
   font-size: var(--text-xs);
+}
+
+.usage-slowdowns {
+  display: grid;
+  gap: var(--space-1);
+}
+
+/* Under the name, from the edge of its letters: past the mark, the mark's
+   margin in a button and the gap. */
+.usage-table th > .usage-chip[data-slowed] {
+  display: inline-block;
+  margin-inline-start: calc(1.25rem + var(--space-1) + var(--space-2));
 }
 
 .usage-facts {

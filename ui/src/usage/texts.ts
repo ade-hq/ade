@@ -5,6 +5,7 @@ import type {
   Common_UsageCoverage,
   Common_UsageLimitShare,
   Common_UsageLimitWindow,
+  Common_UsagePaceReason,
 } from "../ipc/wire.generated";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
@@ -91,6 +92,8 @@ export function windowName(
   if (window.class !== "other") {
     const name = limits.classes[window.class];
     if (window.model) return `${name} (${window.model})`;
+    const group = limits.groups[window.name.split(".")[0] ?? ""];
+    if (group) return `${name} (${group})`;
     // Two weeks of one account, as a model's own: the client's name tells them.
     return among.filter((other) => other.class === window.class).length > 1
       ? `${name} (${window.name})`
@@ -164,6 +167,65 @@ export function readingText(
     text: limits.why[reading.why],
     detail: null,
   };
+}
+
+/** The reasons that stop every start in their window. */
+const stops: readonly Common_UsagePaceReason["reason"][] = [
+  "no_room",
+  "reserve_reached",
+  "new_worker_room",
+];
+
+/** «Новым агентам осталось 38 %» beside a window; null where nobody knows. At
+ * the bound itself a start is still possible, so no room left alone does not
+ * say that there is none. */
+export function roomText(
+  window: LimitWindow,
+  { pace, ceiling }: Pick<LimitsAccount, "pace" | "ceiling">,
+): string | null {
+  const room = window.room_percent;
+  if (room === undefined) return null;
+  const used = window.used_percent ?? 0;
+  // The vendor's own end and the ceiling stop starts without a reason.
+  const stopped =
+    window.reached ||
+    used >= Math.min(100, ceiling?.limit_percent ?? 100) ||
+    (pace?.reasons ?? []).some(
+      (reason) =>
+        reason.window === window.name && stops.includes(reason.reason),
+    );
+  if (stopped) return limits.pace.noRoom;
+  return limits.pace.room(
+    room < 1 ? `< ${strings.percentOf(1)}` : strings.percentOf(room),
+  );
+}
+
+/** Why new agents leave the account alone, what that changes and until when;
+ * null for a weekly pace whose times the core left out. */
+export function paceText(
+  reason: Common_UsagePaceReason,
+  windows: readonly LimitWindow[],
+): string | null {
+  const { pace } = limits;
+  const shown = windows.find((window) => window.name === reason.window);
+  const name = shown ? windowName(shown, windows) : reason.window;
+  const used = strings.percentOf(reason.used_percent);
+  const until = pace.until(reason.until);
+  switch (reason.reason) {
+    case "claude_week_spare":
+      return pace.claude_week_spare(used, until);
+    case "weekly_pace":
+      return reason.runs_out_at && reason.until
+        ? pace.weekly_pace(reason.runs_out_at, reason.until)
+        : null;
+    default:
+      return pace[reason.reason](
+        name,
+        used,
+        until,
+        reason.some_models ? pace.onTheseModels : pace.here,
+      );
+  }
 }
 
 /** The subscription's ceiling, or a project's share, with when it lifts. */

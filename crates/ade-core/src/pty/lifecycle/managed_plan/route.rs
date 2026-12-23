@@ -15,7 +15,7 @@ use crate::{
     wire::{
         accounts::{AccountBinding, ResolvedBy, parse_limit_timestamp},
         agents::{AdapterSessionMode, RelaunchArgs},
-        common::{Principal, PrincipalKind},
+        common::Principal,
         projects::ProjectOrigin,
     },
 };
@@ -37,7 +37,7 @@ pub(in crate::pty::lifecycle) enum Choice {
 impl Choice {
     /// Only the owner and their phone choose. An agent's request never changes the choice.
     pub fn of(principal: &Principal, named: bool, by_plan: bool) -> Self {
-        if !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+        if !is_person(principal) {
             Self::Keep
         } else if by_plan {
             Self::Plan
@@ -803,6 +803,12 @@ pub(super) fn preview_launch(
         }
         Err(cause) => return Err(cause),
     };
+    // Said beside an account too: the person may start there and has to know of the pause. An
+    // invalid policy is for the press to name.
+    let store = db.lock().expect("store poisoned");
+    let paused = super::paused(service, &store, &press.role.project_id).unwrap_or(false);
+    drop(store);
+    let reason = if paused { Some(PAUSED.into()) } else { reason };
     Ok(crate::ipc::object(json!({
         "outcome": null, "active": null, "limits": [], "skipped": [],
         "next": next, "reason": reason, "retry_at": retry_at,

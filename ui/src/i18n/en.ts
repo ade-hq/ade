@@ -493,7 +493,7 @@ export const en = {
         stale_hold: "This hold was replaced. Refresh the list and try again.",
       },
       repairHint:
-        "The policy on disk is invalid. Edit the release defaults below or paste a corrected policy, then save the repair.",
+        "The rules file is damaged. Below are adehq's default rules, not yours. Saving them removes project pauses, model bans and effort limits. Make a copy of the file first.",
       repair: "Save repair",
       conflict:
         "The saved policy changed while you were editing. Your draft is still here.",
@@ -746,6 +746,17 @@ export const en = {
         `The account was put on hold until ${moment(until)} while the agent was starting. Start the agent again and ${appName} will choose another account.`,
       noneFree: (until: string) =>
         `No account is free: a suitable one is on hold until ${moment(until)}.`,
+    },
+    /** ADE-565: a project on pause, where only the person starts an agent. */
+    paused: {
+      refused:
+        "The project is paused. The pause can be lifted on the owner's computer: Settings → Model selection.",
+      starts: (line: string) => `The project is paused. ${line}`,
+      noPlan:
+        "The project is paused, so the plan starts no agent. To start one anyway, choose an account.",
+      /** Where no list of accounts is at hand. */
+      noPlanHere: "The project is paused, so the plan starts no agent.",
+      planItem: "By the project plan: the project is paused",
     },
     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
     waitOver: "The agent is no longer waiting, no restart is needed.",
@@ -1782,6 +1793,7 @@ export const en = {
       call: "Call",
       callFailed: "The call failed",
       noResult: "No answer yet",
+      compacted: "Context compacted",
       result: "Result",
       error: "Error",
       truncated: "The text is cut.",
@@ -4492,7 +4504,7 @@ export const en = {
       forecast: {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
-        not_enough_data: "Not enough data",
+        not_enough_data: "Forecast: not enough data",
         riskShort: (time: string | null) =>
           time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>
@@ -4623,6 +4635,11 @@ export const en = {
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
       incomplete: "Not all windows were read",
       classes: { five_hour: "5h", week: "Week" },
+      /** The model groups Antigravity limits together, by its own names. */
+      groups: {
+        "Gemini Models": "Gemini",
+        "Claude and GPT models": "Claude and GPT",
+      } as Partial<Record<string, string>>,
       names: { quota: "Quota", spend_limit: "Spend limit", month: "Month" },
       resets: (time: string) => `resets ${moment(time)}`,
       notLater: (time: string) => `by ${moment(time)}`,
@@ -4661,6 +4678,42 @@ export const en = {
       noCurrentWindow: "windows have reset, no new data",
       unknown: "no data",
       qwenShare: "share not counted: the Qwen Code quota has no window start",
+      pace: {
+        slowed: "Slowed down",
+        room: (percent: string) => `${percent} left for new agents`,
+        noRoom: "No room for new agents",
+        here: "here",
+        onTheseModels: "on these models",
+        until: (time: string | null) =>
+          time ? `until ${moment(time)}` : "until the limit resets",
+        no_room: (window: string, used: string, until: string, place: string) =>
+          `${window}: ${used} used. New agents do not start ${place} ${until}.`,
+        reserve_reached: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used, and you keep the rest in reserve. New agents do not start ${place} ${until}.`,
+        new_worker_room: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used, and the rest is kept for work already started. New agents do not start ${place} ${until}.`,
+        high_risk_margin: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: ${used} used. Important tasks do not start ${place} ${until}: the limit may not be enough to finish them.`,
+        claude_week_spare: (used: string, until: string) =>
+          `Week: ${used} used. If another Claude account has used less than ${percentOf(50)}, new agents take that one first ${until}.`,
+        weekly_pace: (end: string, reset: string) =>
+          `At this rate the weekly limit runs out at about ${moment(end)}, before its reset ${at(reset)}. New agents take another suitable model first if there is one.`,
+      },
       until: (time: string) => `until ${moment(time)}`,
     },
     spend: {
@@ -5013,6 +5066,7 @@ export const en = {
       clientUnavailable: "Client or platform path unavailable",
       billing: "Subscription route unverified",
       held: "Account on hold",
+      paused: "The project is paused",
       noCandidate: "No eligible account",
       noRoles: "Add a role to preview account selection.",
       resume: "Can continue the session if the client verifies the move",
@@ -6340,7 +6394,7 @@ export const en = {
       contextUsed: (percent: number) => `Context ${percent}%`,
       restartPath: "Restart instructions file",
       correctionsPath: "Corrections file",
-      rereadHint: "Applies after relaunch on a qualified Claude Code session.",
+      rereadHint: "Takes effect after the role is restarted.",
       rereadSaved: "Compaction reread settings saved.",
     },
     projectCompaction: {
@@ -6399,6 +6453,8 @@ export const en = {
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
         account_held: "for the account's hold to end",
+        project_paused: "for the project's pause to be lifted",
+        invalid_pick_policy: "for the model selection rules to be fixed",
       } as Record<string, string>,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
@@ -6415,6 +6471,8 @@ export const en = {
         attempts: "three attempts failed",
         deadline: "eight days passed",
         no_evidence: "no limit reading for a day",
+        project_paused: "the project is paused",
+        invalid_pick_policy: "the model selection rules cannot be read",
         crash_budget: "three crash recoveries today",
         possible_survivors: "the old process may still run",
         unverified: "the session is not confirmed",

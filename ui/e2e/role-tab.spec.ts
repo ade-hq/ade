@@ -1441,6 +1441,12 @@ for (const width of [390, 800, 1024, 1200, 1440]) {
               exact: true,
             }),
           ).toBeVisible();
+          // The drawer slides in: its labels' boxes are exact once it rests.
+          await rail.evaluate(async (sheet) => {
+            await Promise.allSettled(
+              sheet.getAnimations().map((animation) => animation.finished),
+            );
+          });
           const clipped = await rail
             .locator(".section-link > span")
             .evaluateAll((labels) =>

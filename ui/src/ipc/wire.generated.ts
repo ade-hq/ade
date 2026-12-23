@@ -3929,6 +3929,7 @@ export type Common_StoreInfo = {
     | "store_too_new"
     | "migration_failed"
     | "foreign"
+    | "locked"
     | "unavailable";
   schema_version: number | null;
   path: Common_AbsPath;
@@ -4557,6 +4558,14 @@ export type Common_DialogueItem =
       n: Common_U32;
       at?: Common_Timestamp;
       text: string;
+    }
+  | {
+      kind: "compaction";
+      offset: Common_Seq;
+      n: Common_U32;
+      at?: Common_Timestamp;
+      text: string;
+      truncated: boolean;
     };
 
 export type Common_AnswerLanguage = "ru" | "en";
@@ -5030,6 +5039,7 @@ export type Common_UsageLimitsAccount = {
   codex_credits?: Common_CodexCredits;
   codex_reset_grants?: Common_CodexResetGrants;
   api_grant?: Common_ApiGrantObservation;
+  pace?: Common_UsagePace;
 };
 
 export type Common_UsageSpendPeriod = Common_UsagePeriod | string;
@@ -7031,6 +7041,12 @@ export type Common_ApiGrantObservation = {
   spend_usd_per_day?: number;
 };
 
+export type Common_UsagePace = {
+  mode: "slowed" | "full";
+  until?: Common_Timestamp;
+  reasons: Common_UsagePaceReason[];
+};
+
 export type Common_UsageEquivalent = {
   state: "priced" | "partial" | "none";
   amount_micros: number;
@@ -8035,6 +8051,22 @@ export type Common_UsageLimitWindow = {
   state: "current" | "reset" | "ended";
   model?: string;
   forecast?: Common_UsageForecast;
+  room_percent?: number;
+};
+
+export type Common_UsagePaceReason = {
+  reason:
+    | "no_room"
+    | "reserve_reached"
+    | "new_worker_room"
+    | "high_risk_margin"
+    | "claude_week_spare"
+    | "weekly_pace";
+  window: string;
+  some_models?: true;
+  used_percent: number;
+  until: Common_Timestamp | null;
+  runs_out_at?: Common_Timestamp;
 };
 
 export type Common_UsageMatrixAmount = {

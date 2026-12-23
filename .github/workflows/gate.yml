@@ -157,7 +157,7 @@ jobs:
           node scripts/check-inventory.mjs
 
       - name: Prove the gate path map and required job results
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-tests}.fixture.mjs
 
       # The Ubuntu packages come from GitHub's cache where they still fit, and
       # apt downloads the rest: a slow path to the mirror once took 977 s of a

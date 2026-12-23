@@ -9,13 +9,13 @@ mod room;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use evaluate::evaluate_with_account_check;
 pub use evaluate::{
     Blocker, Candidate, CapacityBlock, Decision, Exception, Failure, Hold, Inputs, Intent, Lifts,
     LimitStop, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart, Request,
     Reserve, Review, ReviewInput, Selection, SessionUse, SlowReason, SlowedFrom, Snapshot, Tuple,
     WeekSpare, WindowUse, evaluate,
 };
+pub(crate) use evaluate::{ForNewWorkers, evaluate_with_account_check};
 pub(crate) use policy::for_edit;
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,

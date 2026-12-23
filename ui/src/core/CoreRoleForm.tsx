@@ -42,6 +42,7 @@ import {
   accountName,
   changedAccount,
   createLaunchPreview,
+  isPaused,
   planItem,
   shownAccount,
 } from "./launch-account";
@@ -357,6 +358,12 @@ export function CoreRoleForm(props: {
                 ]}
                 onChange={setAccount}
               />
+              {/* The plan's item says it itself. */}
+              <Show when={selectedAccount() && isPaused(launch.preview())}>
+                <small class="handover-why">
+                  {strings.accounts.plan.paused}
+                </small>
+              </Show>
             </div>
             <ModelPicker
               live={options}

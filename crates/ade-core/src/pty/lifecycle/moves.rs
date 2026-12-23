@@ -1798,6 +1798,10 @@ impl Run {
         let started = Instant::now();
         {
             let db = self.store.lock().expect("store poisoned");
+            if !self.by_person() {
+                managed_plan::refuse_paused(&self.service, &db, &self.project)
+                    .map_err(Exit::Failed)?;
+            }
             let mut role = live_role(&db, &self.record.role_key).map_err(Exit::Failed)?;
             let row = role_terminal(&db, &role).map_err(Exit::Failed)?;
             let mode = if let Some(relaunch) = &self.relaunch {
@@ -2031,6 +2035,7 @@ impl Run {
         }
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
         launch.saves_account = false;
+        launch.by_person = self.by_person();
         launch.rollback = rollback;
         launch.non_metered = !rollback;
         launch.move_preferences = saved_preferences;
@@ -2055,6 +2060,14 @@ impl Run {
             .map_err(Exit::Failed)?;
         self.spawned = Some(generation);
         Ok(generation)
+    }
+
+    /// The person asked for this move, by `account.move` or by a relaunch on another account.
+    fn by_person(&self) -> bool {
+        match &self.relaunch {
+            Some(relaunch) => managed_plan::is_person(&relaunch.receipt.request.principal),
+            None => self.record.trigger == MoveTrigger::Manual,
+        }
     }
 
     /// The plan moves the session with nobody there. A person's relaunch by the plan goes back to

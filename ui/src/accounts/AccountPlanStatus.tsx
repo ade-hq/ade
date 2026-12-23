@@ -71,6 +71,8 @@ export function planReason(reason: string) {
       return text.billing;
     case "account_held":
       return text.held;
+    case "project_paused":
+      return text.paused;
     default:
       return text.noCandidate;
   }

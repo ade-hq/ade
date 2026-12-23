@@ -2601,4 +2601,25 @@ textarea.role-input {
     grid-column: 3 / -1;
     justify-content: flex-start;
   }
+
+  /* What a paused project does with a start is a sentence, too long for the
+     account's column: it goes across the whole row under the role. */
+  .roster-table[data-live]
+    .agent-row-waiting
+    > .agent-row-details:has(> .agent-row-account[data-paused]) {
+    display: contents;
+  }
+
+  .roster-table[data-live] .agent-row-waiting .agent-row-account[data-paused] {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .roster-table[data-live]
+    .agent-row-waiting
+    .agent-row-account[data-paused]
+    + .agent-row-state {
+    grid-row: 1;
+    grid-column: 5;
+  }
 }

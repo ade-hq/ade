@@ -791,8 +791,10 @@ export function RoleTabHeader(props: {
     if (current.state === "failed") {
       if (current.outcome === "rolled_back") return text.moveRolledBack;
       if (current.outcome === "old_lost") return text.moveOldLost;
-      return current.failure?.code === "interrupted"
-        ? text.moveInterrupted
+      if (current.failure?.code === "interrupted") return text.moveInterrupted;
+      // Refused before the agent was stopped.
+      return current.failure?.details.reason === "project_paused"
+        ? strings.core.paused.refused
         : text.moveFailed;
     }
     return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;

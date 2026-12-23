@@ -120,6 +120,8 @@ struct Spawn {
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     account_pick: Option<Arc<managed_plan::Pick>>,
+    /// The project whose pause refuses this launch: the person did not ask for it.
+    unless_paused: Option<String>,
     /// Who wrote the launch prompt, when the person did not.
     prompt_from: Option<crate::wire::tasks::TaskActor>,
 }
@@ -515,6 +517,7 @@ impl Manager {
                 handover: None,
                 recovery: None,
                 account_pick: None,
+                unless_paused: None,
                 prompt_from: None,
             },
         )
@@ -541,6 +544,7 @@ impl Manager {
             mut handover,
             recovery,
             account_pick,
+            unless_paused,
             prompt_from,
         }: Spawn,
     ) -> Result<JsonObject> {
@@ -686,6 +690,10 @@ impl Manager {
                 if let Some(admission) = &recovery {
                     let store = store.lock().expect("store poisoned");
                     admission.recheck_before_spawn(service, &store)?;
+                }
+                if let Some(project) = &unless_paused {
+                    let store = store.lock().expect("store poisoned");
+                    managed_plan::refuse_paused(service, &store, project)?;
                 }
                 if let Some(pick) = &account_pick {
                     let admitted_at = role

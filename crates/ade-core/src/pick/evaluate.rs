@@ -281,23 +281,41 @@ impl PlanAccount {
         available("gemini-") || self.client == AccountClient::Antigravity && available("claude-")
     }
 
-    /// The windows that bind a model. Antigravity reports its limits per model group, named as in
-    /// `agy usage --json`; a group this core does not know binds every model.
+    /// The model group a window binds. Antigravity reports its limits per group, named as in
+    /// `agy usage --json`. `None` binds every model, as a group this core does not know does.
+    fn model_group(&self, window: &AccountLimitWindow) -> Option<ModelGroup> {
+        if self.client != AccountClient::Antigravity {
+            return None;
+        }
+        match window.name.split_once('.')? {
+            ("Gemini Models", _) => Some(ModelGroup::Gemini),
+            ("Claude and GPT models", _) => Some(ModelGroup::Hosted),
+            _ => None,
+        }
+    }
+
+    /// The windows that bind a model.
     fn windows(&self, model: &str) -> Vec<&AccountLimitWindow> {
         let name = base_name(model);
         let gemini = name.starts_with("gemini-");
         let hosted = name.starts_with("claude-") || name.starts_with("gpt-");
-        let binds = |window: &&AccountLimitWindow| match window.name.split_once('.') {
-            _ if self.client != AccountClient::Antigravity => true,
-            Some(("Gemini Models", _)) => !hosted,
-            Some(("Claude and GPT models", _)) => !gemini,
-            _ => true,
+        let binds = |window: &&AccountLimitWindow| match self.model_group(window) {
+            Some(ModelGroup::Gemini) => !hosted,
+            Some(ModelGroup::Hosted) => !gemini,
+            None => true,
         };
         (self.reading.iter())
             .flat_map(|reading| &reading.windows)
             .filter(binds)
             .collect()
     }
+}
+
+/// Models that Antigravity limits together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelGroup {
+    Gemini,
+    Hosted,
 }
 
 /// A 30-minute block of a model at the effort that met no capacity, and above.
@@ -958,6 +976,211 @@ struct Margin {
     full: Box<dyn Fn(f64) -> bool>,
 }
 
+/// The rules that slow an account down near its limits (pick.md, "The pace of an account"). The
+/// choice of an account and Limits (usage.md 2.8) both go by them.
+#[derive(Clone, Copy)]
+struct Slowing<'a> {
+    policy: &'a ActivePolicy,
+    room: Room,
+    purpose: Purpose,
+    risk: Risk,
+}
+
+impl Slowing<'_> {
+    /// What the account keeps back near its limits, for a start of this kind.
+    fn margins(&self, account: &str, new_session: bool) -> Vec<Margin> {
+        let (room, purpose) = (self.room, self.purpose);
+        let mut margins = vec![Margin {
+            reason: SlowReason::NoRoom,
+            full: Box::new(move |used| room.full(purpose, used)),
+        }];
+        let rule = self.policy.account_rule(account);
+        let stop = 100.0 - f64::from(rule.reserve_pct);
+        if rule.reserve_pct > 0 {
+            margins.push(Margin {
+                reason: SlowReason::ReserveReached,
+                full: Box::new(move |used| used >= stop),
+            });
+        }
+        let start = stop - f64::from(rule.new_worker_room_pct);
+        if new_session && rule.new_worker_room_pct > 0 {
+            margins.push(Margin {
+                reason: SlowReason::NewWorkerRoom,
+                full: Box::new(move |used| used > start),
+            });
+        }
+        if self.risk == Risk::High {
+            margins.push(Margin {
+                reason: SlowReason::HighRiskMargin,
+                full: Box::new(|used| used >= f64::from(HIGH_RISK_PERCENT)),
+            });
+        }
+        margins
+    }
+
+    /// The vendor use in a window at which new starts on the account end: an overflow maximum
+    /// counts in its own window. A project share is not projected, because it moves with the
+    /// other projects' use.
+    fn stop(&self, account: &PlanAccount, gates: &[AccountPlanGate], window: &str) -> f64 {
+        let rule = self.policy.account_rule(&account.id);
+        let start =
+            100_u8.saturating_sub(rule.reserve_pct.saturating_add(rule.new_worker_room_pct));
+        let margin = (self.risk == Risk::High).then_some(HIGH_RISK_PERCENT);
+        let maxima = (gates.iter())
+            .filter(|gate| gate.kind == LimitGateKind::OverflowMaximum)
+            .filter(|gate| gate.gate.window.as_deref() == Some(window))
+            .map(|gate| gate.limit_percent);
+        let room = self.room.percent(self.purpose);
+        let stops = [Some(room), account.ceiling, margin];
+        f64::from(
+            stops
+                .into_iter()
+                .chain(maxima)
+                .flatten()
+                .fold(start, u8::min),
+        )
+    }
+
+    /// When a window at its rate since `samples[0]` reaches the stop before its own reset.
+    fn projected(
+        &self,
+        account: &PlanAccount,
+        gates: &[AccountPlanGate],
+        window: &AccountLimitWindow,
+        samples: &[(i64, f64)],
+    ) -> Option<Pace> {
+        let (&(from, before), &(at, used)) = (samples.first()?, samples.last()?);
+        let per_ms = (used - before) / (at - from) as f64;
+        if at <= from || per_ms <= 0.0 {
+            return None;
+        }
+        let stop = self.stop(account, gates, &window.name);
+        // Compared before the sum: a use that barely moves needs longer than a timestamp holds.
+        let delay = ((stop - used).max(0.0) / per_ms).ceil();
+        let left = reset(window)?.saturating_sub(at) as f64;
+        (delay < left).then(|| Pace {
+            account_id: account.id.clone(),
+            window: window.name.clone(),
+            percent_per_hour: per_ms * HOUR_MS as f64,
+            stops_at: at + delay as i64,
+        })
+    }
+
+    /// The week of the account that runs out first at the rate of the last six hours, if one does.
+    fn weekly_pace(
+        &self,
+        account: &PlanAccount,
+        gates: &[AccountPlanGate],
+        model: &str,
+    ) -> Option<Pace> {
+        let reading = account.reading.as_ref()?;
+        weekly(account.windows(model))
+            .filter_map(|window| {
+                let samples = forecast::cycle(&account.history, reading, window);
+                let &(now, used) = samples.last()?;
+                // The newest sample that is six hours old, and not much older.
+                let first = samples.iter().rposition(|(at, _)| {
+                    (PACE_SPAN_MS..=PACE_SPAN_MS + forecast::MAX_GAP).contains(&(now - at))
+                })?;
+                // A burst at the start of a week says little about its other days.
+                self.projected(account, gates, window, &samples[first..])
+                    .filter(|pace| {
+                        used >= WEEK_BARELY_USED
+                            || pace.stops_at <= now.saturating_add(BARELY_USED_REACH_MS)
+                    })
+            })
+            .min_by_key(|pace| pace.stops_at)
+    }
+}
+
+/// Why new agents leave an account alone now or take another one first.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Slowed {
+    pub(crate) reason: SlowReason,
+    pub(crate) window: String,
+    /// The window binds one group of the client's models; the others can still start.
+    pub(crate) some_models: bool,
+    pub(crate) used_percent: f64,
+    /// The reset of the window, if it is known.
+    pub(crate) until: Option<i64>,
+    /// `WeeklyPace` alone: when new starts end at this rate.
+    pub(crate) runs_out_at: Option<i64>,
+}
+
+/// An account as Limits shows it: for a new worker at medium risk, in no project.
+pub(crate) struct ForNewWorkers<'a> {
+    pub(crate) policy: &'a ActivePolicy,
+    pub(crate) room: Room,
+    pub(crate) at: i64,
+}
+
+impl ForNewWorkers<'_> {
+    fn slowing(&self, risk: Risk) -> Slowing<'_> {
+        Slowing {
+            policy: self.policy,
+            room: self.room,
+            purpose: Purpose::Start,
+            risk,
+        }
+    }
+
+    /// Whether the weekly pace is asked of a client, which takes the history of its accounts.
+    pub(crate) fn follows_pace(&self, client: AccountClient) -> bool {
+        self.policy.while_lasts_models(client).next().is_some()
+    }
+
+    /// The percentage points of a window that new workers can still use.
+    pub(crate) fn room_left(&self, account: &PlanAccount, window: &AccountLimitWindow) -> f64 {
+        let stop = self
+            .slowing(Risk::Medium)
+            .stop(account, &account.gates, &window.name);
+        gate::percent(window).map_or(0.0, |used| (stop - used).max(0.0))
+    }
+
+    /// The reasons in the order of the windows. One that keeps every new worker out of a window
+    /// leaves the others of that window nothing to add.
+    pub(crate) fn slowed(&self, account: &PlanAccount) -> Vec<Slowed> {
+        let paces: Vec<Pace> = (self.policy.while_lasts_models(account.client))
+            .filter_map(|model| {
+                self.slowing(Risk::Medium)
+                    .weekly_pace(account, &account.gates, model)
+            })
+            .collect();
+        // The high-risk margin comes last, after the ones that hold at any risk.
+        let margins = self.slowing(Risk::High).margins(&account.id, true);
+        let mut slowed = Vec::new();
+        for window in account.reading.iter().flat_map(|reading| &reading.windows) {
+            let Some(used) = gate::percent(window) else {
+                continue;
+            };
+            let mut add = |reason, runs_out_at| {
+                slowed.push(Slowed {
+                    reason,
+                    window: window.name.clone(),
+                    some_models: account.model_group(window).is_some(),
+                    used_percent: used,
+                    until: reset(window),
+                    runs_out_at,
+                });
+            };
+            let margin = margins.iter().find(|margin| (margin.full)(used));
+            if let Some(margin) = margin {
+                add(margin.reason, None);
+                if margin.reason != SlowReason::HighRiskMargin {
+                    continue;
+                }
+            }
+            if window.name == CLAUDE_WEEK && nearly_used_week(account, self.at).is_some() {
+                add(SlowReason::ClaudeWeekSpare, None);
+            }
+            if let Some(pace) = paces.iter().find(|pace| pace.window == window.name) {
+                add(SlowReason::WeeklyPace, Some(pace.stops_at));
+            }
+        }
+        slowed
+    }
+}
+
 struct Pick<'a> {
     policy: &'a ActivePolicy,
     request: &'a Request,
@@ -970,6 +1193,15 @@ struct Pick<'a> {
 }
 
 impl Pick<'_> {
+    fn slowing(&self) -> Slowing<'_> {
+        Slowing {
+            policy: self.policy,
+            room: self.snapshot.room_percent,
+            purpose: self.request.purpose,
+            risk: self.risk,
+        }
+    }
+
     fn exception(&self) -> Option<&Exception> {
         match &self.request.intent {
             Intent::Override {
@@ -1241,9 +1473,8 @@ impl Pick<'_> {
                     item.pace.clone_from(&pace);
                     item.reserve = reserve.clone().filter(|_| claude);
                     item.week_spare = spare.as_ref().and_then(|(id, used)| {
-                        let own = claude_week(account, self.snapshot.at)?;
-                        (own >= WEEK_NEARLY_USED).then(|| WeekSpare {
-                            used_percent: own,
+                        Some(WeekSpare {
+                            used_percent: nearly_used_week(account, self.snapshot.at)?,
                             other_account_id: id.clone(),
                             other_used_percent: *used,
                         })
@@ -1330,7 +1561,10 @@ impl Pick<'_> {
         let named = |name: &str| item.windows.iter().find(|window| window.name == name);
         // The margin that ends last says when a start is possible again.
         let mut last: Option<SlowedFrom> = None;
-        for margin in self.margins(&account_id, item.session == SessionUse::New) {
+        for margin in self
+            .slowing()
+            .margins(&account_id, item.session == SessionUse::New)
+        {
             for window in item.windows.iter().filter(|window| {
                 window.used_percent.is_some_and(|used| (margin.full)(used))
                     && window
@@ -1545,37 +1779,6 @@ impl Pick<'_> {
         Some(Blocker::at("stopped_at_limit", lifts))
     }
 
-    /// What the account keeps back near its limits, for this request.
-    fn margins(&self, account: &str, new_session: bool) -> Vec<Margin> {
-        let (room, purpose) = (self.snapshot.room_percent, self.request.purpose);
-        let mut margins = vec![Margin {
-            reason: SlowReason::NoRoom,
-            full: Box::new(move |used| room.full(purpose, used)),
-        }];
-        let rule = self.policy.account_rule(account);
-        let stop = 100.0 - f64::from(rule.reserve_pct);
-        if rule.reserve_pct > 0 {
-            margins.push(Margin {
-                reason: SlowReason::ReserveReached,
-                full: Box::new(move |used| used >= stop),
-            });
-        }
-        let start = stop - f64::from(rule.new_worker_room_pct);
-        if new_session && rule.new_worker_room_pct > 0 {
-            margins.push(Margin {
-                reason: SlowReason::NewWorkerRoom,
-                full: Box::new(move |used| used > start),
-            });
-        }
-        if self.risk == Risk::High {
-            margins.push(Margin {
-                reason: SlowReason::HighRiskMargin,
-                full: Box::new(|used| used >= f64::from(HIGH_RISK_PERCENT)),
-            });
-        }
-        margins
-    }
-
     /// Plan gates, the room verdict, the configured reserve and the high-risk margin over the
     /// windows that govern the model, at full precision.
     fn quota_blockers(
@@ -1602,7 +1805,7 @@ impl Pick<'_> {
             // The launch gate's rule, over the windows of the model's group.
             blockers.extend(over("vendor_limit_reached", &|used| used >= 100.0));
         }
-        let margins = self.margins(&account.id, new_session);
+        let margins = self.slowing().margins(&account.id, new_session);
         let (room, margins) = margins.split_at(1);
         let room = room
             .iter()
@@ -1640,81 +1843,16 @@ impl Pick<'_> {
         Some(Blocker::at("burst_cap", ends[over]))
     }
 
-    /// The vendor use in a window at which new starts on the account end: an overflow maximum
-    /// counts in its own window. A project share is not projected, because it moves with the
-    /// other projects' use.
-    fn stop(&self, account: &PlanAccount, gates: &[AccountPlanGate], window: &str) -> f64 {
-        let rule = self.policy.account_rule(&account.id);
-        let start =
-            100_u8.saturating_sub(rule.reserve_pct.saturating_add(rule.new_worker_room_pct));
-        let margin = (self.risk == Risk::High).then_some(HIGH_RISK_PERCENT);
-        let maxima = (gates.iter())
-            .filter(|gate| gate.kind == LimitGateKind::OverflowMaximum)
-            .filter(|gate| gate.gate.window.as_deref() == Some(window))
-            .map(|gate| gate.limit_percent);
-        let room = self.snapshot.room_percent.percent(self.request.purpose);
-        let stops = [Some(room), account.ceiling, margin];
-        f64::from(
-            stops
-                .into_iter()
-                .chain(maxima)
-                .flatten()
-                .fold(start, u8::min),
-        )
-    }
-
-    /// When a window at its rate since `samples[0]` reaches the stop before its own reset.
-    fn projected(
-        &self,
-        account: &PlanAccount,
-        gates: &[AccountPlanGate],
-        window: &AccountLimitWindow,
-        samples: &[(i64, f64)],
-    ) -> Option<Pace> {
-        let (&(from, before), &(at, used)) = (samples.first()?, samples.last()?);
-        let per_ms = (used - before) / (at - from) as f64;
-        if at <= from || per_ms <= 0.0 {
-            return None;
-        }
-        let stop = self.stop(account, gates, &window.name);
-        let stops_at = at + ((stop - used).max(0.0) / per_ms).ceil() as i64;
-        reset(window)
-            .is_some_and(|reset| stops_at < reset)
-            .then(|| Pace {
-                account_id: account.id.clone(),
-                window: window.name.clone(),
-                percent_per_hour: per_ms * HOUR_MS as f64,
-                stops_at,
-            })
-    }
-
     /// A `while_lasts` row goes back when every account that could start it runs out of its week
     /// at the rate of the last six hours. One account without that evidence keeps the row.
     fn weekly_pace(&self, row: &Row, group: &[Placed<'_>]) -> Vec<Pace> {
         if !row.while_lasts {
             return Vec::new();
         }
+        let slowing = self.slowing();
         let paces: Option<Vec<_>> = (group.iter())
             .filter(|(_, _, item)| item.eligible())
-            .map(|(_, account, item)| {
-                let reading = account.reading.as_ref()?;
-                weekly(account.windows(&item.tuple.model))
-                    .filter_map(|window| {
-                        let samples = forecast::cycle(&account.history, reading, window);
-                        let &(now, used) = samples.last()?;
-                        // The newest sample that is six hours old, and not much older.
-                        let first = samples.iter().rposition(|(at, _)| {
-                            (PACE_SPAN_MS..=PACE_SPAN_MS + forecast::MAX_GAP).contains(&(now - at))
-                        })?;
-                        // A burst at the start of a week says little about its other days.
-                        self.projected(account, &item.gates, window, &samples[first..])
-                            .filter(|pace| {
-                                used >= WEEK_BARELY_USED
-                                    || pace.stops_at <= now.saturating_add(BARELY_USED_REACH_MS)
-                            })
-                    })
-                    .min_by_key(|pace| pace.stops_at)
-            })
+            .map(|(_, account, item)| slowing.weekly_pace(account, &item.gates, &item.tuple.model))
             .collect();
         paces.unwrap_or_default()
     }
@@ -1771,7 +1909,10 @@ impl Pick<'_> {
         let pace = reading
             .windows
             .iter()
-            .filter_map(|window| self.projected(account, &account.gates, window, &cycle(window)))
+            .filter_map(|window| {
+                self.slowing()
+                    .projected(account, &account.gates, window, &cycle(window))
+            })
             .min_by_key(|pace| pace.stops_at)?;
         (pace.stops_at < next_reset_at).then(|| Reserve {
             pace,
@@ -1860,6 +2001,11 @@ fn claude_week(account: &PlanAccount, at: i64) -> Option<f64> {
     let windows = &account.reading.as_ref()?.windows;
     let window = windows.iter().find(|window| window.name == CLAUDE_WEEK)?;
     gate::percent(window).filter(|_| reset(window).is_none_or(|reset| reset > at))
+}
+
+/// The same, when another Claude subscription with a spare week goes before this one.
+fn nearly_used_week(account: &PlanAccount, at: i64) -> Option<f64> {
+    claude_week(account, at).filter(|used| *used >= WEEK_NEARLY_USED)
 }
 
 fn weekly(windows: Vec<&AccountLimitWindow>) -> impl Iterator<Item = &AccountLimitWindow> {

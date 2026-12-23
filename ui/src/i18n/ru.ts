@@ -497,7 +497,7 @@ export const ru: typeof en = {
         stale_hold: "Эту паузу заменили. Обновите список и попробуйте снова.",
       },
       repairHint:
-        "Файл правил повреждён. Отредактируйте правила из текущей версии adehq или вставьте исправленный JSON и сохраните его.",
+        "Файл правил повреждён. Ниже стандартные правила adehq, а не ваши. Если сохранить их, паузы проектов, запреты моделей и пределы усилия пропадут. Сначала сделайте копию файла.",
       repair: "Сохранить исправление",
       conflict:
         "Сохранённые правила изменились, пока вы их редактировали. Ваш черновик сохранён в редакторе.",
@@ -749,6 +749,17 @@ export const ru: typeof en = {
         `Пока агент запускался, его аккаунт поставили на паузу до ${moment(until)}. Запустите агента ещё раз: ${appName} выберет другой аккаунт.`,
       noneFree: (until: string) =>
         `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
+    },
+    /** ADE-565: a project on pause, where only the person starts an agent. */
+    paused: {
+      refused:
+        "Проект на паузе. Снять её можно на компьютере владельца: «Настройки» → «Выбор моделей».",
+      starts: (line: string) => `Проект на паузе. ${line}`,
+      noPlan:
+        "Проект на паузе, по плану агент не запустится. Чтобы запустить его всё равно, выберите аккаунт.",
+      /** Where no list of accounts is at hand. */
+      noPlanHere: "Проект на паузе, по плану агент не запустится.",
+      planItem: "По плану проекта: проект на паузе",
     },
     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
     waitOver: "Агент уже не ждёт, перезапуск не нужен.",
@@ -1778,6 +1789,7 @@ export const ru: typeof en = {
       call: "Вызов",
       callFailed: "Вызов завершился ошибкой",
       noResult: "Ответа пока нет",
+      compacted: "Контекст сжат",
       result: "Результат",
       error: "Ошибка",
       truncated: "Текст обрезан.",
@@ -4513,7 +4525,7 @@ export const ru: typeof en = {
       forecast: {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
-        not_enough_data: "Мало данных",
+        not_enough_data: "Прогноз: мало данных",
         riskShort: (time: string | null) =>
           time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>
@@ -4644,6 +4656,11 @@ export const ru: typeof en = {
         "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
       incomplete: "Прочитаны не все окна",
       classes: { five_hour: "5 ч", week: "Неделя" },
+      /** The model groups Antigravity limits together, by its own names. */
+      groups: {
+        "Gemini Models": "Gemini",
+        "Claude and GPT models": "Claude и GPT",
+      } as Partial<Record<string, string>>,
       names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
       resets: (time: string) => `сброс ${moment(time)}`,
       notLater: (time: string) => `не позже ${moment(time)}`,
@@ -4683,6 +4700,42 @@ export const ru: typeof en = {
       noCurrentWindow: "окна сброшены, новых данных нет",
       unknown: "нет данных",
       qwenShare: "доля не считается: у квоты Qwen Code нет начала окна",
+      pace: {
+        slowed: "Замедлен",
+        room: (percent: string) => `Новым агентам осталось ${percent}`,
+        noRoom: "Новым агентам места нет",
+        here: "здесь",
+        onTheseModels: "на этих моделях",
+        until: (time: string | null) =>
+          time ? `до ${moment(time)}` : "до сброса лимита",
+        no_room: (window: string, used: string, until: string, place: string) =>
+          `${window}: занято ${used}. Новые агенты ${place} не запускаются ${until}.`,
+        reserve_reached: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}, остальное вы оставили в запас. Новые агенты ${place} не запускаются ${until}.`,
+        new_worker_room: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}, остаток оставлен начатой работе. Новые агенты ${place} не запускаются ${until}.`,
+        high_risk_margin: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}. Важные задачи ${place} не начинаются ${until}: лимита может не хватить, чтобы их закончить.`,
+        claude_week_spare: (used: string, until: string) =>
+          `Неделя: занято ${used}. Если на другом аккаунте Claude занято меньше ${percentOf(50)}, новые агенты ${until} сначала берут его.`,
+        weekly_pace: (end: string, reset: string) =>
+          `При таком расходе недельный лимит кончится примерно ${at(end)}, раньше сброса ${moment(reset)}. Новые агенты сначала берут другую подходящую модель, если она есть.`,
+      },
       until: (time: string) => `до ${moment(time)}`,
     },
     spend: {
@@ -5034,6 +5087,7 @@ export const ru: typeof en = {
       clientUnavailable: "Клиент или действие на этой платформе недоступны",
       billing: "Не подтверждена работа по подписке",
       held: "Аккаунт на паузе",
+      paused: "Проект на паузе",
       noCandidate: "Нет доступного аккаунта",
       noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
       resume: "Продолжит сессию, если клиент подтвердит перенос",
@@ -6359,8 +6413,7 @@ export const ru: typeof en = {
       contextUsed: (percent: number) => `Контекст ${percent}%`,
       restartPath: "Файл инструкций для продолжения",
       correctionsPath: "Файл поправок",
-      rereadHint:
-        "Включается после перезапуска в проверенной сессии Claude Code.",
+      rereadHint: "Подействует после перезапуска роли.",
       rereadSaved: "Настройки перечитывания сохранены.",
     },
     projectCompaction: {
@@ -6419,6 +6472,8 @@ export const ru: typeof en = {
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
         account_held: "конца паузы аккаунта",
+        project_paused: "снятия паузы проекта",
+        invalid_pick_policy: "исправления правил выбора моделей",
       } as Record<string, string>,
       nextCheck: (at: string) => `следующая проверка ${moment(at)}`,
       causes: {
@@ -6435,6 +6490,8 @@ export const ru: typeof en = {
         attempts: "три попытки не удались",
         deadline: "прошло восемь дней",
         no_evidence: "сутки нет данных о лимите",
+        project_paused: "проект на паузе",
+        invalid_pick_policy: "правила выбора моделей не читаются",
         crash_budget: "три восстановления после сбоя за сутки",
         possible_survivors: "старый процесс может ещё работать",
         unverified: "сессия не подтверждена",

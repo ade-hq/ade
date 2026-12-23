@@ -39,6 +39,7 @@ import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   createLaunchPreview,
+  isPaused,
   launchLine,
   planItem,
   refusedBeforePress,
@@ -510,19 +511,21 @@ export function HandoverPanel(props: {
       props.terminal.generation,
     ],
   });
-  /** Why the field shows no account of the person's, or one that cannot start. */
+  /** The project's pause, or why the field shows no account that can start. */
   const choiceLine = press.hold(() => {
-    const choice = launch.preview()?.choice;
-    return picked() === undefined &&
-      choice &&
-      (!choice.applies || choice.reason)
-      ? launchLine(
-          launch.preview(),
-          chosenContext(),
-          props.currentAccount(),
-          nameOf,
-        )
-      : undefined;
+    const shown = launch.preview();
+    const line = (preview: typeof shown) =>
+      launchLine(preview, chosenContext(), props.currentAccount(), nameOf);
+    const choice = shown?.choice;
+    if (picked() === undefined)
+      return isPaused(shown) || (choice && (!choice.applies || choice.reason))
+        ? line(shown)
+        : undefined;
+    if (!shown || !isPaused(shown)) return undefined;
+    // The core has not weighed an account picked here, so only the pause is said of it.
+    return picked()
+      ? strings.accounts.plan.paused
+      : line({ ...shown, choice: null });
   });
   const accountMoves = () =>
     sameClient() &&
