@@ -77,26 +77,52 @@ function Invoke-UserStep([string] $step) {
             "the installer ended with exit code $($process.ExitCode)"
             if ($process.ExitCode -ne 0) { throw 'the installer failed' }
         }
-        'start' {
+        { $_ -in 'start-link', 'start-file', 'start-file-no-port' } {
             $installed = "$env:LOCALAPPDATA\adehq\ade-desktop.exe"
-            $links = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'adehq.lnk')
-            if ($links.Count -ne 1) { throw "the Start menu holds $($links.Count) entries of adehq" }
-            $target = (New-Object -ComObject WScript.Shell).CreateShortcut($links[0].FullName).TargetPath
-            if ($target -ne $installed) { throw "the Start menu entry leads to $target" }
-            "the Start menu entry leads to $target"
+            $stamp = { '{0:HH:mm:ss.fff}' -f [DateTime]::UtcNow }
             # The only thing here a person does not have: a port through which the driver presses
             # ADE's buttons. WebView2 reads it from the environment.
-            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
-            Start-Process $links[0].FullName
+            if ($step -ne 'start-file-no-port') {
+                $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+            }
+            if ($step -eq 'start-link') {
+                $links = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'adehq.lnk')
+                if ($links.Count -ne 1) { throw "the Start menu holds $($links.Count) entries of adehq" }
+                $target = (New-Object -ComObject WScript.Shell).CreateShortcut($links[0].FullName).TargetPath
+                if ($target -ne $installed) { throw "the Start menu entry leads to $target" }
+                "$(& $stamp) the Start menu entry leads to $target"
+                Start-Process $links[0].FullName
+            }
+            else {
+                # A program without a console writes its last words to a file, if it is given one.
+                Start-Process $installed -RedirectStandardError "$Shared\$step.words.txt" -RedirectStandardOutput "$Shared\$step.said.txt"
+            }
             $deadline = [DateTime]::UtcNow.AddSeconds(60)
             while (-not ($window = Get-Process ade-desktop -ErrorAction Ignore | Select-Object -First 1)) {
-                if ([DateTime]::UtcNow -gt $deadline) { throw 'ade-desktop.exe did not start' }
-                Start-Sleep -Milliseconds 250
+                if ([DateTime]::UtcNow -gt $deadline) { throw 'ade-desktop.exe was not seen' }
+                Start-Sleep -Milliseconds 20
             }
-            "ade-desktop.exe runs from $($window.Path)"
+            # With the handle open, the exit code can be read after the end.
+            $null = $window.SafeHandle
+            "$(& $stamp) ade-desktop.exe $($window.Id) runs from $($window.Path)"
+            $began = $window.StartTime
             # The account's profile stays loaded while this process lives.
             $window.WaitForExit()
-            'the window ended'
+            '{0} ade-desktop.exe ended with exit code {1} (0x{1:X8}) after {2:N1} s' -f (& $stamp), $window.ExitCode, ($window.ExitTime - $began).TotalSeconds
+            foreach ($file in 'words', 'said') {
+                Get-Content "$Shared\$step.$file.txt" -ErrorAction Ignore | ForEach-Object { "it wrote: $_" }
+            }
+        }
+        # ADE's folders are closed to the runner's account, an administrator too.
+        'look' {
+            foreach ($folder in "$env:LOCALAPPDATA\ADE", "$env:LOCALAPPDATA\io.github.dxvsi.ade") {
+                if (-not (Test-Path $folder)) { "there is no $folder"; continue }
+                Get-ChildItem $folder -Recurse -Depth 2 | ForEach-Object { '{0:HH:mm:ss} {1}' -f $_.LastWriteTimeUtc, $_.FullName }
+            }
+            foreach ($log in @(Get-ChildItem "$env:LOCALAPPDATA\ADE", "$env:LOCALAPPDATA\io.github.dxvsi.ade" -Recurse -Filter '*.log' -ErrorAction Ignore)) {
+                "$($log.Name), $($log.Length) bytes:"
+                Get-Content $log.FullName -Tail 40 -Encoding utf8
+            }
         }
         'core' {
             Start-Process "$env:LOCALAPPDATA\adehq\ade-core.exe" -ArgumentList '--service' -WorkingDirectory $env:TEMP -WindowStyle Hidden
@@ -152,35 +178,49 @@ public static class AdeLogon {
     static extern bool CreateProcessAsUserW(IntPtr token, string program, StringBuilder line, IntPtr a, IntPtr b, bool inherit,
         int flags, IntPtr environment, string folder, ref Startup startup, out Started started);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool inside);
-    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint wait);
     static void Need(bool done, string what) {
         if (!done) throw new Win32Exception(Marshal.GetLastWin32Error(), what + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
     }
-    static IntPtr process;
-    public static bool Start(string user, string password, int session, string line, string folder) {
-        IntPtr token, block;
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool GetTokenInformation(IntPtr token, int what, IntPtr buffer, int size, out int needed);
+    static IntPtr token, block;
+    // The answer is the SID of this very sign-in.
+    public static string SignIn(string user, string password, int session) {
         Need(LogonUserW(user, ".", password, 2, 0, out token), "LogonUser");
         Need(SetTokenInformation(token, 12, ref session, 4), "the session of the token");
         var profile = new Profile { Size = Marshal.SizeOf<Profile>(), Flags = 1, User = user };
         Need(LoadUserProfileW(token, ref profile), "LoadUserProfile");
+        var buffer = Marshal.AllocHGlobal(1024);
+        int needed;
+        Need(GetTokenInformation(token, 28, buffer, 1024, out needed), "the SID of the sign-in");
+        return new System.Security.Principal.SecurityIdentifier(Marshal.ReadIntPtr(buffer, IntPtr.Size)).Value;
+    }
+    public static bool Start(string line, string folder) {
         Need(CreateEnvironmentBlock(out block, token, false), "CreateEnvironmentBlock");
         var startup = new Startup { Size = Marshal.SizeOf<Startup>(), Desktop = "winsta0\\default" };
         Started started;
         Need(CreateProcessAsUserW(token, null, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, false,
             0x08000400, block, folder, ref startup, out started), "CreateProcessAsUser");
-        process = started.Process;
         bool inside;
-        Need(IsProcessInJob(process, IntPtr.Zero, out inside), "IsProcessInJob");
+        Need(IsProcessInJob(started.Process, IntPtr.Zero, out inside), "IsProcessInJob");
         return inside;
     }
-    public static void Wait() { WaitForSingleObject(process, 0xFFFFFFFF); }
 }
 '@
-        $line = '"{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{1}\check.ps1" -User start -Name "{1}\start.out.txt"' -f (Get-Process -Id $PID).Path, $Shared
-        $inside = [AdeLogon]::Start($Account, $given.password, $given.session, $line, $Shared)
-        Set-Content "$Shared\signin.out.txt" "the account is signed in; its first process is in a job: $inside" -Encoding utf8
-        # The profile stays loaded while this process lives.
-        [AdeLogon]::Wait()
+        $sid = [AdeLogon]::SignIn($Account, $given.password, $given.session)
+        Set-Content "$Shared\signin.sid" $sid
+        # The profile stays loaded and the sign-in stays while this process lives.
+        while (-not (Test-Path "$Shared\signin.stop")) {
+            Start-Sleep -Milliseconds 200
+            if (-not (Test-Path "$Shared\signin.ask")) { continue }
+            $step, $out = (Get-Content "$Shared\signin.ask" -Raw).Trim() -split ' '
+            Remove-Item "$Shared\signin.ask"
+            if ("$step $out" -notmatch '^[a-z-]+ [a-z0-9-]+$') { throw 'an unknown request' }
+            $line = '"{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{1}\check.ps1" -User {2} -Name "{1}\{3}.out.txt"' -f `
+                (Get-Process -Id $PID).Path, $Shared, $step, $out
+            $inside = [AdeLogon]::Start($line, $Shared)
+            Add-Content "$Shared\$out.out.txt" "started in the signed-in session; in a job: $inside" -Encoding utf8
+        }
     }
     catch { Add-Content "$Shared\signin.err.txt" "$($_.Exception.Message)" -Encoding utf8; exit 1 }
     exit 0
@@ -277,6 +317,7 @@ public static class AdeDesk {
     }
 
     // As in installer-check.ps1: the window station and the desktop this process is on.
+    // Windows itself gives these rights to the SID of a sign-in, not to the account.
     public static void AllowDesktop(SecurityIdentifier account) {
         Allow(GetProcessWindowStation(), 0xF037F, account);
         Allow(GetThreadDesktop(GetCurrentThreadId()), 0xF01FF, account);
@@ -302,6 +343,7 @@ function Save-Frame([string] $name, [IntPtr] $window) {
     [AdeDesk]::Raise($window)
     Start-Sleep -Milliseconds 400
     $place = [AdeDesk]::Place($window)
+    if ($place.Right -le $place.Left) { throw "no frame ${name}: the window is gone" }
     $left = [Math]::Max(0, $place.Left)
     $top = [Math]::Max(0, $place.Top)
     $bitmap = [Drawing.Bitmap]::new([Math]::Max(1, $place.Right - $left), [Math]::Max(1, $place.Bottom - $top))
@@ -406,10 +448,92 @@ function Start-SignedIn([string] $password) {
     try {
         $null = Wait-For 'the account was not signed in' 60 {
             if (Test-Path "$Shared\signin.err.txt") { throw 'the sign-in failed' }
-            Test-Path "$Shared\signin.out.txt"
+            Test-Path "$Shared\signin.sid"
         }
     }
     finally { Show-User 'signin'; Remove-Item $given -Force -ErrorAction Ignore }
+}
+
+# What Windows wrote down about programs that failed.
+function Show-Events([DateTime] $since) {
+    foreach ($log in 'Application', 'System') {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $since } -ErrorAction Ignore |
+                Where-Object { $_.Level -in 1, 2, 3 -or $_.Message -match 'ade-|msedgewebview2|WebView2' } | Select-Object -First 12)
+        if (-not $events) { Say "  [events] nothing in $log" }
+        foreach ($event in $events) {
+            $text = "$($event.Message)" -replace '\s+', ' '
+            Say ('  [events] {0:HH:mm:ss.fff} {1} {2} {3}: {4}' -f $event.TimeCreated.ToUniversalTime(), $log, $event.ProviderName, $event.Id, $text.Substring(0, [Math]::Min(600, $text.Length)))
+        }
+    }
+}
+
+function Stop-Ade {
+    Get-Process ade-desktop, ade-core -ErrorAction Ignore | Stop-Process -Force -ErrorAction Ignore
+    $null = Wait-For 'ADE did not end' 20 { -not (Get-Process ade-desktop, ade-core -ErrorAction Ignore) }
+}
+
+# One start of ADE and all that can be seen of it. True: its window is there 20 s after it came.
+$script:Trials = 0
+function Test-Start([string] $how, [string] $step, [bool] $signedIn) {
+    $script:Trials++
+    $out = "trial-$script:Trials"
+    $copies = @(Get-Process ade-desktop -ErrorAction Ignore).Count
+    Say "TRIAL $script:Trials ${how}: $step; copies of ade-desktop before it: $copies"
+    $since = [DateTime]::Now
+    if ($signedIn) {
+        Set-Content "$Shared\signin.new" "$step $out"
+        Move-Item "$Shared\signin.new" "$Shared\signin.ask"
+    }
+    else { $null = Start-AsUser $step; $out = $step }
+    $seen = [Collections.Generic.HashSet[string]]::new()
+    $came = $null
+    $told = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $lives = $false
+    while (-not $lives -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 100
+        $ade = Get-Process ade-desktop -ErrorAction Ignore | Select-Object -First 1
+        if (-not $ade) { if ($came -or (Get-Content "$Shared\$out.out.txt" -Raw -ErrorAction Ignore) -match 'exit code|at line') { break }; continue }
+        foreach ($window in [AdeDesk]::Windows($ade.Id)) {
+            if ($seen.Add("$($window.Class)|$($window.Text)")) {
+                # ADE's own message about a failed start (ADE-480) is a dialog, not its window.
+                $dialog = $window.Class -eq '#32770'
+                if (-not $came -and -not $dialog) { $came = [DateTime]::UtcNow }
+                $words = @([AdeDesk]::Children($window.Handle) | Where-Object Text | ForEach-Object Text) -join ' | '
+                Say "  a window of ade-desktop: class $($window.Class), title '$($window.Text)', inside: $words"
+                if ($dialog) {
+                    $told = $true
+                    Start-Sleep -Milliseconds 500
+                    try { Save-Frame "98-message-$script:Trials" $window.Handle } catch { Say "  $($_.Exception.Message)" }
+                    $button = [AdeDesk]::Children($window.Handle) | Where-Object Class -eq 'Button' | Select-Object -First 1
+                    if ($button) { [AdeDesk]::Press($window.Handle, $button) }
+                }
+            }
+        }
+        $lives = [bool](-not $told -and $came -and ([DateTime]::UtcNow - $came).TotalSeconds -ge 20)
+    }
+    Start-Sleep -Seconds 1
+    Show-User $out
+    $browsers = @(Get-Process msedgewebview2 -ErrorAction Ignore).Count
+    Say "TRIAL $script:Trials ${how}: the window $($lives ? 'lives' : ($came ? 'came and went' : 'never came')); $browsers processes of WebView2"
+    if (-not $lives) { Show-Events $since; Invoke-AsUser 'look' 60; Stop-Ade }
+    $lives
+}
+
+# Run 2 lost the window and kept no reason. Each start below differs from the one before in one
+# thing, and the first whose window stays goes on to the later points.
+function Start-Ade([string] $password) {
+    Start-SignedIn $password
+    $sid = (Get-Content "$Shared\signin.sid" -Raw).Trim()
+    foreach ($rights in 'account', 'sign-in') {
+        if ($rights -eq 'sign-in') { [AdeDesk]::AllowDesktop([Security.Principal.SecurityIdentifier]::new($sid)) }
+        $how = "signed in, the desktop open to the SID of the $rights"
+        if (Test-Start $how 'start-link' $true) { return }
+        # The program's own last words, then the same without the debugging port.
+        if (Test-Start $how 'start-file' $true) { Say '  the Start menu entry fails where the program itself does not'; return }
+        if (Test-Start $how 'start-file-no-port' $true) { Say '  only the debugging port ends the window'; Stop-Ade }
+    }
+    if (-not (Test-Start 'as another user, as in run 1' 'start-link' $false)) { throw 'POINT 2 failed: no start keeps the window' }
 }
 
 # Goes through the installer as a person who changes nothing, but starts ADE from the Start menu
@@ -485,18 +609,13 @@ try {
     Say "POINT 1 proven: the installer went through $pages pages as a standard account"
 
     Wait-User 'clients' $clients 600
-    try { Start-SignedIn $password }
-    catch {
-        Say "$($_.Exception.Message); ADE is started as another user instead, as in the first run"
-        $null = Start-AsUser 'start'
-    }
+    Start-Ade $password
     $ade = Wait-For 'POINT 2 failed: ADE showed no window' 90 {
         Get-AdeWindow
     }
     [AdeDesk]::MoveTo($ade.MainWindowHandle, 0, 0)
-    Start-Sleep -Seconds 10
+    Start-Sleep -Seconds 1
     Save-Frame '02-first-screen' $ade.MainWindowHandle
-    Show-User 'start'
 
     $env:ADE_START_CHECK = $PSCommandPath
     $env:ADE_DEBUG_PORT = "$Port"
@@ -518,14 +637,12 @@ catch {
 }
 finally {
     if ($failed) {
-        Show-User 'start'
         $ade = Get-AdeWindow
         if ($ade) { try { Save-Frame '99-failure' $ade.MainWindowHandle } catch { Say "no frame: $($_.Exception.Message)" } }
-        foreach ($log in @(Get-ChildItem "$env:SystemDrive\Users\$Account\AppData\Local\ADE" -Recurse -Filter 'core.log' -ErrorAction Ignore)) {
-            foreach ($line in @(Get-Content $log.FullName -Tail 60 -Encoding utf8)) { Say "  [core.log] $line" }
-        }
+        if (Test-Path "$Shared\check.ps1") { try { Invoke-AsUser 'look' 60 } catch { Say $_.Exception.Message } }
     }
     Get-Process ade-desktop, ade-core -ErrorAction Ignore | Stop-Process -Force -ErrorAction Ignore
+    if (Test-Path $Shared) { Set-Content "$Shared\signin.stop" '' }
 }
 if ($failed) { Say 'the start check failed'; exit 1 }
 Say 'the start check passed'

@@ -42,6 +42,13 @@ jobs:
         evidence/05-codex-keys.png
         evidence/06-claude-stopped.png
         evidence/06-codex-stopped.png
+        evidence/98-message-1.png
+        evidence/98-message-2.png
+        evidence/98-message-3.png
+        evidence/98-message-4.png
+        evidence/98-message-5.png
+        evidence/98-message-6.png
+        evidence/98-message-7.png
         evidence/99-failure.png
     steps:
       - name: Keep line endings
