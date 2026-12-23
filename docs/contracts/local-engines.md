@@ -9,7 +9,7 @@ Words. "Engine" is a program that serves a local model: `ollama`, `llama_server`
 Rules that bind this contract:
 
 - **[owner]** Linux, macOS and Windows from the start. Every engine row exists on every OS, and a row that cannot run says why.
-- **[owner]** A GPU claim needs live evidence on that OS, backend and card. Until then the row shows «GPU verification pending» and offers no accelerated Install or Run.
+- **[owner]** A GPU claim needs live evidence on that OS, backend and card. Until then the row shows «Not verified on a GPU yet» and offers no accelerated Install or Run.
 - Core enforces the rule above as well as the page: on a row that is not `verified`, core refuses a `start` whose placement lists devices, and an `install` of a row without a CPU path, with `unsupported`, `details: {what: "gpu_verification", engine, backend}`.
 - The run that records the GPU evidence starts the adapter from the ignored `real_` test, not through the `engine` action: core refuses a start on the card until the row is `verified`, so the action cannot record the evidence that row needs.
 - **[owner]** Fixture-backed code can merge before the GPU evidence.
@@ -156,7 +156,7 @@ Nothing new is stored by this part. The requested placement lives in each engine
 
 ## 7. UI
 
-The Engines block owns the page (#24), on phone and desktop at 390 and 1440 px. It shows the rows of section 2.1 and the devices of 2.2, «GPU verification pending» for `verification_pending`, the refusal as one line, and requested and effective placement side by side when they differ. Accelerated Install and Run appear only for `verified`. This part adds no UI.
+The Engines block owns the page (#24), on phone and desktop at 390 and 1440 px. It shows the rows of section 2.1 and the devices of 2.2, «Not verified on a GPU yet» for `verification_pending`, the refusal as one line, and requested and effective placement side by side when they differ. Accelerated Install and Run appear only for `verified`. This part adds no UI.
 
 ## 8. Cards
 
