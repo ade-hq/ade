@@ -187,43 +187,46 @@ export function PermissionField(props: {
     return props.note && !own.includes(props.note) ? [...own, props.note] : own;
   };
   return (
-    <div
-      class="single-agent-field role-permission-field"
-      data-unavailable={takesPermission(props.client) ? undefined : ""}
-    >
-      <label for={id}>{words.label}</label>
-      <Dropdown
-        id={id}
-        label={words.label}
-        anchored={props.anchored}
-        value={props.value}
-        busy={props.busy}
-        describedBy={
-          [
-            ...(warnings().length ? [`${id}-warning`] : []),
-            ...hints().map((_, index) => `${id}-${String(index)}`),
-          ].join(" ") || undefined
-        }
-        options={(["default", "full"] as const).map((value) => ({
-          value,
-          label: permissionName(value),
-          disabled: value === "full" && !takesPermission(props.client),
-        }))}
-        onChange={props.change}
-      />
+    <>
+      <div
+        class="single-agent-field role-permission-field"
+        data-unavailable={takesPermission(props.client) ? undefined : ""}
+      >
+        <label for={id}>{words.label}</label>
+        <Dropdown
+          id={id}
+          label={words.label}
+          anchored={props.anchored}
+          value={props.value}
+          busy={props.busy}
+          describedBy={
+            [
+              ...(warnings().length ? [`${id}-warning`] : []),
+              ...hints().map((_, index) => `${id}-${String(index)}`),
+            ].join(" ") || undefined
+          }
+          options={(["default", "full"] as const).map((value) => ({
+            value,
+            label: permissionName(value),
+            disabled: value === "full" && !takesPermission(props.client),
+          }))}
+          onChange={props.change}
+        />
+        <For each={hints()}>
+          {(line, index) => (
+            <span id={`${id}-${String(index())}`} class="worktree-sandbox-hint">
+              {line}
+            </span>
+          )}
+        </For>
+      </div>
+      {/* Beside the field, not in it: in a row of fields it takes the whole row. */}
       <Show when={warnings().length}>
         <div id={`${id}-warning`} class="role-permission-warning">
           <For each={warnings()}>{(line) => <span>{line}</span>}</For>
         </div>
       </Show>
-      <For each={hints()}>
-        {(line, index) => (
-          <span id={`${id}-${String(index())}`} class="worktree-sandbox-hint">
-            {line}
-          </span>
-        )}
-      </For>
-    </div>
+    </>
   );
 }
 

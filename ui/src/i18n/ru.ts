@@ -735,6 +735,8 @@ export const ru: typeof en = {
       noneFree: (until: string) =>
         `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
     },
+    /** The refusal of a restart after a limit whose wait is over (ADE-484). */
+    waitOver: "Агент уже не ждёт, перезапуск не нужен.",
     unusableFix: {
       install: "Как установить клиент",
       missing: (path: string) => `Папки нет по пути ${path}`,
@@ -1297,9 +1299,11 @@ export const ru: typeof en = {
       changeAccount: "Сменить аккаунт",
       limitLine: (account: string | null, reset: string | null) =>
         `Лимит аккаунта${account ? ` ${account}` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+      /** The role's state while its limit has reset and it stands (ADE-529). */
+      limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
-        `Лимит аккаунта${account ? ` ${account}` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
       goOn: "Перезапустить и продолжить",
       goOnWarning:
         "Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.",

@@ -307,6 +307,9 @@ export function createPaletteContext(deps: {
       const waiting = item.state === "never_started";
       const states: Partial<Record<string, string>> =
         strings.terminal.role.state;
+      const tab = core
+        ?.terminals(project.id)
+        .find((terminal) => terminal.agent?.role_id === item.id);
       return [
         {
           projectId: project.id,
@@ -315,7 +318,10 @@ export function createPaletteContext(deps: {
           client: null,
           state: waiting
             ? strings.team.roster.live.waiting
-            : (states[item.state ?? ""] ?? strings.terminal.role.state.unknown),
+            : tab
+              ? roleStateLabel(tab)
+              : (states[item.state ?? ""] ??
+                strings.terminal.role.state.unknown),
           ...(waiting ? { waiting: true as const } : {}),
           sandbox: project.sandbox,
         },

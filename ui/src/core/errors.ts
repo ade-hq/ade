@@ -56,6 +56,7 @@ export function reasonText(
   details: Record<string, unknown>,
 ): string | undefined {
   if (details.reason === "core_replaced") return text.build.replaced;
+  if (details.reason === "wait_over") return text.waitOver;
   return (
     sandboxReason(details.platform_code ?? details.what) ??
     heldText(code, details) ??
