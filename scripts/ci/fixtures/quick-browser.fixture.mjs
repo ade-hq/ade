@@ -37,7 +37,10 @@ test("a helper alone starts no job and is named in the summary", () => {
   assert.deepEqual(plan.rows, []);
   const text = summary({ files: [], helpers, ...plan });
   assert.match(text, /No spec file/);
-  assert.match(text, /were not run[\s\S]*ui\/e2e\/support\/labels\.ts/);
+  assert.match(
+    text,
+    /not looked for and not run[\s\S]*ui\/e2e\/support\/labels\.ts/,
+  );
 });
 
 test("the cases are counted through nested groups", () => {
