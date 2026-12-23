@@ -13,7 +13,12 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
-pub(crate) use launch::{forbids_full_access, launch_home, random_uuid, version_at_least};
+#[cfg(test)]
+pub(in crate::agents) use launch::layers_in;
+pub(crate) use launch::{
+    Layer, forbids_bypass, forbids_full_access, launch_home, random_uuid, settings_layers,
+    version_at_least,
+};
 pub use usage::{Transcript, UsageRecord};
 
 use std::{
@@ -838,6 +843,13 @@ impl Generation {
             }
             Permission::Settled => {}
         }
+    }
+
+    /// ADE's own hook has continued the turn at its `Stop` (tasks.md 3.3). Another hook can have
+    /// done so before it, and that `Stop` was taken for the end.
+    pub(crate) fn goes_on(&mut self, at: i64) {
+        self.binding.idle_confirmed_at = None;
+        self.state(AdapterState::Running, at);
     }
 
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {

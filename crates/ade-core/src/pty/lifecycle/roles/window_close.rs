@@ -258,6 +258,7 @@ impl Manager {
         wait_ms: u32,
         interrupt: Option<&CloseInterrupt>,
     ) -> Result<Option<MutexGuard<'a, ()>>> {
+        let _pending = session.pending_stop();
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
             self.check_stopping()?;
@@ -411,6 +412,8 @@ impl Manager {
         )?;
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
+        // The person closed the window with this agent in it and has opened it again.
+        launch.by_person = true;
         self.launch_role(service, store, None, &session, (launch, turn), false)?;
         Ok(if resume.is_none() {
             RestoreOutcome::StartedNew

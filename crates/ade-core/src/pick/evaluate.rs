@@ -150,6 +150,31 @@ pub enum Failure {
     ContentFilter,
 }
 
+/// Work that another account takes over (pick.md, "The agent's own model and effort").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Successor {
+    /// The pair the session runs on, and its account.
+    pub prior: Prior,
+    /// The agent's own pair: the same one, or the one it had before a move gave it another.
+    pub own: Tuple,
+    /// What goes before the kind's table, in this order.
+    pub pairs: Vec<Tuple>,
+    /// Whether the table follows. A failback returns with a pair of the agent or not at all.
+    pub table: bool,
+    /// Accounts that turned out not to take the session over: the work starts a new one there.
+    pub fresh: BTreeSet<String>,
+}
+
+impl Successor {
+    /// The agent's own pair, when the choice gives it another one.
+    pub(crate) fn given_up(&self, chosen: &Selection) -> Option<&Tuple> {
+        let kept = self.own.client == chosen.tuple.client
+            && self.own.model == chosen.tuple.model
+            && (self.own.effective()).is_none_or(|own| chosen.tuple.effort == Some(own));
+        (!kept).then_some(&self.own)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
     New {
@@ -163,6 +188,7 @@ pub enum Intent {
     },
     Continue(Prior),
     Retry(Prior, Failure),
+    Successor(Successor),
 }
 
 /// An account this task stopped on at its limit.
@@ -191,7 +217,26 @@ impl Request {
     fn prior(&self) -> Option<&Prior> {
         match &self.intent {
             Intent::Continue(prior) | Intent::Retry(prior, _) => Some(prior),
+            Intent::Successor(successor) => Some(&successor.prior),
             Intent::New { .. } | Intent::Override { .. } => None,
+        }
+    }
+
+    /// The agent's own pairs, which go before the table when its work leaves an account.
+    pub(crate) fn pairs(&self) -> &[Tuple] {
+        match &self.intent {
+            Intent::Successor(successor) => &successor.pairs,
+            Intent::Retry(prior, Failure::Limit) => std::slice::from_ref(&prior.tuple),
+            _ => &[],
+        }
+    }
+
+    /// The account that stopped at its limit, as far as the intent says it.
+    fn stopped_on(&self) -> Option<&str> {
+        match &self.intent {
+            Intent::Successor(successor) if successor.table => Some(&successor.prior.account_id),
+            Intent::Retry(prior, Failure::Limit) => Some(&prior.account_id),
+            _ => None,
         }
     }
 
@@ -281,23 +326,41 @@ impl PlanAccount {
         available("gemini-") || self.client == AccountClient::Antigravity && available("claude-")
     }
 
-    /// The windows that bind a model. Antigravity reports its limits per model group, named as in
-    /// `agy usage --json`; a group this core does not know binds every model.
+    /// The model group a window binds. Antigravity reports its limits per group, named as in
+    /// `agy usage --json`. `None` binds every model, as a group this core does not know does.
+    fn model_group(&self, window: &AccountLimitWindow) -> Option<ModelGroup> {
+        if self.client != AccountClient::Antigravity {
+            return None;
+        }
+        match window.name.split_once('.')? {
+            ("Gemini Models", _) => Some(ModelGroup::Gemini),
+            ("Claude and GPT models", _) => Some(ModelGroup::Hosted),
+            _ => None,
+        }
+    }
+
+    /// The windows that bind a model.
     fn windows(&self, model: &str) -> Vec<&AccountLimitWindow> {
         let name = base_name(model);
         let gemini = name.starts_with("gemini-");
         let hosted = name.starts_with("claude-") || name.starts_with("gpt-");
-        let binds = |window: &&AccountLimitWindow| match window.name.split_once('.') {
-            _ if self.client != AccountClient::Antigravity => true,
-            Some(("Gemini Models", _)) => !hosted,
-            Some(("Claude and GPT models", _)) => !gemini,
-            _ => true,
+        let binds = |window: &&AccountLimitWindow| match self.model_group(window) {
+            Some(ModelGroup::Gemini) => !hosted,
+            Some(ModelGroup::Hosted) => !gemini,
+            None => true,
         };
         (self.reading.iter())
             .flat_map(|reading| &reading.windows)
             .filter(binds)
             .collect()
     }
+}
+
+/// Models that Antigravity limits together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelGroup {
+    Gemini,
+    Hosted,
 }
 
 /// A 30-minute block of a model at the effort that met no capacity, and above.
@@ -921,6 +984,8 @@ struct Row {
     usable: bool,
     /// Only for a `model` retry: a stronger tier goes before more effort at the same tier.
     same_tier: bool,
+    /// A pair of the agent itself, from outside the table.
+    own: bool,
 }
 
 type Placed<'a> = (usize, &'a PlanAccount, Candidate);
@@ -929,6 +994,8 @@ type Placed<'a> = (usize, &'a PlanAccount, Candidate);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
     resumed: Reverse<bool>,
+    /// The agent's own pairs one by one, each on every account, then the table.
+    pair: usize,
     pool: Pool,
     /// The same account, then the same tuple.
     same: Reverse<(bool, bool)>,
@@ -950,12 +1017,233 @@ impl Rank {
             ..self
         }
     }
+
+    /// Whether an overflow row gives way to the primary pool, whose first pair with room this is.
+    fn waits(&self, primary: Option<usize>) -> bool {
+        self.pool == Pool::Overflow
+            && !self.resumed.0
+            && primary.is_some_and(|pair| pair <= self.pair)
+    }
+}
+
+/// The first pair that an account of the primary pool can take.
+fn first_primary(
+    ranked: &[(Rank, Candidate)],
+    could: impl Fn(&Candidate) -> bool,
+) -> Option<usize> {
+    let primary = (ranked.iter()).filter(|(key, item)| key.pool == Pool::Primary && could(item));
+    primary.map(|(key, _)| key.pair).min()
 }
 
 /// A share of a window that the account keeps back.
 struct Margin {
     reason: SlowReason,
     full: Box<dyn Fn(f64) -> bool>,
+}
+
+/// The rules that slow an account down near its limits (pick.md, "The pace of an account"). The
+/// choice of an account and Limits (usage.md 2.8) both go by them.
+#[derive(Clone, Copy)]
+struct Slowing<'a> {
+    policy: &'a ActivePolicy,
+    room: Room,
+    purpose: Purpose,
+    risk: Risk,
+}
+
+impl Slowing<'_> {
+    /// What the account keeps back near its limits, for a start of this kind.
+    fn margins(&self, account: &str, new_session: bool) -> Vec<Margin> {
+        let (room, purpose) = (self.room, self.purpose);
+        let mut margins = vec![Margin {
+            reason: SlowReason::NoRoom,
+            full: Box::new(move |used| room.full(purpose, used)),
+        }];
+        let rule = self.policy.account_rule(account);
+        let stop = 100.0 - f64::from(rule.reserve_pct);
+        if rule.reserve_pct > 0 {
+            margins.push(Margin {
+                reason: SlowReason::ReserveReached,
+                full: Box::new(move |used| used >= stop),
+            });
+        }
+        let start = stop - f64::from(rule.new_worker_room_pct);
+        if new_session && rule.new_worker_room_pct > 0 {
+            margins.push(Margin {
+                reason: SlowReason::NewWorkerRoom,
+                full: Box::new(move |used| used > start),
+            });
+        }
+        if self.risk == Risk::High {
+            margins.push(Margin {
+                reason: SlowReason::HighRiskMargin,
+                full: Box::new(|used| used >= f64::from(HIGH_RISK_PERCENT)),
+            });
+        }
+        margins
+    }
+
+    /// The vendor use in a window at which new starts on the account end: an overflow maximum
+    /// counts in its own window. A project share is not projected, because it moves with the
+    /// other projects' use.
+    fn stop(&self, account: &PlanAccount, gates: &[AccountPlanGate], window: &str) -> f64 {
+        let rule = self.policy.account_rule(&account.id);
+        let start =
+            100_u8.saturating_sub(rule.reserve_pct.saturating_add(rule.new_worker_room_pct));
+        let margin = (self.risk == Risk::High).then_some(HIGH_RISK_PERCENT);
+        let maxima = (gates.iter())
+            .filter(|gate| gate.kind == LimitGateKind::OverflowMaximum)
+            .filter(|gate| gate.gate.window.as_deref() == Some(window))
+            .map(|gate| gate.limit_percent);
+        let room = self.room.percent(self.purpose);
+        let stops = [Some(room), account.ceiling, margin];
+        f64::from(
+            stops
+                .into_iter()
+                .chain(maxima)
+                .flatten()
+                .fold(start, u8::min),
+        )
+    }
+
+    /// When a window at its rate since `samples[0]` reaches the stop before its own reset.
+    fn projected(
+        &self,
+        account: &PlanAccount,
+        gates: &[AccountPlanGate],
+        window: &AccountLimitWindow,
+        samples: &[(i64, f64)],
+    ) -> Option<Pace> {
+        let (&(from, before), &(at, used)) = (samples.first()?, samples.last()?);
+        let per_ms = (used - before) / (at - from) as f64;
+        if at <= from || per_ms <= 0.0 {
+            return None;
+        }
+        let stop = self.stop(account, gates, &window.name);
+        // Compared before the sum: a use that barely moves needs longer than a timestamp holds.
+        let delay = ((stop - used).max(0.0) / per_ms).ceil();
+        let left = reset(window)?.saturating_sub(at) as f64;
+        (delay < left).then(|| Pace {
+            account_id: account.id.clone(),
+            window: window.name.clone(),
+            percent_per_hour: per_ms * HOUR_MS as f64,
+            stops_at: at + delay as i64,
+        })
+    }
+
+    /// The week of the account that runs out first at the rate of the last six hours, if one does.
+    fn weekly_pace(
+        &self,
+        account: &PlanAccount,
+        gates: &[AccountPlanGate],
+        model: &str,
+    ) -> Option<Pace> {
+        let reading = account.reading.as_ref()?;
+        weekly(account.windows(model))
+            .filter_map(|window| {
+                let samples = forecast::cycle(&account.history, reading, window);
+                let &(now, used) = samples.last()?;
+                // The newest sample that is six hours old, and not much older.
+                let first = samples.iter().rposition(|(at, _)| {
+                    (PACE_SPAN_MS..=PACE_SPAN_MS + forecast::MAX_GAP).contains(&(now - at))
+                })?;
+                // A burst at the start of a week says little about its other days.
+                self.projected(account, gates, window, &samples[first..])
+                    .filter(|pace| {
+                        used >= WEEK_BARELY_USED
+                            || pace.stops_at <= now.saturating_add(BARELY_USED_REACH_MS)
+                    })
+            })
+            .min_by_key(|pace| pace.stops_at)
+    }
+}
+
+/// Why new agents leave an account alone now or take another one first.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Slowed {
+    pub(crate) reason: SlowReason,
+    pub(crate) window: String,
+    /// The window binds one group of the client's models; the others can still start.
+    pub(crate) some_models: bool,
+    pub(crate) used_percent: f64,
+    /// The reset of the window, if it is known.
+    pub(crate) until: Option<i64>,
+    /// `WeeklyPace` alone: when new starts end at this rate.
+    pub(crate) runs_out_at: Option<i64>,
+}
+
+/// An account as Limits shows it: for a new worker at medium risk, in no project.
+pub(crate) struct ForNewWorkers<'a> {
+    pub(crate) policy: &'a ActivePolicy,
+    pub(crate) room: Room,
+    pub(crate) at: i64,
+}
+
+impl ForNewWorkers<'_> {
+    fn slowing(&self, risk: Risk) -> Slowing<'_> {
+        Slowing {
+            policy: self.policy,
+            room: self.room,
+            purpose: Purpose::Start,
+            risk,
+        }
+    }
+
+    /// Whether the weekly pace is asked of a client, which takes the history of its accounts.
+    pub(crate) fn follows_pace(&self, client: AccountClient) -> bool {
+        self.policy.while_lasts_models(client).next().is_some()
+    }
+
+    /// The percentage points of a window that new workers can still use.
+    pub(crate) fn room_left(&self, account: &PlanAccount, window: &AccountLimitWindow) -> f64 {
+        let stop = self
+            .slowing(Risk::Medium)
+            .stop(account, &account.gates, &window.name);
+        gate::percent(window).map_or(0.0, |used| (stop - used).max(0.0))
+    }
+
+    /// The reasons in the order of the windows. One that keeps every new worker out of a window
+    /// leaves the others of that window nothing to add.
+    pub(crate) fn slowed(&self, account: &PlanAccount) -> Vec<Slowed> {
+        let paces: Vec<Pace> = (self.policy.while_lasts_models(account.client))
+            .filter_map(|model| {
+                self.slowing(Risk::Medium)
+                    .weekly_pace(account, &account.gates, model)
+            })
+            .collect();
+        // The high-risk margin comes last, after the ones that hold at any risk.
+        let margins = self.slowing(Risk::High).margins(&account.id, true);
+        let mut slowed = Vec::new();
+        for window in account.reading.iter().flat_map(|reading| &reading.windows) {
+            let Some(used) = gate::percent(window) else {
+                continue;
+            };
+            let mut add = |reason, runs_out_at| {
+                slowed.push(Slowed {
+                    reason,
+                    window: window.name.clone(),
+                    some_models: account.model_group(window).is_some(),
+                    used_percent: used,
+                    until: reset(window),
+                    runs_out_at,
+                });
+            };
+            let margin = margins.iter().find(|margin| (margin.full)(used));
+            if let Some(margin) = margin {
+                add(margin.reason, None);
+                if margin.reason != SlowReason::HighRiskMargin {
+                    continue;
+                }
+            }
+            if window.name == CLAUDE_WEEK && nearly_used_week(account, self.at).is_some() {
+                add(SlowReason::ClaudeWeekSpare, None);
+            }
+            if let Some(pace) = paces.iter().find(|pace| pace.window == window.name) {
+                add(SlowReason::WeeklyPace, Some(pace.stops_at));
+            }
+        }
+        slowed
+    }
 }
 
 struct Pick<'a> {
@@ -970,6 +1258,15 @@ struct Pick<'a> {
 }
 
 impl Pick<'_> {
+    fn slowing(&self) -> Slowing<'_> {
+        Slowing {
+            policy: self.policy,
+            room: self.snapshot.room_percent,
+            purpose: self.request.purpose,
+            risk: self.risk,
+        }
+    }
+
     fn exception(&self) -> Option<&Exception> {
         match &self.request.intent {
             Intent::Override {
@@ -1000,7 +1297,7 @@ impl Pick<'_> {
         }
         let table = |kind| -> Vec<Row> {
             (self.policy.options(&self.request.project_id, kind).iter())
-                .map(|option| self.row(kind, option))
+                .map(|option| self.row(kind, option, false))
                 .collect()
         };
         let usable = |rows: &[Row]| rows.iter().any(|row| row.usable);
@@ -1010,6 +1307,9 @@ impl Pick<'_> {
             rows.extend(table(self.policy.fallback_kind));
         }
         let (wanted, tier) = match intent {
+            Intent::Successor(_) | Intent::Retry(_, Failure::Limit) => {
+                return Ok(self.own_first(rows));
+            }
             Intent::Retry(_, Failure::Model) if !usable(&rows) => return Err("no_stronger_option"),
             Intent::New { .. } | Intent::Retry(..) => return Ok(rows),
             Intent::Override { tuple, .. } => (tuple, None),
@@ -1039,13 +1339,64 @@ impl Pick<'_> {
             risk: vec![self.risk],
             while_lasts: false,
         };
-        let mut row = self.row(self.kind, &option);
+        let mut row = self.row(self.kind, &option, false);
         row.item.tier = tier;
         rows.push(row);
         Ok(rows)
     }
 
-    fn row(&self, kind: Kind, option: &PickOption) -> Row {
+    /// The agent's own pairs before the table, which does not offer them a second time.
+    fn own_first(&self, mut table: Vec<Row>) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for tuple in self.request.pairs() {
+            let option = PickOption {
+                client: tuple.client,
+                model: tuple.model.clone(),
+                tier: 0,
+                effort: self.own_effort(tuple),
+                risk: vec![self.risk],
+                while_lasts: false,
+            };
+            let mut row = self.row(self.kind, &option, true);
+            let listed = |item: &Row| item.item.is(&row.item.tuple);
+            let tier = table.iter().find(|item| listed(item));
+            row.item.tier = tier.map_or_else(
+                || self.request.prior().and_then(|prior| prior.tier),
+                |listed| listed.item.tier,
+            );
+            table.retain(|item| !listed(item));
+            rows.push(row);
+        }
+        if !matches!(&self.request.intent, Intent::Successor(successor) if !successor.table) {
+            rows.append(&mut table);
+        }
+        rows
+    }
+
+    /// The effort an agent's own pair runs at: its own, down to the owner's ceiling, at the
+    /// nearest level the model has. The one of an unknown effort is pinned as for the table.
+    fn own_effort(&self, tuple: &Tuple) -> Option<Effort> {
+        if encoded(tuple.client, &tuple.model).1.is_some() {
+            return tuple.effort;
+        }
+        let pinned = if self.risk == Risk::High {
+            Effort::High
+        } else {
+            Effort::Medium
+        };
+        let ceiling = self.effort_ceiling(tuple.client, &tuple.model);
+        let wanted = tuple.effort.unwrap_or(pinned).min(ceiling);
+        let levels = (self.snapshot.profile(tuple))
+            .map_or(&[][..], |profile| &profile.efforts)
+            .iter()
+            .copied()
+            .filter(|level| *level <= ceiling);
+        let below = levels.clone().filter(|level| *level <= wanted).max();
+        Some(below.or(levels.min()).unwrap_or(wanted))
+    }
+
+    /// `own`: a pair of the agent, which the table's filters of risk do not concern.
+    fn row(&self, kind: Kind, option: &PickOption, own: bool) -> Row {
         let tuple = Tuple {
             client: option.client,
             model: option.model.clone(),
@@ -1065,18 +1416,18 @@ impl Pick<'_> {
         if !option.risk.contains(&self.risk) {
             reasons.push("risk_not_allowed");
         }
-        if self.risk == Risk::High && effort.is_some_and(|effort| effort < Effort::High) {
+        if !own && self.risk == Risk::High && effort.is_some_and(|effort| effort < Effort::High) {
             reasons.push("effort_below_risk");
         }
         // The tuple a later attempt follows keeps the tier it ran at, whatever the table says now.
-        let own = (self.request.prior()).filter(|prior| prior.tuple.runs(&tuple, effort));
-        let tier = own.map_or(Some(option.tier), |prior| prior.tier);
+        let same = (self.request.prior()).filter(|prior| prior.tuple.runs(&tuple, effort));
+        let tier = same.map_or(Some(option.tier), |prior| prior.tier);
         let mut same_tier = false;
         if let Intent::Retry(prior, Failure::Model) = &self.request.intent {
             let before = prior.tuple.effective();
             let more_effort = before.is_some() && effort > before;
             match prior.tier {
-                _ if own.is_some() => reasons.push("not_stronger"),
+                _ if same.is_some() => reasons.push("not_stronger"),
                 Some(tier) if option.tier > tier => {}
                 Some(tier) if option.tier == tier && more_effort => same_tier = true,
                 _ => reasons.push("not_stronger"),
@@ -1086,7 +1437,8 @@ impl Pick<'_> {
 
         let excepted = |exception: &Exception| exception.tuple.runs(&tuple, effort);
         if !self.exception().is_some_and(excepted) {
-            if is_fable(&option.model) && !self.policy.owner.allow_fable {
+            // The agent's own pair is asked on each account: its session may go on there.
+            if !own && self.fable_forbidden(&option.model) {
                 reasons.push("fable_not_allowed");
             }
             if effort.is_some_and(|effort| effort > ceiling) {
@@ -1132,7 +1484,12 @@ impl Pick<'_> {
             while_lasts: option.while_lasts,
             usable,
             same_tier,
+            own,
         }
+    }
+
+    fn fable_forbidden(&self, model: &str) -> bool {
+        is_fable(model) && !self.policy.owner.allow_fable
     }
 
     fn effort_ceiling(&self, client: AccountClient, model: &str) -> Effort {
@@ -1218,6 +1575,7 @@ impl Pick<'_> {
     /// Every row on every account, in the order they are preferred.
     fn rank(&self, rows: &[Row]) -> (Vec<Candidate>, Option<SlowedFrom>) {
         let reserve = self.claude_reserve();
+        let pairs = self.request.pairs().len();
         let pools = [Pool::Primary, Pool::Overflow].map(|pool| (pool, self.pool(pool)));
         let (mut ranked, mut unplaced) = (Vec::new(), Vec::new());
         for (order, row) in rows.iter().enumerate() {
@@ -1241,9 +1599,8 @@ impl Pick<'_> {
                     item.pace.clone_from(&pace);
                     item.reserve = reserve.clone().filter(|_| claude);
                     item.week_spare = spare.as_ref().and_then(|(id, used)| {
-                        let own = claude_week(account, self.snapshot.at)?;
-                        (own >= WEEK_NEARLY_USED).then(|| WeekSpare {
-                            used_percent: own,
+                        Some(WeekSpare {
+                            used_percent: nearly_used_week(account, self.snapshot.at)?,
                             other_account_id: id.clone(),
                             other_used_percent: *used,
                         })
@@ -1251,6 +1608,7 @@ impl Pick<'_> {
                     let [resumed, same_account, same_tuple] = self.preferred(&item, account);
                     let key = Rank {
                         resumed: Reverse(resumed),
+                        pair: order.min(pairs),
                         pool: *pool,
                         same: Reverse((same_account, same_tuple)),
                         same_tier: row.same_tier,
@@ -1271,12 +1629,10 @@ impl Pick<'_> {
         }
         let unslowed = self.unslowed(&ranked);
         // Overflow waits for the whole primary pool, whatever tuple was asked for. Only the same
-        // verified session goes on where it runs.
-        let primary =
-            (ranked.iter()).any(|(_, item)| item.pool == Some(Pool::Primary) && item.eligible());
+        // verified session goes on where it runs, and an agent's own pair waits for no other.
+        let primary = first_primary(&ranked, Candidate::eligible);
         for (key, item) in &mut ranked {
-            let waits =
-                primary && item.pool == Some(Pool::Overflow) && key.resumed == Reverse(false);
+            let waits = key.waits(primary);
             let reasons = waits.then_some("primary_available").into_iter();
             let reasons = reasons.chain(self.not_requested(item));
             item.blockers.extend(reasons.map(Blocker::never));
@@ -1302,11 +1658,10 @@ impl Pick<'_> {
         let could = |item: &Candidate| {
             (item.blockers.iter()).all(|blocker| SlowReason::blocks(blocker.reason)) && whole(item)
         };
-        let primary = (ranked.iter()).any(|(key, item)| key.pool == Pool::Primary && could(item));
+        let primary = first_primary(ranked, could);
         (ranked.iter())
             .filter(|(key, item)| {
-                let waits = primary && key.pool == Pool::Overflow && !key.resumed.0;
-                could(item) && !waits && self.not_requested(item).is_none()
+                could(item) && !key.waits(primary) && self.not_requested(item).is_none()
             })
             .map(|(key, _)| *key)
             .min_by_key(|key| key.unslowed())
@@ -1330,7 +1685,10 @@ impl Pick<'_> {
         let named = |name: &str| item.windows.iter().find(|window| window.name == name);
         // The margin that ends last says when a start is possible again.
         let mut last: Option<SlowedFrom> = None;
-        for margin in self.margins(&account_id, item.session == SessionUse::New) {
+        for margin in self
+            .slowing()
+            .margins(&account_id, item.session == SessionUse::New)
+        {
             for window in item.windows.iter().filter(|window| {
                 window.used_percent.is_some_and(|used| (margin.full)(used))
                     && window
@@ -1395,7 +1753,7 @@ impl Pick<'_> {
                 tuple, account_id, ..
             } => (tuple, account_id.as_ref()),
             Intent::Continue(prior) => (&prior.tuple, None),
-            Intent::New { .. } | Intent::Retry(..) => return None,
+            Intent::New { .. } | Intent::Retry(..) | Intent::Successor(_) => return None,
         };
         if !item.is(tuple) {
             return Some("tuple_not_requested");
@@ -1406,29 +1764,32 @@ impl Pick<'_> {
 
     /// Whether a later attempt goes on in its session here, prefers the account, or the tuple.
     fn preferred(&self, item: &Candidate, account: &PlanAccount) -> [bool; 3] {
-        let (prior, binding) = match &self.request.intent {
+        let prior = match &self.request.intent {
             Intent::Continue(prior)
-            | Intent::Retry(prior, Failure::Review | Failure::Env | Failure::Brief) => {
-                (prior, true)
-            }
-            Intent::Retry(prior, Failure::Limit) => (prior, false),
+            | Intent::Retry(prior, Failure::Review | Failure::Env | Failure::Brief) => prior,
             _ => return [false; 3],
         };
         let same = item.is(&prior.tuple);
-        let bound = binding && same && account.id == prior.account_id;
+        let bound = same && account.id == prior.account_id;
         [bound && item.session == SessionUse::Resume, bound, same]
     }
 
-    fn session(&self, item: &Candidate, account: &PlanAccount) -> SessionUse {
-        let prior = match &self.request.intent {
-            Intent::Continue(prior)
-            | Intent::Retry(prior, Failure::Review | Failure::Env | Failure::Limit)
-                if prior.session_verified && item.is(&prior.tuple) =>
-            {
-                prior
+    /// `own`: a pair of the agent, on which its session goes on whatever effort it gets.
+    fn session(&self, item: &Candidate, own: bool, account: &PlanAccount) -> SessionUse {
+        let (prior, same) = match &self.request.intent {
+            Intent::Continue(prior) | Intent::Retry(prior, Failure::Review | Failure::Env) => {
+                (prior, item.is(&prior.tuple))
+            }
+            Intent::Retry(prior, Failure::Limit) => (prior, own),
+            Intent::Successor(Successor { prior, fresh, .. }) => {
+                let same = own && item.tuple.client == prior.tuple.client;
+                (prior, same && !fresh.contains(&account.id))
             }
             _ => return SessionUse::New,
         };
+        if !(same && prior.session_verified) {
+            return SessionUse::New;
+        }
         match self.snapshot.profile(&item.tuple) {
             Some(profile)
                 if account.id == prior.account_id
@@ -1451,7 +1812,7 @@ impl Pick<'_> {
         maximum: Option<&OverflowRule>,
     ) -> Candidate {
         let mut item = row.item.clone();
-        item.session = self.session(&item, account);
+        item.session = self.session(&item, row.own, account);
         item.account_id = Some(account.id.clone());
         item.pool = Some(pool);
         if let Some(reason) = (self.account_check)(&item) {
@@ -1462,6 +1823,9 @@ impl Pick<'_> {
         // A pause stops new sessions. A verified one may go on.
         if new && (self.policy).model_paused(&self.request.project_id, *client, model) {
             item.blockers.push(Blocker::never("model_paused"));
+        }
+        if new && row.own && self.fable_forbidden(model) {
+            item.blockers.push(Blocker::never("fable_not_allowed"));
         }
         let windows = account.windows(model);
         item.blockers.extend(self.account_blockers(account));
@@ -1506,10 +1870,7 @@ impl Pick<'_> {
             window: None,
             at: self.snapshot.at,
         };
-        if let Intent::Retry(prior, Failure::Limit) = &self.request.intent
-            && prior.account_id == account.id
-            && stops.is_empty()
-        {
+        if self.request.stopped_on() == Some(account.id.as_str()) && stops.is_empty() {
             stops.push(&unrecorded);
         }
         blockers.extend(
@@ -1545,37 +1906,6 @@ impl Pick<'_> {
         Some(Blocker::at("stopped_at_limit", lifts))
     }
 
-    /// What the account keeps back near its limits, for this request.
-    fn margins(&self, account: &str, new_session: bool) -> Vec<Margin> {
-        let (room, purpose) = (self.snapshot.room_percent, self.request.purpose);
-        let mut margins = vec![Margin {
-            reason: SlowReason::NoRoom,
-            full: Box::new(move |used| room.full(purpose, used)),
-        }];
-        let rule = self.policy.account_rule(account);
-        let stop = 100.0 - f64::from(rule.reserve_pct);
-        if rule.reserve_pct > 0 {
-            margins.push(Margin {
-                reason: SlowReason::ReserveReached,
-                full: Box::new(move |used| used >= stop),
-            });
-        }
-        let start = stop - f64::from(rule.new_worker_room_pct);
-        if new_session && rule.new_worker_room_pct > 0 {
-            margins.push(Margin {
-                reason: SlowReason::NewWorkerRoom,
-                full: Box::new(move |used| used > start),
-            });
-        }
-        if self.risk == Risk::High {
-            margins.push(Margin {
-                reason: SlowReason::HighRiskMargin,
-                full: Box::new(|used| used >= f64::from(HIGH_RISK_PERCENT)),
-            });
-        }
-        margins
-    }
-
     /// Plan gates, the room verdict, the configured reserve and the high-risk margin over the
     /// windows that govern the model, at full precision.
     fn quota_blockers(
@@ -1602,7 +1932,7 @@ impl Pick<'_> {
             // The launch gate's rule, over the windows of the model's group.
             blockers.extend(over("vendor_limit_reached", &|used| used >= 100.0));
         }
-        let margins = self.margins(&account.id, new_session);
+        let margins = self.slowing().margins(&account.id, new_session);
         let (room, margins) = margins.split_at(1);
         let room = room
             .iter()
@@ -1640,81 +1970,16 @@ impl Pick<'_> {
         Some(Blocker::at("burst_cap", ends[over]))
     }
 
-    /// The vendor use in a window at which new starts on the account end: an overflow maximum
-    /// counts in its own window. A project share is not projected, because it moves with the
-    /// other projects' use.
-    fn stop(&self, account: &PlanAccount, gates: &[AccountPlanGate], window: &str) -> f64 {
-        let rule = self.policy.account_rule(&account.id);
-        let start =
-            100_u8.saturating_sub(rule.reserve_pct.saturating_add(rule.new_worker_room_pct));
-        let margin = (self.risk == Risk::High).then_some(HIGH_RISK_PERCENT);
-        let maxima = (gates.iter())
-            .filter(|gate| gate.kind == LimitGateKind::OverflowMaximum)
-            .filter(|gate| gate.gate.window.as_deref() == Some(window))
-            .map(|gate| gate.limit_percent);
-        let room = self.snapshot.room_percent.percent(self.request.purpose);
-        let stops = [Some(room), account.ceiling, margin];
-        f64::from(
-            stops
-                .into_iter()
-                .chain(maxima)
-                .flatten()
-                .fold(start, u8::min),
-        )
-    }
-
-    /// When a window at its rate since `samples[0]` reaches the stop before its own reset.
-    fn projected(
-        &self,
-        account: &PlanAccount,
-        gates: &[AccountPlanGate],
-        window: &AccountLimitWindow,
-        samples: &[(i64, f64)],
-    ) -> Option<Pace> {
-        let (&(from, before), &(at, used)) = (samples.first()?, samples.last()?);
-        let per_ms = (used - before) / (at - from) as f64;
-        if at <= from || per_ms <= 0.0 {
-            return None;
-        }
-        let stop = self.stop(account, gates, &window.name);
-        let stops_at = at + ((stop - used).max(0.0) / per_ms).ceil() as i64;
-        reset(window)
-            .is_some_and(|reset| stops_at < reset)
-            .then(|| Pace {
-                account_id: account.id.clone(),
-                window: window.name.clone(),
-                percent_per_hour: per_ms * HOUR_MS as f64,
-                stops_at,
-            })
-    }
-
     /// A `while_lasts` row goes back when every account that could start it runs out of its week
     /// at the rate of the last six hours. One account without that evidence keeps the row.
     fn weekly_pace(&self, row: &Row, group: &[Placed<'_>]) -> Vec<Pace> {
         if !row.while_lasts {
             return Vec::new();
         }
+        let slowing = self.slowing();
         let paces: Option<Vec<_>> = (group.iter())
             .filter(|(_, _, item)| item.eligible())
-            .map(|(_, account, item)| {
-                let reading = account.reading.as_ref()?;
-                weekly(account.windows(&item.tuple.model))
-                    .filter_map(|window| {
-                        let samples = forecast::cycle(&account.history, reading, window);
-                        let &(now, used) = samples.last()?;
-                        // The newest sample that is six hours old, and not much older.
-                        let first = samples.iter().rposition(|(at, _)| {
-                            (PACE_SPAN_MS..=PACE_SPAN_MS + forecast::MAX_GAP).contains(&(now - at))
-                        })?;
-                        // A burst at the start of a week says little about its other days.
-                        self.projected(account, &item.gates, window, &samples[first..])
-                            .filter(|pace| {
-                                used >= WEEK_BARELY_USED
-                                    || pace.stops_at <= now.saturating_add(BARELY_USED_REACH_MS)
-                            })
-                    })
-                    .min_by_key(|pace| pace.stops_at)
-            })
+            .map(|(_, account, item)| slowing.weekly_pace(account, &item.gates, &item.tuple.model))
             .collect();
         paces.unwrap_or_default()
     }
@@ -1771,7 +2036,10 @@ impl Pick<'_> {
         let pace = reading
             .windows
             .iter()
-            .filter_map(|window| self.projected(account, &account.gates, window, &cycle(window)))
+            .filter_map(|window| {
+                self.slowing()
+                    .projected(account, &account.gates, window, &cycle(window))
+            })
             .min_by_key(|pace| pace.stops_at)?;
         (pace.stops_at < next_reset_at).then(|| Reserve {
             pace,
@@ -1860,6 +2128,11 @@ fn claude_week(account: &PlanAccount, at: i64) -> Option<f64> {
     let windows = &account.reading.as_ref()?.windows;
     let window = windows.iter().find(|window| window.name == CLAUDE_WEEK)?;
     gate::percent(window).filter(|_| reset(window).is_none_or(|reset| reset > at))
+}
+
+/// The same, when another Claude subscription with a spare week goes before this one.
+fn nearly_used_week(account: &PlanAccount, at: i64) -> Option<f64> {
+    claude_week(account, at).filter(|used| *used >= WEEK_NEARLY_USED)
 }
 
 fn weekly(windows: Vec<&AccountLimitWindow>) -> impl Iterator<Item = &AccountLimitWindow> {

@@ -161,7 +161,7 @@ In the first two cases `--project` is not needed, and one that names another pro
 | `ade` outside, without one | `cli-approval` without `proof` | `cli` via `cli-approval` |
 | Anything else in a role tab that connects as `peer` | `peer`, or no `auth` | `role` via `peer`, with the bound hook grants of 3.3 |
 
-`set` and `session` are new optional fields of `Principal`, and `role` may now come via `peer`. The kind `duty` and the scheme `owner-credential` stay reserved: a duty role is a `role` whose set is `duty`.
+`set` and `session` are new optional fields of `Principal`, and `role` may now come via `peer`. The scheme `owner-credential` stays reserved. No connection has the kind `duty`: a duty role is a `role` whose set is `duty`, and the kind marks the core's own restart of a role inside the core (recovery.md).
 
 The feature is `control` (core-ipc 2.7). A core enables it only together with `agents` and `accounts`, and only where 3.3 allows it. Principals `role` and `cli` may negotiate `agents`, `accounts`, `usage`, `control` and `tasks`. Use the hook grants of 3.3 for a role via `peer` and the operation sets of 4.3 and tasks 7.3 for capability and CLI principals.
 
@@ -279,7 +279,7 @@ On the ADE-228 `origin/main` baseline (`0463df079a85c8657d4d17114dab2af14ee1a95b
 | Value | Wire | Default | Labels |
 | --- | --- | --- | --- |
 | Answer language | `profile.answer_language`: `ru`, `en` or `null` | `null`. ADE passes nothing and the client's own settings decide. | **Answer language** («Язык ответов»): **As the client** («Как у клиента»), **Russian** («Русский»), **English** («Английский») |
-| Permissions | `profile.permission`: `default` or `full` | `default`. ADE passes no permission flag and the client starts in the mode its own settings choose, as it does today. | **Permissions** («Права»): **As the client** («Как у клиента»), **Full access** («Полный доступ») |
+| Permissions | `profile.permission`: `default` or `full` | `default`. ADE passes no permission flag and the client starts in the mode its own settings choose, as it does today. Whether it asks then is `agent.client_prompts` (adapters 2.1.3). | **Permissions** («Права»): **As the client** («Как у клиента»), **Full access** («Полный доступ») |
 
 The language list is closed: ADE maps each code to the client's own wording and never sends free text to a client. A role with no stored profile reads as `{answer_language: null, permission: "default"}`, and its launches are the same as before this contract. This holds for every role that exists, whatever the app-wide setting below says at that moment; the setting is read only when a role is created.
 
@@ -317,7 +317,7 @@ A running generation is not touched by any of this.
 | --- | --- | --- |
 | P | the caller's project: its roles, tabs and worktrees | `{kind: "project", project_id}` |
 | T | the caller's team: roles of its project with the set `worker` or `reviewer` whose starter is the caller's role, a caller from outside, or a role that was removed; their tabs | `{kind: "team", project_id, role_id?}` |
-| S | the caller's own role and tab | `{kind: "role", role_id}` |
+| S | the caller's own role, its tab and the folder it works in: the main one when the role has no `worktree_id` | `{kind: "role", role_id}` |
 | L | whoever leads the caller: the role that started it; when that is the owner, a caller from outside or a removed role, the project's roles with the set `lead` or `pm` | `{kind: "leads", role_id}` |
 | own | requests the caller made itself | `{kind: "requester"}` |
 
@@ -340,12 +340,12 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `settings.set`, `settings.reset` (except **agent_mode** and other **owner_only** settings) | all | all | all | all | all | all | no |
 | `control.approval.wait`, `operation.get` | own | own | own | own | own | own | own |
 | `project.list` | no | no | no | no | no | no | all |
-| `project.ci`, `role.list`, `terminal.list`, `worktree.list`, `worktree.cleanup.plan` | P | P | P | P | P | P | all |
+| `project.ci`, `role.list`, `terminal.list`, `worktree.list`, `worktree.cleanup.plan`, `worktree.cleanup.log` | P | P | P | P | P | P | all |
 | `usage.limits`, `usage.spend`, `usage.models` | P | P | P | P | P | P | all |
 | `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
 | `pick.history` | P | P | P | P | P | P | no |
 | `project.run.show`, `project.run.set`, `project.run.clear` | P | P | P | P | P | P | no |
-| `terminal.read`, `dialogue.read` | P | P | P | S | S | S | all |
+| `terminal.read`, `dialogue.read`, `worktree.changes` | P | P | P | S | S | S | all |
 | `terminal.wait` | P | P | P | L | L | no | all |
 | `agent.start` * | P | T | no | no | no | no | ask |
 | `agent.relaunch` * | P | T | P | no | no | no | ask |
@@ -357,7 +357,7 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `worktree.remove` * | P | P | no | no | no | no | ask |
 | `control.session.open` | no | no | no | no | no | no | ask |
 
-- `worker` and `reviewer` read only their own tab and dialogue. Event: a reviewer reads the author's reasoning and reviews the story in place of the change.
+- `worker` and `reviewer` read only their own tab and dialogue, and the unsaved changes of their own folder (core-ipc 4.4.10). Event: a reviewer reads the author's reasoning and reviews the story in place of the change.
 - `lead` creates only `worker` and `reviewer` roles, and starts again only roles of its team.
 - **Write in Dialogue** (`managed`, adapters 13.6). `pm` and `lead` may ask for it in `agent.start` of a role they may start anyway, as a role or as a named session; `ade role start --dialogue` sends it. It is off unless asked for. Every check and approval of the start stays, and an approval names the mode (5.3). `duty`, `worker`, `reviewer`, `agent` and `ade` without a session get `permission_denied`, `owner_only`. A role that ran before has a mode, and a later start inherits it: `managed` in an `agent.start` of such a role or in any `agent.relaunch` stays with the owner and the paired phone, and so does `dialogue.turn`. A client without the mode is refused as `unsupported`, `what: managed_dialogue`, also when an account plan picks that client; the role never opens in a terminal instead.
 - The adoption members of `terminal.list` and `agent.start` are reserved for the owner and paired phone. Role, duty and CLI callers receive `permission_denied`, `owner_only` (adapters 9).
@@ -371,7 +371,7 @@ The `window_close` operations are owner-only (core-ipc 4.10). The local owner ca
 
 Everything not in 4.3 stays with the owner's window and phone, among it: `project.register`, `project.remove`, `project.create`, `core.*`, every `account.*` operation, `notifications.*`, `lan.*`, `device.*`, `agent.handover_confirm`, and for tabs `terminal.create`, `terminal.attach`, `terminal.input`, `terminal.resize`, `terminal.signal`, `terminal.close`, `terminal.respawn` and `terminal.rename`. Event for raw input: an agent's keystroke answers a permission dialog in another agent's tab. `events.subscribe` is not in a set, so nothing is pushed to a role's connection and core-ipc 3.2's filter on delivered events has nothing to filter in this version.
 
-New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`, `role.set_profile`, `role.apply_permission_default`. `worktree.pin` and the three cleanup settings (core-ipc 4.4.9) are the owner's too; the paired phone gets `worktree.pin`, `worktree.cleanup.plan` and `worktree.cleanup.log`, and reads the mode from the plan. ADE-274 adds `role.recovery.set` (recovery.md): the window and the paired phone save a role's recovery switches and authority, and every role and `ade` caller is refused with `owner_only`.
+New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`, `role.set_profile`, `role.apply_permission_default`. `worktree.pin` and the three cleanup settings (core-ipc 4.4.9) are the owner's too; the paired phone gets `worktree.pin`, `worktree.cleanup.plan` and `worktree.cleanup.log`, and reads the mode from the plan. With feature `worktree_changes` it gets `worktree.changes` as well. ADE-274 adds `role.recovery.set` (recovery.md): the window and the paired phone save a role's recovery switches and authority, and every role and `ade` caller is refused with `owner_only`.
 
 A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains exactly these: the ten above, `role.keep`, `role.reap`, `terminal.read` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
 
@@ -635,7 +635,7 @@ ADE observes the status line’s context usage for display and records an observ
 
 Before either manual or automatic compaction, ADE's synchronous `PreCompact` command returns a short plain-text instruction on stdout and exits 0. It asks the summary to keep the active task and worktree, current decisions and corrections, unresolved blockers, the last check and its result, and the next action. It uses the admitted hook exchange below and returns no output if admission fails. It never blocks compaction. [Claude Code PreCompact output](https://code.claude.com/docs/en/hooks#precompact-output).
 
-For opted-in Claude roles on qualified launches, ADE extends its per-launch `SessionStart` command in the generated `--settings` file and adds the `PreCompact` command. For an actual compact start (the vendor's `compact` matcher) the core admits that report and reads the current approved sources, including when the user or client started compaction. The other starts continue through `adapter.report` with empty stdout. On success the synchronous compact-start command emits one JSON object with `hookSpecificOutput.hookEventName: "SessionStart"` and `hookSpecificOutput.additionalContext`. [Claude Code SessionStart decision control](https://code.claude.com/docs/en/hooks#sessionstart-decision-control).
+For opted-in Claude roles, in the terminal and in the managed dialogue, ADE extends its per-launch `SessionStart` command in the generated `--settings` file and adds the `PreCompact` command. For an actual compact start (the vendor's `compact` matcher) the core admits that report and reads the current approved sources, including when the user or client started compaction. The other starts continue through `adapter.report` with empty stdout. On success the synchronous compact-start command emits one JSON object with `hookSpecificOutput.hookEventName: "SessionStart"` and `hookSpecificOutput.additionalContext`. [Claude Code SessionStart decision control](https://code.claude.com/docs/en/hooks#sessionstart-decision-control).
 
 Use one `additionalContext` string of at most 9,000 UTF-16 code units, including headings, paths and instructions to read omitted text. This leaves margin below Claude Code's 10,000-character limit per string. Put corrections first, then the restart instructions and current state, then the approved supplemental rules and latest decisions. Claude reloads the project-root `CLAUDE.md` and unscoped rules from disk. Leave those out of the ADE list. Use the head of corrections and rules, the head and recent tail of the restart file, and the most recent decisions that fit. Keep the selected decision lines in file order so entries stay under their headings. For text that does not fit, print the approved file path and tell the role to read the omitted section before resuming work. If a file disappears, name the omission and still return the other excerpts. Validate at configuration time that the combined file pointers fit within 2,000 UTF-16 code units. Event: a long list of supplemental paths would otherwise use up the space for corrections and restart instructions. [Claude Code hook JSON output limit](https://code.claude.com/docs/en/hooks#json-output), [what survives compaction](https://code.claude.com/docs/en/context-window#what-survives-compaction).
 
@@ -647,7 +647,7 @@ The registration works for created, adopted and kept Claude homes through the la
 
 | Client and evidence version | Native compaction and ADE support |
 | --- | --- |
-| Claude Code 2.1.345, the version of the [adapter recording](adapters.md#136-fixtures) | Claude Code owns both idle and context-pressure compaction. ADE observes qualified sessions and provides the approved context through its hooks. The adapter recording establishes the version to qualify. Native idle firing and delivery of the reread are unverified on that pin. |
+| Claude Code 2.1.357 in the terminal, 2.1.345 in the managed dialogue | Claude Code owns both idle and context-pressure compaction. ADE provides the approved context through its hooks. Delivery is recorded for a full context and for `/compact`, as described below. Idle compaction is not recorded. |
 | Codex CLI 0.177.3 | Codex compacts history at its configured token limit or model default. Its core queues a compact `SessionStart`. R7-CX covers the future ADE reread. [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference#model-auto-compact-token-limit), [pinned compact-start queue](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/session/mod.rs#L5442-L5445). |
 | Qwen Code 0.29.9 | Qwen compresses history during a turn as context fills. [Pinned Qwen implementation](https://github.com/QwenLM/qwen-code/blob/v0.29.9/packages/core/src/core/client.ts#L6749-L6767) for manual compression and [automatic compression](https://github.com/QwenLM/qwen-code/blob/v0.29.9/packages/core/src/core/client.ts#L5121-L5125), [Qwen context settings](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/#context). |
 | Antigravity CLI 1.5.28 | Google documents automatic compaction as a thread approaches the model’s context limit. The trigger on the pinned ADE recording is unverified. [Google Antigravity context guide](https://antigravity.google/docs/learn/context-and-tokens/#keep-long-sessions-sharp-in-antigravity), [ADE recording](adapters.md#45-antigravity-cli). |
@@ -658,7 +658,15 @@ Anthropic’s 2.1.299 changelog documents terminal idle compaction and gives 2.1
 
 When ADE creates a Claude home, it initializes the home’s `settings.json` with `idleCompaction: true` and `autoCompactWindow: 400000`. `autoCompactWindow` sets the context-pressure window, subject to the model’s cap. The native idle minimum and elapsed time follow Claude’s idle policy. Existing, adopted and kept homes retain their settings. ADE seeds these values only at home creation. Owner settings and managed policy follow the vendor’s normal precedence. Disabling auto-compaction also disables native idle compaction. [Claude Code auto-compact window](https://code.claude.com/docs/en/settings-reference#autocompactwindow), [settings precedence](https://code.claude.com/docs/en/settings#settings-precedence).
 
-First qualify a native Linux launch of the pinned version with an interactive personal Pro or Max login and a one-hour prompt cache. Use the account status evidence in accounts 1.5 to identify the sign-in type and plan. In the recording, establish which settings sources loaded, including the generated hook overlay and any managed policy. Check the local managed settings file and directory and record the client’s Setting sources line. Verify effective idle compaction and auto-compaction settings for that launch. Include the resulting native idle notice, same-session compact hook and reread marker in the next model request. Qualify owner-started and context-pressure compactions on the same launch configuration. Versions or launch profiles without qualification follow the client’s own settings with ADE reread disabled. The deterministic replay has its own qualification for fixture CI. Native activation awaits the recording. [Claude Code managed settings paths](https://code.claude.com/docs/en/managed-settings#where-each-mechanism-stores-the-policy), [prompt cache TTL](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets), [settings sources shown by Claude](https://code.claude.com/docs/en/settings#check-what-loaded).
+The terminal and the managed dialogue of a Claude role get the hooks on every launch of a role that has the setting; the client's version does not decide it beyond the adapter's minimum. A real Claude Code with a subscription sign-in was recorded on Linux on 2026-12-23 with ADE's hook overlay and forwarder ([the recording](../../crates/ade-core/tests/fixtures/claude/README.md#compaction-of-a-real-claude-code-ade-564)):
+
+| Recorded | What it shows |
+| --- | --- |
+| Terminal, 2.1.357: `/compact` twice, the second time with a question already queued | One `PreCompact` (`trigger: "manual"`) and one `SessionStart` (`source: "compact"`) for each compaction, with the session id unchanged. The queued question waits for the hook, also when its answer takes 1.2 seconds, so the first request after the compaction holds the files. |
+| Terminal, 2.1.357, and dialogue, 2.1.345: a context that fills up twice within one turn, `autoCompactWindow: 100000` | The same two calls with `trigger: "auto"`. The turn goes on in the same session with the files as they were at that moment. |
+| Dialogue, 2.1.345: `/compact` in a message without `client_composed` | The same two calls with `trigger: "manual"`, and a result that names the message ([adapters 13.6](adapters.md#136-managed-claude-code-dialogue)). |
+
+After every compaction the model named the words of the current files, up to an answer of 8,868 UTF-16 units. Not recorded: idle compaction, words after `/compact`, a managed policy, another system than Linux, and any other version. A version that no longer runs the hooks leaves the role without its files; ADE then has no observed compaction and says nothing about it yet.
 
 #### R7 implementation card
 
@@ -666,7 +674,7 @@ Estimate 1,000–1,500 changed lines including contracts and tests. The implemen
 
 - Role settings and owner-selected source paths in `pty/lifecycle/roles.rs`, `wire/{agents,control,requests}.rs`, `ipc/dispatch.rs`, `ipc/control/{callers,grants}.rs`, `store/{control,entities}.rs` and the existing project settings store. Update `contracts/core-ipc/{agents,common,control,projects,events}.*.json` and `docs/contracts/{adapters,homes,core-ipc,control}.md` for the shipped fields and hook exchange.
 - Reuse status line reports and admit compact starts in `agents/claude.rs`. Implement the hook exchange and bounded reread in `main.rs`, `agents.rs` and new `agents/claude/compaction.rs`. Register the hooks in `agents/claude/launch.rs` and initialize the created-home defaults in `accounts/mod.rs` at `account.create`.
-- Extend `crates/ade-core/tests/claude_adapter.rs` and the recordings under `crates/ade-core/tests/fixtures/claude/`. Cover automatic and owner-started compact hooks, zero synthetic terminal input, admission for the same live generation, and refusal for another generation, wrong session, oversized hook input or unavailable `control`. Cover keep instructions, reread priority and UTF-16 budget, denied paths, disappeared files and per-launch registration for created, adopted and kept homes. Cover disabled reread, missing hook evidence, stale status reports, and unqualified clients. The lead schedules the native qualification recording defined above separately from fixture CI.
+- Extend `crates/ade-core/tests/claude_adapter.rs` and the recordings under `crates/ade-core/tests/fixtures/claude/`. Cover automatic and owner-started compact hooks, zero synthetic terminal input, admission for the same live generation, and refusal for another generation, wrong session, oversized hook input or unavailable `control`. Cover keep instructions, reread priority and UTF-16 budget, denied paths, disappeared files and per-launch registration for created, adopted and kept homes. Cover disabled reread, missing hook evidence, stale status reports, and unqualified clients.
 
 #### Follow-up R7-CX: Codex reread after compaction
 
@@ -685,7 +693,7 @@ Request: `{project_id, role_ids?, dry_run?}`, with 1 to 20 `role_ids`.
 | Considers | the named roles in the caller's scope | `worker` and `reviewer` roles in the caller's scope, up to 20 per call | the `worker` and `reviewer` roles that held a `work` or `review` assignment of that task |
 | Never removes | a standing role; a role that still holds an open assignment | the same, and a role the owner started, one that ever held a `work` or `review` assignment for a task that is open now, and one that never had a task | as unnamed |
 
-A standing role is one whose set is not `worker` or `reviewer`, or that has the `standing` record of projects 5, whatever its set. Event: a designer with the set `worker` finishes one task, and the close removes the seat the owner set up for the project.
+A standing role is one whose set is not `worker` or `reviewer`, or that has the `standing` record of projects 5 or of an [import](import.md), whatever its set. Event: a designer with the set `worker` finishes one task, and the close removes the seat the owner set up for the project.
 
 In every case the role goes only if its generation has ended or never started, or if it is at rest (7.1) at the moment of removal. Each removal runs under the tab's lifecycle lock with the check of 7.1 and the writer's "only if no input arrived" (`stop_if_unchanged`), then does what `role.remove` does. Event: the lead sends one more question in the same second.
 

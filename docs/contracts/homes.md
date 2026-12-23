@@ -395,7 +395,7 @@ A running agent keeps the launch set and the home files it started with.
 
 So Codex is the only client where ADE's own hooks need a file in a home, and only that file unblocks Codex session binding (adapters.md 5.2, O-2, S2-5).
 
-Qualified Claude Code launches add the R7 compaction commands to the same
+Claude Code launches of a role that has the R7 reread add its commands to the same
 overlay for created, adopted and kept homes. Native idle compaction stays
 under Claude's settings. At account creation, ADE seeds a new Claude
 `settings.json` with `idleCompaction: true` and `autoCompactWindow: 400000`.

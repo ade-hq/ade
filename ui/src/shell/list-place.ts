@@ -14,7 +14,13 @@ interface Place {
 }
 
 /** What names a row and the group around it. */
-const names = ["data-kind", "data-project", "data-waiting", "data-role"];
+const names = [
+  "data-kind",
+  "data-project",
+  "data-waiting",
+  "data-role",
+  "data-line",
+];
 const rowNames = names.slice(1).map((name) => `[${name}]`);
 
 /** A section's page scrolls in the shell, and on a phone in the document. */
@@ -56,7 +62,7 @@ function write(place: Place | undefined) {
 
 /** Before a press in a row of «Обзор» or «Агенты» leads elsewhere. */
 export function keepRow(pressed: Element): void {
-  const row = pressed.closest(".waiting-page, .global-roster")
+  const row = pressed.closest(".waiting-page, .project-summary, .global-roster")
     ? pressed.closest(rowNames.join())
     : null;
   if (!row) return;

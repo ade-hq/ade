@@ -132,6 +132,8 @@ impl Turn {
                 return;
             }
             DialogueItem::Error { text, .. } => ("Error", text, 500),
+            // The record keeps what came before it, and the excerpt reads that.
+            DialogueItem::Compaction { .. } => return,
         };
         if self.items.len() >= MAX_ITEMS {
             return;

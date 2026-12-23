@@ -698,6 +698,23 @@ fn check_environment(
     Ok(())
 }
 
+/// The settings of the whole machine that Codex puts above or below the person's.
+pub(crate) fn system_layers(env: &Environment) -> Vec<PathBuf> {
+    system_config_paths(
+        env,
+        &[
+            "/etc/codex/config.toml",
+            "/etc/codex/requirements.toml",
+            "/etc/codex/managed_config.toml",
+        ],
+        &["/Library/Managed Preferences/com.openai.codex.plist"],
+        &[
+            r"OpenAI\Codex\config.toml",
+            r"OpenAI\Codex\requirements.toml",
+        ],
+    )
+}
+
 #[derive(PartialEq, Eq)]
 struct Configuration {
     default: Option<String>,
@@ -729,19 +746,7 @@ fn configuration(
         watch_absence(evidence.as_deref_mut(), &path);
         Ok(())
     };
-    for path in system_config_paths(
-        env,
-        &[
-            "/etc/codex/config.toml",
-            "/etc/codex/requirements.toml",
-            "/etc/codex/managed_config.toml",
-        ],
-        &["/Library/Managed Preferences/com.openai.codex.plist"],
-        &[
-            r"OpenAI\Codex\config.toml",
-            r"OpenAI\Codex\requirements.toml",
-        ],
-    ) {
+    for path in system_layers(env) {
         absent(path)?;
     }
     let path = home.join("config.toml");

@@ -9,9 +9,11 @@ pub(crate) mod lifecycle;
 mod line;
 
 pub(crate) use lifecycle::RecoveryAttempt;
+pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
 mod managed;
+mod open_wait;
 pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
@@ -112,6 +114,8 @@ struct Session {
     moving: Mutex<Option<String>>,
     /// A close asked the move to end at its next step.
     move_cancelled: AtomicBool,
+    /// Stops of the role that wait until its turn ends.
+    pending_stops: std::sync::atomic::AtomicUsize,
     wait_changed: Arc<tokio::sync::Notify>,
 }
 
@@ -140,6 +144,9 @@ struct Running {
     last_task_report: std::sync::atomic::AtomicI64,
     return_stop: Mutex<return_stop::Evidence>,
     turn_processes: turn_processes::TurnProcesses,
+    open_wait: Mutex<open_wait::OpenWait>,
+    /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
+    gate_pending: AtomicBool,
 }
 
 struct CodexTurn {
@@ -621,6 +628,7 @@ impl Manager {
         if !state.profile.current() {
             return Ok(ClaudeReport::DisplayOnly);
         }
+        open_wait::note_wait(service, &mut state, report);
         let verified = state.binding.session.verification == AdapterVerification::Verified;
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.
@@ -889,6 +897,7 @@ impl Manager {
             running: Mutex::new(None),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
+            pending_stops: Default::default(),
             wait_changed: self.wait_changed.clone(),
         })
     }
@@ -990,6 +999,7 @@ impl Manager {
                     terminal.unsent_line = terminal.state == State::Running
                         && adapter.binding.client == AccountClient::ClaudeCode
                         && running.writer.line_stands();
+                    terminal.deaf = terminal.state == State::Running && running.deaf(adapter);
                 } else if terminal.state == State::Running
                     && let Some(monitor) = &running.hand_session
                 {
@@ -1624,7 +1634,7 @@ impl Manager {
                     None,
                     ade_platform::Stage::Core("query_seen"),
                 );
-                let _ = process.writer.priority(reply);
+                let _ = process.writer.answer(reply);
             }
         }
     }
@@ -1854,12 +1864,21 @@ pub(crate) mod tests_hook {
             }
         }
 
+        /// Whether a request parks at the gate within `bound`.
+        pub(crate) fn parks_within(&self, bound: std::time::Duration) -> bool {
+            let state = self.state.lock().expect("gate poisoned");
+            let waited = self
+                .changed
+                .wait_timeout_while(state, bound, |state| !state.0);
+            waited.expect("gate poisoned").0.0
+        }
+
         pub(crate) fn open(&self) {
             self.state.lock().expect("gate poisoned").1 = true;
             self.changed.notify_all();
         }
 
-        fn park(&self) {
+        pub(super) fn park(&self) {
             let mut state = self.state.lock().expect("gate poisoned");
             state.0 = true;
             self.changed.notify_all();

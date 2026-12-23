@@ -17,7 +17,7 @@ use super::{
 };
 
 const DAY: Millis = 86_400_000;
-const RECEIPT_LIFETIME: Millis = 30 * DAY;
+pub(super) const RECEIPT_LIFETIME: Millis = 30 * DAY;
 pub(crate) const TERMINAL_LIFETIME: Millis = 90 * DAY;
 /// A finished account move is kept this long (accounts.md 7).
 const MOVE_LIFETIME: Millis = 90 * DAY;
@@ -338,7 +338,7 @@ fn lookup(
     })
 }
 
-fn operation(row: &Row<'_>) -> Result<OperationRecord, StoreError> {
+pub(super) fn operation(row: &Row<'_>) -> Result<OperationRecord, StoreError> {
     let target = match (row.get("target_kind")?, row.get("target_id")?) {
         (None, None) => None,
         (Some(kind), Some(id)) => Some(OperationTarget { kind, id }),

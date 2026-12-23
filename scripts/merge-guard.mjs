@@ -9,6 +9,12 @@
 // another branch, quick.yml, ADE-116) publishes no gate check at all, so a
 // head with only quick runs has none: it needs the full gate.
 import { execFileSync } from "node:child_process";
+import {
+  browserJobNames,
+  browserShards,
+  engineNames,
+} from "./ci/browser-shards.mjs";
+import { nativeJobNames } from "./ci/native-jobs.mjs";
 import { unitJobNames } from "./ci/quick-evidence.mjs";
 
 const repository = "ade-hq/ade";
@@ -125,21 +131,35 @@ if (
   fail("gate run is not this repository's own gate workflow");
 if (run.head_branch !== "main" && !run.head_branch?.startsWith("full/"))
   fail("gate run is not a push to main or to a full/ branch");
-// The gate job judges the unit jobs as one matrix, so it cannot tell that one of them is gone. A
-// lane that skips them on purpose lists none of their names, and the gate has judged that skip.
-const unitJobs = response
+// The gate job judges a matrix as one job, so it cannot tell that one of its jobs is gone. A lane
+// that skips a matrix on purpose lists none of its names, and the gate has judged that skip.
+const gateRunChecks = response
   .flatMap((page) => page.check_runs)
-  .filter(
-    (check) =>
-      unitJobNames.includes(check.name) &&
-      check.check_suite?.id === gate.check_suite?.id,
-  );
-if (unitJobs.length)
-  for (const name of unitJobNames) {
-    const matches = unitJobs.filter((check) => check.name === name);
+  .filter((check) => check.check_suite?.id === gate.check_suite?.id);
+function requireJobs(names) {
+  for (const name of names) {
+    const matches = gateRunChecks.filter((check) => check.name === name);
     if (matches.length !== 1 || matches[0].conclusion !== "success")
       fail(`gate run has no successful job "${name}"`);
   }
+}
+function requireMatrix(names, isOfMatrix) {
+  if (gateRunChecks.some(({ name }) => isOfMatrix(name))) requireJobs(names);
+}
+requireMatrix(unitJobNames, (name) => unitJobNames.includes(name));
+// These have no matrix, so a lane that skips them lists every one of them as skipped.
+if (
+  gateRunChecks.some(
+    ({ name, conclusion }) =>
+      nativeJobNames.includes(name) && conclusion !== "skipped",
+  )
+)
+  requireJobs(nativeJobNames);
+// By the start of the name: a run that split the tests into fewer shards is refused too.
+for (const engine of Object.keys(browserShards))
+  requireMatrix(browserJobNames(engine), (name) =>
+    name.startsWith(`Browser e2e (${engineNames[engine]}) shard `),
+  );
 if (git("status", "--porcelain", "--untracked-files=all"))
   fail("working tree is not clean");
 if (dry) console.log(`git merge --ff-only ${sha}`);

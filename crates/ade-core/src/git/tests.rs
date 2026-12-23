@@ -24,6 +24,7 @@ use crate::wire::worktrees::{
 
 use super::*;
 
+mod changes;
 mod cleanup;
 
 struct Fixture {
@@ -48,11 +49,12 @@ impl TraceSink for Traced {
 
 impl Fixture {
     fn new() -> Option<Self> {
-        // These fixtures exercise native Linux Git and process supervision.
-        if std::env::consts::OS != "linux" {
+        // These fixtures exercise native Git and process supervision, with shell scripts.
+        if !["linux", "macos"].contains(&std::env::consts::OS) {
             return None;
         }
-        let root = tempfile::tempdir().unwrap();
+        // macOS reaches its temporary folder through a link.
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let root_path = root.path().canonicalize().unwrap();
         let suffix = format!("g{}", &Uuid::now_v7().simple().to_string()[20..]);
         let paths = fake::test_paths(&root_path, &suffix).unwrap();
@@ -101,6 +103,7 @@ impl Fixture {
             traced,
         };
         fixture.git(&fixture.repo, &["init", "--initial-branch=main"]);
+        fixture.git(&fixture.repo, &["config", "maintenance.auto", "false"]);
         fixture.git(&fixture.repo, &["config", "user.name", "ADE Git tests"]);
         fixture.git(
             &fixture.repo,
@@ -295,6 +298,7 @@ fn remove_args(id: &str) -> RemoveArgs {
         delete_branch: None,
         confirm_external: None,
         ignored_digest: None,
+        cleanup: None,
     }
 }
 
@@ -1392,6 +1396,10 @@ fn record(store: &Mutex<Store>, op: Uuid) -> crate::store::OperationRecord {
 fn startup_kills_an_exact_recorded_git_survivor() {
     use ade_platform::{ExitStatus, LaunchSpec, PipedStdio};
 
+    if !ade_platform::can_kill_recovery_survivors() {
+        cleanup::left_out("recovery kills no process on this system");
+        return;
+    }
     let Some(f) = Fixture::new() else {
         return;
     };
@@ -1893,6 +1901,7 @@ fn removal_settlement_table_after_restart() {
             default_branch: Some("main".into()),
             prior_failure: None,
             branch_deleted: false,
+            record: Default::default(),
         }));
         let mut operation = Pending::new(&request, row, phase, effect).unwrap();
         assert!(

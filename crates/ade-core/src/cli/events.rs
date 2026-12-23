@@ -9,15 +9,29 @@ use super::{
     output::{field, items},
     tasks, terminals,
 };
+use crate::{
+    agents::open_wait::standing_set,
+    wire::{common::PrincipalKind, control::ControlSet},
+};
 
 pub(super) struct Wait {
     keys: Vec<String>,
     mail: bool,
     ci: Option<Value>,
-    timeout: Duration,
+    /// `None` when the caller gave none.
+    timeout: Option<Duration>,
 }
 
+const TIMEOUT: Duration = Duration::from_secs(3_300);
+
 impl Wait {
+    /// How long the caller waits, `None` until an event. Each empty end costs a standing role a
+    /// turn, so its wait for mail has no end of its own (tasks.md 4.2).
+    fn lasts(&self, kind: PrincipalKind, set: Option<ControlSet>) -> Option<Duration> {
+        let standing = self.mail && kind == PrincipalKind::Role && set.is_some_and(standing_set);
+        self.timeout.or((!standing).then_some(TIMEOUT))
+    }
+
     pub(super) fn parse(words: &[&str], timeout: Option<String>) -> Result<Self, Failure> {
         let options = Options::parse_repeating(
             words,
@@ -28,7 +42,9 @@ impl Wait {
         if !options.names.is_empty() {
             return Err(Failure::usage("Use --task KEY to watch a task"));
         }
-        let timeout = seconds(timeout.as_deref().unwrap_or("3300"), "--timeout")?;
+        let timeout = timeout
+            .map(|value| seconds(&value, "--timeout"))
+            .transpose()?;
         let mail = !options.has("--no-mail") && options.repeated.is_empty();
         let ci = if let Some(head) = options.value("--ci") {
             let mut ci = json!({"kind":"ci","head":head});
@@ -89,7 +105,8 @@ impl Wait {
             ci["project_id"] = project.into();
             conditions.push(ci);
         }
-        let result = wait(client, conditions, self.timeout).await?;
+        let timeout = self.lasts(client.welcome.principal.kind, client.welcome.principal.set);
+        let result = wait(client, conditions, timeout).await?;
         if json_output {
             println!("{result}");
         } else {
@@ -115,17 +132,23 @@ pub(super) fn seconds(value: &str, flag: &str) -> Result<Duration, Failure> {
 pub(super) async fn wait(
     client: &mut Client<'_>,
     conditions: Vec<Value>,
-    timeout: Duration,
+    timeout: Option<Duration>,
 ) -> Result<Value, Failure> {
-    let deadline = Instant::now() + timeout;
+    let end = timeout.map(|timeout| Instant::now() + timeout);
     let input = json!({"for": conditions});
     loop {
+        // Without an end each slice still has one for its new connections.
+        let deadline = end.unwrap_or_else(|| Instant::now() + TIMEOUT);
         let remaining = deadline.saturating_duration_since(Instant::now());
         let wait_ms = remaining.as_millis().min(60_000) as u32;
         match terminals::wait_slice(client, "event.wait", input.clone(), wait_ms, deadline).await {
-            Ok(result) if result["state"] == "timeout" && Instant::now() < deadline => {}
+            Ok(result)
+                if result["state"] == "timeout" && end.is_none_or(|end| Instant::now() < end) => {}
             Ok(result) => return Ok(result),
-            Err(error) if terminals::reconnectable(&error) && Instant::now() >= deadline => {
+            Err(error)
+                if terminals::reconnectable(&error)
+                    && end.is_some_and(|end| Instant::now() >= end) =>
+            {
                 return Ok(json!({"state":"timeout","met":[],"messages":[],
                     "now":crate::supervisor::timestamp(crate::supervisor::now())}));
             }
@@ -193,5 +216,38 @@ async fn print_events(client: &mut Client<'_>, result: &Value) {
         .collect::<Vec<_>>()
         .join(" ");
         println!("{} {context} {outcome} {text}", field(notice, "event"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The seconds that a role with `set` waits with `words`, `None` until an event.
+    fn lasts(set: ControlSet, words: &[&str], timeout: Option<&str>) -> Option<u64> {
+        let wait = Wait::parse(words, timeout.map(str::to_owned))
+            .unwrap_or_else(|error| panic!("{}", error.error.message));
+        let lasts = wait.lasts(PrincipalKind::Role, Some(set));
+        lasts.map(|time| time.as_secs())
+    }
+
+    #[test]
+    fn only_a_lead_or_pm_that_waits_for_its_mail_has_no_deadline() {
+        for set in [ControlSet::Pm, ControlSet::Lead] {
+            assert_eq!(lasts(set, &[], None), None);
+            assert_eq!(lasts(set, &["--ci", "abc123"], None), None);
+            // Its own `--timeout` counts, and a wait beside the main one ends as before.
+            assert_eq!(lasts(set, &[], Some("5")), Some(5));
+            assert_eq!(lasts(set, &["--task", "ALPHA-1"], None), Some(3_300));
+            let side = ["--no-mail", "--ci", "abc123"];
+            assert_eq!(lasts(set, &side, None), Some(3_300));
+        }
+        assert_eq!(lasts(ControlSet::Worker, &[], None), Some(3_300));
+        let session = Wait::parse(&[], None).unwrap_or_else(|_| panic!("no words are a wait"));
+        // A session from outside ends its wait too: nobody knows who reads it.
+        assert_eq!(
+            session.lasts(PrincipalKind::Cli, Some(ControlSet::Lead)),
+            Some(TIMEOUT)
+        );
     }
 }

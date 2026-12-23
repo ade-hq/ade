@@ -39,10 +39,13 @@ use crate::{
 };
 
 use super::managed_plan::{
+    check_pause,
     history::{self, Asked},
+    is_person, paused, refuse_paused,
     route::{self, Choice},
 };
 use super::*;
+use crate::pty::standing::by_core;
 
 pub(super) struct RoleLaunch {
     pub(super) role: AdapterRole,
@@ -66,6 +69,11 @@ pub(super) struct RoleLaunch {
     pub(super) saves_account: bool,
     /// What the launch does to the account the person chose (accounts.md 3.4).
     pub(super) choice: Choice,
+    /// The person asked for it without a receipt here, so a paused project lets it through.
+    pub(super) by_person: bool,
+    /// A relaunch has stopped the running agent for it. The pause was checked right before that
+    /// stop, and one saved since then does not leave the agent stopped.
+    replaces_running: bool,
     /// The start checks the ceiling and the share again before the spawn.
     pub(super) gated: bool,
     /// A move's rollback resumes the binding the move began with, which the
@@ -241,6 +249,7 @@ fn relaunchable(
         resumes,
     )?;
     let role = live_role(store, &args.role_id)?;
+    check_pause(service, store, principal, &role.project_id)?;
     super::handovers::refuse(store, &role.id)?;
     let row = role_terminal(store, &role)?;
     expect_generation(row.generation, Some(args.expect_generation))?;
@@ -979,6 +988,7 @@ impl Manager {
                     existing.as_ref(),
                 )?;
             }
+            check_pause(service, &store, principal, &args.project_id)?;
             if mode == AdapterAgentMode::Single
                 && existing.is_none()
                 && (has_role || args.role.key != "agent")
@@ -1467,6 +1477,8 @@ impl Manager {
         }
         refuse_go_on_arguments(args)?;
         refuse_handover_arguments(args)?;
+        // Nobody pressed: the core restarts a role that stands after its limit has reset.
+        let core = by_core(&receipt.request.principal);
         if let Some(request) = &args.handover {
             return self.relaunch_handover(service, store, receipt, args, request);
         }
@@ -1606,7 +1618,7 @@ impl Manager {
                 }
                 if let Some(wait) = &args.go_on {
                     let target = (row.id.as_str(), row.generation);
-                    reset = Some(self.check_go_on(service, &store, target, wait, None)?);
+                    reset = Some(self.check_go_on(service, &store, target, (wait, core), None)?);
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
@@ -1711,7 +1723,11 @@ impl Manager {
             episode_id: None,
             at: now(),
             kind: RecoveryHistoryKind::Continuation,
-            source: RecoverySource::Owner,
+            source: if core {
+                RecoverySource::Core
+            } else {
+                RecoverySource::Owner
+            },
             cause: Some(RecoveryCause::Reset),
             from_generation: Some(args.expect_generation),
             to_generation: Some(launch.row.generation),
@@ -1736,7 +1752,7 @@ impl Manager {
                 service,
                 store,
                 (launch.row.id.as_str(), args.expect_generation),
-                wait,
+                (wait, core),
                 Some(&account.account_id),
             )
             .map(|_| ())
@@ -1781,6 +1797,8 @@ impl Manager {
             launch.approval = Some(approval);
             publish_receipt(service, &store, &receipt)?;
         }
+        // What the person had typed when the last check began.
+        let position = std::cell::Cell::new(None);
         let result = (|| {
             let _fence = self.wait_and_fence(
                 service,
@@ -1788,11 +1806,16 @@ impl Manager {
                 &session,
                 args.wait_ms.unwrap_or(0),
                 |store| {
+                    if core {
+                        let process = session.running();
+                        position.set(process.map(|one| one.writer.owner_input().position));
+                    }
                     check_waiting_resume(
                         service,
                         store,
                         resume.as_ref().map(|expected| (&launch, expected)),
                     )?;
+                    check_pause(service, store, &receipt.request.principal, &project)?;
                     if let Some(pick) = &launch.account_pick {
                         pick.recheck(service, store, None)?;
                     }
@@ -1808,7 +1831,12 @@ impl Manager {
                     Ok(())
                 },
             )?;
-            self.stop_role_process(service, store, &session, args.grace_ms, None)?;
+            launch.replaces_running = session.running().is_some();
+            if let Some(position) = position.get() {
+                self.stop_to_restart(service, store, &session, position)?;
+            } else {
+                self.stop_role_process(service, store, &session, args.grace_ms, None)?;
+            }
             let turn = repository_turn(service, store, &project)?;
             {
                 let store = store.lock().expect("store poisoned");
@@ -2223,6 +2251,8 @@ impl Manager {
             new_profile,
             saves_account,
             choice,
+            by_person,
+            replaces_running,
             gated,
             rollback,
             non_metered,
@@ -2241,6 +2271,13 @@ impl Manager {
             .or(task);
         let receipt = receipt.map(|receipt| role_receipt(receipt, &row, &role, task));
         let generation = spawning(service, &row, receipt.as_ref());
+        let by_person = by_person
+            || receipt
+                .as_ref()
+                .is_some_and(|receipt| is_person(&receipt.request.principal));
+        // A move's rollback and a relaunch that stopped its agent go on with work that was running.
+        let unless_paused =
+            (!by_person && !rollback && !replaces_running).then(|| role.project_id.clone());
         let mut progress = progress("spawning");
         let prepared;
         let assignment_id;
@@ -2257,6 +2294,14 @@ impl Manager {
             {
                 return Ok(result);
             }
+            if let Some(project) = &unless_paused {
+                refuse_paused(service, &store, project)?;
+            }
+            // A replacement that a pause saved since the stop lets through never costs money. Rules
+            // that cannot be read may hold a pause.
+            let paused_since_stop = replaces_running
+                && !by_person
+                && paused(service, &store, &role.project_id).unwrap_or(true);
             if let Some(pick) = &account_pick {
                 pick.recheck(service, &store, None)?;
             }
@@ -2277,7 +2322,7 @@ impl Manager {
                 // commits the spawn, because the planning before it ran without
                 // the store's lock and the owner can edit the account meanwhile.
                 if gated
-                    && non_metered
+                    && (non_metered || paused_since_stop)
                     && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
                 {
                     return Err(refusal);
@@ -2610,8 +2655,9 @@ impl Manager {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
         let is_handover = handover.is_some();
+        let by_core = sent.is_some_and(|sent| sent.source == RecoverySource::Core);
         let prompt_from = super::super::managed::prompt_from(
-            is_handover || recovery.is_some(),
+            is_handover || recovery.is_some() || by_core,
             approval
                 .as_ref()
                 .map(|approval| &approval.principal)
@@ -2641,6 +2687,7 @@ impl Manager {
                 }),
                 recovery,
                 account_pick,
+                unless_paused,
                 save_sandbox,
                 save_profile,
                 prompt_from,
@@ -2662,6 +2709,7 @@ impl Manager {
         wait_ms: u32,
         recheck: impl Fn(&Store) -> Result<()>,
     ) -> Result<MutexGuard<'a, ()>> {
+        let _pending = session.pending_stop();
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
             self.check_stopping()?;
@@ -3050,6 +3098,11 @@ fn plan_start(
         }
         check_transcript(&home, session)?;
     }
+    let kept_wait = options
+        .prompt
+        .filter(|_| crate::agents::open_wait::keeps(&role, managed))
+        .map(continuation::with_open_wait);
+    let prompt = kept_wait.as_deref().or(options.prompt);
     let forwarder = crate::agents::own_program::forwarder(service)?;
     let mut codex_hook_data = None;
     if scenario.is_none() && role.client == AccountClient::Codex {
@@ -3088,7 +3141,7 @@ fn plan_start(
         resume: options.resume,
         model: role.model.as_deref(),
         effort: role.effort.as_deref(),
-        prompt: options.prompt,
+        prompt,
         title: &role.title,
         forwarder: &forwarder,
         generation_dir: &generation_directory(service, &row),
@@ -3112,11 +3165,8 @@ fn plan_start(
         );
         refuse_command_file(&service.platform, &plan, profile)?;
     }
-    // Until the native qualification recording, the replay profile is the
-    // qualified profile. It exercises the same overlay and IPC as Claude.
-    if scenario.is_some()
-        && !managed
-        && service.control_availability.available
+    // Recorded with a real Claude Code in the terminal and in the dialogue (control.md 7.4).
+    if service.control_availability.available
         && role.control.as_ref().is_some_and(|control| {
             control.idle_compaction
                 && crate::claude::compaction::standing(control, role.standing.is_some())
@@ -3131,7 +3181,7 @@ fn plan_start(
             project.canonical_path.as_path(),
             &mut plan,
             location.checkout_root && service.skip_folder_trust(),
-            options.prompt,
+            prompt,
         )?;
     }
     if let Some(data) = codex_hook_data {
@@ -3196,6 +3246,8 @@ fn plan_start(
         approval: None,
         saves_account: true,
         choice: Choice::Keep,
+        by_person: false,
+        replaces_running: false,
         gated: options.gated,
         rollback: false,
         non_metered: false,

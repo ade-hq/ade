@@ -12,6 +12,7 @@ pub(crate) mod message;
 mod paths;
 mod pipe;
 mod pipes;
+mod policy;
 mod process;
 mod pty;
 mod run_value;
@@ -23,6 +24,7 @@ mod shell;
 mod spawn;
 mod win;
 
+pub(crate) use policy::value_exists as policy_value_exists;
 pub(crate) use process::{process_children, process_facts, process_program, process_runs};
 
 use std::sync::Arc;

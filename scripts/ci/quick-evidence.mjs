@@ -19,6 +19,10 @@ const requiredSteps = {
     "Build web assets",
     "Run the core library's Rust loopback tests",
   ],
+  "Unit tests (core library tasks, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests of tasks",
+  ],
   "Unit tests (loopback and desktop)": [
     "Build web assets",
     "Run the other Rust loopback tests and the desktop tests",
