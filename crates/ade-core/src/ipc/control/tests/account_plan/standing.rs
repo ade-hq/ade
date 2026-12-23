@@ -1,6 +1,9 @@
 //! A role that stands at its limit: its account is read beside the live session, and a reading
 //! newer than the reset is the proof (docs/contracts/recovery.md, a role that stands at its limit).
-use super::*;
+use super::{
+    holds::{assert_held, hold, lift, store, write_hold},
+    *,
+};
 
 const PROVED: &str = "recovery.limit_reset_proved";
 const STANDS: &str = "recovery.stands_after_reset";
@@ -313,30 +316,8 @@ struct Dialogue {
 }
 
 impl Dialogue {
-    /// The managed Claude package, which is qualified on Linux x64 and arm64 only.
     async fn install(core: &Core) -> Option<Arc<Self>> {
-        use crate::runtime_packages::{
-            NpmPackage,
-            tests::{install_npm_fixture, linux_platform},
-        };
-
-        let platform = linux_platform(&core.root.path().join("native"))?;
-        let native = match std::env::consts::ARCH {
-            "x86_64" => "@anthropic-ai/claude-code-linux-x64",
-            "aarch64" => "@anthropic-ai/claude-code-linux-arm64",
-            _ => return None,
-        };
-        let version = include_str!("../../../../../runtime/claude-managed-version.txt").trim();
-        let package = NpmPackage {
-            runtime: "claude-code",
-            version,
-            name: "@anthropic-ai/claude-code",
-            native,
-            executable: std::path::Path::new("package/claude"),
-        };
-        let mut installer = core.machine.another_instance();
-        installer.machine_load = platform.machine_load;
-        let program = install_npm_fixture(&installer, &package).await;
+        let (program, version) = super::team_dialogue::dialogue_package(core).await?;
         let (send, launches) = mpsc::channel();
         let dialogue = Arc::new(Self {
             told: Mutex::default(),
@@ -752,4 +733,80 @@ async fn a_dialogue_without_the_switch_waits_and_is_written_to_rather_than_resta
     assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
     untouched(&core, &mut owner, &pair, &role, &wait).await;
     assert_eq!(dialogue.told(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_keeps_the_line_back_until_it_is_over() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, true, 0).await;
+    hold(&core, &pair.project, &pair.first).await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["account"]).await;
+    waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    // It is decided once, not at every look.
+    two_looks().await;
+    assert_eq!(reasons(&core, &role), ["account"]);
+    assert_eq!(dialogue.told(), 0);
+
+    // The hold runs out, and nobody says so.
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    decided(&core, &role, &["account", "sent", "delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_refuses_the_restart_until_it_is_lifted() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let held = hold(&core, &pair.project, &pair.first).await;
+    let refused = owner
+        .mutation("agent.relaunch", go_on(&role, &wait["id"]), Uuid::now_v7())
+        .await;
+    assert_held(&refused, &pair.first, &held);
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
+    lift(&core, &pair.project, &held).await;
+    pressed(&core, &mut owner, role, &wait).await;
+}
+
+/// The restart was admitted and waits for the agent to be idle before it stops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let mut role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let mut args = go_on(&role, &wait["id"]);
+    args["wait_ms"] = json!(60_000);
+    let op = Uuid::now_v7();
+    let mut other = core.owner().await;
+    let press = tokio::spawn(async move { other.mutation("agent.relaunch", args, op).await });
+    super::wait("the restart to be admitted", || {
+        core.db()
+            .query_row(
+                "SELECT state FROM operations WHERE op_id = ?1",
+                [op.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .is_ok_and(|state| state == "running")
+            .then_some(())
+    })
+    .await;
+    let held = hold(&core, &pair.project, &pair.first).await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    assert_held(&press.await.unwrap(), &pair.first, &held);
+    untouched(&core, &mut owner, &pair, &role, &wait).await;
 }

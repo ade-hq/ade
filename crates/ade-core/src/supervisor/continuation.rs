@@ -251,7 +251,7 @@ fn kept(service: &Service, store: &Store, episode: &Episode) -> Result<Option<&'
 
 impl Service {
     /// Whether adehq may not start a turn on this account by itself now (accounts.md 4.4 and
-    /// 5.3).
+    /// 5.3; pick.md, holds).
     pub(crate) fn refuses_line(&self, store: &Store, target: ResolveArgs) -> Result<bool> {
         let account = match &target.account_id {
             Some(id) => store.account(id)?,
@@ -261,6 +261,7 @@ impl Service {
             return Ok(true);
         };
         Ok(crate::accounts::select(store, &target).is_err()
+            || gate::refuse_held(store, &account.account.id).is_err()
             || self.require_account_home(&account).is_err()
             || metered_refusal(&account).is_some()
             || self.recovery_verdict(&account) != LimitVerdict::Room

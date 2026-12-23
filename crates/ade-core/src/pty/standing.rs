@@ -19,6 +19,7 @@ use crate::{
     },
     ipc::{error, not_found},
     notifications::Language,
+    pick::Hold,
     store::{Change, HistoryRow, RecoveryWrite},
     supervisor::{Service, duty, now},
     wire::{
@@ -125,19 +126,21 @@ impl Manager {
     }
 
     fn look_at_limit(&self, service: &Service, store: &SharedStore, role: &AtLimit) -> Result<()> {
-        let reading = {
+        let (reading, held) = {
             let store = store.lock().expect("store poisoned");
-            store
+            let reading = store
                 .account(&role.account)
                 .map_err(store_failure)?
-                .and_then(|account| account.account.limits)
+                .and_then(|account| account.account.limits);
+            let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
+            (reading, hold.is_some())
         };
         let (read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
             let before = one.proved();
             let read = one.look(reading.as_ref(), at);
             let stands = one.still_stands(role.busy, at);
-            (read, !before && one.proved(), stands, one.undecided())
+            (read, !before && one.proved(), stands, one.undecided(held))
         });
         if proved {
             service.trace("recovery.limit_reset_proved");
@@ -236,6 +239,10 @@ impl Manager {
         } else {
             None
         };
+        let held = kept == Some("account")
+            && Hold::on(&guard, &role.account, now())
+                .map_err(store_failure)?
+                .is_some();
         let at = now();
         let row = |reason: &str, turn: Option<Uuid>| HistoryRow {
             role_id: binding.role_id.clone(),
@@ -255,14 +262,14 @@ impl Manager {
         let turn = Uuid::now_v7();
         let sent = row("sent", Some(turn));
         let text = continuation::line(RecoveryCause::Reset, Language::chosen(service));
-        let held = process.writer.handover_held() || session.moving().is_some();
+        let taken = process.writer.handover_held() || session.moving().is_some();
         let step = process
             .managed
             .lock()
             .expect("managed transport poisoned")
             .as_mut()
             .ok_or_else(offline)?
-            .go_on_with(turn, &text, (held, false), kept, || {
+            .go_on_with(turn, &text, (taken, false), kept, || {
                 // Before the turn is saved: a core that stops in between leaves a row whose turn
                 // the queue does not have, so the line was never sent.
                 put(&mut guard, sent.clone()).map_err(store_failure)
@@ -288,10 +295,10 @@ impl Manager {
         if let Some(reason) = kept.filter(|_| allowed) {
             put(&mut guard, row(reason, None)).map_err(store_failure)?;
         }
-        Ok(Some(if kept.is_some() {
-            Outcome::Waits
-        } else {
-            Outcome::Told
+        Ok(Some(match kept {
+            Some("account") if held => Outcome::Held,
+            Some(_) => Outcome::Waits,
+            None => Outcome::Told,
         }))
     }
 
@@ -408,7 +415,7 @@ impl Manager {
         };
         Some(Reset {
             at,
-            stands: outcome == Some(Outcome::Waits),
+            stands: matches!(outcome, Some(Outcome::Waits | Outcome::Held)),
             written: process.writer.owner_input().submissions > submissions,
         })
     }
@@ -459,6 +466,7 @@ impl Manager {
             .filter(|_| wait == limit_reset_id(generation, since))
             .ok_or_else(over)?;
         if let Some(account) = account {
+            gate::refuse_held(store, account)?;
             let record = store
                 .account(account)
                 .map_err(store_failure)?
