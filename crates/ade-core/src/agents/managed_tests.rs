@@ -987,6 +987,73 @@ fn the_line_of_a_recovery_yields_to_whatever_goes_on_already() {
     }
 }
 
+/// A standing role's line has its row in the history before its turn is in the queue, so a core
+/// that stops at any point leaves both telling the same.
+#[test]
+fn the_row_of_a_line_comes_before_its_turn_and_the_turn_before_claude() {
+    let free = (false, false);
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let path = runtime.path.clone();
+    let saved = || Queue::load(&path).unwrap().received(id(5), None);
+
+    // The core stops before the row, or cannot write it: nothing is sent.
+    let failed = runtime.go_on_with(id(5), "go on", free, None, || Err(internal()));
+    assert!(failed.is_err());
+    assert_eq!(saved(), None);
+    assert!(output.try_recv().is_err());
+
+    // After the row the queue does not have the turn yet: never sent.
+    let step = runtime.go_on_with(id(5), "go on", free, None, || {
+        assert_eq!(saved(), None);
+        assert!(output.try_recv().is_err());
+        Ok(())
+    });
+    assert_eq!(step.unwrap(), GoOn::Submitted);
+    // After the turn is saved, nothing says whether it arrived.
+    assert_eq!(saved(), Some(false));
+    assert_eq!(output.try_recv().unwrap()["uuid"], id(5).to_string());
+    assert!(!runtime.received(id(5)));
+    let replay = json!({"type":"user","uuid":id(5),"session_id":id(9),"isReplay":true});
+    runtime.frame(&replay).unwrap();
+    assert!(runtime.received(id(5)));
+}
+
+#[test]
+fn a_line_that_is_held_back_leaves_no_row() {
+    type Set = fn(&mut Runtime);
+    let cases: [(Set, GoOn); 4] = [
+        (
+            |runtime| {
+                runtime.action(&submit(id(1), "mine")).unwrap();
+            },
+            GoOn::Kept("person_wrote"),
+        ),
+        (
+            |runtime| asks(runtime, "approval", "Read", &json!({"file_path":"a.md"})),
+            GoOn::Kept("waiting"),
+        ),
+        (
+            |runtime| {
+                runtime.queue.0.push(Turn::new(id(1), "first", false));
+                runtime.queue.0[0].view.state = State::Unknown;
+            },
+            GoOn::Kept("unconfirmed_turn"),
+        ),
+        (|runtime| runtime.transport.ready = false, GoOn::Later),
+    ];
+    for (set, expected) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let (mut runtime, output, _frames) = fixture(root.path());
+        set(&mut runtime);
+        let step = runtime.go_on_with(id(5), "go on", (false, false), None, || {
+            panic!("a row for a line that does not go out")
+        });
+        assert_eq!(step.unwrap(), expected);
+        assert!(output.try_recv().is_err());
+    }
+}
+
 #[test]
 fn the_persons_message_counts_from_the_queue_until_claude_reports_it() {
     let root = tempfile::tempdir().unwrap();

@@ -105,7 +105,7 @@ fn go_on(
     episode: &Episode,
     duty: bool,
 ) -> Result<(Choice, Option<String>)> {
-    let (before, managed) = {
+    let (before, managed, line) = {
         let store = store.lock().expect("store poisoned");
         (
             continuation::Before::read(&store, episode).map_err(store_failure)?,
@@ -114,9 +114,19 @@ fn go_on(
                 &episode.terminal_id,
                 episode.current_generation,
             )?,
+            store
+                .undecided_line(
+                    &episode.role_id,
+                    (episode.generation, episode.current_generation),
+                )
+                .map_err(store_failure)?,
         )
     };
-    let choice = before.choose(service, episode, managed, duty);
+    let mut choice = before.choose(service, episode, managed, duty);
+    if let Some((generation, at, turn)) = &line {
+        let line = (*generation, *at, turn.as_deref());
+        choice = before.after_line(service, episode, line, choice);
+    }
     let line = (choice == Choice::Sent).then(|| {
         continuation::line(
             episode.cause,

@@ -20,6 +20,7 @@ pub(crate) enum Asks {
     MoveBlocked,
     StartUnconfirmed,
     ResumedIdle,
+    LimitReset,
     /// Asks nothing: the turn the person's message started is over.
     TurnEnded,
 }
@@ -34,6 +35,7 @@ impl From<WaitReason> for Asks {
             WaitReason::MoveBlocked => Self::MoveBlocked,
             WaitReason::StartUnconfirmed => Self::StartUnconfirmed,
             WaitReason::ResumedIdle => Self::ResumedIdle,
+            WaitReason::LimitReset => Self::LimitReset,
         }
     }
 }
@@ -114,6 +116,14 @@ impl Asks {
                 "Сессия возобновлена, но агент не продолжил: напишите ему",
                 "Открыть в «Обзоре»",
             ),
+            (Self::LimitReset, Language::English) => (
+                "The limit has reset, but the agent did not go on: write to it",
+                "Open in Overview",
+            ),
+            (Self::LimitReset, Language::Russian) => (
+                "Лимит сброшен, но агент не продолжил: напишите ему",
+                "Открыть в «Обзоре»",
+            ),
             (Self::TurnEnded, Language::English) => {
                 ("Turn finished: look at the answer", "Open terminal")
             }
@@ -133,6 +143,7 @@ impl Asks {
             Self::MoveBlocked => "notifications.owner_move_blocked",
             Self::StartUnconfirmed => "notifications.owner_start_unconfirmed",
             Self::ResumedIdle => "notifications.owner_resumed_idle",
+            Self::LimitReset => "notifications.owner_limit_reset",
             Self::TurnEnded => "notifications.turn_ended",
         }
     }

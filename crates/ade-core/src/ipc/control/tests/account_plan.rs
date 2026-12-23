@@ -4,6 +4,7 @@ mod holds;
 mod introduction;
 mod past_sessions;
 mod role_profile;
+mod standing;
 mod team_dialogue;
 
 use std::{

@@ -22,6 +22,7 @@ The first that holds is the tab's wait.
 | `question` | the same, and the request is Claude Code's question tool (`AskUserQuestion`). It raises `PermissionRequest` at once, in a managed dialogue and in a raw terminal; for the terminal the core remembers the tool of the open request in memory | as for `permission` |
 | `resumed_idle` | ADE brought the role back by itself, it should have gone on, and it stands: the line that tells it to go on had no way in, or did not arrive for certain (recovery.md, going on with the work). It goes when the agent starts a turn or the person sends a message there, but not while an earlier uncertain turn of a dialogue holds that message back | the generation |
 | `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes. For Codex, see below | the state's start |
+| `limit_reset` | the client still runs in `at_limit`, the limit is proved to have reset, and the core does not make the agent go on: a terminal, a role without the recovery switch, or a line that was held back or did not arrive (recovery.md, a role that stands at its limit). It goes when a turn starts or the person writes | the state's start |
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5). Also a stopped agent that only a hold keeps from an account (pick.md) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
 
@@ -35,6 +36,15 @@ A limit after which work goes on without the person is not a wait:
 
 - In a terminal Claude Code often resumes at the reset. Its limit waits once it has confirmed idle, or 60 s after a reset that passed without it. In a managed dialogue (adapters.md 13.6) it does not resume by itself, so its limit waits at once, or by the rule of moves below.
 - While ADE moves the session there is no wait. Where the project has automatic moves on, the limit waits 60 s later, so that ADE's own move is tried first.
+
+With `limit_reset` two rules join these. A limit in a managed dialogue does not wait when the core knows the reset and will send its line. And from the reset until the core has decided, at most 10 minutes, no new `limit` wait begins, so one reset gives one notice. Its words:
+
+| Place | Russian | English |
+| --- | --- | --- |
+| Overview row | «{role}: лимит сброшен, напишите агенту» | "{role}: limit reset, write to the agent" |
+| Project card | «лимит сброшен, нужно сообщение» | "limit reset, needs a message" |
+| Single agent | «Лимит сброшен, напишите агенту» | "Limit reset, write to the agent" |
+| Notice | «Лимит сброшен, но агент не продолжил: напишите ему» | "The limit has reset, but the agent did not go on: write to it" |
 
 A request that the person closes in Claude Code's terminal with Escape or No has no report of its own but `Interrupt`, and no `Stop` follows. ADE listens to it from Claude Code 2.1.335 on: `waiting_approval` becomes `waiting_input` and the wait goes at once. `running` becomes `waiting_input` in the same way after Escape in the middle of an answer. A managed dialogue does not follow this report, since the core holds its requests and turns itself.
 
