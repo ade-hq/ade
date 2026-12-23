@@ -87,6 +87,35 @@ test("a card that left the page finds its text and its answers", () => {
   keepRequest("first", { loaded });
   keepRequest("first", { opened: true });
   expect(keptRequest("first")).toEqual({ loaded, opened: true, answers: null });
-  for (const id of ["a", "b", "c", "d"]) keepRequest(id, { opened: true });
+  for (let id = 0; id < 16; id++)
+    keepRequest(`later-${String(id)}`, { opened: true });
   expect(keptRequest("first").opened).toBe(false);
+});
+
+test("an answer stays while there is a card that holds only its text", () => {
+  const typed = [{ choices: [], ownChosen: true, own: "Paylane" }];
+  const chosen = [{ choices: [1], ownChosen: false, own: "" }];
+  const loaded = { text: "{", next: 1 };
+  keepRequest("typed", { answers: typed });
+  keepRequest("chosen", { answers: chosen });
+  // An answer that was taken back holds nothing to lose.
+  keepRequest("empty", {
+    answers: [{ choices: [], ownChosen: false, own: "" }],
+  });
+  for (let id = 0; id < 40; id++) keepRequest(`text-${String(id)}`, { loaded });
+  expect(keptRequest("typed").answers).toEqual(typed);
+  expect(keptRequest("chosen").answers).toEqual(chosen);
+  expect(keptRequest("empty").answers).toBeNull();
+  // Fourteen texts fit beside the two answers, the newest ones.
+  expect(keptRequest("text-25").loaded).toEqual(nothingLoaded);
+  expect(keptRequest("text-26").loaded).toEqual(loaded);
+
+  // Only among answers does the oldest go.
+  for (let id = 0; id < 15; id++)
+    keepRequest(`answer-${String(id)}`, { answers: chosen });
+  expect(keptRequest("typed").answers).toBeNull();
+  expect(keptRequest("chosen").answers).toEqual(chosen);
+  keepRequest("late-text", { loaded });
+  expect(keptRequest("chosen").answers).toEqual(chosen);
+  expect(keptRequest("late-text").loaded).toEqual(nothingLoaded);
 });

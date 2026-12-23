@@ -59,7 +59,12 @@ export type KeptRequest = {
 // A folded row or one failed read of the status takes the card off the page;
 // neither may cost the person the text they loaded or the answer they typed.
 const kept = new Map<string, KeptRequest>();
-const KEPT_REQUESTS = 4;
+const KEPT_REQUESTS = 16;
+
+const holdsAnswer = ({ answers }: KeptRequest) =>
+  answers?.some(
+    ({ choices, ownChosen, own }) => choices.length > 0 || ownChosen || own,
+  ) ?? false;
 
 export const keptRequest = (requestId: string): KeptRequest =>
   kept.get(requestId) ?? {
@@ -72,6 +77,9 @@ export function keepRequest(requestId: string, patch: Partial<KeptRequest>) {
   const next = { ...keptRequest(requestId), ...patch };
   kept.delete(requestId);
   kept.set(requestId, next);
-  const [oldest] = kept.keys();
-  if (kept.size > KEPT_REQUESTS && oldest !== undefined) kept.delete(oldest);
+  if (kept.size <= KEPT_REQUESTS) return;
+  // A text can be loaded again, an answer only typed again.
+  const entries = [...kept];
+  const [out] = entries.find(([, entry]) => !holdsAnswer(entry)) ?? entries[0]!;
+  kept.delete(out);
 }
