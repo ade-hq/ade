@@ -86,6 +86,7 @@ jobs:
           bun run types
           node scripts/check-policy.mjs
           node --test scripts/ci/fixtures/package-cache.fixture.mjs
+          node --test scripts/ci/fixtures/windows-tests.fixture.mjs
 
   unit:
     name: ${{ matrix.name }}
