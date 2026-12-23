@@ -371,7 +371,9 @@ for (const language of ["ru", "en"] as const) {
           await page.keyboard.press("PageDown");
           await expect.poll(left).toBeLessThanOrEqual(0);
           await frame(page, info, "menu-field-end");
-          console.log(`scroll ${language}: below ${String(before)}, key ${String(await left())}`);
+          console.log(
+            `scroll ${language}: below ${String(before)}, key ${String(await left())}`,
+          );
           if (info.project.name === "chromium") {
             await panel.evaluate((node) => node.scrollTo(0, 0));
             await expect.poll(left).toBe(before);
