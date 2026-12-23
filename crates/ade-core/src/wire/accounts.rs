@@ -31,6 +31,14 @@ const PLAN_SET: &str = "account.plan.set";
 const PLAN_PREVIEW: &str = "account.plan.preview";
 pub(crate) const PLAN_OPS: &[&str] = &[PLAN_GET, PLAN_SET, PLAN_PREVIEW];
 pub(crate) const MODEL_CATALOG_FEATURE: &str = "account_model_catalog";
+pub(crate) const PASSIVE_CATALOG_FEATURE: &str = "account_model_catalog_passive";
+pub(crate) const PROFILE_STATUS_FEATURE: &str = "account_profile_status";
+pub(crate) const PROFILE_RECOVERY_FEATURE: &str = "account_profile_recovery";
+pub(crate) const PROFILE_RECOVERY_OPS: &[&str] = &[
+    "account.profile.review",
+    "account.profile.confirm",
+    "account.profile.cancel",
+];
 pub(crate) const MODEL_CATALOG_REFRESH: &str = "account.model_options_refresh";
 pub(crate) const OPS: &[&str] = &[
     "account.detect",
@@ -841,7 +849,11 @@ wire_enum!(ModelCatalogError {
     AccessDenied,
     Unsupported,
     InvalidCatalog,
-    SourceFailed
+    SourceFailed,
+    ProfileChanged,
+    ProfileMissing,
+    ProfileNotDirectory,
+    ProfileUnreadable
 });
 wire_enum!(ModelRefreshMode { IfStale, Force });
 
@@ -857,6 +869,10 @@ pub struct ModelCatalog {
     pub status: ModelCatalogStatus,
     pub error: Option<ModelCatalogError>,
 }
+
+args!(ModelOptionsArgs { client: AccountClient } optional {
+    account_id: Uuid7, role_id: Uuid7, project_id: Uuid7, passive: bool,
+});
 
 args!(ModelOptionsRefreshArgs {
     account_id: Uuid7, client: AccountClient, mode: ModelRefreshMode
@@ -1216,6 +1232,47 @@ pub struct ImportPreviewArgs {
     pub compact_path: String,
     #[serde(default, skip_serializing_if = "ImportChoices::is_empty")]
     pub choices: ImportChoices,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileConfirmArgs {
+    pub review_id: Uuid7,
+    pub accept_new_registration: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileCancelArgs {
+    pub review_id: Uuid7,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileChoice {
+    pub id: Uuid7,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileReview {
+    pub review_id: Uuid7,
+    pub account_id: Uuid7,
+    pub expires_at: Timestamp,
+    pub was_default: bool,
+    pub projects: Vec<ProfileChoice>,
+    pub roles: Vec<ProfileChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRegistration {
+    pub account_id: Uuid7,
+    pub new_account_id: Uuid7,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCancellation {
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

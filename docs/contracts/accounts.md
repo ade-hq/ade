@@ -205,6 +205,12 @@ What the screen does with candidates:
 
 ADE moves, copies, renames and rewrites nothing in a registered home. Registration only records the path. Removing the account later leaves the folder as it was (2.6).
 
+#### Changed Codex folders
+
+The local owner may register the directory now at the saved path as a **new account** for future use. A later sign-in or a matching folder name cannot establish continuity. A review reads directory metadata and shows the affected default, projects and roles. The desktop explains that an account action can change client state. Only a separate confirmation creates the new registration. Review and confirmation never sign in, run a client or write to the home.
+
+The old ID stays in its sessions, history and saved assignments. The registration is retired and cannot be revived by adding its path again. The new subscription registration has its own ID. The owner still has to select it. No settings, default, assignments, usage, sign-in evidence, access or billing choices transfer. The paired phone can explain the problem and direct the owner to the desktop. See core-ipc 14.3.
+
 ### 2.4 Homes ADE creates
 
 `account.create` makes a new home at `<data>/accounts/<client>/<account id>/` with `Paths::ensure_private_dir` (platform 4.2, 4.6; `~/.local/share/ade/accounts/...` on Linux), then registers it with `origin: created`, `location: ade`. Codex requires the directory to exist before `CODEX_HOME` names it (1.2), which this satisfies. A created home starts empty (a Codex home holds only the two links below); the client writes its own files on first start and sign-in. Projecting skills and rules into it is S11's (2.5); a created home starts with `projection: ade`.
@@ -623,7 +629,7 @@ One rule admits a target, for moves by hand and automatic moves alike. A target 
 
 Qwen Code targets (S10-o). Qwen Code exposes no reading and no status command (4.1, 1.5), so two of the four checks read differently, and only for Qwen. Check 3: a stored reading of source `qwen_quota_error` is `full` (`reading_full`) whatever its age, unless a reset time in it has passed, when it is `room`; and the lack of any reading is `room`, the stated exception of 4.2, since "unknown counts as full" would otherwise refuse every Qwen target for ever. A target that is out of quota but has no 402 recorded is found out by the session itself, which stops at its limit again; the departure rule (check 2) stops the role from coming straight back. Check 4: there is no sign-in to ask the client for, so a Qwen target is non-metered when it is a `subscription` with `overage: none` and the stored sign-in of check 1 is not `signed_out` or `expired`. The stored sign-in proves only that a credential exists, so the launch carries the guarantee the check cannot: every Qwen subscription launch, the resumed one of a move included, passes `--auth-type qwen-subscription` (adapters.md 4.4) unless the home's `settings.json` already selects it, and the flag outranks the provider that the home's `settings.json` selected, so a home switched to another provider is not used under the subscription's label and no check of that file is needed. The same launch is the one right before the spawn. No Qwen program runs for the check. The other clients keep the rule as written.
 
-A move from or to a plain home is refused before any check (5.5, `plain_home`): the same refusal for the source and for the target, from one function, at admission and again right before the spawn. A Codex target also needs approval for ADE's SessionStart hook in the target home's `config.toml`. A bounded read checks for a `trusted_hash` string at `hooks.state."<canonical home>/hooks.json:session_start:0:0"`, or at the key of the hook a launch carries, `/<session-flags>/config.toml:session_start:0:0` (homes.md 3.2). The second counts only when the installed Codex is 0.178 or later, since an older one runs no launch hook. An entry with `enabled = false` fails the check. Only `SessionStart` is asked for, because it alone confirms the moved session. Codex saves this approval when the owner answers its question at a start, or uses `/hooks`. Otherwise the core refuses it with `codex_trust_pending` before stopping the source, and asks the owner to start an agent on the target account and trust the hooks there. The same check runs before the spawn.
+A move from or to a plain home is refused before any check (5.5, `plain_home`): the same refusal for the source and for the target, from one function, at admission and again right before the spawn. A Codex target also needs approval for ADE's SessionStart hook in the target home's `config.toml`. A bounded read checks for a `trusted_hash` string at `hooks.state."<canonical home>/hooks.json:session_start:0:0"`, or at the key of the hook a launch carries, `/<session-flags>/config.toml:session_start:0:0` (homes.md 3.2). The second counts only when the installed Codex is 0.178 or later, since an older one runs no launch hook. An entry with `enabled = false` fails the check. Only `SessionStart` is asked for, because it alone confirms the moved session. The home itself is checked first (2.3): when another folder stands in its place, the approval saved there is not read, no question of Codex is announced, and the refusal names the home. Codex saves this approval when the owner answers its question at a start, or uses `/hooks`. Otherwise the core refuses it with `codex_trust_pending` before stopping the source, and asks the owner to start an agent on the target account and trust the hooks there. The same check runs before the spawn.
 
 An automatic move has nobody to answer Codex. With Codex 0.178 or later every launch carries ADE's three hooks, on a created account and on a kept one. The move therefore passes over an account where any of the three lacks an approval, since Codex would open its question, and one whose `SessionStart` hook is switched off. An approval in `hooks.json` alone is not enough there, though it admits a move by hand. An older Codex carries no launch hooks and asks nothing, so only the check above applies. The reason is `codex_trust_pending`, and the next account is tried. A move between plan accounts and a recovery on another account do the same.
 
@@ -699,6 +705,9 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.resolve` | read | project or none | none needed | 3.1 |
 | `account.model_options` | read | project or none | none needed | core-ipc 14.3 |
 | `account.model_options_refresh` | write (stores the catalogue) | account | by value | core-ipc 14.3, proposed with `account_model_catalog` |
+| `account.profile.review` | read | account | replaces prior review | 2.3 |
+| `account.profile.cancel` | release review | review | by value | 2.3 |
+| `account.profile.confirm` | write | review | `op_id` | 2.3 |
 | `account.project.get` | read | project | none needed | 3.4 |
 | `account.project.set` | write | project | by value | 3.4 |
 | `account.move` | write | terminal | `op_id` | 5.1, 5.4 |
@@ -855,6 +864,19 @@ PRAGMA user_version = 3;
 The partial unique indexes enforce "one live account per home" (1.3), "at most one default per client" (1.6) and "one move per role" (5.1) in the store itself. Retention follows the terminal (core-ipc 6.6). Moves are deleted 90 days after they finish, and blocked-move rows 90 days after `cleared_at`; a row still running or uncleared is kept. When core-ipc 6.6 deletes a closed terminal 90 days after closing, its move and blocked-move rows go with it (`ON DELETE CASCADE`), so the terminal purge never waits on them. A blocked-move row is also cleared, with `cleared_at` set, when its terminal closes. Migration from schema 2 follows core-ipc 6.4 (backup, one transaction). New `config.toml` keys: `limit_room_percent` (90), `limit_fresh_ms` (300,000), `reading_min_interval_ms` (60,000), `move_turn_wait_ms` (600,000), `move_confirm_ms` (120,000), `vendor_command_timeout_ms` (15,000).
 
 ADE-63 adds `claude_usage_probe_blocks` in schema version 5 under the same migration rules. Each row holds an account ID referencing `accounts` and a CLI version. The pair is the primary key. Rows persist until explicitly cleared or the account row is deleted.
+
+Schema version 30 (ADE-349) keeps a registration whose home now holds another profile:
+
+```sql
+ALTER TABLE accounts
+  ADD COLUMN profile_retired INTEGER NOT NULL DEFAULT 0 CHECK (profile_retired IN (0,1));
+
+DROP INDEX accounts_live_home;
+CREATE UNIQUE INDEX accounts_live_home ON accounts(client, home_canonical)
+  WHERE removed_at IS NULL AND profile_retired = 0;
+```
+
+"One live account per home" now counts accounts that are neither removed nor retired. A retired row keeps its ID, settings and every reference to it. Retiring it and adding the new account on the same home is one transaction, so a refused insert leaves the old account as it was. Every existing account starts as not retired. A store that already holds two live accounts of the same client on one home, which the index of version 3 prevents, fails this step under core-ipc 6.4: the store stays at version 29 with all its rows, `store.last_backup` names the copy made before the step, and the core merges or removes neither account.
 
 S10-l (ADE-90) adds no table and no config key: an install record lives in the core's memory (2.7), and its bounds are constants of 2.7.
 

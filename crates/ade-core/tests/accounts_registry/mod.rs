@@ -28,6 +28,10 @@ use uuid::Uuid;
 
 use super::service_helpers::{Core, hello};
 
+mod catalogue_sources;
+mod profile_binding;
+mod profile_recovery_ipc;
+mod profile_status;
 mod usage;
 
 const CLAUDE_OVERRIDES: [&str; 7] = [
@@ -1111,7 +1115,10 @@ fn resolution_never_falls_through_to_the_next_rule_for_an_unusable_account() {
         ),
         "invalid_argument",
     );
-    fs::remove_dir(&role_path).unwrap();
+    let original_file_id = fx.core.client.paths.file_id(&role_path).unwrap();
+    let parked_home = role_path.with_file_name(format!("role-home-{}", Uuid::now_v7()));
+    fs::rename(&role_path, &parked_home).unwrap();
+    assert!(!role_path.try_exists().unwrap());
     let selected = json!({"client":"claude_code","project_id":project_id,"role_id":role_id});
     assert_eq!(
         refusal(
@@ -1139,7 +1146,11 @@ fn resolution_never_falls_through_to_the_next_rule_for_an_unusable_account() {
         "not_a_directory"
     );
     fs::remove_file(&role_path).unwrap();
-    fs::create_dir(&role_path).unwrap();
+    fs::rename(&parked_home, &role_path).unwrap();
+    assert_eq!(
+        fx.core.client.paths.file_id(&role_path).unwrap(),
+        original_file_id
+    );
     for state in ["signed_out", "expired"] {
         db.execute(
             "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2",
@@ -2001,6 +2012,7 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
         created_at: 0,
         updated_at: 0,
         removed_at: None,
+        profile_retired: false,
     };
     let selected = row.canonical.as_path().to_owned();
     fx.fake_codex(move |ctx, args| {

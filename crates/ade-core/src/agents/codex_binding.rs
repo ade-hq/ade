@@ -192,12 +192,18 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
 }
 
 fn bound_rollout(state: &Generation) -> Option<RolloutState> {
-    if state.binding.session.verification != AdapterVerification::Verified {
+    if state.binding.session.verification != AdapterVerification::Verified
+        || !state.profile.current()
+    {
         return None;
     }
     let id = state.binding.session.id.as_deref()?;
     let path = crate::dialogue::codex::find(&state.home.join("sessions"), id).ok()??;
-    rollout_state(&path)
+    if !state.profile.current() {
+        return None;
+    }
+    let rollout = rollout_state(&path)?;
+    state.profile.current().then_some(rollout)
 }
 
 pub(crate) fn completed_turn_started(state: &Generation, id: &str) -> Option<i64> {

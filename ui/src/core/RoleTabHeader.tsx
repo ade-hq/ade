@@ -55,7 +55,14 @@ import {
 } from "./HookStatusLine";
 import { strings } from "../strings";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
-import { keepsFollowing, moveSkipText, moveStepText } from "./moves";
+import {
+  keepsFollowing,
+  moveSkipText,
+  moveStepText,
+  moveTargets as targetsOf,
+  originBars,
+  plainHome,
+} from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
 import { WorktreeSandboxField } from "./RoleControl";
 import { sandboxReason } from "./errors";
@@ -353,28 +360,7 @@ export function RoleTabHeader(props: {
     return result?.accounts ?? [];
   });
   const currentAccount = () => props.terminal.accounts?.[0]?.account_id;
-  // A move goes to another account of the client whose plan has no overage:
-  // the core refuses any other (accounts.md 5.3). A Qwen Code home the owner
-  // already had keeps its sessions in its own folder, so it is neither a source
-  // nor a target (accounts.md 5.1, `plain_home`). One that is signed out or whose
-  // sign-in expired is refused at admission (5.3 check 1), so it is not offered.
-  const plainHome = (account: Common_Account) =>
-    agent().client === "qwen_code" && account.home.origin !== "created";
-  const moveTargets = () => {
-    const current = accounts().find(
-      (account) => account.id === currentAccount(),
-    );
-    if (current && plainHome(current)) return [];
-    return accounts().filter(
-      (account) =>
-        account.id !== currentAccount() &&
-        account.kind === "subscription" &&
-        account.overage === "none" &&
-        account.sign_in.state !== "signed_out" &&
-        account.sign_in.state !== "expired" &&
-        !plainHome(account),
-    );
-  };
+  const moveTargets = () => targetsOf(accounts(), currentAccount());
   // ADE-96: the choice stays among the targets offered now; until one is
   // chosen, and when the chosen one leaves the list, the first is named, as
   // the native select it replaced named its first option.
@@ -632,10 +618,10 @@ export function RoleTabHeader(props: {
       client !== "codex"
     )
       return text.moveClient;
-    if (restoreLimit()) {
-      const file = sessionFileReason();
-      return file ?? (moveTargets().length ? undefined : text.moveNoTarget);
-    }
+    // First, since neither a limit nor another account changes it.
+    const current = readingAccount();
+    if (current && plainHome(current)) return text.moveFromPlainHome;
+    if (restoreLimit()) return sessionFileReason() ?? noTargetReason();
     if (props.terminal.state !== "running" || agent().state !== "at_limit")
       return text.moveNotAtLimit;
     if (client === "claude_code" && !agent().idle_confirmed_at)
@@ -645,7 +631,13 @@ export function RoleTabHeader(props: {
     // The move needs the session's file in the target's reach (accounts.md 5.4).
     const file = sessionFileReason();
     if (file) return file;
-    if (moveTargets().length === 0) return text.moveNoTarget;
+    return noTargetReason();
+  };
+  const noTargetReason = () => {
+    if (moveTargets().length) return undefined;
+    return originBars(accounts(), currentAccount())
+      ? text.moveOnlyCreated
+      : text.moveNoTarget;
   };
   // The move of this role, read again until it settles. One read that fails
   // is tried again; the line stops following it after two in a row.

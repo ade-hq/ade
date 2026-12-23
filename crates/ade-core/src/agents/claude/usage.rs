@@ -70,6 +70,13 @@ impl Generation {
     }
 
     pub fn transcript(&self) -> io::Result<Option<Transcript>> {
+        self.profile.require_current()?;
+        let transcript = self.find_transcript();
+        self.profile.require_current()?;
+        transcript
+    }
+
+    fn find_transcript(&self) -> io::Result<Option<Transcript>> {
         let session = &self.binding.session;
         if session.verification != AdapterVerification::Verified {
             return Ok(None);

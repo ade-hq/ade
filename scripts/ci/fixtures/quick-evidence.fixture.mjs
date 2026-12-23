@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parse } from "yaml";
 import { findReusableQuickRun } from "../quick-evidence.mjs";
+import { rustTestCommands } from "../rust-tests.mjs";
 
 const repository = "ade-hq/ade";
 const sha = "a".repeat(40);
@@ -24,15 +26,23 @@ const jobs = Object.entries({
     "Run the source checks, the web build and Clippy",
     "Check the built UI as a stand publication would",
   ],
+  "Unit tests (core library)": [
+    "Build web assets",
+    "Run the core library's Rust tests",
+  ],
   "Unit tests": [
     "Run Vitest",
     "Build web assets",
-    "Run Rust workspace tests",
+    "Run the other Rust workspace tests",
     "Prove the local-test guard",
+  ],
+  "Unit tests (core library, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests",
   ],
   "Unit tests (loopback and desktop)": [
     "Build web assets",
-    "Run Rust loopback and desktop tests",
+    "Run the other Rust loopback tests and the desktop tests",
   ],
   quick: ["Require the quick lane to pass"],
 }).map(([name, steps]) => ({
@@ -67,15 +77,16 @@ test("reuse the exact commit's successful quick checks", () => {
   assert.equal(evidence(), "80");
 });
 
+function jobsOf(name) {
+  return parse(
+    readFileSync(
+      new URL(`../../../.github/workflows/${name}.yml`, import.meta.url),
+      "utf8",
+    ),
+  ).jobs;
+}
+
 test("reused quick checks and full checks have the same commands and step limits", () => {
-  function jobsOf(name) {
-    return parse(
-      readFileSync(
-        new URL(`../../../.github/workflows/${name}.yml`, import.meta.url),
-        "utf8",
-      ),
-    ).jobs;
-  }
   const quick = jobsOf("quick");
   const gate = jobsOf("gate");
   for (const [job, names] of [
@@ -84,8 +95,10 @@ test("reused quick checks and full checks have the same commands and step limits
       [
         "Run Vitest",
         "Build web assets",
-        "Run Rust workspace tests",
-        "Run Rust loopback and desktop tests",
+        "Run the core library's Rust tests",
+        "Run the other Rust workspace tests",
+        "Run the core library's Rust loopback tests",
+        "Run the other Rust loopback tests and the desktop tests",
         "Prove the local-test guard",
       ],
     ],
@@ -126,26 +139,106 @@ test("require a successful push from the exact branch, commit and workflow", () 
 });
 
 test("a docs-only result, missing job, skipped step or partial listing cannot replace checks", () => {
-  const unit = jobs.find(({ name }) => name === "Unit tests");
-  assert.equal(
-    evidence(
-      run,
-      jobs.filter((job) => job !== unit),
-    ),
-    "",
-  );
-  assert.equal(evidence(run, [...jobs, unit]), "");
   assert.equal(evidence(run, jobs, jobs.length + 1), "");
-  for (const change of [
-    { conclusion: "skipped" },
-    { run_attempt: 2 },
-    { steps: unit.steps.map((step) => ({ ...step, conclusion: "skipped" })) },
-  ])
+  const units = jobs.filter(({ name }) => name.startsWith("Unit tests"));
+  assert.equal(units.length, 4);
+  for (const unit of units) {
     assert.equal(
       evidence(
         run,
-        jobs.map((job) => (job === unit ? { ...job, ...change } : job)),
+        jobs.filter((job) => job !== unit),
       ),
       "",
     );
+    assert.equal(evidence(run, [...jobs, unit]), "");
+    for (const change of [
+      { conclusion: "skipped" },
+      { conclusion: "failure" },
+      { conclusion: "cancelled" },
+      { run_attempt: 2 },
+      { steps: unit.steps.map((step) => ({ ...step, conclusion: "skipped" })) },
+    ])
+      assert.equal(
+        evidence(
+          run,
+          jobs.map((job) => (job === unit ? { ...job, ...change } : job)),
+        ),
+        "",
+      );
+  }
+});
+
+test("the quick job is green only when every unit job passed or the lane has none", () => {
+  const [{ run: script }] = jobsOf("quick").quick.steps;
+  const passes = (lane, check, unit) =>
+    spawnSync("bash", ["-e", "-c", script], {
+      env: {
+        ...process.env,
+        LANE: lane,
+        PLAN: "success",
+        CHECK: check,
+        UNIT: unit,
+      },
+    }).status === 0;
+  assert.ok(passes("quick", "success", "success"));
+  assert.ok(passes("docs", "skipped", "skipped"));
+  for (const unit of ["failure", "cancelled", "skipped", ""])
+    assert.ok(!passes("quick", "success", unit), unit);
+});
+
+test("the parts of the Rust tests cover each target once", () => {
+  const target = (name, kind, more = {}) => ({
+    name,
+    kind: [kind],
+    test: true,
+    ...more,
+  });
+  const packages = [
+    {
+      name: "ade-core",
+      targets: [
+        target("ade_core", "lib"),
+        target("ade-core", "bin"),
+        target("ade-replay", "bin", { test: false }),
+        target("search", "test"),
+        target("replay", "test", { "required-features": ["sandbox"] }),
+        target("create", "test", { "required-features": ["test-loopback"] }),
+        target("build-script-build", "custom-build", { test: false }),
+      ],
+    },
+    {
+      name: "other",
+      targets: [target("other", "rlib"), target("launcher", "test")],
+    },
+    { name: "app", targets: [target("app", "bin")] },
+  ];
+  const features = ["--features", "ade-core/sandbox"];
+  const loopback = ["-p", "ade-core", "--features", "test-loopback,sandbox"];
+  assert.deepEqual(rustTestCommands({ packages }), {
+    library: [["-p", "ade-core", "-p", "app", ...features, "--lib"]],
+    rest: [
+      [
+        "--workspace",
+        ...features,
+        "--bin=ade-core",
+        "--test=search",
+        "--test=replay",
+        "--test=launcher",
+        "--bin=app",
+      ],
+      ["--workspace", ...features, "--doc"],
+      ["-p", "other", "--lib"],
+    ],
+    "loopback-library": [[...loopback, "--lib"]],
+    "loopback-rest": [
+      [
+        ...loopback,
+        "--bin=ade-core",
+        "--test=search",
+        "--test=replay",
+        "--test=create",
+      ],
+      [...loopback, "--doc"],
+    ],
+  });
 });

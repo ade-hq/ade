@@ -15,6 +15,7 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { agents, type AgentProgram } from "../terminal/agents";
+import { plainHome } from "./moves";
 import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -122,8 +123,10 @@ export function createPastSessions(
       id === null
         ? text.defaultHome
         : (account(id)?.label ?? strings.accounts.start.unknownAccount),
-    plain: (id: string | null) =>
-      id === null || account(id)?.home.origin === "adopted",
+    plain: (id: string | null) => {
+      const item = account(id);
+      return id === null || (item !== undefined && plainHome(item));
+    },
     plan,
     target,
     setCarry,

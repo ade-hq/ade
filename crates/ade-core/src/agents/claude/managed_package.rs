@@ -259,6 +259,7 @@ mod tests {
                 created_at: 0,
                 updated_at: 0,
                 removed_at: None,
+                profile_retired: false,
             })])
             .unwrap();
         let service = Service::new(

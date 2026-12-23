@@ -352,6 +352,9 @@ type Setup = FixtureBuild & {
   excerptOnly: boolean;
   refusal?: Refusal;
   worktreeSandbox?: WorktreeSandbox;
+  liveCatalog?: boolean;
+  passiveCodexCatalog?: boolean;
+  legacyClaudeCatalog?: boolean;
 };
 
 function handoverBridge({
@@ -367,6 +370,9 @@ function handoverBridge({
   excerptOnly,
   refusal,
   worktreeSandbox,
+  liveCatalog,
+  passiveCodexCatalog,
+  legacyClaudeCatalog,
   build,
   desktop,
 }: Setup) {
@@ -459,6 +465,52 @@ function handoverBridge({
     });
   const terminalOf = (role: string) =>
     state.terminals.find((each) => each.agent?.role_id === role);
+  // Opt-in catalogue for the picker regression. A partial replacement is
+  // visible to reads until the fixture publishes a complete result.
+  let catalogState: "initial" | "partial" | "updated" = "initial";
+  function switchCatalogDefault() {
+    catalogState = "partial";
+    for (const [index, row] of accounts.entries()) {
+      if (row.client !== "claude_code") continue;
+      const updated = { ...row, is_default: index === 1 };
+      accounts[index] = updated;
+      send({
+        t: "evt",
+        sub: 1,
+        ev: ++ev,
+        name: "account.updated",
+        data: { account: updated },
+      });
+    }
+  }
+  function readLiveCatalog() {
+    const own = accounts.find(
+      (row) => row.client === "claude_code" && row.is_default,
+    );
+    const model =
+      catalogState === "initial" ? "claude-opus-5-5" : "fixture-new-model";
+    const efforts =
+      catalogState === "initial" ? ["high"] : ["fixture-new-effort"];
+    const valid = catalogState !== "partial";
+    return {
+      default_model: valid ? model : null,
+      models: valid
+        ? [{ id: model, output_micros_per_mtok: null, efforts }]
+        : [],
+      efforts: [],
+      catalog: {
+        account_id: own?.id ?? null,
+        account_kind: "subscription",
+        source: valid ? "vendor_cache" : null,
+        fetched_at: null,
+        stale_at: null,
+        published_on: null,
+        refreshable: false,
+        status: valid ? "ready" : "unavailable",
+        error: valid ? null : "invalid_catalog",
+      },
+    };
+  }
   const roleOf = (terminal: Common_Terminal) => ({
     id: terminal.agent!.role_id,
     project_id: terminal.project_id,
@@ -595,6 +647,33 @@ function handoverBridge({
     };
   };
 
+  const passiveFeature = "account_model_catalog_passive";
+  let passiveNegotiated = false;
+  let codexCacheReplaced = false;
+  const codexCatalogueReads: Record<string, unknown>[] = [];
+  let codexRefreshes = 0;
+  if (passiveCodexCatalog) {
+    Object.assign(window, {
+      ADE_HANDOVER_REPLACE_CODEX_CACHE: () => {
+        codexCacheReplaced = true;
+      },
+      ADE_HANDOVER_CODEX_CATALOGUE_CALLS: () => ({
+        foreground: codexCatalogueReads.filter((args) => args.passive !== true),
+        passive: codexCatalogueReads.filter((args) => args.passive === true),
+        refreshes: codexRefreshes,
+      }),
+    });
+  }
+
+  if (liveCatalog) {
+    Object.assign(window, {
+      ADE_HANDOVER_SWITCH_CATALOG: switchCatalogDefault,
+      ADE_HANDOVER_COMPLETE_CATALOG: () => {
+        catalogState = "updated";
+      },
+    });
+  }
+
   Object.assign(window, {
     isTauri: true,
     ADE_HANDOVER_REQUESTS: () => requests,
@@ -634,11 +713,21 @@ function handoverBridge({
               args: Record<string, unknown>;
             };
             if (frame.t === "hello") {
+              const requested: unknown = Reflect.get(frame, "features");
+              passiveNegotiated =
+                passiveCodexCatalog === true &&
+                Array.isArray(requested) &&
+                requested.includes(passiveFeature);
               send({
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["agents", "accounts", "account_model_catalog"],
+                features: [
+                  "agents",
+                  "accounts",
+                  "account_model_catalog",
+                  ...(passiveNegotiated ? [passiveFeature] : []),
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -726,7 +815,88 @@ function handoverBridge({
                 });
                 break;
               case "account.model_options": {
+                if (passiveCodexCatalog && frame.args.client === "codex") {
+                  codexCatalogueReads.push(frame.args);
+                  const passive = frame.args.passive === true;
+                  if (passive && !passiveNegotiated) {
+                    refuse(frame.id, "invalid_argument");
+                    break;
+                  }
+                  const updated = passive && codexCacheReplaced;
+                  const model = updated
+                    ? "fixture-codex-new-model"
+                    : "gpt-5.5-codex";
+                  reply(frame.id, {
+                    default_model: model,
+                    models: [
+                      {
+                        id: model,
+                        output_micros_per_mtok: null,
+                        efforts: updated
+                          ? ["fixture-codex-new-effort"]
+                          : ["high"],
+                      },
+                    ],
+                    efforts: [],
+                    catalog: {
+                      account_id: frame.args.account_id,
+                      account_kind: "subscription",
+                      source: "vendor_cache",
+                      fetched_at: at,
+                      stale_at: null,
+                      published_on: null,
+                      refreshable: true,
+                      status: updated ? "stale" : "ready",
+                      error: null,
+                    },
+                  });
+                  break;
+                }
+                if (liveCatalog && frame.args.client === "claude_code") {
+                  reply(frame.id, readLiveCatalog());
+                  break;
+                }
                 const codex = frame.args.client === "codex";
+                let catalogueAccountId = frame.args.account_id ?? null;
+                let catalogueAccountKind: Common_Account["kind"] =
+                  "subscription";
+                if (!codex) {
+                  const role = frame.args.role_id;
+                  const terminal = state.terminals.find(
+                    (each) =>
+                      role !== undefined &&
+                      each.agent?.role_id === role &&
+                      each.project_id === project,
+                  );
+                  if (
+                    frame.args.client !== "claude_code" ||
+                    (project &&
+                      !projects.some((each) => each.id === project)) ||
+                    (role !== undefined && !terminal)
+                  ) {
+                    refuse(frame.id, "no_account");
+                    break;
+                  }
+                  const selected =
+                    frame.args.account_id ??
+                    terminal?.accounts?.find(
+                      (binding) => binding.client === "claude_code",
+                    )?.account_id;
+                  const own = accounts.find(
+                    (each) =>
+                      each.client === "claude_code" &&
+                      (selected === undefined
+                        ? each.is_default
+                        : each.id === selected),
+                  );
+                  if (!own) {
+                    refuse(frame.id, "no_account");
+                    break;
+                  }
+                  catalogueAccountId = own.id;
+                  catalogueAccountKind = own.kind;
+                }
+                const legacy = !codex && legacyClaudeCatalog;
                 reply(frame.id, {
                   default_model: codex ? "gpt-5.5-codex" : "claude-opus-5-5",
                   models: codex
@@ -751,12 +921,16 @@ function handoverBridge({
                       ],
                   efforts: ["low", "medium", "high", "xhigh", "max"],
                   catalog: {
-                    account_id: frame.args.account_id ?? null,
-                    account_kind: "subscription",
-                    source: codex ? "vendor_cache" : "ade_builtin",
+                    account_id: catalogueAccountId,
+                    account_kind: catalogueAccountKind,
+                    source: codex
+                      ? "vendor_cache"
+                      : legacy
+                        ? "ade_builtin"
+                        : "configured",
                     fetched_at: null,
                     stale_at: null,
-                    published_on: codex ? null : "2026-12-17",
+                    published_on: legacy ? "2026-12-17" : null,
                     refreshable: false,
                     status: codex ? "stale" : "ready",
                     error: null,
@@ -937,6 +1111,12 @@ function handoverBridge({
                 break;
               }
               default:
+                if (
+                  passiveCodexCatalog &&
+                  frame.op === "account.model_options_refresh" &&
+                  frame.args.client === "codex"
+                )
+                  codexRefreshes++;
                 refuse(frame.id, "unsupported");
             }
             return null;
@@ -1003,6 +1183,9 @@ async function start(
     excerptOnly?: boolean;
     refusal?: Refusal;
     worktreeSandbox?: WorktreeSandbox;
+    liveCatalog?: boolean;
+    passiveCodexCatalog?: boolean;
+    legacyClaudeCatalog?: boolean;
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -1020,6 +1203,9 @@ async function start(
     excerptOnly: options.excerptOnly ?? false,
     refusal: options.refusal,
     worktreeSandbox: options.worktreeSandbox,
+    liveCatalog: options.liveCatalog,
+    passiveCodexCatalog: options.passiveCodexCatalog,
+    legacyClaudeCatalog: options.legacyClaudeCatalog,
   });
 }
 
@@ -1153,9 +1339,11 @@ for (const width of [390, 1440]) {
     // Each shot waits for the core's estimate of its choice.
     const submit = form.getByRole("button", { name: "Заменить", exact: true });
 
+    const model = form.getByRole("combobox", { name: "Модель" });
     // Case A: the session continues on another model.
     await expect(resume).toBeChecked();
     await choose(form, "Модель", /^Claude Sonnet 5\.5/);
+    await expect(model).toHaveAttribute("title", "claude-sonnet-5-5");
     await expect(
       form.getByText(
         "Первый ответ на новой модели перечитает весь разговор без кэша",
@@ -1168,6 +1356,7 @@ for (const width of [390, 1440]) {
 
     // Case B: the session moves to another account of the same client.
     await choose(form, "Модель", /^Claude Opus 5\.5/);
+    await expect(model).toHaveAttribute("title", "claude-opus-5-5");
     await choose(form, "Аккаунт", /^Вторая подписка/);
     await expect(resume).toBeChecked();
     await expect(
@@ -2293,11 +2482,13 @@ test("the core's longest message wraps on a phone in both blocks", async ({
 });
 
 // ADE-453: the panel's bar covers what scrolls under it, and «Песочница рабочей
-// копии» stands among the fields. The longest texts are on the page.
+// копии» stands among the fields. The longest texts are on the page. On a phone
+// the fields scroll in their own region above the bar (ADE-383).
 const fieldNames = {
   ru: ["Клиент", "Аккаунт", "Модель", "Усилие", "Песочница рабочей копии"],
   en: ["Client", "Account", "Model", "Effort", "Worktree sandbox"],
 };
+const listLine = { ru: "Из настроек клиента", en: "From client settings" };
 
 for (const language of ["ru", "en"] as const) {
   const words = refusalWords[language];
@@ -2314,7 +2505,9 @@ for (const language of ["ru", "en"] as const) {
       form.getByRole("button", { name: words.submit, exact: true }),
     ).toBeEnabled();
     // The list's line under «Модель» comes with the account's models.
-    await expect(form.locator(".model-catalog-footer")).toContainText("17");
+    await expect(form.locator(".model-catalog-footer")).toContainText(
+      listLine[language],
+    );
     const panel = header.locator(".role-options-popover");
     return { form, panel };
   };
@@ -2328,14 +2521,15 @@ for (const language of ["ru", "en"] as const) {
     const sweep = () =>
       panel.evaluate(async (element) => {
         const bar = element.querySelector<HTMLElement>(".handover-actions")!;
+        const fields = element.querySelector(".handover-columns")!;
         const drawn = () =>
           new Promise((resolve) =>
             requestAnimationFrame(() => requestAnimationFrame(resolve)),
           );
         const seen = new Set<string>();
-        const last = element.scrollHeight - element.clientHeight;
+        const last = fields.scrollHeight - fields.clientHeight;
         for (let top = 0; top < last + 40; top += 40) {
-          element.scrollTop = Math.min(top, last);
+          fields.scrollTop = Math.min(top, last);
           await drawn();
           const box = bar.getBoundingClientRect();
           const frame = element.getBoundingClientRect();
@@ -2358,7 +2552,7 @@ for (const language of ["ru", "en"] as const) {
         return { scrolls: last > 0, seen: [...seen] };
       });
     expect(await sweep()).toEqual({ scrolls: true, seen: [] });
-    await panel.evaluate((element) => {
+    await form.locator(".handover-columns").evaluate((element) => {
       element.scrollTop = element.scrollHeight;
     });
     await expect(form.locator(".handover-receives")).toBeInViewport();
@@ -2382,8 +2576,9 @@ for (const language of ["ru", "en"] as const) {
       const under = await target.evaluate((element) => {
         const panel = element.closest<HTMLElement>(".role-options-popover")!;
         const bar = panel.querySelector(".handover-actions")!;
-        panel.scrollTop = 0;
-        panel.scrollTop +=
+        const fields = panel.querySelector(".handover-columns")!;
+        fields.scrollTop = 0;
+        fields.scrollTop +=
           element.getBoundingClientRect().top -
           bar.getBoundingClientRect().top -
           8;
@@ -2448,4 +2643,405 @@ for (const language of ["ru", "en"] as const) {
       });
     });
   }
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`an open picker follows the implicit account and keeps the draft at ${width}px`, async ({
+    page,
+  }, info) => {
+    await start(page, width, {
+      liveCatalog: true,
+      terminals: [{ ...idle, accounts: [] }, sandboxTerminal],
+    });
+    const header = await singleAgent(page);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    const form = await openPanel(header);
+    await form
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+      .check();
+    const note = form.getByRole("textbox", {
+      name: "Что передать дополнительно",
+    });
+    await note.fill("Keep the draft");
+    const model = form.getByRole("combobox", { name: "Модель" });
+    const menu = form.getByRole("listbox", { name: "Модель" });
+    await model.click();
+    const namedDefault = menu.getByRole("option", {
+      name: /По умолчанию · Claude Opus/,
+    });
+    const savedModel = menu.getByRole("option", {
+      name: "Claude Opus 5.5",
+      exact: true,
+    });
+    await expect(namedDefault).toBeVisible();
+    await expect(savedModel).toHaveAttribute("aria-selected", "true");
+
+    await page.evaluate(() => {
+      (Reflect.get(window, "ADE_HANDOVER_SWITCH_CATALOG") as () => void)();
+    });
+    await expect(namedDefault).toHaveCount(0);
+    await expect(savedModel).toHaveAttribute("aria-disabled", "true");
+    await expect(form.getByText("Список моделей недоступен")).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+
+    await page.evaluate(() => {
+      (Reflect.get(window, "ADE_HANDOVER_COMPLETE_CATALOG") as () => void)();
+    });
+    await expect(
+      menu.getByRole("option", { name: "fixture-new-model", exact: true }),
+    ).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await expect(savedModel).toHaveAttribute("aria-disabled", "true");
+    await expect(note).toHaveValue("Keep the draft");
+    await expect
+      .poll(async () => {
+        const button = await model.boundingBox();
+        const popup = await menu.boundingBox();
+        return (
+          button &&
+          popup &&
+          Math.abs(button.x - popup.x) < 1 &&
+          Math.abs(button.width - popup.width) < 1
+        );
+      })
+      .toBe(true);
+    await fitsWidth(page, width);
+    await shot(page, {
+      path: info.outputPath(`ade-357-open-model-picker-${width}.png`),
+      animations: "disabled",
+    });
+
+    await model.press("Escape");
+    const effort = form.getByRole("combobox", { name: "Усилие" });
+    await effort.click();
+    const savedEffort = form
+      .getByRole("listbox", { name: "Усилие" })
+      .getByRole("option", { name: "Высокое" });
+    await expect(savedEffort).toHaveAttribute("aria-selected", "true");
+    await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+    await effort.press("Escape");
+    await choose(form, "Модель", /^fixture-new-model$/);
+    await choose(form, "Усилие", /^fixture-new-effort$/);
+    await expect(note).toHaveValue("Keep the draft");
+    expect(await requests(page)).toEqual([]);
+  });
+}
+
+test("legacy bundled Claude models leave the handover draft and explicit fallbacks available", async ({
+  page,
+}) => {
+  await start(page, 1440, {
+    legacyClaudeCatalog: true,
+    terminals: [idle, sandboxTerminal],
+  });
+  const header = await singleAgent(page);
+  const form = await openPanel(header);
+  const fresh = form.getByRole("radio", {
+    name: "Новая сессия с передачей контекста",
+  });
+  await fresh.check();
+  const note = form.getByRole("textbox", {
+    name: "Что передать дополнительно",
+  });
+  await note.fill("Keep this handover draft");
+  const lastEstimate = () =>
+    page.evaluate(() => {
+      const read: unknown = Reflect.get(window, "ADE_HANDOVER_PACK_ASKS");
+      if (typeof read !== "function") throw new Error("Missing estimate log");
+      const asks: unknown = read();
+      if (!Array.isArray(asks)) throw new Error("Invalid estimate log");
+      const last: unknown = asks.at(-1);
+      return last;
+    });
+  const scope = {
+    session: "new",
+    client: "claude_code",
+    account_id: accountId,
+  };
+
+  const model = form.getByRole("combobox", { name: "Модель" });
+  await model.click();
+  const list = form.getByRole("listbox", { name: "Модель" });
+  await expect(
+    form.getByText("Список моделей недоступен", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    form.getByText(
+      /Используйте модель по умолчанию или введите её идентификатор/,
+    ),
+  ).toBeVisible();
+  const saved = list.getByRole("option", {
+    name: "Claude Opus 5.5",
+    exact: true,
+  });
+  await expect(saved).toHaveAttribute("title", "claude-opus-5-5");
+  await expect(saved).toHaveAttribute("aria-selected", "true");
+  await expect(saved).toHaveAttribute("aria-disabled", "true");
+  await expect(list.getByRole("option")).toHaveCount(3);
+  await expect(list.getByRole("option", { name: /Claude Sonnet/ })).toHaveCount(
+    0,
+  );
+  const plainDefault = list.getByRole("option", {
+    name: "По умолчанию",
+    exact: true,
+  });
+  await expect(plainDefault).toBeVisible();
+  await expect(
+    list.getByRole("option", { name: "Другая модель…" }),
+  ).toBeVisible();
+  await expect(
+    form.getByText(
+      /Список adehq от|Список на |Из кеша клиента|От поставщика моделей|Из настроек клиента|От клиента/,
+    ),
+  ).toHaveCount(0);
+  await expect(
+    form.getByRole("button", { name: "Обновить", exact: true }),
+  ).toHaveCount(0);
+  await model.press("Escape");
+  await expect(model).toHaveAttribute("title", "claude-opus-5-5");
+
+  const effort = form.getByRole("combobox", { name: "Усилие" });
+  await effort.click();
+  const savedEffort = form
+    .getByRole("listbox", { name: "Усилие" })
+    .getByRole("option", { name: "Высокое", exact: true });
+  await expect(savedEffort).toHaveAttribute("aria-selected", "true");
+  await expect(savedEffort).toHaveAttribute("aria-disabled", "true");
+  await effort.press("Escape");
+  await expect(fresh).toBeChecked();
+  await expect(note).toHaveValue("Keep this handover draft");
+  await expect.poll(lastEstimate).toEqual({
+    role_id: roleId,
+    target: { ...scope, model: "claude-opus-5-5", effort: "high" },
+  });
+
+  await choose(form, "Модель", /^Другая модель…$/);
+  const manual = form.getByRole("textbox", { name: "Идентификатор модели" });
+  await manual.fill("fixture-manual-model");
+  await expect(manual).toHaveValue("fixture-manual-model");
+  await expect.poll(lastEstimate).toEqual({
+    role_id: roleId,
+    target: { ...scope, model: "fixture-manual-model" },
+  });
+  await choose(form, "Модель", /^По умолчанию$/);
+  await expect(model).toHaveText("По умолчанию");
+  await expect(manual).toHaveCount(0);
+  await expect.poll(lastEstimate).toEqual({ role_id: roleId, target: scope });
+  await expect(note).toHaveValue("Keep this handover draft");
+  expect(await requests(page)).toEqual([]);
+});
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`open Codex Model discovers a cache replacement through negotiated passive reads at ${width}px`, async ({
+    page,
+  }, info) => {
+    if (!idle.agent) throw new Error("Expected the fixture's running agent");
+    const codex: Common_Terminal = {
+      ...idle,
+      shell: { program: "/usr/bin/codex", args: [] },
+      accounts: [
+        { client: "codex", account_id: codexAccountId, resolved_by: "role" },
+      ],
+      agent: {
+        ...idle.agent,
+        client: "codex",
+        model: "gpt-5.5-codex",
+        session: { ...idle.agent.session, client: "codex" },
+      },
+    };
+    await start(page, width, {
+      passiveCodexCatalog: true,
+      terminals: [codex, sandboxTerminal],
+    });
+    const header = await singleAgent(page);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    const form = await openPanel(header);
+    await form
+      .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+      .check();
+    const note = form.getByRole("textbox", {
+      name: "Что передать дополнительно",
+    });
+    await note.fill("Keep the Codex draft");
+    const model = form.getByRole("combobox", { name: "Модель" });
+    await model.click();
+    const menu = form.getByRole("listbox", { name: "Модель" });
+    const saved = menu.getByRole("option", {
+      name: "GPT-5.5-Codex",
+      exact: true,
+    });
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(saved).not.toHaveAttribute("aria-disabled", "true");
+    await page.evaluate(() => {
+      const replace: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_REPLACE_CODEX_CACHE",
+      );
+      if (typeof replace !== "function")
+        throw new Error("Missing Codex cache fixture");
+      replace();
+    });
+
+    const added = menu.getByRole("option", {
+      name: "fixture-codex-new-model",
+      exact: true,
+    });
+    await expect(added).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await expect(saved).toHaveAttribute("aria-disabled", "true");
+    await expect(note).toHaveValue("Keep the Codex draft");
+    await fitsWidth(page, width);
+    await shot(page, {
+      path: info.outputPath(`ade-357-passive-codex-picker-${width}.png`),
+      animations: "disabled",
+    });
+
+    await added.click();
+    await choose(form, "Усилие", /^fixture-codex-new-effort$/);
+    await expect(note).toHaveValue("Keep the Codex draft");
+    const calls = await page.evaluate(() => {
+      const read: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_CODEX_CATALOGUE_CALLS",
+      );
+      if (typeof read !== "function") throw new Error("Missing Codex call log");
+      const calls: unknown = read();
+      return calls;
+    });
+    const selection = {
+      client: "codex",
+      account_id: codexAccountId,
+      project_id: projectId,
+      role_id: roleId,
+    };
+    expect(calls).toEqual({
+      foreground: [selection, selection],
+      passive: expect.arrayContaining([{ ...selection, passive: true }]),
+      refreshes: 0,
+    });
+    expect(await requests(page)).toEqual([]);
+  });
+}
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`open Codex Model discovers a cache replacement through negotiated passive reads in English at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "en");
+    });
+    if (!idle.agent) throw new Error("Expected the fixture's running agent");
+    const codex: Common_Terminal = {
+      ...idle,
+      title: "Agent",
+      title_user: "Agent",
+      shell: { program: "/usr/bin/codex", args: [] },
+      accounts: [
+        { client: "codex", account_id: codexAccountId, resolved_by: "role" },
+      ],
+      agent: {
+        ...idle.agent,
+        client: "codex",
+        model: "gpt-5.5-codex",
+        session: { ...idle.agent.session, client: "codex" },
+      },
+    };
+    await start(page, width, {
+      passiveCodexCatalog: true,
+      terminals: [codex, sandboxTerminal],
+    });
+    await page.goto(`/?project=${projectId}`);
+    const header = page
+      .getByRole("region", { name: "Project agent", exact: true })
+      .getByRole("region", { name: "Agent", exact: true });
+    await expect(header).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    if (width >= 1024)
+      await expect(page.locator("nav.rail .project-list")).toBeVisible();
+    await header.getByRole("button", { name: "More actions" }).click();
+    await header
+      .getByRole("button", { name: "Replace agent…", exact: true })
+      .click();
+    const form = header.getByRole("form", {
+      name: "Replace agent",
+      exact: true,
+    });
+    await expect(form).toBeVisible();
+    await form
+      .getByRole("radio", { name: "New session with the context handed over" })
+      .check();
+    const note = form.getByRole("textbox", {
+      name: "Anything else to pass on",
+    });
+    await note.fill("Keep the Codex draft");
+
+    const model = form.getByRole("combobox", { name: "Model", exact: true });
+    await model.click();
+    const menu = form.getByRole("listbox", { name: "Model", exact: true });
+    const saved = menu.getByRole("option", {
+      name: "GPT-5.5-Codex",
+      exact: true,
+    });
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(saved).not.toHaveAttribute("aria-disabled", "true");
+    await page.evaluate(() => {
+      const replace: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_REPLACE_CODEX_CACHE",
+      );
+      if (typeof replace !== "function")
+        throw new Error("Missing Codex cache fixture");
+      replace();
+    });
+
+    const added = menu.getByRole("option", {
+      name: "fixture-codex-new-model",
+      exact: true,
+    });
+    await expect(added).toBeVisible();
+    await expect(model).toHaveAttribute("aria-expanded", "true");
+    await expect(saved).toHaveAttribute("title", "gpt-5.5-codex");
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(saved).toHaveAttribute("aria-disabled", "true");
+    await expect(note).toHaveValue("Keep the Codex draft");
+    await fitsWidth(page, width);
+    await expect(menu).toBeInViewport();
+    await expect(added).toBeInViewport();
+    await expect(saved).toBeInViewport();
+    await shot(page, {
+      path: info.outputPath(`ade-357-passive-codex-picker-en-${width}.png`),
+      animations: "disabled",
+    });
+
+    await added.click();
+    await expect(model).toHaveAttribute("title", "fixture-codex-new-model");
+    await choose(form, "Effort", /^fixture-codex-new-effort$/);
+    await expect(form.getByRole("combobox", { name: "Effort" })).toHaveText(
+      "fixture-codex-new-effort",
+    );
+    await expect(note).toHaveValue("Keep the Codex draft");
+    const calls = await page.evaluate(() => {
+      const read: unknown = Reflect.get(
+        window,
+        "ADE_HANDOVER_CODEX_CATALOGUE_CALLS",
+      );
+      if (typeof read !== "function") throw new Error("Missing Codex call log");
+      const calls: unknown = read();
+      return calls;
+    });
+    const selection = {
+      client: "codex",
+      account_id: codexAccountId,
+      project_id: projectId,
+      role_id: roleId,
+    };
+    expect(calls).toEqual({
+      foreground: [selection, selection],
+      passive: expect.arrayContaining([{ ...selection, passive: true }]),
+      refreshes: 0,
+    });
+    expect(await requests(page)).toEqual([]);
+  });
 }

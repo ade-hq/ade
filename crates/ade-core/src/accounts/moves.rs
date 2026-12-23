@@ -197,6 +197,11 @@ impl Service {
         if id == request.source {
             return Err(invalid("/args/to_account_id", "same_account"));
         }
+        self.check_account_home(&row)
+            .map_err(|_| skipped(id, MoveSkipReason::Home))?;
+        if let Some(source) = &source {
+            self.require_account_home(source)?;
+        }
         if plain_home(&row.account)
             || source
                 .as_ref()
@@ -313,6 +318,7 @@ impl Service {
     /// Where the client looks for a session's history under this account: its
     /// own home, or the client's default one (accounts.md 5.5).
     pub(crate) fn account_home(&self, row: &AccountRecord) -> Option<PathBuf> {
+        self.require_account_home(row).ok()?;
         if row.account.home.location == HomeLocation::ClientDefault {
             Some(self.platform.paths.home().join(".claude"))
         } else {
@@ -392,6 +398,8 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), (bool, &'static str)> {
+        self.require_account_home(row)
+            .map_err(|_| (false, "home"))?;
         let view = self.account_view(row.clone());
         if view.home.state != HomeState::Ok {
             return Err((false, "home"));

@@ -27,15 +27,14 @@ impl Key {
 }
 
 pub(super) fn account_key(service: &Service, row: &AccountRecord) -> Result<Key, Why> {
+    service.catalogue_access(row)?;
     let home = row.canonical.as_path();
-    if service.platform.paths.file_id(home).ok().as_ref() != Some(&row.file_id) {
-        return Err(Why::AuthRequired);
-    }
     let env = service
         .platform
         .shells
         .base_environment(false)
         .map_err(|_| Why::Unsupported)?;
+    service.catalogue_access(row)?;
     let settings = super::super::billing_route::claude_api_settings(service, home, &env.env)?;
     let configured = settings["env"][KEY].as_str();
     let inherited = env.env.get(OsStr::new(KEY)).and_then(OsStr::to_str);

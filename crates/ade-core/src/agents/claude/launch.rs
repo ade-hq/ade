@@ -517,6 +517,7 @@ impl LaunchPlan {
                 compaction_reread: None,
                 context_used_percent: None,
                 home,
+                profile: Default::default(),
                 codex_scoped_hooks: false,
                 codex_prompt_context_hook: false,
                 client_version: account.client_version.clone(),

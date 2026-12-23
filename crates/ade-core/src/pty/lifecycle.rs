@@ -692,9 +692,38 @@ impl Manager {
                         pick.recheck(service, &store.lock().expect("store poisoned"), admitted_at)?;
                     pick.check_billing(service, &account, &spec)?;
                 }
-                let (profile, sandbox) = if contained {
+                let profile = if let Some(plan) = &role {
+                    store
+                        .lock()
+                        .expect("store poisoned")
+                        .launch_profile(plan)
+                        .map_err(store_failure)?
+                } else {
+                    crate::claude::ProfileScope::Unscoped
+                };
+                let check_profile = || {
+                    profile.require_current().map_err(|_| {
+                        let Some(id) = role
+                            .as_ref()
+                            .and_then(|plan| plan.recorded["account_id"].as_str())
+                            .filter(|id| !id.is_empty())
+                        else {
+                            return internal();
+                        };
+                        error(
+                            ErrorCode::AccountUnusable,
+                            "The selected account profile changed before launch",
+                            false,
+                            json!({"account_id": id, "reason": "home_missing"}),
+                        )
+                    })
+                };
+                check_profile()?;
+                // The mounts name the account home, so it is checked before and after they are built.
+                let (mounts, sandbox) = if contained {
                     let plan = role.as_ref().ok_or_else(internal)?;
                     let prepared = prepare_sandbox(service, store, &row, plan, &mut spec)?;
+                    check_profile()?;
                     (
                         Some(prepared.profile),
                         Some(SandboxGeneration {
@@ -741,12 +770,14 @@ impl Manager {
                         let paths = service.platform.paths.as_ref();
                         let path = queue_path(paths, &row.id, session_id);
                         let mut queue = Queue::load(&path).map_err(|_| internal())?;
+                        check_profile()?;
                         let transcript = crate::agents::claude::Transcript::find_for(
                             plan.generation.binding.client,
                             &plan.generation.home,
                             session,
-                        )
-                        .map_err(|_| internal())?;
+                        );
+                        check_profile()?;
+                        let transcript = transcript.map_err(|_| internal())?;
                         queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
                         if let Some(prompt) = &plan.managed_prompt {
                             queue.initial(prompt, prompt_from.clone());
@@ -773,12 +804,12 @@ impl Manager {
                 };
                 // Wrap after control_roles supplies the final capability path.
                 let mut launch = |spec: &LaunchSpec| {
-                    let Some(profile) = &profile else {
+                    let Some(mounts) = &mounts else {
                         return spawn(spec);
                     };
                     let launcher = &service.platform.sandbox;
                     let wrapped = launcher
-                        .wrap(spec, profile)
+                        .wrap(spec, mounts)
                         .map_err(|_| sandbox_error("Could not build the Bubblewrap launch"))?;
                     let child =
                         spawn(&wrapped).map_err(|_| sandbox_error("Could not start Bubblewrap"))?;
@@ -1368,11 +1399,20 @@ impl Manager {
             self.pump(service, session, &mut streams);
             session.ring.head()
         };
-        if let Some(monitor) = process
-            .opencode
-            .lock()
-            .expect("OpenCode monitor poisoned")
-            .as_ref()
+        let opencode_current = || {
+            store
+                .lock()
+                .expect("store poisoned")
+                .claude_generation(&session.id, process.generation)
+                .is_ok_and(|state| state.is_some_and(|state| state.profile.current()))
+        };
+        // Check before taking the monitor lock. Its writers run under the store lock.
+        if opencode_current()
+            && let Some(monitor) = process
+                .opencode
+                .lock()
+                .expect("OpenCode monitor poisoned")
+                .as_ref()
         {
             monitor.reconcile_at_exit();
         }
@@ -1394,6 +1434,7 @@ impl Manager {
             .claude_generation(&row.id, process.generation)
             .map_err(store_failure)?
         {
+            let before_drain = adapter.clone();
             if let Some(input_at) = process.writer.last_write() {
                 adapter.input(input_at);
             }
@@ -1403,15 +1444,17 @@ impl Manager {
                 .expect("OpenCode monitor poisoned")
                 .as_ref()
             {
-                Some(monitor) => monitor.apply(&mut adapter, |records| {
-                    store.write_opencode_usage(
-                        &row.id,
-                        process.generation,
-                        &monitor.session,
-                        records,
-                    )
-                }),
-                None => store.sync_claude_usage(&row.id, &mut adapter, true),
+                Some(monitor) if adapter.profile.current() => {
+                    monitor.apply(&mut adapter, |records| {
+                        store.write_opencode_usage(
+                            &row.id,
+                            process.generation,
+                            &monitor.session,
+                            records,
+                        )
+                    })
+                }
+                _ => store.sync_claude_usage(&row.id, &mut adapter, true),
             };
             if usage.is_err() {
                 service.trace("adapter.usage.drain_failed");
@@ -1423,16 +1466,25 @@ impl Manager {
                     adapter.binding.notes.push(AdapterNote::UsageUnreadable);
                 }
             }
+            if !adapter.profile.current() {
+                adapter = before_drain;
+                store
+                    .sync_claude_usage(&row.id, &mut adapter, true)
+                    .map_err(store_failure)?;
+            }
             captured = handovers::capture(service, &store, &row, &adapter)?;
-            limited = crate::store::held_limit(&adapter);
+            if adapter.profile.current() {
+                limited = crate::store::held_limit(&adapter);
+            }
             adapter.end(at);
             store
                 .save_claude(&row.id, &adapter)
                 .map_err(store_failure)?;
             // The drained batch moves the project's share (accounts.md 4.4).
-            if let Some(binding) = store
-                .claude_account(&row.id, process.generation)
-                .map_err(store_failure)?
+            if adapter.profile.current()
+                && let Some(binding) = store
+                    .claude_account(&row.id, process.generation)
+                    .map_err(store_failure)?
             {
                 self.usage_committed(&binding.account_id);
             }
@@ -2100,20 +2152,25 @@ fn update_adapter(
     };
     let before = adapter.clone();
     adapter.observe_spawn(now());
+    // Codex says on the terminal that its question is open, so this needs no folder.
     crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
-    clear_codex_trust(service, &mut adapter);
-    crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+    // The approval and the rollout are read in the account's folder.
+    if adapter.profile.current() {
+        clear_codex_trust(service, &mut adapter);
+        crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+    }
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
     }
     if let Some(permission) = permission {
         adapter.permission(permission, now());
     }
-    if let Some(monitor) = process
-        .opencode
-        .lock()
-        .expect("OpenCode monitor poisoned")
-        .as_ref()
+    if adapter.profile.current()
+        && let Some(monitor) = process
+            .opencode
+            .lock()
+            .expect("OpenCode monitor poisoned")
+            .as_ref()
     {
         monitor
             .apply(&mut adapter, |records| {
@@ -2126,6 +2183,18 @@ fn update_adapter(
             })
             .map_err(store_failure)?;
     } else {
+        store
+            .sync_claude_usage(&session.id, &mut adapter, false)
+            .map_err(store_failure)?;
+    }
+    if !adapter.profile.current() {
+        // Drop state derived by a reader whose registration changed during the read.
+        adapter = before.clone();
+        // The open question and a request come from the running process, not from the home.
+        crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
+        if let Some(permission) = permission {
+            adapter.permission(permission, now());
+        }
         store
             .sync_claude_usage(&session.id, &mut adapter, false)
             .map_err(store_failure)?;
@@ -2165,7 +2234,7 @@ fn update_adapter(
         .lock()
         .expect("PTY dialogue poisoned")
         .grown(&adapter, now());
-    if let Some(size) = grown {
+    if let Some(size) = grown.filter(|size| *size == 0 || adapter.profile.current()) {
         let row = terminal(&store, &session.id)?;
         service.hub.publish(
             SubscriptionData::TerminalDialogueUpdated(DialogueUpdated {
@@ -2176,7 +2245,7 @@ fn update_adapter(
             row.project_id,
         );
     }
-    if adapter.binding.usage == before.binding.usage {
+    if adapter.binding.usage == before.binding.usage || !adapter.profile.current() {
         return Ok(None);
     }
     Ok(store
@@ -2283,7 +2352,7 @@ fn clear_codex_trust(service: &Service, adapter: &mut crate::claude::Generation)
     if adapter.codex_scoped_hooks
         && notes.contains(&AdapterNote::HooksPending)
         && !notes.contains(&AdapterNote::LaunchShape)
-        && service.codex_home_approved(&adapter.home, || true)
+        && service.codex_home_approved(&adapter.profile, &adapter.home, || true)
     {
         adapter
             .binding

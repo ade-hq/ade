@@ -288,6 +288,18 @@ export const en = {
       chooseClient: "Client…",
       chooseModel: "Choose a model",
       noModels: "No models in the catalog",
+      defaultSuggestions: (account: string) =>
+        `Suggestions from the client’s default account (${account}).`,
+      lastKnownSuggestions: (account: string) =>
+        `Last known suggestions from the client’s default account (${account}).`,
+      suggestionsUnavailable: "Default account suggestions are unavailable.",
+      enterModelId: "Enter model ID…",
+      useModelId: "Use model ID",
+      cancelModelId: "Cancel",
+      finishModelId: "Use the model ID or cancel to continue editing.",
+      invalidModelId: "Enter a valid model ID without spaces.",
+      savedModelId: "Saved model ID",
+      clearEffort: "Clear effort",
       fixedEffort: "Fixed by model",
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",
@@ -639,6 +651,69 @@ export const en = {
       unknown: "could not check",
     },
     account: "Account",
+    profile: {
+      title: "Profile recovery",
+      changed: "Profile folder changed",
+      changedNext:
+        "Review the folder and the affected account choices before deciding whether to register it.",
+      missing: "Profile folder is missing",
+      missingNext:
+        "Restore the folder on the desktop or choose a different account.",
+      notDirectory: "Profile path is not a folder",
+      notDirectoryNext:
+        "Restore the folder at that location on the desktop or choose a different account.",
+      unreadable: "Access to the profile folder is denied",
+      unreadableNext:
+        "Check the folder permissions on the desktop or choose a different account.",
+      unsupported: "Model discovery is unavailable for this account",
+      unsupportedNext: "Use the default or enter a model ID manually.",
+      auth: "Account sign-in required",
+      authNext: "Check the sign-in in Accounts or choose a different account.",
+      denied: "Model list access denied",
+      deniedNext:
+        "Check account access in Accounts or choose a different account.",
+      desktop:
+        "Open adehq on the computer where this profile is registered to review it.",
+      upgrade:
+        "Update adehq and its desktop core to a build that supports profile review, or choose a different account.",
+      review: "Review profile",
+      reviewing: "Checking the profile and account choices…",
+      identity:
+        "adehq cannot verify that this folder belongs to the previous account.",
+      future:
+        "Registering this folder creates a separate account for future use. Existing sessions, history, limits and permissions stay with the original account. Defaults, projects and roles keep their existing selections until you change them.",
+      default: "Default for Codex",
+      defaultAffected:
+        "The default still points to the original account and needs review.",
+      projects: "Affected projects",
+      roles: "Affected roles",
+      none: "None",
+      cancel: "Cancel review",
+      register: "Register for future use",
+      registering: "Registering the folder…",
+      expired: "This review expired. Review the profile again.",
+      reviewAgain:
+        "The profile or its account choices may have changed. Review the profile again.",
+      reviewFailed:
+        "Could not review the profile. Try again or choose a different account.",
+      uncertain:
+        "Could not confirm the result. Check Accounts before attempting another registration.",
+      success: "Profile registered",
+      select: "Select new account",
+      waitingForAccount: "Waiting for the new account to appear in the list…",
+      freshSession:
+        "This registration is for future use. Start a new session to use it.",
+      chooseAccount: "Select an available account for the replacement.",
+      tryAccountOrRestoreFolder:
+        "Try another account or restore the original profile folder on the computer.",
+      restoreFolder:
+        "Restore the original profile folder on the computer where the account is registered.",
+      attention: "Needs attention",
+      chooseRegistration: "Choose the new registration in the account field.",
+      reviewFor: (label: string) => `Original registration “${label}”.`,
+      registered: (label: string) =>
+        `“${label}” is ready to select in this draft.`,
+    },
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
     limitLine: (value: string) => `Limit: ${value}`,
@@ -983,7 +1058,6 @@ export const en = {
     effort: "Effort",
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
-    latestFamily: (family: string) => `always the latest ${family}`,
     other: "Other model…",
     custom: "Model ID",
     samePrice: "Same price",
@@ -998,10 +1072,12 @@ export const en = {
     outputRate: (usd: number) =>
       `${usd.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 6 })} per 1M output tokens`,
     listAsOf: (time: string) => `List as of ${time}`,
-    builtIn: (date: string) => `adehq list from ${date}`,
     configured: "From client settings",
     cached: "From client cache",
+    provider: "From the model provider",
+    client: "From the client",
     unavailable: "Model list unavailable",
+    fallback: "Use Default or enter a model ID.",
     refresh: "Refresh",
     refreshing: "Refreshing…",
     refreshed: "Model list refreshed",
@@ -1111,6 +1187,10 @@ export const en = {
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
+      /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
+      moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
+      moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,
+      movePlainHome: `The session cannot move: one of the two accounts keeps its sessions in its own folder, as an account not created in ${appName} does. To change the account, replace the agent: a new session gets the context.`,
       moveCodexTrustPending: `The session cannot move yet: Codex has not approved ${appName}'s hooks in that account. Start an agent on that account, trust the hooks when Codex asks, then retry. If Codex does not ask, update it to 0.178 or later, or turn the hooks on with /hooks.`,
       moveSkipped: {
         home: "This account's folder is not available.",
@@ -1463,8 +1543,8 @@ export const en = {
       truncated: "The text is cut.",
       codexSetup: {
         missing: `The ${appName} hooks are missing from this Codex home.`,
-        missingManaged: `The ${appName} hooks are missing from this Codex home. Open the account's projection in Accounts and check whether hooks.json was handed over to ${appName}.`,
-        approval_needed: `Open /hooks in Codex for this account and enable and approve the ${appName} hooks. Then start a new role session.`,
+        missingManaged: `${appName} cannot see this session: Codex runs without ${appName}'s hooks here. Update Codex to 0.178 or later and restart the agent: ${appName} passes its hooks to that Codex at the start.`,
+        approval_needed: `${appName} may not see what the agent is doing: Codex is not running all of ${appName}'s hooks. Start the agent if it is stopped, and trust the hooks when Codex asks in the terminal. If it does not ask, type /hooks, turn ${appName}'s hooks on, trust them and start a new session.`,
         approval_recorded: `Codex has saved an approval for the ${appName} hooks.`,
         unreadable: "The hook file could not be checked for this Codex home.",
         stopped: `The role is stopped. Dialogue will appear after you start the role and ${appName} confirms its session.`,
