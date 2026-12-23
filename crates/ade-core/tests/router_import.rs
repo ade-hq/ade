@@ -491,6 +491,86 @@ fn another_import_fills_a_missing_language_and_keeps_a_set_one() {
 }
 
 #[test]
+fn a_word_the_import_does_not_know_shows_the_language_the_role_keeps() {
+    let mut fixture = Fixture::new();
+    let plan = fixture.preview(fixture.choices());
+    assert_eq!(fixture.confirm(&plan)["ok"], true);
+    let en = json!({"answer_language":"en"});
+    assert_eq!(fixture.role("pm")["profile"], en);
+
+    fixture.languages(&[&json!("Klingon"), &json!("Klingon")]);
+    let again = fixture.preview(fixture.choices());
+    assert_eq!(again["ready"], true, "{again}");
+    let unknown = |kept: Value| json!({"status":"unknown","answer_language":kept});
+    assert_eq!(again["roles"][0]["language"], unknown(json!("en")));
+    assert_eq!(again["roles"][1]["language"], unknown(json!(null)));
+    let reply = fixture.confirm(&again);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["result"].get("languages").is_none(), "{reply}");
+    assert_eq!(fixture.role("pm")["profile"], en);
+    assert!(fixture.role("lead").get("profile").is_none());
+}
+
+#[test]
+fn an_opencode_role_shows_the_language_it_keeps_and_gets_none() {
+    let mut fixture = Fixture::new();
+    let home = fixture._root.path().join("opencode-home");
+    fs::create_dir(&home).unwrap();
+    let paths = fixture.machine.another_instance().paths;
+    let canonical = paths.canonicalize(&home).unwrap();
+    let file_id = paths.file_id(canonical.as_path()).unwrap();
+    let account = Uuid::now_v7().to_string();
+    let role = Uuid::now_v7().to_string();
+    let database = fixture.database();
+    database
+        .execute(
+            "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical, home_file_id,
+               home_location, home_origin, projection, sign_in, created_at, updated_at)
+             VALUES (?1, 'open_code2', 'OpenCode', 'subscription', ?2, ?3, ?4,
+               'elsewhere', 'adopted', 'none', '{\"state\":\"unknown\",\"source\":\"none\"}', 1, 1)",
+            params![
+                account,
+                lossy(&home),
+                canonical.as_str(),
+                file_id.as_str()
+            ],
+        )
+        .unwrap();
+    database
+        .execute(
+            "INSERT INTO roles (id, project_id, key, title, client, state, seat, created_at, updated_at)
+             VALUES (?1, ?2, 'pm', 'Existing PM', 'open_code2', 'never_started', 'pm', 1, 1)",
+            params![role, fixture.project_id],
+        )
+        .unwrap();
+    database
+        .execute(
+            "INSERT INTO role_profiles (role_id, answer_language) VALUES (?1, 'ru')",
+            [&role],
+        )
+        .unwrap();
+
+    fixture.languages(&[&json!("en"), &json!("en")]);
+    let mut choices = fixture.choices();
+    for index in [0, 1] {
+        choices["choices"]["roles"][index]["account"] = json!(account);
+    }
+    let plan = fixture.preview(choices);
+    assert_eq!(plan["ready"], true, "{plan}");
+    let unavailable = |kept: Value| json!({"status":"client_unavailable","answer_language":kept});
+    assert_eq!(plan["roles"][0]["language"], unavailable(json!("ru")));
+    assert_eq!(plan["roles"][1]["language"], unavailable(json!(null)));
+    let reply = fixture.confirm(&plan);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["result"].get("languages").is_none(), "{reply}");
+    assert_eq!(
+        fixture.role("pm")["profile"],
+        json!({"answer_language":"ru"})
+    );
+    assert!(fixture.role("lead").get("profile").is_none());
+}
+
+#[test]
 fn runtime_timestamps_do_not_invalidate_the_reviewed_import() {
     let mut fixture = Fixture::new();
     let initial = fixture.preview(fixture.choices());

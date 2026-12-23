@@ -443,7 +443,7 @@ for (const locale of ["en", "ru"] as const) {
         ["Unknown role", { status: "unknown", answer_language: null }],
         [
           "OpenCode role",
-          { status: "client_unavailable", answer_language: null },
+          { status: "client_unavailable", answer_language: "ru" },
         ],
       ] as const;
       await addCoreBridge(page, bridge, {

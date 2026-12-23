@@ -956,6 +956,13 @@ impl Roles<'_, '_> {
                 view.issue = None;
             } else if let Some(project) = project {
                 view.suggested_account = self.suggest(project);
+                let old = existing
+                    .iter()
+                    .find(|role| role.project_id == project.id && role.key == view.key);
+                // A word the import does not know leaves the role the language it has.
+                if let Some(language) = &mut view.language {
+                    language.answer_language = old.and_then(saved_language);
+                }
                 if self
                     .paused_projects
                     .iter()
@@ -979,9 +986,6 @@ impl Roles<'_, '_> {
                         .as_ref()
                         .and_then(|key| self.options.get(key))
                     {
-                        let old = existing
-                            .iter()
-                            .find(|role| role.project_id == project.id && role.key == view.key);
                         self.record(index, &mut view, source, old, account, plan)?
                     } else {
                         Some("choose_role_account")
@@ -1171,14 +1175,18 @@ fn answer_language(source: &Value) -> Option<Option<AnswerLanguage>> {
     }
 }
 
+fn saved_language(role: &AdapterRole) -> Option<AnswerLanguage> {
+    role.profile.and_then(|profile| profile.answer_language)
+}
+
 /// Give the role the file's language when it has none of its own and its client can take one.
 fn copy_language(view: &mut ImportRoleRow, source: &Value, row: &mut AdapterRole, plan: &mut Plan) {
     let Some(Some(language)) = answer_language(source) else {
         return;
     };
-    let kept = row.profile.and_then(|profile| profile.answer_language);
+    let kept = saved_language(row);
     let (status, answer_language) = if row.client == AccountClient::OpenCode2 {
-        (ImportLanguageStatus::ClientUnavailable, None)
+        (ImportLanguageStatus::ClientUnavailable, kept)
     } else if kept.is_some() {
         (ImportLanguageStatus::Kept, kept)
     } else {
