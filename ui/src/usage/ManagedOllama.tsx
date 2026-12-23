@@ -1,11 +1,13 @@
 import { Show } from "solid-js";
 import type { Args } from "../ipc/wire";
 import type {
+  Local_models_engine as EngineRow,
   Local_models_managed as Managed,
   Local_models_managed_failure as Failure,
   Local_models_managed_install as Install,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { EngineFacts } from "./Engines";
 
 const text = strings.localModels.managed;
 type Action = Args<"local_models.action">;
@@ -37,8 +39,14 @@ export function ManagedOllama(props: {
   pending: boolean;
   act: (action: Action) => void;
   size: (bytes: number) => string;
+  /** The Ollama row of the Engines snapshot, when core sends one (local-engines.md 2.1). */
+  row?: EngineRow;
 }) {
   const install = () => props.engine.install;
+  // The row carries the package store's state (local-engines.md 2.1): an
+  // installed Ollama that is stopped is offered Start, not Install (ADE-24).
+  const installedStopped = () =>
+    props.row?.install === "installed" && props.row.process === "stopped";
   const running = () => props.engine.process.state === "running";
   const crashed = () => props.engine.process.state === "crashed";
   const staged = () => props.engine.staged_version;
@@ -94,6 +102,7 @@ export function ManagedOllama(props: {
               </p>
             )}
           </Show>
+          <Show when={props.row}>{(row) => <EngineFacts row={row()} />}</Show>
           <Show when={managedFailure(props.engine)}>
             {(current) => <p role="alert">{alert(current())}</p>}
           </Show>
@@ -102,6 +111,7 @@ export function ManagedOllama(props: {
           <Show
             when={
               props.engine.can_install &&
+              !installedStopped() &&
               !running() &&
               !crashed() &&
               !installing(install())
@@ -115,7 +125,9 @@ export function ManagedOllama(props: {
               {text.install(props.size(props.engine.download_bytes))}
             </button>
           </Show>
-          <Show when={!running() && (installed() || staged())}>
+          <Show
+            when={!running() && (installed() || staged() || installedStopped())}
+          >
             <button
               class="primary"
               type="button"

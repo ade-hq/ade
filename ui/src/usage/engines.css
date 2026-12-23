@@ -27,9 +27,20 @@
   border-block-start: 0;
 }
 
-.engines-row p {
+.engines-row p,
+.engines-hosted p {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.engines-intro {
+  margin: var(--space-1) 0 0;
+}
+
+.engines-hosted {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
 }
 
 .engines-backend {
@@ -52,8 +63,9 @@
   border-radius: var(--radius);
 }
 
-.engines-facts [data-gpu="verified"],
-.engines-facts [data-cpu-fallback="yes"] {
+/* The CPU label stays neutral; only a GPU verified with live evidence is
+   green (ADE-24). */
+.engines-facts [data-gpu="verified"] {
   color: var(--ok);
 }
 
