@@ -337,10 +337,18 @@ impl Roles {
         scheme: AuthScheme,
         proof: Option<&str>,
     ) -> Result<Option<(GenerationKey, String, String)>, Fault> {
+        // Control 3.3: every role generation whose end is not proven. `end` keeps a generation
+        // here until a stop proves its unit empty; this branch has no weaker result than a
+        // proven `Empty`, so anything else, `NoneFound` included, keeps it.
         let roles = self.live.lock().expect("role capabilities poisoned");
         let mut inside = None;
         for (key, role) in roles.iter() {
-            match role.tree.contains(pid) {
+            let generation = key.1.to_string();
+            let variables = [
+                ("ADE_TERMINAL_ID", key.0.as_str()),
+                ("ADE_GENERATION", generation.as_str()),
+            ];
+            match role.tree.contains_started_with(pid, &variables) {
                 Some(true) => {
                     inside = Some(key);
                     break;
@@ -415,10 +423,18 @@ pub(in crate::ipc) fn local(
     let role = service
         .control_roles
         .authenticated_role(pid, scheme, proof)?;
+    // Control 3.3: outside every role tab, `peer` is the owner only on a line of the owner's.
+    // The role tabs were asked first, so a process of one is its role although its line
+    // reaches the core.
+    let identified =
+        role.is_some() || scheme != AuthScheme::Peer || service.platform.ipc.reaches_owner(pid);
     // Control 3.3: the answers above are about the process that connected only if that process
     // still holds the pid. A pid that another process holds now proves nothing.
     if !service.platform.ipc.same_peer_process(pid) {
         return Err(unauthenticated(Reason::PeerGone));
+    }
+    if !identified {
+        return Err(unauthenticated(Reason::PeerUnidentified));
     }
     if let Some((key, role_id, project_id)) = role {
         let store = service
