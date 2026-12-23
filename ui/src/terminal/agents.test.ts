@@ -2,7 +2,8 @@ import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { CoreError } from "../ipc/client";
 import { language, setLanguage } from "../strings";
-import { agentLaunchError, agentLaunchRequest } from "./agents";
+import type { Common_Terminal } from "../ipc/wire.generated";
+import { agentLaunchError, agentLaunchRequest, runningAgent } from "./agents";
 
 describe("starting an agent in a project terminal", () => {
   it.each([
@@ -63,4 +64,31 @@ describe("starting an agent in a project terminal", () => {
       }
     },
   );
+});
+
+describe("the agent that reads the keys of a terminal", () => {
+  const terminal = (facts: {
+    program?: string;
+    title?: string;
+    hand?: "claude_code" | "codex";
+    role?: "qwen_code" | "antigravity";
+  }) =>
+    ({
+      shell: { program: facts.program ?? "/bin/bash", args: [] },
+      title_program: facts.title ?? null,
+      hand_session: facts.hand && { client: facts.hand },
+      agent: facts.role && { client: facts.role },
+    }) as unknown as Common_Terminal;
+
+  it.each([
+    ["a Qwen Code role", { role: "qwen_code" }, "qwen_code"],
+    ["an Antigravity role", { role: "antigravity" }, "antigravity"],
+    ["a tab of its own", { program: "/usr/bin/codex" }, "codex"],
+    ["a Windows launcher", { program: "C:\\npm\\claude.CMD" }, "claude_code"],
+    ["a hand-started agent", { hand: "claude_code" }, "claude_code"],
+    ["a shell", {}, undefined],
+    ["a shell with a stale title", { title: "✳ Claude Code" }, undefined],
+  ] as const)("%s", (_, facts, client) => {
+    expect(runningAgent(terminal(facts))).toBe(client);
+  });
 });

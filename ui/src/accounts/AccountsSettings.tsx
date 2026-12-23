@@ -760,6 +760,8 @@ function AccountItem(props: {
                   client={connected}
                   terminalId={current().id}
                   generation={current().generation}
+                  // The sign-in runs the client itself: Ctrl+V pastes a code.
+                  agentRuns
                   label={strings.terminal.screen}
                   ended={
                     terminalState() === "exited" || terminalState() === "lost"
