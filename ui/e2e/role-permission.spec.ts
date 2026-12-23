@@ -354,6 +354,39 @@ for (const language of ["ru", "en"] as const) {
         ]);
         await expect(mark).toBeVisible();
         await frame(page, info, "menu-field");
+        if (width === 390) {
+          const panel = header.locator(".role-options-popover");
+          const line = panel.locator(".role-permission-warning > *").last();
+          await expect(line).toHaveText(text.codex);
+          const left = () =>
+            line.evaluate((node) => {
+              const box = node.closest(".role-options-popover")!;
+              return Math.round(
+                node.getBoundingClientRect().bottom -
+                  Math.min(box.getBoundingClientRect().bottom, innerHeight),
+              );
+            });
+          const before = await left();
+          await expect(choice).toBeFocused();
+          await page.keyboard.press("PageDown");
+          await expect.poll(left).toBeLessThanOrEqual(0);
+          await frame(page, info, "menu-field-end");
+          console.log(`scroll ${language}: below ${String(before)}, key ${String(await left())}`);
+          if (info.project.name === "chromium") {
+            await panel.evaluate((node) => node.scrollTo(0, 0));
+            await expect.poll(left).toBe(before);
+            const cdp = await page.context().newCDPSession(page);
+            const at = (await line.boundingBox())!;
+            await cdp.send("Input.synthesizeScrollGesture", {
+              x: at.x + 40,
+              y: at.y - 20,
+              yDistance: -250,
+              gestureSourceType: "touch",
+            });
+            await expect.poll(left).toBeLessThanOrEqual(0);
+            console.log(`scroll ${language}: touch ${String(await left())}`);
+          }
+        }
         await choice.press("Escape");
         await expect(field).toHaveCount(0);
         const again = await openMenu(page);
