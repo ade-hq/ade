@@ -1073,6 +1073,7 @@ struct GoingOn {
     fixture: Fixture,
     launches: Launches,
     crash: Arc<AtomicBool>,
+    account: Value,
     first: Value,
     role: Value,
     session: String,
@@ -1106,14 +1107,19 @@ impl GoingOn {
             fixture,
             launches,
             crash,
+            account,
             first,
             role,
             session,
         }
     }
 
-    fn told(&self) -> Vec<Option<String>> {
-        self.launches.resumed(&self.session)
+    /// The first messages of the resuming launches, once `count` of them have started.
+    fn told(&self, count: usize) -> Vec<Option<String>> {
+        poll(&format!("{count} resuming launches"), || {
+            let told = self.launches.resumed(&self.session);
+            (told.len() >= count).then_some(told)
+        })
     }
 
     /// What the history says of the line, in order.
@@ -1166,10 +1172,7 @@ impl GoingOn {
             "adehq: сессия прервалась и теперь возобновлена. Причина: {cause}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись."
         );
         self.fixture.tab_at(2);
-        poll("the resuming launch", || {
-            (!self.told().is_empty()).then_some(())
-        });
-        assert_eq!(self.told(), [Some(line.clone())]);
+        assert_eq!(self.told(1), [Some(line.clone())]);
         self.records(&line);
         self.prove(2);
         self.submits(2, &line);
@@ -1177,14 +1180,14 @@ impl GoingOn {
         assert_eq!(self.waits(), Value::Null);
         // The writer looks again and again.
         std::thread::sleep(Duration::from_millis(2500));
-        assert_eq!(self.told().len(), 1);
+        assert_eq!(self.told(1).len(), 1);
         assert_eq!(self.decisions(), ["sent", "delivered"]);
         // The next core knows it too, and an end the owner asked for starts nothing.
         let stop = json!({"role_id":self.role,"expect_generation":2});
         ok(self.fixture.write("agent.stop", stop));
         self.fixture.restart();
         std::thread::sleep(Duration::from_millis(1500));
-        assert_eq!(self.told().len(), 1);
+        assert_eq!(self.told(1).len(), 1);
         assert_eq!(self.decisions(), ["sent", "delivered"]);
     }
 }
@@ -1211,6 +1214,7 @@ fn a_role_brought_back_after_a_limit_is_told_once_to_go_on() {
     let mut case = GoingOn::new();
     let first = case.first.clone();
     let limit = case.fixture.at_limit(&first);
+    case.fixture.room(&case.account);
     case.fixture.power_loss_at_limit(&first, &limit);
     case.goes_on("лимит");
 }
@@ -1230,7 +1234,7 @@ fn a_role_whose_turn_had_ended_is_brought_back_without_a_word() {
     case.fixture.recover(&first, true, || {});
     case.prove(2);
     case.decided(&["nothing_open"]);
-    assert_eq!(case.told(), [None]);
+    assert_eq!(case.told(1), [None]);
     // Nobody has to do anything about it.
     assert_eq!(case.waits(), Value::Null);
 }
@@ -1241,10 +1245,7 @@ fn dies_with_the_line_on_its_way(case: &mut GoingOn, before_start: impl FnOnce(&
     let first = case.first.clone();
     case.fixture.recover(&first, true, || {});
     let attempted = case.fixture.tab_at(2);
-    poll("the resuming launch", || {
-        (!case.told().is_empty()).then_some(())
-    });
-    assert!(case.told()[0].is_some());
+    assert!(case.told(1)[0].is_some());
     assert_eq!(case.decisions(), ["sent"]);
     before_start(case);
     let db = case.fixture.db();
@@ -1260,7 +1261,7 @@ fn a_line_that_never_reached_the_session_goes_with_the_next_launch() {
     let mut case = GoingOn::new();
     // The session's record has no such message, and Claude Code reported none.
     dies_with_the_line_on_its_way(&mut case, |_| {});
-    let told = case.told();
+    let told = case.told(2);
     assert_eq!(told.len(), 2);
     assert_eq!(told[0], told[1]);
     assert_eq!(case.decisions()[..2], [json!("sent"), json!("sent")]);
@@ -1270,10 +1271,10 @@ fn a_line_that_never_reached_the_session_goes_with_the_next_launch() {
 fn a_line_the_session_holds_is_not_sent_again_and_the_person_is_told() {
     let mut case = GoingOn::new();
     dies_with_the_line_on_its_way(&mut case, |case| {
-        case.records(case.told()[0].as_deref().unwrap());
+        case.records(case.told(1)[0].as_deref().unwrap());
     });
     case.decided(&["sent", "already_sent"]);
-    assert_eq!(case.told()[1], None);
+    assert_eq!(case.told(2)[1], None);
     // The turn it began died with the core, so the agent stands.
     assert_eq!(case.waits(), "resumed_idle");
     case.submits(3, "Go on");
@@ -1290,5 +1291,5 @@ fn a_line_that_shows_up_nowhere_becomes_a_wait_of_the_person() {
     assert_eq!(case.waits(), Value::Null, "it may still arrive");
     case.decided(&["sent", "unconfirmed"]);
     assert_eq!(case.waits(), "resumed_idle");
-    assert_eq!(case.told().len(), 1);
+    assert_eq!(case.told(1).len(), 1);
 }
