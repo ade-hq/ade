@@ -1,4 +1,3 @@
-import { writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
@@ -1620,6 +1619,13 @@ for (const width of [390, 1440]) {
   });
 }
 
+/** The role menu is placed once more on the frame after it opens. */
+async function menuPlaced(page: Page) {
+  await page.evaluate(
+    () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+  );
+}
+
 /**
  * Where the panel and its rows are on the screen, with each button's place in
  * its row before its press transform.
@@ -2040,6 +2046,7 @@ test.describe("actions that wait", () => {
         await start(page, width, running);
         const header = page.locator(".project-terminals .role-tab-header");
         await header.getByRole("button", { name: more, exact: true }).click();
+        await menuPlaced(page);
         const menu = header.getByRole("group", { name: more, exact: true });
         const waiting = ru
           ? "Агент запускается. Эти действия станут доступны, когда он запустится."
@@ -2111,13 +2118,15 @@ test.describe("actions that wait", () => {
         await expect(menu).toBeHidden();
 
         // The button stands low, so the menu opens above it with 12 px to
-        // spare over the window's margin, less than the line needs.
+        // spare over the window's margin, less than the line needs. It lies
+        // over the terminal's own buttons, and under the menu.
         const top = Math.ceil(height) + 24;
         await page.addStyleTag({
           content: `.role-tab-more { position: fixed; z-index: 34; inset-block-start: ${top}px; }`,
         });
         await page.setViewportSize({ width, height: top + 80 });
         await toggle.click();
+        await menuPlaced(page);
         const before = await actionMenuLayout(menu);
         expect(before.panel.y + before.panel.height).toBeLessThanOrEqual(top);
         expect(before.panel.y).toBeGreaterThan(8);
@@ -2131,154 +2140,14 @@ test.describe("actions that wait", () => {
             before.panel.y - 8,
           );
           expect(busy.panel.y).toBeGreaterThanOrEqual(8);
-          expect
-            .soft(busy.panel.y + busy.panel.height)
-            .toBeCloseTo(before.panel.y + before.panel.height, 1);
+          expect(busy.panel.y + busy.panel.height).toBeCloseTo(
+            before.panel.y + before.panel.height,
+            1,
+          );
           await update(page, running);
           await expect(line).toHaveCount(0);
           expect(await actionMenuLayout(menu)).toEqual(before);
         }
-      });
-
-      test(`probe of the low window, ${language} ${width}`, async ({
-        page,
-      }, info) => {
-        await start(page, width, running);
-        const header = page.locator(".project-terminals .role-tab-header");
-        const toggle = header.getByRole("button", { name: more, exact: true });
-        const menu = header.getByRole("group", { name: more, exact: true });
-        await toggle.evaluate((button) => {
-          const log: string[] = [];
-          const name = (node: EventTarget | null) =>
-            node instanceof Element
-              ? `${node.tagName}.${String(node.getAttribute("class"))}`
-              : String(node);
-          for (const type of [
-            "resize",
-            "focusin",
-            "focusout",
-            "pointerdown",
-            "click",
-            "keydown",
-          ])
-            window.addEventListener(
-              type,
-              (event) =>
-                log.push(
-                  `${performance.now().toFixed(1)} ${type} ${name(event.target)} -> ${name(event instanceof FocusEvent ? event.relatedTarget : null)}`,
-                ),
-              true,
-            );
-          new MutationObserver(() =>
-            log.push(
-              `${performance.now().toFixed(1)} expanded ${button.getAttribute("aria-expanded")}`,
-            ),
-          ).observe(button, { attributeFilter: ["aria-expanded"] });
-          Object.assign(window, { PROBE_LOG: log, PROBE_NAME: name });
-        });
-        const under = (step: string) =>
-          toggle.evaluate((button, step) => {
-            const name = Reflect.get(window, "PROBE_NAME") as (
-              node: EventTarget | null,
-            ) => string;
-            const box = button.getBoundingClientRect();
-            const x = box.x + box.width / 2;
-            const y = box.y + box.height / 2;
-            return {
-              step,
-              now: performance.now(),
-              window: [innerWidth, innerHeight],
-              button: [box.x, box.y, box.width, box.height],
-              stack: document.elementsFromPoint(x, y).slice(0, 8).map(name),
-              top: (() => {
-                const top = document.elementFromPoint(x, y);
-                const rect = top?.getBoundingClientRect();
-                return [name(top), rect?.x, rect?.y, rect?.width, rect?.height];
-              })(),
-            };
-          }, step);
-        const seen: unknown[] = [];
-        await toggle.click();
-        const { height } = (await actionMenuLayout(menu)).panel;
-        seen.push({ height });
-        await toggle.press("Escape");
-        await expect(menu).toBeHidden();
-        const top = Math.ceil(height) + 24;
-        await page.addStyleTag({
-          content: `.role-tab-more { position: fixed; z-index: 34; inset-block-start: ${top}px; }`,
-        });
-        seen.push(await under("styled"));
-        await page.setViewportSize({ width, height: top + 80 });
-        for (let look = 0; look < 6; look++) {
-          seen.push(await under(`resized ${look}`));
-          await page.evaluate(
-            () => new Promise((done) => requestAnimationFrame(done)),
-          );
-        }
-        await shot(page, { path: info.outputPath("probe.png") });
-        let failure = "";
-        await toggle.click({ timeout: 4_000 }).catch((error: unknown) => {
-          failure = String(error);
-        });
-        seen.push(await under("clicked"));
-        const measure = (step: string) =>
-          menu.evaluate((element, step) => {
-            const panel = element as HTMLElement;
-            const rect = (element: Element) => {
-              const { top, height, bottom } = element.getBoundingClientRect();
-              return { top, height, bottom };
-            };
-            const css = getComputedStyle(panel);
-            const read = () => ({
-              panel: rect(panel),
-              offset: panel.offsetHeight,
-              client: panel.clientHeight,
-              scroll: panel.scrollHeight,
-              at: panel.scrollTop,
-              style: [panel.style.top, panel.style.maxBlockSize],
-              tracks: css.gridTemplateRows,
-              box: [css.height, css.rowGap, css.paddingTop, css.paddingBottom],
-              children: Array.from(panel.children, (child) => ({
-                name: `${child.tagName}.${String(child.getAttribute("class"))}`,
-                ...rect(child),
-              })),
-            });
-            const shown = read();
-            // The panel's natural height, as growAbove reads it; the copy
-            // leaves the live panel and its scroll alone.
-            const copy = panel.cloneNode(true) as HTMLElement;
-            copy.style.maxBlockSize = "none";
-            copy.style.visibility = "hidden";
-            panel.parentElement!.append(copy);
-            const natural = {
-              panel: rect(copy),
-              children: Array.from(copy.children, rect),
-            };
-            copy.remove();
-            return { step, ratio: devicePixelRatio, shown, natural };
-          }, step);
-        const line = menu.locator(".role-menu-line");
-        if (failure === "") {
-          await page.evaluate(() => document.fonts.ready.then(() => undefined));
-          seen.push(await measure("free"));
-          for (let round = 0; round < 2; round++) {
-            await update(page, { ...running, state: "starting" });
-            await expect(line).toBeVisible();
-            seen.push(await measure(`line ${round}`));
-            await update(page, running);
-            await expect(line).toHaveCount(0);
-            seen.push(await measure(`free again ${round}`));
-          }
-        }
-        const log = await page.evaluate(
-          () => Reflect.get(window, "PROBE_LOG") as string[],
-        );
-        writeFileSync(
-          info.outputPath("probe.json"),
-          JSON.stringify({ seen, failure, log }, null, 1),
-        );
-        expect(failure).toBe("");
-        await expect(menu).toBeVisible();
       });
 
       test(`Start after the limit's reset says what still holds it, ${language} ${width}`, async ({

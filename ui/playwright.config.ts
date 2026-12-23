@@ -12,7 +12,7 @@ export default defineConfig({
   testDir: "./e2e",
   testMatch: "role-tab.spec.ts",
   grep: /low window|menu open through a start/,
-  repeatEach: 15,
+  repeatEach: 40,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
