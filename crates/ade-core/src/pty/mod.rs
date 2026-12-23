@@ -1633,7 +1633,7 @@ impl Manager {
                     None,
                     ade_platform::Stage::Core("query_seen"),
                 );
-                let _ = process.writer.priority(reply);
+                let _ = process.writer.answer(reply);
             }
         }
     }
