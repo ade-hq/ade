@@ -21,6 +21,7 @@ pub(crate) const OPS: &[&str] = &[
     "agent.usage",
     "role.list",
     "role.set_sandbox",
+    "role.set_profile",
     "role.remove",
     "dialogue.read",
     "dialogue.configure_codex",
@@ -109,7 +110,8 @@ wire_enum!(AdapterNote {
     LeaseHeld,
     UsageUnreadable,
     ManagedDialogue,
-    StatuslineUnavailable
+    StatuslineUnavailable,
+    LanguageNotApplied
 });
 wire_enum!(AdapterErrorCode {
     RoleRunning,
@@ -193,6 +195,72 @@ pub struct AdapterBinding {
     /// Omitted unless a ceiling or a project share stopped this generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_stop: Option<AccountGateStop>,
+    /// What ADE asked the client for at this launch, not what the client did with it. Omitted
+    /// when it asked for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfile>,
+}
+
+wire_enum!(AnswerLanguage { Ru, En });
+
+/// What a role's launches ask of its client (control.md 4.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleProfile {
+    /// `None`: as the client's own settings say.
+    pub answer_language: Option<AnswerLanguage>,
+}
+
+/// A patch over the saved profile: a member left out keeps its value, `null` clears it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleProfileInput {
+    #[serde(
+        default,
+        deserialize_with = "present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub answer_language: Option<Option<AnswerLanguage>>,
+}
+
+impl RoleProfile {
+    /// A role that asks for nothing carries no profile.
+    pub(crate) fn kept(self) -> Option<Self> {
+        self.answer_language.is_some().then_some(self)
+    }
+}
+
+impl RoleProfileInput {
+    pub(crate) fn over(self, saved: Option<RoleProfile>) -> RoleProfile {
+        let saved = saved.unwrap_or_default();
+        RoleProfile {
+            answer_language: self.answer_language.unwrap_or(saved.answer_language),
+        }
+    }
+
+    /// Whether the patch asks for something a client has to apply. A clear asks for nothing.
+    pub(crate) fn sets_a_value(self) -> bool {
+        self.answer_language.flatten().is_some()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetProfileArgs {
+    pub role_id: Uuid7,
+    #[serde(
+        default,
+        deserialize_with = "present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub answer_language: Option<Option<AnswerLanguage>>,
+}
+
+impl SetProfileArgs {
+    pub(crate) fn patch(&self) -> RoleProfileInput {
+        RoleProfileInput {
+            answer_language: self.answer_language,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +298,9 @@ pub struct AdapterRole {
     pub sandbox: Option<SandboxMode>,
     #[serde(skip)]
     pub sandbox_by: Option<SandboxAuthority>,
+    /// Omitted while the role has nothing saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfile>,
     pub id: Uuid7,
     pub project_id: Uuid7,
     pub key: String,
@@ -276,6 +347,14 @@ impl AdapterRole {
             mode: self.sandbox.unwrap_or_default(),
             by: self.sandbox_by.clone(),
         }
+    }
+
+    /// Put a request's patch over the profile of this launch. Returns what to save once the
+    /// client has launched.
+    pub(crate) fn patch_profile(&mut self, patch: Option<RoleProfileInput>) -> Option<RoleProfile> {
+        let profile = patch?.over(self.profile);
+        self.profile = profile.kept();
+        Some(profile)
     }
 
     pub(crate) fn filter_control(&mut self, control: bool, local_owner: bool) {
@@ -453,6 +532,8 @@ pub struct StartArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfileInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_past: Option<PastSessionRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
@@ -484,6 +565,8 @@ pub struct StartArgs {
 pub struct RelaunchArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfileInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<bool>,
     pub role_id: Uuid7,
@@ -1021,6 +1104,9 @@ pub struct AdapterHandoverTo {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub account_id: Option<Uuid7>,
+    /// The request's patch; absent when it left the role's saved profile alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RoleProfileInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

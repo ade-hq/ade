@@ -1907,6 +1907,7 @@ fn worker_stops_use_generation_evidence_and_activity_rearms_the_notice() {
             usage: None,
             notes: Vec::new(),
             gate_stop: None,
+            profile: None,
         };
         let mut adapter = Generation::new_unbound(adapter, 1, core.root.path().into());
         let shared = core.service.store_handle().unwrap();

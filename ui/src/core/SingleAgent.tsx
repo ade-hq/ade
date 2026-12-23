@@ -6,7 +6,12 @@
 // beside what waits for you, and the agent's limits beside CI. The agent's
 // terminal, as every other, is on «Терминалы»; «Диалог» opens its tab there with
 // the dialogue in view (ADE-83).
-import { WorktreeSandboxField } from "./RoleControl";
+import { AnswerLanguageField, WorktreeSandboxField } from "./RoleControl";
+import {
+  languagePatch,
+  shownLanguage,
+  type RoleLanguage,
+} from "./answer-language";
 import {
   For,
   Loading,
@@ -936,6 +941,8 @@ export function StartForm(props: {
   const [folder, setFolder] = createSignal("");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
   const mode = () => sandbox() ?? props.controls.savedSandbox("agent");
+  const [language, setLanguage] = createSignal<RoleLanguage>();
+  const savedLanguage = () => props.controls.savedLanguage("agent");
   const linked = () => {
     const source = past.selected();
     const id = source ? source.worktree_id : folder();
@@ -1033,6 +1040,7 @@ export function StartForm(props: {
               },
               client: selected,
               ...(sandbox() ? { sandbox: mode() } : {}),
+              ...languagePatch(selected, savedLanguage(), language()),
               ...(writesInDialogue(selected) && managed()
                 ? { managed: true }
                 : {}),
@@ -1183,6 +1191,12 @@ export function StartForm(props: {
                 </div>
               </Loading>
             </Show>
+            <AnswerLanguageField
+              client={client()}
+              value={shownLanguage(client(), savedLanguage(), language())}
+              busy={busy()}
+              change={setLanguage}
+            />
           </div>
           <Show when={writesInDialogue(client())}>
             <SettingsSwitch

@@ -111,6 +111,8 @@ export function HandoverPanel(props: {
   sandbox?: true;
   /** «Песочница рабочей копии», one of the panel's fields. */
   worktreeSandbox: JSX.Element;
+  /** «Язык ответов», for the client chosen in the panel. */
+  answerLanguage: (client: () => Common_AccountClient) => JSX.Element;
   /** Why no operation of the role may start now, if one may not. */
   blocked: () => string | undefined;
   /** The header's own check of Resume, while the core's answer is missing. */
@@ -737,6 +739,7 @@ export function HandoverPanel(props: {
             </div>
             <HooksQuestion live={modelOptions} />
             {props.worktreeSandbox}
+            {props.answerLanguage(client)}
           </Show>
           <fieldset class="handover-choice">
             <legend>{text.context}</legend>

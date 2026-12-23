@@ -328,4 +328,4 @@ pub(crate) fn is_command_file(program: &Path) -> bool {
 
 #[cfg(test)]
 #[path = "start_tests.rs"]
-mod tests;
+pub(crate) mod tests;

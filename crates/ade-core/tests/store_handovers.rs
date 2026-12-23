@@ -74,6 +74,7 @@ fn role(id: &str, key: &str) -> AdapterRole {
     AdapterRole {
         sandbox: None,
         sandbox_by: None,
+        profile: None,
         id: id.into(),
         project_id: "project-id".into(),
         key: key.into(),
@@ -713,8 +714,8 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 31);
-    assert_eq!(store.status().unwrap().schema_version, Some(31));
+    assert_eq!(version, 32);
+    assert_eq!(store.status().unwrap().schema_version, Some(32));
 
     // What v7 wrote is still there.
     assert_eq!(
@@ -763,7 +764,7 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(backups.len(), 24, "{backups:?}");
+    assert_eq!(backups.len(), 25, "{backups:?}");
     assert_eq!((backups[0].0, backups[0].1), (7, 8));
     assert_eq!((backups[1].0, backups[1].1), (8, 9));
     assert_eq!((backups[2].0, backups[2].1), (9, 10));
@@ -788,6 +789,7 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     assert_eq!((backups[21].0, backups[21].1), (28, 29));
     assert_eq!((backups[22].0, backups[22].1), (29, 30));
     assert_eq!((backups[23].0, backups[23].1), (30, 31));
+    assert_eq!((backups[24].0, backups[24].1), (31, 32));
     // The row holds the file's name; the file is in the backups folder.
     let backup_path = fixture
         .platform

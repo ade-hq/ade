@@ -431,6 +431,8 @@ pub enum Change<'a> {
     /// A handover row, inserted or updated with the writes that go with it (core-ipc 16.4).
     PutHandover(&'a HandoverRecord),
     SetRoleSandbox(&'a str, &'a crate::wire::agents::SandboxPreference, Millis),
+    /// Only the values the profile names. The permission column keeps what it holds.
+    SetRoleProfile(&'a str, crate::wire::agents::RoleProfile, Millis),
     PutClaudeLaunch(&'a claude::PreparedLaunch),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),

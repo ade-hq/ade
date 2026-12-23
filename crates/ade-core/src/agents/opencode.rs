@@ -213,6 +213,7 @@ pub(crate) fn launch(
         usage: None,
         notes: Vec::new(),
         gate_stop: None,
+        profile: None,
     };
     let mut generation = Generation::launched(LaunchedGeneration {
         binding,

@@ -678,6 +678,23 @@
         },
         "effort_deferred": {
           "type": "boolean"
+        },
+        "language": {
+          "description": "What becomes of the file's language for this role. Absent when the file names none. Never the file's own word.",
+          "type": "object",
+          "required": ["status", "answer_language"],
+          "properties": {
+            "status": {
+              "enum": ["copied", "kept", "unknown", "client_unavailable"]
+            },
+            "answer_language": {
+              "oneOf": [
+                { "$ref": "common.schema.json#/$defs/AnswerLanguage" },
+                { "type": "null" }
+              ]
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -797,6 +814,22 @@
         "roles": {
           "type": "integer",
           "minimum": 0
+        },
+        "languages": {
+          "description": "The roles that got their answer language from the file. Absent when there are none.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role_id", "title", "answer_language"],
+            "properties": {
+              "role_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+              "title": { "type": "string" },
+              "answer_language": {
+                "$ref": "common.schema.json#/$defs/AnswerLanguage"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false

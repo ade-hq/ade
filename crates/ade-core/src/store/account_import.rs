@@ -2,8 +2,8 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use crate::wire::{
-    accounts::{AccountBinding, ImportReceipt},
-    agents::{AccountClient, AdapterRole},
+    accounts::{AccountBinding, ImportReceipt, ImportedLanguage},
+    agents::{AccountClient, AdapterRole, RoleProfile},
 };
 
 use super::{
@@ -147,16 +147,15 @@ pub(crate) fn apply(
     account_rows: &[(AccountRecord, bool)],
     pins: &[PinWrite],
     roles: &[RoleWrite],
+    languages: &[ImportedLanguage],
     at: i64,
 ) -> Result<ImportReceipt, StoreError> {
     let result = ImportReceipt {
         accounts: account_rows.len(),
         pins: pins.len(),
         roles: roles.len(),
+        languages: languages.to_vec(),
     };
-    if result == ImportReceipt::default() {
-        return Ok(result);
-    }
     for (row, _) in account_rows {
         accounts::put(connection, row)?;
     }
@@ -194,6 +193,19 @@ pub(crate) fn apply(
             params![row.id, enum_text(pending.client)?, pending.account_id,
                 pending.session_id, pending.language, to_json(&pending.read_paths)?],
         )?;
+    }
+    for language in languages {
+        entities::put_profile(
+            connection,
+            &language.role_id,
+            RoleProfile {
+                answer_language: Some(language.answer_language),
+            },
+        )?;
+    }
+    // A language that a role lacked is its profile alone: no receipt goes with it.
+    if account_rows.is_empty() && pins.is_empty() && roles.is_empty() {
+        return Ok(result);
     }
     connection.execute(
         "INSERT INTO account_import_receipts (preview_id, result) VALUES (?1, ?2)",

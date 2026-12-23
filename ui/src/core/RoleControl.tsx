@@ -4,6 +4,7 @@
 // owner's change of the set from the role's menu (`role.set_control`).
 import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import type {
+  Common_AccountClient,
   Common_AdapterAgentMode,
   Common_ControlLaunch,
   Common_ControlRole,
@@ -17,6 +18,11 @@ import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
+import {
+  languageName,
+  takesLanguage,
+  type RoleLanguage,
+} from "./answer-language";
 import { sandboxReason } from "./errors";
 import { ErrorMessage } from "./parts";
 import "./control.css";
@@ -60,7 +66,7 @@ export function WorktreeSandboxField(props: {
         label={words.label}
         anchored={props.anchored}
         value={props.value}
-        disabled={props.busy}
+        busy={props.busy}
         describedBy={hint() ? `${id}-hint` : undefined}
         options={[
           { value: "off", label: words.off },
@@ -75,6 +81,66 @@ export function WorktreeSandboxField(props: {
       <Show when={hint()}>
         <span id={`${id}-hint`} class="worktree-sandbox-hint">
           {hint()}
+        </span>
+      </Show>
+    </div>
+  );
+}
+
+/**
+ * The language the role answers in. For OpenCode the field still opens on the
+ * saved value, and only «Как у клиента» can be chosen: it clears the value.
+ */
+export function AnswerLanguageField(props: {
+  client: Common_AccountClient;
+  value: RoleLanguage;
+  busy?: boolean;
+  /** Open the list at the field, as the other fields of a role's panel do. */
+  anchored?: boolean;
+  /** What the saved value does on this role, where the caller knows it. */
+  note?: string;
+  change: (value: RoleLanguage) => void;
+}) {
+  const words = strings.answerLanguage;
+  const id = createUniqueId();
+  const taken = () => takesLanguage(props.client);
+  const note = () =>
+    taken() ? props.note : props.value ? words.openCode : undefined;
+  const describedBy = () =>
+    [taken() ? undefined : `${id}-why`, note() ? `${id}-note` : undefined]
+      .filter(Boolean)
+      .join(" ") || undefined;
+  return (
+    <div
+      class="single-agent-field answer-language-field"
+      data-unavailable={taken() ? undefined : ""}
+    >
+      <label for={id}>{words.label}</label>
+      <Dropdown
+        id={id}
+        label={words.label}
+        anchored={props.anchored}
+        value={props.value ?? "client"}
+        busy={props.busy}
+        describedBy={describedBy()}
+        options={[
+          { value: "client", label: languageName(null) },
+          ...(["ru", "en"] as const).map((value) => ({
+            value,
+            label: languageName(value),
+            disabled: !taken(),
+          })),
+        ]}
+        onChange={(value) => props.change(value === "client" ? null : value)}
+      />
+      <Show when={!taken()}>
+        <span id={`${id}-why`} class="worktree-sandbox-hint">
+          {words.unavailable}
+        </span>
+      </Show>
+      <Show when={note()}>
+        <span id={`${id}-note`} class="worktree-sandbox-hint">
+          {note()}
         </span>
       </Show>
     </div>

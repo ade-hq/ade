@@ -67,7 +67,14 @@ import {
   signInBars,
 } from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
-import { WorktreeSandboxField } from "./RoleControl";
+import { AnswerLanguageField, WorktreeSandboxField } from "./RoleControl";
+import {
+  languageName,
+  languagePatch,
+  savedLanguageNote,
+  shownLanguage,
+  type RoleLanguage,
+} from "./answer-language";
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
@@ -282,7 +289,7 @@ export function RoleTabHeader(props: {
   const launch = () => unverifiedLaunch(control(), props.terminal.generation);
   const [setForm, setSetForm] = createSignal(false);
   const [panel, setPanel] = createSignal<
-    "replace" | "move" | "recovery" | "compaction" | "sandbox"
+    "replace" | "move" | "recovery" | "compaction" | "sandbox" | "language"
   >();
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
@@ -295,6 +302,8 @@ export function RoleTabHeader(props: {
         return text.moveAction;
       case "sandbox":
         return strings.worktreeSandbox.label;
+      case "language":
+        return strings.answerLanguage.label;
       case "compaction":
         return strings.control.role.compactionSettings;
       default:
@@ -834,17 +843,30 @@ export function RoleTabHeader(props: {
     }
     optionsAnchor = anchor;
     if (kind === "move") setMoveTo("");
-    if (kind === "replace") setReplacementSandbox(undefined);
+    if (kind === "replace") {
+      setReplacementSandbox(undefined);
+      setReplacementLanguage(undefined);
+    }
     setPanel(kind);
     if (kind === "replace" || kind === "move") {
       props.controls.clearHandoverError(agent().role_id);
       focusOptions(field);
     }
+    if (kind === "language")
+      onSettled(() =>
+        focusQuietly(
+          optionsPanel?.querySelector<HTMLElement>('[role="combobox"]'),
+        ),
+      );
   };
   /** «Заменить»: the session continued, or a new one with the pack. */
   const [replacementSandbox, setReplacementSandbox] = createSignal<
     "off" | "worktree"
   >();
+  const savedLanguage = () => props.controls.savedLanguage(agent().role_id);
+  const languageNote = () => savedLanguageNote(agent(), savedLanguage());
+  const [replacementLanguage, setReplacementLanguage] =
+    createSignal<RoleLanguage>();
   const linkedCheckout = () =>
     props.controls
       .worktrees()
@@ -866,6 +888,18 @@ export function RoleTabHeader(props: {
     if (replaceSandboxBlock()) return;
     if (!props.sandbox && sandbox)
       request = { ...request, args: { ...request.args, sandbox } };
+    if (!props.sandbox)
+      request = {
+        ...request,
+        args: {
+          ...request.args,
+          ...languagePatch(
+            request.args.client ?? agent().client,
+            savedLanguage(),
+            replacementLanguage(),
+          ),
+        },
+      };
     const send = (at: RoleTarget) => {
       if (request.pack) {
         setReplaced(at.expect_generation);
@@ -1566,6 +1600,16 @@ export function RoleTabHeader(props: {
                     run={closeThen(() => toggleOptions("sandbox"))}
                   />
                 </Show>
+                <Show when={!props.sandbox}>
+                  <RoleAction
+                    label={strings.answerLanguage.label}
+                    icon={<ChatIcon />}
+                    hint={[languageName(savedLanguage()), languageNote()]
+                      .filter(Boolean)
+                      .join(". ")}
+                    run={closeThen(() => toggleOptions("language"))}
+                  />
+                </Show>
                 <Show when={!props.sandbox && control()}>
                   {(current) => (
                     <>
@@ -1651,6 +1695,12 @@ export function RoleTabHeader(props: {
           data-wide={replacing() ? "" : undefined}
           role="dialog"
           aria-label={optionsTitle()}
+          onKeyDown={(event) => {
+            // The forms close themselves; a lone field has no form to do it.
+            if (event.key !== "Escape" || event.defaultPrevented) return;
+            event.preventDefault();
+            closeOptions();
+          }}
         >
           <Switch>
             <Match when={panel() === "compaction" && control()}>
@@ -1670,6 +1720,18 @@ export function RoleTabHeader(props: {
                 capability={props.controls.worktreeSandbox()}
                 change={(mode) =>
                   props.controls.setSandbox(agent().role_id, mode)
+                }
+              />
+            </Match>
+            <Match when={panel() === "language"}>
+              <AnswerLanguageField
+                anchored
+                client={agent().client}
+                value={savedLanguage()}
+                busy={props.controls.busy()}
+                note={languageNote()}
+                change={(language) =>
+                  props.controls.setLanguage(agent().role_id, language)
                 }
               />
             </Match>
@@ -1700,6 +1762,19 @@ export function RoleTabHeader(props: {
                     change={setReplacementSandbox}
                   />
                 }
+                answerLanguage={(client) => (
+                  <AnswerLanguageField
+                    anchored
+                    client={client()}
+                    value={shownLanguage(
+                      client(),
+                      savedLanguage(),
+                      replacementLanguage(),
+                    )}
+                    busy={props.controls.busy()}
+                    change={setReplacementLanguage}
+                  />
+                )}
                 blocked={inPanel(
                   () =>
                     busyReason() ??

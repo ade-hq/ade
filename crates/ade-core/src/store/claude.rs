@@ -1363,6 +1363,7 @@ mod tests {
             usage: None,
             notes: Vec::new(),
             gate_stop: None,
+            profile: None,
         };
         Generation::new_unbound(binding, 1, PathBuf::from("/home"))
     }

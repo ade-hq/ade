@@ -204,6 +204,7 @@ impl Call {
                 | Request::ProjectRemove(_)
                 | Request::ProjectSetAgentMode(_)
                 | Request::RoleSetSandbox(_)
+                | Request::RoleSetProfile(_)
                 | Request::RoleSetControl(_)
                 | Request::RoleRecoverySet(_)
                 | Request::RoleKeep(_)
@@ -1946,6 +1947,10 @@ fn dispatch_module(
                 .set_role_sandbox(service, store, principal, &call.args)
                 .map(object),
         ),
+        Request::RoleSetProfile(call) => service
+            .pty
+            .set_role_profile(service, store, principal, &call.args)
+            .map(object),
         Request::RoleSetControl(call) => service
             .pty
             .set_role_control(service, store, principal, &call.args)

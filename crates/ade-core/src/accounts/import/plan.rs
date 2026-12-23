@@ -18,11 +18,12 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountProjectEntry, ImportAccountChoice,
-            ImportAccountOption, ImportAccountRow, ImportCandidates, ImportChoices, ImportOmission,
-            ImportPinChoice, ImportPinPlan, ImportPinRow, ImportPreview, ImportProject,
-            ImportQuota, ImportRoleChoice, ImportRoleRow, ResolvedBy,
+            ImportAccountOption, ImportAccountRow, ImportCandidates, ImportChoices,
+            ImportLanguageStatus, ImportOmission, ImportPinChoice, ImportPinPlan, ImportPinRow,
+            ImportPreview, ImportProject, ImportQuota, ImportRoleChoice, ImportRoleLanguage,
+            ImportRoleRow, ImportedLanguage, ResolvedBy,
         },
-        agents::{AdapterRole, AdapterRoleState},
+        agents::{AdapterRole, AdapterRoleState, AnswerLanguage, RoleProfile},
         control::{ControlRole, ControlSet},
         projects::ProjectState,
     },
@@ -58,6 +59,8 @@ pub(super) struct Plan {
     pub accounts: Vec<(AccountRecord, bool)>,
     pub pins: Vec<PinWrite>,
     pub roles: Vec<RoleWrite>,
+    /// Roles that have no language and get the file's, the otherwise unchanged ones included.
+    pub languages: Vec<ImportedLanguage>,
 }
 
 pub(super) fn build(
@@ -109,6 +112,7 @@ pub(super) fn build(
         accounts: vec![],
         pins: vec![],
         roles: vec![],
+        languages: vec![],
     };
     let mut accounts = Accounts {
         service,
@@ -936,6 +940,12 @@ impl Roles<'_, '_> {
                     suggested_account: None,
                     selected_account: choice.account.clone(),
                     effort_deferred: source.get("effort").is_some(),
+                    language: (!choice.skip && answer_language(source) == Some(None)).then_some(
+                        ImportRoleLanguage {
+                            status: ImportLanguageStatus::Unknown,
+                            answer_language: None,
+                        },
+                    ),
                 },
             ));
         }
@@ -946,6 +956,13 @@ impl Roles<'_, '_> {
                 view.issue = None;
             } else if let Some(project) = project {
                 view.suggested_account = self.suggest(project);
+                let old = existing
+                    .iter()
+                    .find(|role| role.project_id == project.id && role.key == view.key);
+                // A word the import does not know leaves the role the language it has.
+                if let Some(language) = &mut view.language {
+                    language.answer_language = old.and_then(saved_language);
+                }
                 if self
                     .paused_projects
                     .iter()
@@ -969,9 +986,6 @@ impl Roles<'_, '_> {
                         .as_ref()
                         .and_then(|key| self.options.get(key))
                     {
-                        let old = existing
-                            .iter()
-                            .find(|role| role.project_id == project.id && role.key == view.key);
                         self.record(index, &mut view, source, old, account, plan)?
                     } else {
                         Some("choose_role_account")
@@ -1056,6 +1070,7 @@ impl Roles<'_, '_> {
         let mut row = existing.cloned().unwrap_or_else(|| AdapterRole {
             sandbox: None,
             sandbox_by: None,
+            profile: None,
             id: self.ids[index].clone(),
             project_id,
             key: view.key.clone(),
@@ -1120,6 +1135,7 @@ impl Roles<'_, '_> {
             }
             if saved.as_ref() == Some(&pending) && preference.as_ref() == Some(&account.id) {
                 view.disposition = "unchanged".into();
+                copy_language(view, source, &mut row, plan);
                 return Ok(None);
             }
             if row.terminal_id.is_some()
@@ -1133,6 +1149,7 @@ impl Roles<'_, '_> {
             view.disposition = "reuse".into();
         }
         row.updated_at = at;
+        copy_language(view, source, &mut row, plan);
         plan.roles.push(RoleWrite {
             row,
             new: existing.is_none(),
@@ -1145,6 +1162,48 @@ impl Roles<'_, '_> {
         });
         Ok(None)
     }
+}
+
+/// The file's language, `Some(None)` for a word that is not one of these (import.md).
+fn answer_language(source: &Value) -> Option<Option<AnswerLanguage>> {
+    let text = source["language"].as_str()?.trim().to_lowercase();
+    match text.as_str() {
+        "" => None,
+        "ru" | "russian" | "русский" => Some(Some(AnswerLanguage::Ru)),
+        "en" | "english" => Some(Some(AnswerLanguage::En)),
+        _ => Some(None),
+    }
+}
+
+fn saved_language(role: &AdapterRole) -> Option<AnswerLanguage> {
+    role.profile.and_then(|profile| profile.answer_language)
+}
+
+/// Give the role the file's language when it has none of its own and its client can take one.
+fn copy_language(view: &mut ImportRoleRow, source: &Value, row: &mut AdapterRole, plan: &mut Plan) {
+    let Some(Some(language)) = answer_language(source) else {
+        return;
+    };
+    let kept = saved_language(row);
+    let (status, answer_language) = if row.client == AccountClient::OpenCode2 {
+        (ImportLanguageStatus::ClientUnavailable, kept)
+    } else if kept.is_some() {
+        (ImportLanguageStatus::Kept, kept)
+    } else {
+        row.profile = Some(RoleProfile {
+            answer_language: Some(language),
+        });
+        plan.languages.push(ImportedLanguage {
+            role_id: row.id.clone(),
+            title: row.title.clone(),
+            answer_language: language,
+        });
+        (ImportLanguageStatus::Copied, Some(language))
+    };
+    view.language = Some(ImportRoleLanguage {
+        status,
+        answer_language,
+    });
 }
 
 fn role_source_revision(source: &Value) -> String {

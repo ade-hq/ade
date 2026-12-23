@@ -56,7 +56,10 @@ export function reasonText(
 ): string | undefined {
   return (
     sandboxReason(details.platform_code ?? details.what) ??
-    unusableText(code, details)
+    unusableText(code, details) ??
+    (details.what === "role_profile_client"
+      ? strings.answerLanguage.unavailable
+      : undefined)
   );
 }
 

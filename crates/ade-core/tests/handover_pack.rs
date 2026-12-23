@@ -115,6 +115,7 @@ impl Fixture {
         let role = AdapterRole {
             sandbox: None,
             sandbox_by: None,
+            profile: None,
             id: Uuid::now_v7().to_string(),
             project_id: Uuid::now_v7().to_string(),
             key: "worker".into(),

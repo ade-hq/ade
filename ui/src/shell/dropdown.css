@@ -39,8 +39,11 @@
   transform: rotate(180deg);
 }
 
-.dropdown-button:disabled {
+.dropdown-button:disabled,
+.dropdown-button[aria-disabled="true"] {
   background: var(--surface);
+  color: var(--text-muted);
+  cursor: not-allowed;
   opacity: 0.6;
 }
 

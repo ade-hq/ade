@@ -618,6 +618,11 @@ export type Wire = {
       result: Common_control_role_set_control_result;
       idempotent: false;
     };
+    "role.set_profile": {
+      args: Common_role_set_profile_args;
+      result: Common_control_role_set_control_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -2017,6 +2022,7 @@ export type Remote_Secret = string;
 
 export type Common_adapter_start_args = {
   sandbox?: Common_SandboxMode;
+  profile?: Common_RoleProfileInput;
   managed?: boolean;
   control?: Common_ControlStart;
   task?: Common_task_assign_args;
@@ -2049,6 +2055,7 @@ export type Common_adapter_start_result = {
 
 export type Common_adapter_relaunch_args = {
   sandbox?: Common_SandboxMode;
+  profile?: Common_RoleProfileInput;
   managed?: boolean;
   role_id: Common_Uuid7;
   expect_generation: number;
@@ -2170,6 +2177,11 @@ export type Common_role_set_sandbox_args = {
 
 export type Common_control_role_set_control_result = {
   role: Common_AdapterRole;
+};
+
+export type Common_role_set_profile_args = {
+  role_id: Common_Uuid7;
+  answer_language: Common_AnswerLanguage | null;
 };
 
 export type Common_adapter_role_list_args = {
@@ -2345,6 +2357,11 @@ export type Accounts_import_receipt = {
   accounts: number;
   pins: number;
   roles: number;
+  languages?: {
+    role_id: Common_Uuid7;
+    title: string;
+    answer_language: Common_AnswerLanguage;
+  }[];
 };
 
 export type Common_account_own_skills_get_args = Record<string, never>;
@@ -3968,6 +3985,7 @@ export type Common_AccountBinding = {
 
 export type Common_AdapterBinding = {
   sandbox?: Common_SandboxMode;
+  profile?: Common_RoleProfile;
   role_id: Common_Uuid7;
   client: Common_AccountClient;
   session_mode: Common_AdapterSessionMode;
@@ -4207,6 +4225,10 @@ export type Remote_EndpointId = string;
 
 export type Common_SandboxMode = "off" | "worktree";
 
+export type Common_RoleProfileInput = {
+  answer_language?: Common_AnswerLanguage | null;
+};
+
 export type Common_ControlStart = {
   set: Common_ControlSet;
 };
@@ -4236,6 +4258,7 @@ export type Common_AdapterPrompt = string;
 
 export type Common_AdapterRole = {
   sandbox?: Common_SandboxMode;
+  profile?: Common_RoleProfile;
   control?: Common_ControlRole;
   id: Common_Uuid7;
   project_id: Common_Uuid7;
@@ -4384,6 +4407,8 @@ export type Common_DialogueItem =
       at?: Common_Timestamp;
       text: string;
     };
+
+export type Common_AnswerLanguage = "ru" | "en";
 
 export type Common_RecoveryAuthority = "none" | "ade" | "duty" | "outside";
 
@@ -4591,6 +4616,10 @@ export type Accounts_import_role_row = {
   suggested_account: string | null;
   selected_account: string | null;
   effort_deferred: boolean;
+  language?: {
+    status: "copied" | "kept" | "unknown" | "client_unavailable";
+    answer_language: Common_AnswerLanguage | null;
+  };
 };
 
 export type Common_OwnSkillsVersion = {
@@ -6245,6 +6274,10 @@ export type Common_ExitStatus =
 export type Common_EndReason =
   "exited" | "closed" | "core_stop" | "core_crash" | "reboot" | "spawn_failed";
 
+export type Common_RoleProfile = {
+  answer_language: Common_AnswerLanguage | null;
+};
+
 export type Common_AdapterSession = {
   client: Common_AccountClient;
   id: Common_AdapterVendorSessionId | null;
@@ -6294,7 +6327,8 @@ export type Common_AdapterNote =
   | "lease_held"
   | "usage_unreadable"
   | "managed_dialogue"
-  | "statusline_unavailable";
+  | "statusline_unavailable"
+  | "language_not_applied";
 
 export type Common_AccountGateStop = {
   gate:
@@ -6479,6 +6513,7 @@ export type Common_AdapterHandoverTo = {
   model: Common_AdapterModel | null;
   effort: Common_AdapterEffort | null;
   account_id: Common_Uuid7 | null;
+  profile?: Common_RoleProfileInput;
 };
 
 export type Common_AdapterHandoverNote = {

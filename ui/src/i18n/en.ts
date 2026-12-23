@@ -225,6 +225,18 @@ export const en = {
   },
 
   /** The desktop window's real source: the core's connection, actions and errors. */
+  answerLanguage: {
+    label: "Answer language",
+    asClient: "As the client",
+    names: { ru: "Russian", en: "English" },
+    nextStart: "Applies on next start",
+    unavailable: "Not available for OpenCode yet",
+    openCode:
+      "Answer language is not applied in OpenCode yet. OpenCode runs with its own settings.",
+    notApplied:
+      "This launch did not set the answer language. The agent answers as its client is set up.",
+    willBe: (language: string) => `Answer language: ${language}`,
+  },
   worktreeSandbox: {
     label: "Worktree sandbox",
     off: "Off",
@@ -4911,6 +4923,16 @@ export const en = {
         duty: "Duty",
         reviewer: "Reviewer",
         agent: "Agent",
+      },
+      language: {
+        copied: (language: string) => `Answer language: ${language}`,
+        kept: (language: string) =>
+          `Answer language: ${language}. The role already has it, and the import keeps it.`,
+        unknown: (role: string) =>
+          `compact.json, sessions[].language, role “${role}”: ${appName} does not know this language. The role's answer language stays as it is.`,
+        clientUnavailable:
+          "Answer language: not available for this client yet. The import does not save it.",
+        saved: "Answer language saved for these roles:",
       },
       receipt: (accounts: number, pins: number, roles: number) =>
         `Saved ${accounts} accounts, ${pins} project settings and ${roles} roles.`,

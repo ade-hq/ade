@@ -113,6 +113,7 @@ struct Spawn {
     role: Option<LaunchPlan>,
     sandbox: SandboxMode,
     save_sandbox: Option<crate::wire::agents::SandboxPreference>,
+    save_profile: Option<crate::wire::agents::RoleProfile>,
     trust_project: Option<CanonicalPath>,
     assignment_id: Option<String>,
     sign_in_account: Option<String>,
@@ -507,6 +508,7 @@ impl Manager {
                 role: None,
                 sandbox: SandboxMode::Off,
                 save_sandbox: None,
+                save_profile: None,
                 trust_project: None,
                 assignment_id: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
@@ -532,6 +534,7 @@ impl Manager {
             mut role,
             sandbox,
             save_sandbox,
+            save_profile,
             trust_project,
             assignment_id,
             sign_in_account,
@@ -1027,6 +1030,17 @@ impl Manager {
                             .role_id;
                         changes.push(Change::SetRoleSandbox(id, preference, row.updated_at));
                     }
+                    if let Some(profile) = save_profile {
+                        role.profile = profile.kept();
+                        role.updated_at = crate::supervisor::timestamp(row.updated_at);
+                        let id = &role_plan
+                            .as_ref()
+                            .ok_or_else(internal)?
+                            .generation
+                            .binding
+                            .role_id;
+                        changes.push(Change::SetRoleProfile(id, profile, row.updated_at));
+                    }
                     if let Some(control) = &mut role.control {
                         control.launch = launch_view;
                     }
@@ -1129,6 +1143,13 @@ impl Manager {
             changes.push(Change::SetRoleSandbox(
                 &commit.role.id,
                 preference,
+                row.updated_at,
+            ));
+        }
+        if commit.row.request.profile.is_some() {
+            changes.push(Change::SetRoleProfile(
+                &commit.role.id,
+                commit.role.profile.unwrap_or_default(),
                 row.updated_at,
             ));
         }

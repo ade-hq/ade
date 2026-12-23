@@ -9,7 +9,7 @@ use crate::{
     pty::lifecycle::roles::roles_approval::LaunchApproval,
     wire::{
         accounts::ResolveArgs,
-        agents::{AdapterRole, RelaunchArgs},
+        agents::{AdapterRole, RelaunchArgs, RoleProfileInput},
     },
 };
 
@@ -27,6 +27,7 @@ pub(super) struct Launch {
     pub grace_ms: Option<u32>,
     model: Option<Option<String>>,
     effort: Option<Option<String>>,
+    pub profile: Option<RoleProfileInput>,
     source_model: Option<String>,
     source_effort: Option<String>,
     pub lost: Vec<MoveLoss>,
@@ -44,6 +45,7 @@ impl Launch {
             if let Some(effort) = &self.effort {
                 role.effort.clone_from(effort);
             }
+            role.patch_profile(self.profile);
         }
     }
 
@@ -166,6 +168,7 @@ impl Manager {
                 grace_ms: args.grace_ms,
                 model: args.model.clone(),
                 effort: args.effort.clone(),
+                profile: args.profile,
                 source_model: adapter.binding.model.clone(),
                 source_effort: adapter.binding.effort.clone(),
                 lost: Vec::new(),

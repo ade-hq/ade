@@ -5,7 +5,7 @@ use std::{ffi::OsString, io, path::Path};
 
 use serde_json::Value;
 
-use super::{antigravity, claude::LaunchPlan, codex};
+use super::{antigravity, claude::LaunchPlan};
 use crate::wire::agents::{AccountClient, AdapterNote};
 
 /// The longest introduction, in characters. With any letters it stays under Antigravity's 24,000
@@ -66,22 +66,9 @@ impl LaunchPlan {
                 );
             }
             AccountClient::Codex => {
-                let Ok(own) = codex::owner_instructions(&self.spec, owner_home) else {
+                if self.add_instructions(text, REDACTED, owner_home).is_err() {
                     return Ok(Introduced::OwnerConfigUnreadable);
-                };
-                let joined = match own.filter(|own| !own.trim().is_empty()) {
-                    Some(own) => format!("{own}\n\n{text}"),
-                    None => text.to_owned(),
-                };
-                let value = toml::Value::String(joined);
-                self.insert_args(
-                    0,
-                    [
-                        "-c".into(),
-                        format!("developer_instructions={value}").into(),
-                    ],
-                    ["-c", &format!("developer_instructions={REDACTED}")],
-                );
+                }
             }
             AccountClient::Antigravity if !unsupported => {
                 self.texts.push(antigravity::introduction_rule(text));
@@ -94,7 +81,12 @@ impl LaunchPlan {
     }
 
     /// Insert `args` at `at`, and `recorded` at the same place of the launch record.
-    fn insert_args<const N: usize>(&mut self, at: usize, args: [OsString; N], recorded: [&str; N]) {
+    pub(super) fn insert_args<const N: usize>(
+        &mut self,
+        at: usize,
+        args: [OsString; N],
+        recorded: [&str; N],
+    ) {
         self.spec.args.splice(at..at, args);
         if let Some(list) = self.recorded["args"].as_array_mut() {
             let at = at.min(list.len());
@@ -105,4 +97,4 @@ impl LaunchPlan {
 
 #[cfg(test)]
 #[path = "introduction_tests.rs"]
-mod tests;
+pub(in crate::agents) mod tests;
