@@ -26,6 +26,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 crate::paths_tests!(crate::suite::harness::native_own_paths);
+// The search is the one part of the shells that Windows has so far.
+crate::contract_group!(shell, crate::suite::harness::native_own_paths, shell: shell_resolve_program);
 
 fn user(env: &Env) -> String {
     match env.platform.processes.current_user() {
@@ -105,6 +107,47 @@ fn windows_private_dir_descriptor() {
                 .iter()
                 .all(|e| e.sid == user(&env) || e.sid == acl::SYSTEM),
             "{read:?}"
+        );
+    });
+}
+
+/// The search reads `Path` in any letter case, takes the folders in their order, and names every
+/// match, a program before the command file beside it (5.1).
+#[test]
+fn windows_program_search() {
+    bounded("windows_program_search", || {
+        let env = native_own_paths("windows_program_search");
+        let shells = &env.platform.shells;
+        let first = env.dir.join("first Папка");
+        let second = env.dir.join("second");
+        for dir in [&first, &second] {
+            fs::create_dir_all(dir).expect("a folder of PATH");
+            fs::write(dir.join("tool.cmd"), "").expect("a command file");
+        }
+        fs::write(second.join("tool.exe"), "").expect("a program");
+        fs::write(first.join("tool"), "").expect("a file without an extension");
+        let mut search = ade_platform::Environment::new();
+        search.set(
+            "Path",
+            std::env::join_paths([first.as_path(), Path::new("relative"), &second]).expect("PATH"),
+        );
+        let name = std::ffi::OsStr::new("tool");
+        assert_eq!(
+            shells.find_programs(name, &search),
+            [
+                first.join("tool.cmd"),
+                second.join("tool.exe"),
+                second.join("tool.cmd")
+            ]
+        );
+        assert_eq!(
+            shells.resolve_program(name, &search).expect("the first"),
+            first.join("tool.cmd")
+        );
+        search.set("PATHEXT", ".EXE");
+        assert_eq!(
+            shells.find_programs(name, &search),
+            [second.join("tool.exe")]
         );
     });
 }

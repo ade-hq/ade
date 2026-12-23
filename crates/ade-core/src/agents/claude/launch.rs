@@ -128,14 +128,7 @@ impl LaunchAccount {
             .then(|| service.preferred_codex_launcher())
             .flatten();
         let program = preferred
-            .map_or_else(
-                || {
-                    platform
-                        .shells
-                        .resolve_program(OsStr::new(client.program()), env)
-                },
-                Ok,
-            )
+            .map_or_else(|| crate::clients::start::find(platform, client, env), Ok)
             .map_err(|_| client_not_installed(client))?;
 
         let version = probe
@@ -217,6 +210,7 @@ pub(super) fn detect_version(
         tag: "role-client-version".into(),
         sandbox: None,
     };
+    let spec = crate::clients::start::expand(platform, &spec).ok()?;
     let child = platform
         .processes
         .spawn_piped(

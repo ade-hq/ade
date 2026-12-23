@@ -16,6 +16,7 @@ interface Copy {
   state: Record<SetupGitResult | "checking", string>;
   gitHelp: Record<SetupPlatform, string>;
   clientHelp: Record<SetupPlatform, string>;
+  clientCannotStart: string;
   restartCore: string;
   accountsHelp: string;
   accountsLink: string;
@@ -64,6 +65,8 @@ export const setupCopy: Record<Language, Copy> = {
       other:
         "Install a supported client on the computer running adehq and verify it starts from a terminal.",
     },
+    clientCannotStart:
+      "The program is there but cannot start. Run node.exe --version in PowerShell on the computer running adehq. If there is no answer, install Node.js. Otherwise install the client again with npm or the vendor’s installer.",
     restartCore: "Restart the adehq core if you changed PATH or installed Git.",
     accountsHelp: "Add an account for the client you want to use.",
     accountsLink: "Open Accounts",
@@ -112,6 +115,8 @@ export const setupCopy: Record<Language, Copy> = {
       other:
         "Установите поддерживаемый клиент на компьютере с adehq и проверьте, что он запускается из терминала.",
     },
+    clientCannotStart:
+      "Программа есть, но не запускается. Выполните node.exe --version в PowerShell на компьютере с adehq. Если ответа нет, установите Node.js. Если он есть, установите клиент заново через npm или установщиком поставщика.",
     restartCore:
       "Перезапустите ядро adehq, если изменили PATH или установили Git.",
     accountsHelp: "Добавьте аккаунт для клиента, которым хотите пользоваться.",

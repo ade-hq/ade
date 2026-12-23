@@ -254,6 +254,7 @@ fn probe(
         sandbox: None,
     };
     let until = Instant::now() + timeout;
+    let spec = crate::clients::start::expand(platform, &spec).ok()?;
     let mut child = platform
         .processes
         .spawn_piped(

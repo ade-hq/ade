@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ade_platform::Environment;
+use ade_platform::{Environment, portable::win_search};
 
 use crate::{
     agents::{
@@ -18,6 +18,8 @@ use crate::{
         agents::{AccountClient, AdapterReportSource},
     },
 };
+
+pub(crate) mod start;
 
 /// Related client lines can share a family while keeping separate account and session identities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +191,8 @@ pub struct ClientDefinition {
     pub description: ClientDescription,
     pub executable: &'static str,
     pub(crate) windows_install: WindowsInstall,
+    /// The package that holds the client in the npm registry. `start` knows how npm starts it.
+    pub(crate) npm_package: Option<&'static str>,
     pub(crate) launch_version_probe: bool,
     pub storage_name: &'static str,
     pub default_home: &'static str,
@@ -263,6 +267,19 @@ impl AccountClient {
         self.definition().executable
     }
 
+    /// The client whose program file this is, by its name alone: `codex`, `codex.exe`, npm's
+    /// `codex.cmd`, or any other ending the Windows search accepts.
+    pub(crate) fn from_program(program: &Path) -> Option<Self> {
+        let name = match program.extension().and_then(std::ffi::OsStr::to_str) {
+            Some(ext) if win_search::starts(ext) => program.file_stem()?,
+            _ => program.file_name()?,
+        };
+        let name = name.to_str()?.to_ascii_lowercase();
+        Self::REGISTERED
+            .into_iter()
+            .find(|client| client.program() == name)
+    }
+
     pub(crate) fn home_variable(self) -> Option<&'static str> {
         match self.definition().home_layout {
             HomeLayout::Vendor(name) => Some(name),
@@ -304,6 +321,7 @@ const CLAUDE_CODE: ClientDefinition = ClientDefinition {
     ),
     executable: "claude",
     windows_install: WindowsInstall::UserHome(&[".local", "bin", "claude.exe"]),
+    npm_package: Some("@anthropic-ai/claude-code"),
     launch_version_probe: true,
     storage_name: "claude_code",
     default_home: ".claude",
@@ -337,6 +355,7 @@ const CODEX: ClientDefinition = ClientDefinition {
         "bin",
         "codex.exe",
     ]),
+    npm_package: Some("@openai/codex"),
     launch_version_probe: false,
     storage_name: "codex",
     default_home: ".codex",
@@ -364,6 +383,7 @@ const QWEN_CODE: ClientDefinition = ClientDefinition {
     ),
     executable: "qwen",
     windows_install: WindowsInstall::LocalAppData(&["qwen-code", "bin", "qwen.cmd"]),
+    npm_package: Some("@qwen-code/qwen-code"),
     launch_version_probe: true,
     storage_name: "qwen_code",
     default_home: ".qwen",
@@ -388,6 +408,7 @@ const ANTIGRAVITY: ClientDefinition = ClientDefinition {
     ),
     executable: "agy",
     windows_install: WindowsInstall::LocalAppData(&["agy", "bin", "agy.exe"]),
+    npm_package: None,
     launch_version_probe: true,
     storage_name: "antigravity",
     default_home: ".gemini/antigravity-cli",
@@ -412,6 +433,7 @@ const OPENCODE_2: ClientDefinition = ClientDefinition {
     ),
     executable: "opencode2",
     windows_install: WindowsInstall::LocalAppData(&["opencode", "bin", "opencode2.exe"]),
+    npm_package: None,
     launch_version_probe: true,
     storage_name: "open_code2",
     default_home: ".config/opencode",

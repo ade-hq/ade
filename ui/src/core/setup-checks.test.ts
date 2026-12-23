@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Common_EnvInfo, Common_Grant } from "../ipc/wire.generated";
+import { setupCopy } from "./setup-checks-copy";
 import {
   clientResult,
+  foundPrograms,
   hasSetupGrant,
   refreshedGit,
   reportedGit,
@@ -18,6 +20,25 @@ describe("first-run checks", () => {
     expect(clientResult([{ installed: false }, { installed: true }])).toBe(
       "ready",
     );
+  });
+
+  it("names the program of a client that is there and cannot start", () => {
+    const codex = { client: "codex", installed: true } as const;
+    const path = "C:\\Мои программы\\npm\\codex.cmd";
+    expect(foundPrograms([{ ...codex, program: path }])).toEqual([
+      { client: "codex", path, starts: true },
+    ]);
+    const broken = { ...codex, installed: false, program: path };
+    expect(foundPrograms([broken])).toEqual([
+      { client: "codex", path, starts: false },
+    ]);
+    expect(clientResult([broken])).toBe("missing");
+    expect(foundPrograms([{ ...broken, program: null }])).toEqual([]);
+    for (const copy of Object.values(setupCopy)) {
+      expect(copy.clientCannotStart).toMatch(
+        /node\.exe --version.*Node\.js.*npm/,
+      );
+    }
   });
 
   it("requires an all-scope grant for the specific host read", () => {

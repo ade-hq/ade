@@ -38,6 +38,7 @@ use uuid::Uuid;
 use crate::{
     accounts::{SIGN_IN_MARK, is_account_login, is_account_variable},
     claude::LaunchPlan,
+    clients::start,
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
@@ -709,6 +710,8 @@ impl Manager {
                     opencode = Some(attached);
                 }
                 let mut spawn = |spec: &LaunchSpec| {
+                    // The last step: the records above keep the program as it was found.
+                    let spec = &*start::expand(&service.platform, spec).map_err(spawn_failure)?;
                     if let Some(plan) = role.as_ref().filter(|plan| {
                         plan.generation
                             .binding
@@ -2573,9 +2576,8 @@ fn launch_spec(
     } else if let Some(shell) = shell
         && let Some(program) = shell.program
     {
-        let path = shells
-            .resolve_program(OsStr::new(&program), &env)
-            .map_err(|_| {
+        let path =
+            start::find_name(&service.platform, OsStr::new(&program), &env).map_err(|_| {
                 error(
                     ErrorCode::ShellNotFound,
                     "The shell was not found",
