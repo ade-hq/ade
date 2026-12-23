@@ -388,7 +388,9 @@ pub(in crate::ipc) fn local(
     service
         .control_roles
         .check_recovered(service, pid, scheme)?;
-    if service.status_data().core.state == crate::wire::common::CoreState::Starting {
+    // Recovery has not named the surviving roles yet, so each request looks again. A degraded core
+    // can still get there: it opens a held store once it is free (core-ipc 6.2).
+    if service.status_data().core.state != crate::wire::common::CoreState::Ready {
         binding.starting_peer = Some(pid);
     }
     if let Some((key, role_id, project_id)) = service

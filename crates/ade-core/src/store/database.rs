@@ -68,6 +68,7 @@ impl Store {
             pending_cursors: Default::default(),
             profile_paths: None,
             usage_sink: None,
+            _instance: None,
         })
     }
 
@@ -162,7 +163,7 @@ fn open(
                 "the database does not belong to ADE",
             ));
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(held(status, error)),
     };
     status.schema_version = version;
 
@@ -179,9 +180,11 @@ fn open(
         None => initialize(paths, path)?,
         Some(version) => {
             let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            configure_connection(&connection)?;
+            configure_connection(&connection)
+                .and_then(|()| try_write_lock(&connection))
+                .map_err(|error| held(status, error))?;
             if version == SCHEMA_VERSION {
-                enable_wal(&connection)?;
+                enable_wal(&connection).map_err(|error| held(status, error))?;
             } else {
                 for from_version in version..SCHEMA_VERSION {
                     status.state = StoreState::MigrationFailed;
@@ -217,6 +220,27 @@ fn open(
         status.last_backup = Some(last_backup.to_string_lossy().into_owned());
     }
     Ok(connection)
+}
+
+/// Marks a store that another connection holds. Only for steps before this open's first change of
+/// the store and its backups: the supervisor repeats the whole open on this state (§6.2).
+fn held(status: &mut StoreInfo, error: StoreError) -> StoreError {
+    if error.busy() {
+        status.state = StoreState::Locked;
+    }
+    error
+}
+
+/// Take the write lock and let it go, so that another writer is found before a backup, a
+/// migration or any other write of this open. Every other refusal is left to the step it stops.
+fn try_write_lock(connection: &Connection) -> Result<(), StoreError> {
+    match connection
+        .execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+        .map_err(StoreError::from)
+    {
+        Err(error) if error.busy() => Err(error),
+        _ => Ok(()),
+    }
 }
 
 fn inspect(path: &Path) -> Result<Option<(i64, u64, bool)>, StoreError> {

@@ -475,6 +475,20 @@ test("Reconnect from a degraded core opens the original project", async ({
   expect(requests).toContain("events.subscribe");
 });
 
+test("a window open all the time shows the projects once the core opens a held store", async ({
+  page,
+}) => {
+  await openStore(page, { initial: "locked", lang: "ru" });
+  const card = page.locator('[data-store-state="locked"]');
+  await expect(card.getByRole("heading")).toHaveText("База данных занята");
+  await expect(card).toContainText(
+    "Её держит другая копия adehq или другая программа. Закройте её. adehq пробует снова сам и откроет базу, когда она освободится.",
+  );
+  await page.evaluate(() => window.ADE_TEST_STORE.state("ok"));
+  await expect(page.locator("#project-title")).toHaveText(project.name);
+  await expect(page.locator(".store-startup")).toHaveCount(0);
+});
+
 for (const chooseProject of [true, false]) {
   test(`a degraded desktop upgrade has one recovery and returns to ${chooseProject ? "the selected project" : "Settings"}`, async ({
     page,
@@ -753,68 +767,82 @@ for (const lang of ["en", "ru"] as const) {
     });
   }
 
-  test(`startup diagnostics fit the shell in ${lang}`, async ({
-    page,
-  }, info) => {
-    await openStore(page, { initial: "store_too_new", lang });
-    const card = page.locator(".store-startup-card");
-    await expect(card.getByRole("heading")).toHaveText(
-      lang === "en"
-        ? "This database needs a newer version of ADE"
-        : "Для этой базы данных нужна более новая версия ADE",
-    );
-    for (const width of [390, 1024, 1200, 1440]) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await expect(card).toBeVisible();
-      await expect
-        .poll(() => card.evaluate((el) => el.scrollWidth <= el.clientWidth))
-        .toBe(true);
-      if (width >= 1024)
-        await expect(page.locator("main > .rail")).toBeVisible();
-      if (width >= 1200) await expect(page.locator(".sections")).toBeVisible();
-      await shot(page, {
-        path: info.outputPath(
-          `${info.project.name}-store-${lang}-${width}.png`,
-        ),
-        animations: "disabled",
+  for (const held of [false, true]) {
+    test(`startup diagnostics${held ? " of a held store" : ""} fit the shell in ${lang}`, async ({
+      page,
+    }, info) => {
+      await openStore(page, {
+        initial: held ? "locked" : "store_too_new",
+        lang,
       });
-      if (width === 1024) {
-        await page.locator(".topbar-menu").click();
-        await expect(page.getByRole("dialog")).toBeVisible();
+      const card = page.locator(".store-startup-card");
+      await expect(card.getByRole("heading")).toHaveText(
+        held
+          ? lang === "en"
+            ? "The database is in use"
+            : "База данных занята"
+          : lang === "en"
+            ? "This database needs a newer version of ADE"
+            : "Для этой базы данных нужна более новая версия ADE",
+      );
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await expect(card).toBeVisible();
+        await expect
+          .poll(() => card.evaluate((el) => el.scrollWidth <= el.clientWidth))
+          .toBe(true);
+        if (width >= 1024)
+          await expect(page.locator("main > .rail")).toBeVisible();
+        if (width >= 1200)
+          await expect(page.locator(".sections")).toBeVisible();
         await shot(page, {
           path: info.outputPath(
-            `${info.project.name}-store-${lang}-1024-menu.png`,
+            `${info.project.name}-store-${held ? "locked-" : ""}${lang}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+        if (width === 1024) {
+          await page.locator(".topbar-menu").click();
+          await expect(page.getByRole("dialog")).toBeVisible();
+          await shot(page, {
+            path: info.outputPath(
+              `${info.project.name}-store-${held ? "locked-" : ""}${lang}-1024-menu.png`,
+            ),
+            animations: "disabled",
+          });
+          await page.keyboard.press("Escape");
+          await expect(page.getByRole("dialog")).toBeHidden();
+        }
+        const showExport = card.getByRole("button", {
+          name: lang === "en" ? "Export diagnostics" : "Экспорт диагностики",
+        });
+        await showExport.click();
+        const dialog = page.getByRole("dialog", {
+          name:
+            lang === "en" ? "Database diagnostics" : "Диагностика базы данных",
+        });
+        await expect(
+          dialog.getByRole("button", {
+            name:
+              lang === "en" ? "Copy diagnostics" : "Скопировать диагностику",
+          }),
+        ).toBeVisible();
+        await expect
+          .poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth))
+          .toBe(true);
+        await shot(page, {
+          path: info.outputPath(
+            `${info.project.name}-store-export-${held ? "locked-" : ""}${lang}-${width}.png`,
           ),
           animations: "disabled",
         });
         await page.keyboard.press("Escape");
-        await expect(page.getByRole("dialog")).toBeHidden();
+        await expect(dialog).toBeHidden();
+        await expect(showExport).toBeFocused();
       }
-      const showExport = card.getByRole("button", {
-        name: lang === "en" ? "Export diagnostics" : "Экспорт диагностики",
-      });
-      await showExport.click();
-      const dialog = page.getByRole("dialog", {
-        name:
-          lang === "en" ? "Database diagnostics" : "Диагностика базы данных",
-      });
-      await expect(
-        dialog.getByRole("button", {
-          name: lang === "en" ? "Copy diagnostics" : "Скопировать диагностику",
-        }),
-      ).toBeVisible();
-      await expect
-        .poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth))
-        .toBe(true);
-      await shot(page, {
-        path: info.outputPath(
-          `${info.project.name}-store-export-${lang}-${width}.png`,
-        ),
-        animations: "disabled",
-      });
-      await page.keyboard.press("Escape");
-      await expect(dialog).toBeHidden();
-      await expect(showExport).toBeFocused();
-    }
-  });
+    });
+  }
 }

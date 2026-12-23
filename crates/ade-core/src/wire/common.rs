@@ -161,6 +161,7 @@ wire_enum!(StoreState {
     StoreTooNew,
     MigrationFailed,
     Foreign,
+    Locked,
     Unavailable
 });
 wire_enum!(EnvironmentSource {

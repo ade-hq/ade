@@ -46,9 +46,9 @@ Readiness has two levels (lead decision 3):
 
 | State | Meaning | What clients get |
 | --- | --- | --- |
-| `starting` | Endpoint bound; store opening or migrating; recovery running (1.7). | `core.status`, `events.unsubscribe`, and `events.subscribe` with `topics` exactly `["core"]` work. Every other operation returns `not_ready` (not admitted, retryable, `details.retry_after_ms`). |
+| `starting` | Endpoint bound; store opening or migrating, or held by another connection for less than 12 s (6.2); recovery running (1.7). | `core.status`, `events.unsubscribe`, and `events.subscribe` with `topics` exactly `["core"]` work. Every other operation returns `not_ready` (not admitted, retryable, `details.retry_after_ms`). |
 | `ready` | Normal operation. | Everything. |
-| `degraded` | The store cannot be used: `store.state` is `store_too_new`, `migration_failed`, `foreign` or `unavailable` (6.2). | `core.status`, `core.reload_environment`, `events.unsubscribe` and `events.subscribe` to `["core"]` work. Every other operation returns `store_unavailable` with `details.state`. The core stays degraded until it is restarted. |
+| `degraded` | The store cannot be used: `store.state` is `store_too_new`, `migration_failed`, `foreign`, `locked` or `unavailable` (6.2). | `core.status`, `core.reload_environment`, `events.unsubscribe` and `events.subscribe` to `["core"]` work. Every other operation returns `store_unavailable` with `details.state`. The core stays degraded until it is restarted, except with `locked`: it opens the store by itself once the store is free, and goes through `starting` to `ready` (6.2). |
 | `stopping` | Ordered stop in progress (1.5). | New requests get `shutting_down`; then `bye`. |
 
 A missing Git is not a core state: `git.available` is false, Git operations return `unavailable` with `details.dependency: "git"`, and terminals work.
@@ -64,7 +64,7 @@ When `CoreLifetime::stop_requested()` resolves (a `CoreLifetime::stop` call, the
 1. switches to `stopping`, calls `InstanceGuard::set_phase(Stopping)` and `CoreLifetime::notify_stopping()`, and answers new requests with `shutting_down`;
 2. gives accepted requests up to 1 s to finish, then ends every running generation in parallel by the close procedure of 4.5.9, with grace `stop_grace_ms` from the configuration (default 3,000, at most 10,000), and records each with `end_reason: core_stop`;
 3. leaves running operations for the next start to settle (4.6);
-4. commits, sends `bye` with `shutting_down` to every connection, closes the remote endpoint (4.8), closes the store, calls `Trace::flush(2 s)` (platform.md 1.7) and exits 0.
+4. commits, sends `bye` with `shutting_down` to every connection, closes the remote endpoint (4.8), closes the store, calls `Trace::flush(2 s)` (platform.md 1.7) and exits 0. A task that outlives these waits can still hold the store; the instance lock goes only after the store's connection has closed.
 
 Per terminal, step 2 is one `PtyControl::close(grace)`, bounded by `grace + 4 s` including the end of output (platform.md 1.4.3, 4.5.9). Terminals stop in parallel. With up to 1 s for request draining, 1 s for connection draining, 1 s for the remote endpoint to tell its peers and 2 s for the trace flush, the ordered-stop bound for these waits is `stop_grace_ms + 9,000 ms`, at most 19 s. Lead decision 4 has the Linux unit send the stop signal to the core only (`KillMode=mixed`) so the core ends its children in this order. platform.md 3.2 sets `SHUTDOWN_BUDGET` to 35 s and `TimeoutStopSec=45`.
 
@@ -86,7 +86,7 @@ Clients treat a lost connection the same on every OS: start through `CoreLifetim
 
 1. Handle `--ade-env-dump` (1.1).
 2. Build the platform, take the instance lock, which writes the instance record in phase `Starting` (status 3), create directories (status 5), bind (status 4), `InstanceGuard::set_phase(Serving)`, `notify_ready`. State `starting`; connections are accepted.
-3. Store: inspect, initialize or back up and migrate, and open (6.2, 6.4); check that the newest recorded backup exists (6.4). On failure the core becomes `degraded` and skips steps 4-6.
+3. Store: inspect, initialize or back up and migrate, and open (6.2, 6.4); check that the newest recorded backup exists (6.4). A store that another connection holds is waited for (6.2). On any other failure the core becomes `degraded` and skips steps 4-6.
 4. Processes: the `RecordedTree` of every generation without `ended_at`, of every running operation's Git step, and of every record still flagged go to `ProcessSupervisor::find_survivors`; all of them come from earlier core instances. A step or generation whose tree was never recorded is judged by its recorded unit kind (4.5.10). Each survivor in `exact` is killed with `ProcessSupervisor::kill_survivor`, except on macOS; `related` processes are evidence, never killed (4.5.10, platform.md 1.5.2). Flags are set by the evidence rule of 4.5.10 (lead decision 16). The generations end with `reboot` when a reboot is proven (1.6), else `core_crash`, and their terminals become `lost`.
 5. Projects, in parallel, each inside its repository queue (4.4.7): check the project's identity (4.3), read Git's worktree list once, settle the project's running `worktree.create` and `worktree.remove` operations (4.4.8) using that list, then reconcile the remaining rows (4.4.6).
 6. Settle the remaining running operations (4.6).
@@ -255,7 +255,7 @@ Unless the table says otherwise, `admitted` is false.
 | `too_many_requests` | yes | `limit`. |
 | `not_ready` | yes | Core `starting`. `retry_after_ms`. |
 | `shutting_down` | yes | Core `stopping`; reconnect. |
-| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `unavailable`). |
+| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `locked`, `unavailable`). |
 | `slow_consumer` | yes | Only in `bye`: the connection's outbound queue passed `max_outbound_bytes`. |
 | `response_too_large` | no | A read's response would exceed `max_frame_bytes`; narrow it (7.3). `limit`. |
 | `unauthenticated` | no | `hello.auth` not accepted. |
@@ -1057,6 +1057,7 @@ The state directory must be on a local file system. SQLite: with WAL "All proces
 2. Decide. `application_id` 0, `user_version` 0 and no schema object: an empty file, which is what a first start leaves when it is killed before its commit; the core deletes it with its `-wal` and `-shm` and goes to step 3. `application_id` ADE's and `user_version` greater than the newest the core knows: `store_too_new`, untouched; a downgraded core never writes to a newer store. Lower: migrate (6.4). Equal: open (step 4). Anything else: `foreign`, file untouched, core degraded.
 3. Initialize (lead decision 17). Create the database, migration backups and restore copies owner-only (0600 on Linux). SQLite's Unix VFS takes the WAL and SHM modes from the database file. Open a new `ade.sqlite3` read-write and set `PRAGMA journal_mode = WAL` outside any transaction: it must answer `wal`, and SQLite refuses to "change into wal mode from within a transaction" ([SQLite vdbe.c, journal mode](https://www3.sqlite.org/matrix/ev/src/vdbe.html#l7945)). Then one `BEGIN IMMEDIATE` transaction sets `application_id`, creates the current schema, inserts the installation id and sets `user_version = 2`. Killed anywhere before that commit, the core finds an empty file at the next start (step 2) and initializes again, so an interrupted first start always ends in a fresh store.
 4. Every read-write connection sets `foreign_keys = ON` and `synchronous = FULL` and checks that `journal_mode` is `wal`. All tables are `STRICT` (SQLite 3.37.0 and later, [STRICT tables](https://sqlite.org/stricttables.html)). Times are integer milliseconds since the Unix epoch. The core is the only writer.
+5. A held store. When SQLite answers that another connection holds the store (`SQLITE_BUSY` or `SQLITE_LOCKED`) before this open has changed the store or its backups, the core tries the whole open again: every 100 ms for 12 s, in state `starting` with `store.state` `opening`. That covers the read-only inspection of step 1, the settings of step 4, and taking and releasing the write lock once, which an open does before a migration's backup and before its own first write. 12 s is the bound of an ordered stop with the default grace (1.5), so any core still closing is waited out. After it the core is `degraded` with `store.state` `locked` and tries every 5 s. Once the store opens, the core is `starting` again while it recovers (1.7), then `ready`. An ordered stop ends the wait at once. The core never removes or goes round the other connection's lock. Any other failure answers at once, and so does a lock met later, by a migration that has begun, its backup or recovery: these are never repeated within one start. Ordinary work does not wait for a lock either, because a second writer is an error.
 
 ### 6.3 Schema version 1
 
