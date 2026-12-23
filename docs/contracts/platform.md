@@ -1772,7 +1772,7 @@ Listening needs no macOS local-network permission (11.2), so the listener adds n
 
 ## 17. A press on a desktop notice (ADE-452)
 
-`DesktopLink` is the way from a notice the core shows to the row it is about in ADE's window. Linux only; elsewhere its functions do nothing and return `false`.
+`DesktopLink` is the way from a notice the core shows to the row it is about in ADE's window. The list below is Linux; macOS is 17.1. On Windows its functions do nothing and return `false`.
 
 - The core calls `notify(title, body, link, label, address)`. The notice goes to `org.freedesktop.Notifications` with the one action `default`, if the service lists `actions` among its capabilities. The core keeps that bus connection and the last 64 notices that can be pressed, each with the unique bus name of the service that shows it: a restarted service counts from one again. A restarted core knows no earlier notice and does nothing on its press.
 - `ActivationToken` comes before `ActionInvoked` and is kept with the notice; `NotificationClosed` forgets it.
@@ -1780,3 +1780,19 @@ Listening needs no macOS local-network permission (11.2), so the listener adds n
 - When nobody took the address, the core starts `ade-desktop --open <address>` beside its own executable, with the token in `DESKTOP_STARTUP_ID`, the variable GTK 3 reads. A core that systemd runs starts it through `systemd-run --user`, because a child in the core's own unit would end with the core. A core with an `instance_suffix` starts nothing: a window of the user's own ADE could not know the row.
 - A window started on an address that finds the name taken hands the address over and exits. A window started without one opens as before and waits for the name.
 - `raise_window!` uses the token. On Wayland `gtk_window_set_startup_id` sends it through xdg-activation, and nothing more is asked; without a token, and on X11, the window is also presented. The compositor may decline, and the row is open all the same.
+
+### 17.1 macOS (Mac-3)
+
+The core and the window are executables of one app bundle, `io.github.dxvsi.ade` (3.3), and both use `UNUserNotificationCenter` under that identifier. `macos/notices.rs` holds this.
+
+- A process outside an app bundle has no bundle identifier: a build run from the source tree, a test binary, the `ade` command copied elsewhere. There `notify` and `desktop_notification` return `false` and do not touch the center. Event: `currentNotificationCenter` in an unbundled binary raises `NSInternalInconsistencyException` ("bundleProxyForCurrentProcess is nil") and ends the process.
+- Before each notice the core asks for authorization (alert, sound, badge) and waits for the answer within the 3 s bound. The system asks the person once per bundle; a refusal, a question not yet answered, or no answer in time gives `false`, which the core traces as `notifications.desktop_failed`. The window asks once at its start, so the question comes while the person looks at the window.
+- `notify(title, body, link, label, address)` adds a request with a new identifier, the title, the body with `link` on a line of its own, the default sound and `userInfo` `{"address": <address>}`. `label` is not shown: a press on the notice itself opens the row, as on Linux without actions. `desktop_notification` adds the same request without `userInfo`. `true` when the center accepted the request. A core with an `instance_suffix` leaves out `userInfo`: a window of the user's own ADE could not know the row.
+- A press: the system brings the app forward, and starts the window when none runs, and gives the response to the center's delegate. The window sets that delegate in `serve_window`, before it finishes launching, as Apple requires [un-delegate]. The delegate reads `address` from a press on the notice itself (`UNNotificationDefaultActionIdentifier`) and gives it to `open` without a token. A notice without an address opens only the window. `raise_window!` brings the window forward.
+- `serve_window` returns `false`: Launch Services keeps one process of the app, so there is no window to hand an address to. `started_on` is not used, and the core starts no window.
+- While the window is in front, the delegate asks for the banner, the list and the sound: the notice comes also while its tab is open (waiting.md 4).
+- `DOCK_BADGE` is `true` on macOS only. The window then shows on the Dock icon the number of rows that the left panel counts (`waiting.total` in `ui/src/waiting/waiting.ts`) and removes the badge at 0. Elsewhere the window sets no badge.
+
+Tests: `macos/notices.rs` on the hosted macOS job checks the address in `userInfo` and its absence, the text with the link and the unbundled process. A hosted runner has no signed bundle and nobody to answer the system's question, so the question, a shown notice, a press and the badge are checked by hand on a Mac.
+
+Sources read on 2026-12-24: [un-center] https://developer.apple.com/documentation/usernotifications/unusernotificationcenter, [un-authorization] https://developer.apple.com/documentation/usernotifications/asking-permission-to-use-notifications, [un-delegate] https://developer.apple.com/documentation/usernotifications/unusernotificationcenterdelegate, [dock-tile] https://developer.apple.com/documentation/appkit/nsdocktile/badgelabel.
