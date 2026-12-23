@@ -756,6 +756,13 @@ export const en = {
       noneFree: (until: string) =>
         `No account is free: a suitable one is on hold until ${moment(until)}.`,
     },
+    /** ADE-560: the provider has no capacity for the model (docs/contracts/pick.md). */
+    overloaded: {
+      noneFree: (model: string, until?: string) =>
+        `The agent did not start: the provider's model ${model} is overloaded right now, and no other suitable model is free.${until ? ` Try again ${at(until)}.` : ""}`,
+      named: (model: string) =>
+        `The provider's model ${model} is overloaded right now: the first answer may not come.`,
+    },
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
       refused:
@@ -1467,12 +1474,16 @@ export const en = {
         codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
         account_held: "This account is on hold.",
         slowed: "This account is close to its limit, and the rest is kept.",
+        model_overloaded:
+          "The provider's model for this account is overloaded right now.",
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `This account is on hold until ${moment(until)}.`,
       moveSkippedSlowed: (until: string) =>
         `This account is close to its limit, and the rest is kept until ${moment(until)}.`,
+      moveSkippedOverloaded: (until: string) =>
+        `The provider's model for this account is overloaded right now. ${appName} will try again ${at(until)}.`,
       moving: "Input to the terminal is closed while the move runs.",
       moveStep: {
         waiting_turn_end: "Moving: waiting for the end of the turn",
@@ -5137,6 +5148,7 @@ export const en = {
       clientUnavailable: "Client or platform path unavailable",
       billing: "Subscription route unverified",
       held: "Account on hold",
+      overloaded: "The provider's model is overloaded right now",
       paused: "The project is paused",
       noCandidate: "No eligible account",
       noRoles: "Add a role to preview account selection.",
@@ -6638,6 +6650,7 @@ export const en = {
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
         account_held: "for the account's hold to end",
+        model_overloaded: "for the provider's model to have capacity",
         project_paused: "for the project's pause to be lifted",
         invalid_pick_policy: "for the model selection rules to be fixed",
       } as Record<string, string>,

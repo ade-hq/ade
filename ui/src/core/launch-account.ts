@@ -167,6 +167,15 @@ export function planClient(
 export const isPaused = (preview: LaunchPreview | undefined) =>
   preview?.reason === "project_paused";
 
+/**
+ * Of a model that the person named and the provider has no capacity for now. The press starts it
+ * all the same, so this is said before it.
+ */
+export const overloadedLine = (preview: LaunchPreview | undefined) =>
+  preview?.reason === "capacity_block" && preview.next
+    ? strings.core.overloaded.named(modelName(preview.next.model))
+    : undefined;
+
 export function choiceReason(reason: unknown, until: unknown): string {
   const words = text.reasons;
   const at = typeof until === "string" ? until : undefined;
@@ -209,8 +218,12 @@ export function launchLine(
 ): string | undefined {
   if (!preview) return undefined;
   const line = accountLine(preview, session, current, name);
-  if (!isPaused(preview)) return line ?? text.byPlanNone;
-  return line === undefined ? noPlan : paused.starts(line);
+  if (isPaused(preview))
+    return line === undefined ? noPlan : paused.starts(line);
+  if (line === undefined) return text.byPlanNone;
+  const starts = !(preview.choice?.applies && preview.choice.reason);
+  const overloaded = starts ? overloadedLine(preview) : undefined;
+  return overloaded ? `${overloaded} ${line}` : line;
 }
 
 /** `undefined`: neither the person's choice nor the plan gives an account. */

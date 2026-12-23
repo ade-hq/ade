@@ -71,6 +71,8 @@ export function planReason(reason: string) {
       return text.billing;
     case "account_held":
       return text.held;
+    case "capacity_block":
+      return text.overloaded;
     case "project_paused":
       return text.paused;
     default:
@@ -222,7 +224,10 @@ export function AccountPlanStatus(props: {
                 {(reason) => (
                   <p role="status">
                     {text.blocked(props.role, planReason(reason()))}
-                    <Show when={value().retry_at}>
+                    {/* An overloaded model has no reset to name. */}
+                    <Show
+                      when={reason() !== "capacity_block" && value().retry_at}
+                    >
                       {(at) => (
                         <>
                           {" · "}

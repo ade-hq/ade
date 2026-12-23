@@ -104,6 +104,8 @@ const text = strings.terminal.role;
 export function moveSkipText(reason: string, until?: string) {
   if (until && reason === "account_held") return text.moveSkippedHeld(until);
   if (until && reason === "slowed") return text.moveSkippedSlowed(until);
+  if (until && reason === "model_overloaded")
+    return text.moveSkippedOverloaded(until);
   return text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
 }
 

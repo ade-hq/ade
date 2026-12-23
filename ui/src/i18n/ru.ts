@@ -757,6 +757,13 @@ export const ru: typeof en = {
       noneFree: (until: string) =>
         `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
     },
+    /** ADE-560: the provider has no capacity for the model (docs/contracts/pick.md). */
+    overloaded: {
+      noneFree: (model: string, until?: string) =>
+        `Агент не запущен: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${until ? ` Попробуйте снова ${at(until)}.` : ""}`,
+      named: (model: string) =>
+        `Модель ${model} сейчас перегружена у поставщика: первый ответ может не прийти.`,
+    },
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
       refused:
@@ -1464,12 +1471,16 @@ export const ru: typeof en = {
         codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
         account_held: "Этот аккаунт на паузе.",
         slowed: "Лимит этого аккаунта на исходе, остаток сохранён.",
+        model_overloaded:
+          "Модель на этом аккаунте сейчас перегружена у поставщика.",
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `Этот аккаунт на паузе до ${moment(until)}.`,
       moveSkippedSlowed: (until: string) =>
         `Лимит этого аккаунта на исходе, остаток сохранён до ${moment(until)}.`,
+      moveSkippedOverloaded: (until: string) =>
+        `Модель на этом аккаунте сейчас перегружена у поставщика. ${appName} попробует снова ${at(until)}.`,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
       moveStep: {
         waiting_turn_end: "Перенос: ждём конец хода",
@@ -5180,6 +5191,7 @@ export const ru: typeof en = {
       clientUnavailable: "Клиент или действие на этой платформе недоступны",
       billing: "Не подтверждена работа по подписке",
       held: "Аккаунт на паузе",
+      overloaded: "Модель сейчас перегружена у поставщика",
       paused: "Проект на паузе",
       noCandidate: "Нет доступного аккаунта",
       noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
@@ -6669,6 +6681,7 @@ export const ru: typeof en = {
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
         account_held: "конца паузы аккаунта",
+        model_overloaded: "пока модель у поставщика освободится",
         project_paused: "снятия паузы проекта",
         invalid_pick_policy: "исправления правил выбора моделей",
       } as Record<string, string>,
