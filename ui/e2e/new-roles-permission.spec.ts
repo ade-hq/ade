@@ -214,9 +214,23 @@ function record() {
       },
       true,
     );
+  const parts = () => {
+    const form = document.querySelector(".core-role-form");
+    if (!form) return [];
+    const row = form.querySelector(".worktree-sandbox-row");
+    return [
+      form,
+      ...form.querySelectorAll(".role-form-live > *"),
+      ...form.querySelectorAll(".single-agent-fields > *"),
+      ...(row?.children ?? []),
+    ].map((node) => {
+      const box = node.getBoundingClientRect();
+      return `${node.className || node.tagName} ${[box.x, box.y, box.width, box.height].map(Math.round).join(",")}${node === row ? ` cols ${getComputedStyle(node).gridTemplateColumns} rows ${getComputedStyle(node).gridTemplateRows}` : ""}`;
+    });
+  };
   let last = "";
   const watch = () => {
-    const now = state();
+    const now = { ...state(), parts: parts() };
     const key = JSON.stringify(now);
     if (key !== last) note("frame", now);
     last = key;
