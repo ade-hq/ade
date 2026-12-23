@@ -2,8 +2,8 @@
 // (local-engines.md 2.1 to 2.4 and 7). Core sends no engine rows yet, so the
 // fake core below answers with one of four snapshots, chosen by the `engines`
 // query parameter of the page address: Linux today, Windows with a second
-// backend installing, Linux with recorded GPU evidence, and an older core
-// without `engines`.
+// backend installing, Linux with recorded GPU evidence, Windows with a second
+// backend staged after a failed start, and an older core without `engines`.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import type { Args, Result } from "../src/ipc/wire";
@@ -12,7 +12,7 @@ import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 type View = Result<"local_models.get">;
 type Row = NonNullable<View["engines"]>[number];
 type Device = NonNullable<View["devices"]>[number];
-type Scenario = "linux" | "windows" | "verified" | "older";
+type Scenario = "linux" | "windows" | "verified" | "staged" | "older";
 
 const reviewedCatalogue = JSON.parse(
   readFileSync(
@@ -171,6 +171,31 @@ const scenarios: Record<
     ],
     devices: [radeonCard(radeon), radeonCard(secondRadeon)],
   },
+  // The HIP build is active and running; the CUDA 13 build of the same engine
+  // is staged and carries its own failure. Each row shows its own install,
+  // and the version and process belong to the active row only.
+  staged: {
+    engines: [
+      row({
+        engine: "strata",
+        platform: "windows-x86_64",
+        backend: "hip",
+        gpu: "verified",
+        install: "installed",
+        version: "0.3.1",
+        process: "running",
+      }),
+      row({
+        engine: "strata",
+        platform: "windows-x86_64",
+        backend: "cuda13",
+        gpu: "verification_pending",
+        install: "staged",
+        failure: { code: "readiness" },
+      }),
+    ],
+    devices: [radeonCard(radeon)],
+  },
 };
 
 function bridge(
@@ -215,7 +240,10 @@ function bridge(
   };
   const scenario = new URLSearchParams(location.search).get("engines");
   const engines =
-    scenario === "linux" || scenario === "windows" || scenario === "verified"
+    scenario === "linux" ||
+    scenario === "windows" ||
+    scenario === "verified" ||
+    scenario === "staged"
       ? setup.scenarios[scenario]
       : {};
   const local: View = {
@@ -419,6 +447,11 @@ const words = {
     requested:
       "Запрошено: AMD Radeon RX 7900 XTX, AMD Radeon RX 7900 XTX · тензорный параллелизм 2",
     effective: "Фактически: AMD Radeon RX 7900 XTX · тензорный параллелизм 1",
+    installed: "Установлен",
+    staged: "Новая версия готова к запуску",
+    running: "Работает",
+    version: "Версия 0.3.1",
+    readinessFailed: "Движок завершил работу или не прошёл проверку запуска.",
   },
   en: {
     page: "Local models",
@@ -443,6 +476,11 @@ const words = {
     requested:
       "Requested: AMD Radeon RX 7900 XTX, AMD Radeon RX 7900 XTX · tensor parallel 2",
     effective: "Effective: AMD Radeon RX 7900 XTX · tensor parallel 1",
+    installed: "Installed",
+    staged: "New version ready to start",
+    running: "Running",
+    version: "Version 0.3.1",
+    readinessFailed: "The engine exited or failed its start check.",
   },
 } as const;
 
@@ -647,6 +685,39 @@ test("an install for the CPU sends the engine action of its row and shows its pr
   await expect(vllm.getByRole("alert")).toHaveText(words.ru.downloadFailed);
   await expect(vllm.getByRole("button")).toHaveText([words.ru.installCpu]);
   await expect(vllm.getByRole("progressbar")).toHaveCount(0);
+});
+
+test("each backend row shows its own install and failure, and only the active row shows the version and process", async ({
+  page,
+}) => {
+  await page.setViewportSize(sizes[0]);
+  await prepare(page);
+  const body = await visit(page, "staged");
+  const block = body.getByRole("region", { name: words.ru.title, exact: true });
+  const hip = block.locator('.engines-row[data-backend="hip"]');
+  const cuda = block.locator('.engines-row[data-backend="cuda13"]');
+  await expect(hip.locator("[data-install]")).toHaveAttribute(
+    "data-install",
+    "installed",
+  );
+  await expect(hip.locator("[data-install]")).toHaveText(words.ru.installed);
+  await expect(hip.getByText(words.ru.version, { exact: true })).toBeVisible();
+  await expect(hip.locator("[data-process]")).toHaveAttribute(
+    "data-process",
+    "running",
+  );
+  await expect(hip.locator("[data-process]")).toHaveText(words.ru.running);
+  await expect(hip.getByRole("alert")).toHaveCount(0);
+  await expect(cuda.locator("[data-install]")).toHaveAttribute(
+    "data-install",
+    "staged",
+  );
+  await expect(cuda.locator("[data-install]")).toHaveText(words.ru.staged);
+  await expect(cuda.getByText(words.ru.version, { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(cuda.locator("[data-process]")).toHaveCount(0);
+  await expect(cuda.getByRole("alert")).toHaveText(words.ru.readinessFailed);
 });
 
 test("an older core without engine rows shows the page as before", async ({
