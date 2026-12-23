@@ -49,6 +49,7 @@ struct Entry {
 struct Subscription {
     agents: bool,
     accounts: bool,
+    account_profile_recovery: bool,
     window_close: bool,
     create_project: bool,
     control: bool,
@@ -83,6 +84,10 @@ impl Subscription {
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::accounts::OPS.contains(&operation.op.as_str())
                 ))
+            && (self.account_profile_recovery
+                || !matches!(&entry.data,
+                    SubscriptionData::OperationUpdated { operation } if crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&operation.op.as_str())
+                ))
             && (self.agents
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::agents::OPS.contains(&operation.op.as_str())
@@ -105,6 +110,7 @@ impl Subscription {
 struct Outbox {
     agents: bool,
     accounts: bool,
+    account_profile_recovery: bool,
     window_close: bool,
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
@@ -231,6 +237,12 @@ impl Hub {
     pub(crate) fn enable_size_owner(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.size_owner = true;
+        }
+    }
+
+    pub(crate) fn enable_profile_recovery(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.account_profile_recovery = true;
         }
     }
 
@@ -587,6 +599,7 @@ impl Hub {
         let filter = Subscription {
             agents: outbox.agents,
             accounts: outbox.accounts,
+            account_profile_recovery: outbox.account_profile_recovery,
             window_close: outbox.window_close,
             create_project: outbox.create_project,
             control: outbox.control,

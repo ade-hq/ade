@@ -111,6 +111,15 @@ export function introduction(kind: Introduced, control: boolean): string {
   return control ? strings.wizard.introductions[kind] : "";
 }
 
+/**
+ * The introduction the single agent starts from (projects.md 1.2). Without
+ * role control it leaves out the `ade` commands, which such a core refuses.
+ */
+export function agentIntroduction(control: boolean): string {
+  const { agent, agentPlain } = strings.wizard.introductions;
+  return control ? agent : agentPlain;
+}
+
 /** A role's first message: the person's own text, else the introduction. */
 function firstMessage(
   kind: Introduced,
@@ -119,6 +128,12 @@ function firstMessage(
 ) {
   const message = (prompt ?? introduction(kind, control)).trim();
   return message ? { prompt: message } : {};
+}
+
+/** The single agent's introduction; the core refuses a blank one. */
+function ownIntroduction(prompt: string | null, control: boolean) {
+  const own = (prompt ?? agentIntroduction(control)).trim();
+  return own ? { introduction: own } : {};
 }
 
 /**
@@ -140,7 +155,9 @@ export function draftArgs(
       ...(pick.effort ? { effort: pick.effort } : {}),
       ...(pick.account ? { account_id: pick.account } : {}),
       start,
-      ...(key === "agent" ? {} : firstMessage(key, pick.prompt, control)),
+      ...(key === "agent"
+        ? ownIntroduction(pick.prompt, control)
+        : firstMessage(key, pick.prompt, control)),
     };
   };
   const keys = addedKeys(draft.added);

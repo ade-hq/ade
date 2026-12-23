@@ -4,6 +4,7 @@ mod bridge;
 #[cfg(not(feature = "e2e"))]
 mod daily_backup;
 mod editors;
+mod failed_start;
 // Like ade-core's test-loopback: the e2e harness never reaches a release build.
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("the e2e feature cannot be enabled in a release build");
@@ -14,6 +15,7 @@ mod frames;
 mod opens;
 mod qwen_console;
 mod repositories;
+mod start_cause;
 mod upgrade;
 #[cfg(not(feature = "e2e"))]
 mod window_close;
@@ -27,6 +29,7 @@ use bridge::Bridge;
 
 #[tauri::command]
 fn ui_ready(app: tauri::AppHandle, webview: tauri::Webview) {
+    failed_start::opened();
     if std::env::var("ADE_SMOKE_TEST").as_deref() == Ok("1") {
         println!("ADE_UI_READY");
         app.exit(0);
@@ -83,6 +86,7 @@ fn platform_config() -> PlatformConfig {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
+        failed_start::core_not_reached,
         open_output_url,
         editors::editor_options,
         editors::open_editor,
@@ -110,6 +114,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
+        failed_start::core_not_reached,
         open_output_url,
         editors::editor_options,
         editors::open_editor,
@@ -138,14 +143,20 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 }
 
 fn main() {
+    let first = std::env::args_os().nth(1);
     // Names the build and opens no window, like `ade-core --version`.
-    if std::env::args_os()
-        .nth(1)
+    if first
+        .as_ref()
         .is_some_and(|argument| argument == "--version")
     {
         println!("ade-desktop {}", ade_platform::build_id());
         return;
     }
+    if first.is_some_and(|argument| argument == failed_start::MESSAGE_FLAG) {
+        failed_start::show_message(std::env::args_os().nth(2));
+        return;
+    }
+    failed_start::watch(platform_config());
     let started_on = ade_platform::Opening::from_process();
     let builder = tauri::Builder::default();
     #[cfg(not(feature = "e2e"))]
@@ -164,7 +175,19 @@ fn main() {
             if opens::serve(app.handle(), started_on) {
                 std::process::exit(0);
             }
-            window_frame::open(app.handle())?;
+            // Without WebView2, Tauri on Windows opens a message box of its own and waits for a
+            // press before it returns the error, on a machine nobody sits at too.
+            if ade_platform::WEBVIEW_MUST_BE_FOUND
+                && let Err(error) = tauri::webview_version()
+            {
+                failed_start::end(&std::io::Error::other(format!(
+                    "no web view runtime was found: {error}"
+                )));
+            }
+            // Returned from here, an error would become a panic that names only its last cause.
+            if let Err(error) = window_frame::open_waiting(app.handle()) {
+                failed_start::end(error.as_ref());
+            }
             qwen_console::start(app.handle());
             Ok(())
         })
@@ -193,7 +216,7 @@ fn main() {
             _ => {}
         })
         .build(tauri::generate_context!())
-        .expect("start adehq");
+        .unwrap_or_else(|error| failed_start::end(&error));
     app.run(|_, event| {
         #[cfg(not(feature = "e2e"))]
         if matches!(event, tauri::RunEvent::Exit) {

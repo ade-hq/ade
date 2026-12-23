@@ -6,7 +6,9 @@
 // beside what waits for you, and the agent's limits beside CI. The agent's
 // terminal, as every other, is on «Терминалы»; «Диалог» opens its tab there with
 // the dialogue in view (ADE-83).
-import { WorktreeSandboxField } from "./RoleControl";
+import { RoleProfileFields, WorktreeSandboxField } from "./RoleControl";
+import { shownLanguage, type RoleLanguage } from "./answer-language";
+import { profilePatch, shownPermission } from "./role-permission";
 import {
   For,
   Loading,
@@ -19,24 +21,26 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
+import { moveBlockedText } from "./moves";
 import { PastSessions, createPastSessions } from "./PastSessions";
 import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
-import { codexAsksAboutHooks } from "./hook-status";
 import type {
   Common_AccountClient,
   Common_AccountLimitWindow,
   Common_ControlApproval,
   Common_Terminal,
+  Common_Waits,
   Owner_pages_proposal,
+  Common_RolePermission,
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
 import { Card } from "../overview/parts";
-import { planReason } from "../accounts/AccountPlanStatus";
+import { planReason, usePlanMode } from "../accounts/AccountPlanStatus";
 import { CoreError, type CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
@@ -53,13 +57,15 @@ import {
   Rows,
   keepFocus,
 } from "../waiting/WaitingRows";
-import { pendingApprovals } from "./approvals";
+import { minutesSince, pendingApprovals } from "./approvals";
 import {
   ApprovalRows,
   KeptConsents,
   keptConsents,
   useControlActions,
 } from "./ApprovalRows";
+import { accountName, changedAccount } from "./launch-account";
+import { StartError } from "./StartError";
 import { createAction, ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
@@ -120,7 +126,7 @@ export function SingleAgent(props: {
     props.controls.setRoleView("terminal");
     props.onTerminals();
   };
-  const waiting = () => waitingFor(roleTab());
+  const waiting = () => roleTab()?.waits ?? null;
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
   const owner = () => {
@@ -232,7 +238,8 @@ export function SingleAgent(props: {
           </Show>
           <Show when={props.controls.operationError()}>
             {(error) => (
-              <ErrorMessage
+              <StartError
+                controls={props.controls}
                 error={error()}
                 texts={() => adoptionReason(error())}
               />
@@ -278,7 +285,7 @@ export function SingleAgent(props: {
         </div>
         <Show when={anyWaiting()}>
           <AgentWaiting
-            kind={waiting()}
+            wait={waiting()}
             terminal={roleTab()}
             onOpen={toDialog}
             approvals={approvals()}
@@ -424,7 +431,7 @@ export function AgentIdle(props: {
           onClick={() => {
             const opening = !shown();
             setShown(opening);
-            // Keep the submit button focused while history loads.
+            // Keep the submit button focused while history or the account loads.
             if (opening)
               onSettled(() =>
                 (
@@ -610,17 +617,16 @@ function HandAgent(props: {
   );
 }
 
-/** What the agent waits for from the owner: an answer, an approval, room. */
-type Waiting = "waiting_input" | "waiting_approval" | "at_limit";
-
-function waitingFor(terminal: Common_Terminal | undefined): Waiting | null {
-  const state = terminal?.agent?.state;
-  if (terminal?.state !== "running") return null;
-  return state === "waiting_input" ||
-    state === "waiting_approval" ||
-    state === "at_limit"
-    ? state
-    : null;
+/** What the agent waits for the owner with, in the words of its own page. */
+function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
+  switch (wait.reason) {
+    case "move_blocked":
+      return moveBlockedText(terminal);
+    case "hooks_question":
+      return strings.terminal.role.hookStatus.asksShort;
+    default:
+      return text.waiting[wait.reason];
+  }
 }
 
 /**
@@ -628,7 +634,7 @@ function waitingFor(terminal: Common_Terminal | undefined): Waiting | null {
  * approvals of role control (control.md section 10).
  */
 function AgentWaiting(props: {
-  kind: Waiting | null;
+  wait: Common_Waits | null;
   terminal: Common_Terminal | undefined;
   onOpen: () => void;
   approvals: readonly Common_ControlApproval[];
@@ -639,24 +645,18 @@ function AgentWaiting(props: {
   waiting: WaitingList | null;
   afterLast: () => () => HTMLElement | null | undefined;
 }) {
-  const minutes = () => {
-    const since = props.terminal?.agent?.state_since;
-    return since
-      ? Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60_000))
-      : 0;
-  };
   return (
     <Card
       area="agent-waiting"
       title={strings.overview.waiting.title}
       count={
-        (props.kind ? 1 : 0) +
+        (props.wait ? 1 : 0) +
         props.approvals.length +
         (props.proposals?.rows.length ?? 0)
       }
     >
-      <Show when={props.kind}>
-        {(kind) => (
+      <Show when={props.wait}>
+        {(wait) => (
           <ul class="ov-rows">
             <li>
               <button
@@ -666,14 +666,10 @@ function AgentWaiting(props: {
               >
                 <ArrowRight />
                 <span class="ov-row-main">
-                  {props.terminal?.account_move_blocked
-                    ? strings.terminal.role.moveBlocked(props.terminal.title)
-                    : props.terminal && codexAsksAboutHooks(props.terminal)
-                      ? strings.terminal.role.hookStatus.asksShort
-                      : text.waiting[kind()]}
+                  {props.terminal && waitText(props.terminal, wait())}
                 </span>
                 <span class="ov-row-meta">
-                  {strings.overview.ago(minutes())}
+                  {strings.overview.ago(minutesSince(wait().since))}
                 </span>
               </button>
             </li>
@@ -943,10 +939,23 @@ export function StartForm(props: {
   const past = createPastSessions(props.controls, () =>
     props.open && !props.collapsed ? client() : undefined,
   );
+  /** Read here where the page around the form does not show the selection itself. */
+  const ownSelection =
+    "selection" in props
+      ? undefined
+      : createSingleStartSelection(
+          props.controls,
+          client,
+          () => props.open && !props.collapsed,
+        );
+  const selection = () => props.selection ?? ownSelection?.();
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
   const mode = () => sandbox() ?? props.controls.savedSandbox("agent");
+  const [language, setLanguage] = createSignal<RoleLanguage>();
+  const [permission, setPermission] = createSignal<Common_RolePermission>();
+  const saved = () => props.controls.savedProfile("agent");
   const linked = () => {
     const source = past.selected();
     const id = source ? source.worktree_id : folder();
@@ -967,7 +976,7 @@ export function StartForm(props: {
     props.controls.accounts,
     props.controls.projectId,
     supported,
-    () => props.open && !props.selection?.managed,
+    () => props.open && !selection()?.managed,
   );
   const resolved = () =>
     starts.starts()?.find((entry) => entry.client === client())?.start;
@@ -975,15 +984,26 @@ export function StartForm(props: {
     (props.controls.accounts()?.list() ?? []).filter(
       (account) => account.client === selected,
     );
+  const planMode = usePlanMode({
+    actions: props.controls.accounts,
+    projectId: props.controls.projectId,
+  });
+  /** The core has not named the account yet, so the form starts nothing. */
+  const naming = () =>
+    planMode() === "loading" ||
+    (planMode() === "managed" && selection() === undefined);
+  /** ADE-485: the plan's account; the core's answer to the last press is the newer one. */
+  const plannedAccount = () =>
+    selection()?.managed
+      ? (changedAccount(props.controls.operationError()) ?? selection()?.id)
+      : undefined;
   const launchOrder = () => {
-    if (props.selection?.managed) {
-      const account = props.controls
-        .accounts()
-        ?.list()
-        .find((entry) => entry.id === props.selection?.id);
-      return account
-        ? text.launchOrderAccount(account.label)
-        : text.launchOrder;
+    if (selection()?.managed) {
+      const words = strings.core.launchAccount;
+      const id = plannedAccount();
+      return id
+        ? words.byPlan(accountName(props.controls.accounts(), id))
+        : words.byPlanNone;
     }
     const start = resolved();
     return start?.kind === "account"
@@ -992,7 +1012,7 @@ export function StartForm(props: {
   };
   /** What stops the default start before the core is asked. */
   const blocked = () => {
-    if (props.selection?.managed) return undefined;
+    if (selection()?.managed) return undefined;
     const start = resolved();
     if (start?.kind === "notInstalled") {
       if (client() === "claude_code" && managed())
@@ -1021,7 +1041,14 @@ export function StartForm(props: {
         aria-describedby={ids.lead}
         onSubmit={(event) => {
           event.preventDefault();
-          if (past.loading() || busy() || blocked() || sandboxBlocked()) return;
+          if (
+            past.loading() ||
+            busy() ||
+            blocked() ||
+            sandboxBlocked() ||
+            naming()
+          )
+            return;
           const values = new FormData(event.currentTarget);
           const resume = past.resume();
           const account = resume
@@ -1044,6 +1071,10 @@ export function StartForm(props: {
               },
               client: selected,
               ...(sandbox() ? { sandbox: mode() } : {}),
+              ...profilePatch(selected, saved(), {
+                language: language(),
+                permission: permission(),
+              }),
               ...(writesInDialogue(selected) && managed()
                 ? { managed: true }
                 : {}),
@@ -1054,7 +1085,11 @@ export function StartForm(props: {
                       ? { kind: "worktree" as const, worktree_id: folder }
                       : { kind: "project" as const },
                   }),
-              ...(account ? { account_id: account } : {}),
+              ...(account
+                ? { account_id: account }
+                : !resume && plannedAccount()
+                  ? { expect_account_id: plannedAccount() }
+                  : {}),
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
             },
@@ -1194,6 +1229,19 @@ export function StartForm(props: {
                 </div>
               </Loading>
             </Show>
+            <RoleProfileFields
+              client={client()}
+              language={shownLanguage(client(), saved().language, language())}
+              permission={shownPermission(
+                client(),
+                saved().permission,
+                permission(),
+              )}
+              busy={busy()}
+              folderTrustOff={props.controls.folderTrustOff()}
+              changeLanguage={setLanguage}
+              changePermission={setPermission}
+            />
           </div>
           <Show when={writesInDialogue(client())}>
             <SettingsSwitch
@@ -1211,8 +1259,8 @@ export function StartForm(props: {
             type="submit"
             class="primary"
             disabled={busy() || Boolean(blocked()) || sandboxBlocked()}
-            aria-disabled={past.loading() ? "true" : undefined}
-            aria-busy={past.loading() ? "true" : undefined}
+            aria-disabled={past.loading() || naming() ? "true" : undefined}
+            aria-busy={past.loading() || naming() ? "true" : undefined}
             aria-describedby={blocked() ? ids.reason : undefined}
           >
             <ClientMark client={client()} />

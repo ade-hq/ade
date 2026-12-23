@@ -22,7 +22,9 @@ import { CoreNotReady } from "../data/core-source";
 import { isRendered } from "../format";
 import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
+import { PHONE_QUERY } from "../shell/phone";
 import { strings } from "../strings";
+import { PartyLink } from "./PartyLink";
 import { Badge, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
 import type {
@@ -59,8 +61,6 @@ export interface MessageAsk {
 }
 
 /** A phone's width: the task's parts fold to a line each. */
-export const PHONE_QUERY = "(max-width: 43.99rem)";
-
 export function createPhone(): () => boolean {
   const media = window.matchMedia(PHONE_QUERY);
   const [phone, setPhone] = createSignal(media.matches);
@@ -620,7 +620,11 @@ function RoundItem(props: { session: TeamSession; entry: ReviewRound }) {
         <span class="review-entry-name">
           {detail.roundOf(props.entry.round)}
         </span>
-        <span>{props.session.partyName(props.entry.reviewer)}</span>
+        <PartyLink
+          session={props.session}
+          id={props.entry.reviewer}
+          place={`review-${props.entry.id}`}
+        />
         <Show when={makers()}>
           {(names) => <span class="muted">{detail.makers(names())}</span>}
         </Show>

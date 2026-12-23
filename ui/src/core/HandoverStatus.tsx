@@ -33,6 +33,7 @@ import {
   unfinished,
   vendor,
 } from "./handover";
+import { launchProfileLines } from "./role-permission";
 import { PackView } from "./HandoverPack";
 import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -215,6 +216,13 @@ export function HandoverStatus(props: {
     if (handover().phase === "confirming") {
       if (handover().kind === "other_client")
         lines.push(text.confirm.goesTo(vendor(handover().to.client)));
+      lines.push(
+        ...launchProfileLines(
+          handover().to.client,
+          props.controls.savedProfile(roleId()),
+          handover().to.profile,
+        ),
+      );
       const shown = notice();
       if (shown) lines.push(shown);
       else if (current.state === "ready" && current.changed)

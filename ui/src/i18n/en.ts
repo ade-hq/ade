@@ -225,6 +225,39 @@ export const en = {
   },
 
   /** The desktop window's real source: the core's connection, actions and errors. */
+  answerLanguage: {
+    label: "Answer language",
+    asClient: "As the client",
+    names: { ru: "Russian", en: "English" },
+    nextStart: "Applies on next start",
+    unavailable: "Not available for OpenCode yet",
+    openCode:
+      "Answer language is not applied in OpenCode yet. OpenCode runs with its own settings.",
+    notApplied:
+      "This launch did not set the answer language. The agent answers as its client is set up.",
+    willBe: (language: string) => `Answer language: ${language}`,
+  },
+  rolePermission: {
+    label: "Permissions",
+    asClient: "As the client",
+    full: "Full access",
+    nextStart: "Applies on next start",
+    unavailable: "Not available for OpenCode yet",
+    fullNote:
+      "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
+    codexNote:
+      "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
+    qwenTrust: "Qwen Code will ask for permission until it trusts this folder.",
+    openCode:
+      "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
+    openCodeBoth:
+      "Answer language and full access are not applied in OpenCode yet. OpenCode runs with its own settings.",
+    blocked:
+      "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
+    launcher:
+      "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
+    willBe: (permission: string) => `Permissions: ${permission}`,
+  },
   worktreeSandbox: {
     label: "Worktree sandbox",
     off: "Off",
@@ -242,13 +275,102 @@ export const en = {
     bubblewrap:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
     setupFailed:
-      "Bubblewrap could not start the sandbox on this computer. Check that user namespaces are allowed, or choose Off.",
+      "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
   },
   core: {
     connecting: "Connecting to the adehq core…",
-    failed: (seconds: number) =>
-      `Could not connect to the adehq core. Retrying in ${numbers.format(seconds)} sec.`,
+    nextTry: (seconds: number) => `Next try in ${numbers.format(seconds)} sec.`,
+    trying: "Trying again…",
     retry: "Retry now",
+    /** Why there is no core (ADE-507): what happened, then what to do. */
+    noCore: {
+      desktop: {
+        program_missing: [
+          "The adehq core file was not found.",
+          "Install adehq again. If the file disappears once more, look in your antivirus quarantine.",
+        ],
+        exited: [
+          "The adehq core started and closed at once.",
+          "adehq keeps trying. If this does not pass, restart the computer.",
+        ],
+        confined: [
+          "Windows did not let adehq start its core apart from this window.",
+          "Open adehq from the Start menu under your own account, not with “Run as different user” and not from another program.",
+        ],
+        pending: [
+          "The previous start of the adehq core has not finished yet.",
+          "Wait a little: adehq goes on by itself.",
+        ],
+        previous_core: [
+          "The previous adehq core is still closing.",
+          "Wait a minute. If this does not pass, restart the computer.",
+        ],
+        no_answer: [
+          "The adehq core is not answering.",
+          "adehq keeps trying. If this does not pass, close adehq and open it again. If that does not help, restart the computer.",
+        ],
+        start_timeout: [
+          "The adehq core did not start in time.",
+          "adehq keeps trying. If the computer is busy with an update or an antivirus scan, let it finish.",
+        ],
+        denied: [
+          "The system did not let adehq start its core or open its files.",
+          "Check whether your antivirus blocked adehq and whether your account may use its folders.",
+        ],
+        disk_full: [
+          "The disk is full, and the adehq core cannot write its files.",
+          "Free some space. adehq then goes on by itself.",
+        ],
+        session: [
+          "adehq could not prepare its folders.",
+          "Close adehq and open it again. If this does not help, sign out of the system and sign in again.",
+        ],
+        stopped: ["The adehq core was stopped.", "adehq is starting it again."],
+        still_starting: [
+          "The adehq core has been starting for more than 10 minutes.",
+          "After an update it prepares its data first, so do not switch the computer off yet. If it never finishes, restart the computer.",
+        ],
+        lost: [
+          "The connection to the adehq core was lost.",
+          "adehq is restoring it. If it keeps breaking, restart the computer.",
+        ],
+        other_version: [
+          "The adehq core is of another version than this window.",
+          "Restart the computer: adehq then starts the core of its own version.",
+        ],
+        unknown: [
+          "The adehq core did not start or is not answering.",
+          "adehq keeps trying. If this does not pass, restart the computer and add the line below to your problem report.",
+        ],
+      },
+      /** A browser has no core to start: what to do is at the computer. */
+      browser: {
+        no_answer: [
+          "adehq on the computer is not answering.",
+          "Check that the computer is on and awake and that adehq is running on it.",
+        ],
+        stopped: [
+          "adehq on the computer was stopped.",
+          "Open adehq on the computer. This page then connects by itself.",
+        ],
+        still_starting: [
+          "adehq on the computer has been starting for more than 10 minutes.",
+          "After an update adehq prepares its data first, so do not switch the computer off. Look at its screen.",
+        ],
+        lost: [
+          "The connection to adehq on the computer was lost.",
+          "This page is restoring it. If it keeps breaking, check the network here and on the computer.",
+        ],
+        other_version: [
+          "This page and adehq on the computer are of different versions.",
+          "Reload this page.",
+        ],
+        unknown: [
+          "There is no connection to adehq on the computer.",
+          "Check that the computer is on and awake, that adehq is running on it, and that this device is online.",
+        ],
+      },
+    },
     errorCode: (code: string) => `Response code: ${code}`,
     working: (what: string, phase: string | null) =>
       phase ? `${what}: ${phaseNames[phase] ?? phase}…` : `${what}…`,
@@ -288,6 +410,18 @@ export const en = {
       chooseClient: "Client…",
       chooseModel: "Choose a model",
       noModels: "No models in the catalog",
+      defaultSuggestions: (account: string) =>
+        `Suggestions from the client’s default account (${account}).`,
+      lastKnownSuggestions: (account: string) =>
+        `Last known suggestions from the client’s default account (${account}).`,
+      suggestionsUnavailable: "Default account suggestions are unavailable.",
+      enterModelId: "Enter model ID…",
+      useModelId: "Use model ID",
+      cancelModelId: "Cancel",
+      finishModelId: "Use the model ID or cancel to continue editing.",
+      invalidModelId: "Enter a valid model ID without spaces.",
+      savedModelId: "Saved model ID",
+      clearEffort: "Clear effort",
       fixedEffort: "Fixed by model",
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",
@@ -444,6 +578,20 @@ export const en = {
       create: "Create",
       creating: "Creating worktree",
       created: (folder: string) => `Created worktree ${folder}.`,
+      people: {
+        now: "Here now",
+        elsewhere: (title: string) =>
+          `${title}, a terminal from outside this project`,
+        nobody: "Nobody is here now",
+        offline: `No connection to ${appName}. Who is in the folder now is unknown.`,
+        unconfirmed: `Some programs may still be running here: ${appName} could not confirm that they ended.`,
+        last: "Worked here last",
+        lastFailed: "Could not find out who worked here before",
+        task: "Task",
+        more: (count: number) => `${numbers.format(count)} more`,
+        noTask: "No task",
+        tasksFailed: "Could not load the tasks",
+      },
     },
     sandbox: {
       create: "Create sandbox",
@@ -491,6 +639,8 @@ export const en = {
         "This window is a development build working with the installed core. There is no need to restart the core from here.",
       reopen:
         "There is no core of this window's build next to it. Close this window and open the installed adehq again; the core keeps running.",
+      replaced:
+        "The adehq files were updated, but the core still runs from the earlier build, so a new agent could not report what it is doing. Press “Restart core” at the top of the adehq window on the computer. If the button is not there, close the window and open adehq again.",
       failed: "The core did not restart.",
       reconnect: "Reconnect",
       incomplete: (reason: "timeout" | "other_build", build: string | null) =>
@@ -527,7 +677,60 @@ export const en = {
         "Usage in the account's overflow window is unknown.",
       vendor_limit_reached: "The account reached its vendor limit.",
       vendor_limit_unknown: "The account's current vendor limit is unknown.",
+      account_held: "The account is on hold",
     } as Partial<Record<string, string>>,
+    /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
+    launchAccount: {
+      byPlan: (account: string) => `By the project plan: “${account}”`,
+      byPlanNone: "By the project plan: no account has room now",
+      newByPlan: (account: string) =>
+        `Starts on “${account}” by the project plan`,
+      newChosen: (account: string) =>
+        `Starts on “${account}”, the account you chose`,
+      chosenBlocked: (account: string, reason: string) =>
+        `You chose “${account}”, but ${reason}. Press to start by the plan or change the account.`,
+      same: (account: string) => `Continues on “${account}”`,
+      sameMoved: (account: string) =>
+        `Continues on “${account}”: the previous account has no room`,
+      sameChosen: (account: string) =>
+        `Continues on “${account}”, the account you chose`,
+      sameNotCarried: (account: string, chosen: string) =>
+        `Continues on “${account}”: this conversation cannot move to “${chosen}”. Your choice applies to the next new session.`,
+      refused: (account: string, reason: string) =>
+        `The agent did not start. You chose “${account}” for it, but ${reason}.`,
+      refusedRunning: (account: string, reason: string) =>
+        `The agent was not restarted and goes on as before. You chose “${account}” for it, but ${reason}.`,
+      reasons: {
+        limitUntil: (until: string) =>
+          `its subscription limit is used up until ${moment(until)}`,
+        limit: "its subscription limit is used up",
+        ceiling: "it reached the ceiling set for the subscription",
+        share: "the project used up its share of this subscription",
+        reserve: "it reached the limit set for the reserve list",
+        unread: "its remaining limit could not be read",
+        held: (until: string) => `it is on hold until ${moment(until)}`,
+        signedOut: "it is not signed in",
+        unavailable: "it is not available now",
+      },
+      startByPlan: (account: string) => `Start by the plan: “${account}”`,
+      startByPlanNote:
+        "This clears the account you chose. From then on the agent follows the project plan.",
+      planNoRoom: "The plan has no account with room now either.",
+      chooseAnother: "Choose another account",
+      changed: (from: string, to: string) =>
+        `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+      changedRunning: (from: string, to: string) =>
+        `The agent was not restarted and goes on as before: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+    },
+    /** ADE-489: a start that an account's hold refused. */
+    held: {
+      account: (until: string) =>
+        `The account is on hold until ${moment(until)}. Lift the hold or choose another account.`,
+      afterChoice: (until: string) =>
+        `The account was put on hold until ${moment(until)} while the agent was starting. Start the agent again and ${appName} will choose another account.`,
+      noneFree: (until: string) =>
+        `No account is free: a suitable one is on hold until ${moment(until)}.`,
+    },
     unusableFix: {
       install: "How to install the client",
       missing: (path: string) => `There is no folder at ${path}`,
@@ -639,6 +842,69 @@ export const en = {
       unknown: "could not check",
     },
     account: "Account",
+    profile: {
+      title: "Profile recovery",
+      changed: "Profile folder changed",
+      changedNext:
+        "Review the folder and the affected account choices before deciding whether to register it.",
+      missing: "Profile folder is missing",
+      missingNext:
+        "Restore the folder on the desktop or choose a different account.",
+      notDirectory: "Profile path is not a folder",
+      notDirectoryNext:
+        "Restore the folder at that location on the desktop or choose a different account.",
+      unreadable: "Access to the profile folder is denied",
+      unreadableNext:
+        "Check the folder permissions on the desktop or choose a different account.",
+      unsupported: "Model discovery is unavailable for this account",
+      unsupportedNext: "Use the default or enter a model ID manually.",
+      auth: "Account sign-in required",
+      authNext: "Check the sign-in in Accounts or choose a different account.",
+      denied: "Model list access denied",
+      deniedNext:
+        "Check account access in Accounts or choose a different account.",
+      desktop:
+        "Open adehq on the computer where this profile is registered to review it.",
+      upgrade:
+        "Update adehq and its desktop core to a build that supports profile review, or choose a different account.",
+      review: "Review profile",
+      reviewing: "Checking the profile and account choices…",
+      identity:
+        "adehq cannot verify that this folder belongs to the previous account.",
+      future:
+        "Registering this folder creates a separate account for future use. Existing sessions, history, limits and permissions stay with the original account. Defaults, projects and roles keep their existing selections until you change them.",
+      default: "Default for Codex",
+      defaultAffected:
+        "The default still points to the original account and needs review.",
+      projects: "Affected projects",
+      roles: "Affected roles",
+      none: "None",
+      cancel: "Cancel review",
+      register: "Register for future use",
+      registering: "Registering the folder…",
+      expired: "This review expired. Review the profile again.",
+      reviewAgain:
+        "The profile or its account choices may have changed. Review the profile again.",
+      reviewFailed:
+        "Could not review the profile. Try again or choose a different account.",
+      uncertain:
+        "Could not confirm the result. Check Accounts before attempting another registration.",
+      success: "Profile registered",
+      select: "Select new account",
+      waitingForAccount: "Waiting for the new account to appear in the list…",
+      freshSession:
+        "This registration is for future use. Start a new session to use it.",
+      chooseAccount: "Select an available account for the replacement.",
+      tryAccountOrRestoreFolder:
+        "Try another account or restore the original profile folder on the computer.",
+      restoreFolder:
+        "Restore the original profile folder on the computer where the account is registered.",
+      attention: "Needs attention",
+      chooseRegistration: "Choose the new registration in the account field.",
+      reviewFor: (label: string) => `Original registration “${label}”.`,
+      registered: (label: string) =>
+        `“${label}” is ready to select in this draft.`,
+    },
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
     limitLine: (value: string) => `Limit: ${value}`,
@@ -697,9 +963,9 @@ export const en = {
       client_mismatch: "This account belongs to another client.",
       same_account: "This is the same account.",
       plain_home:
-        "This account keeps its sessions in its own folder: the session cannot move.",
+        "The current or the chosen account keeps its sessions in its own folder: the session cannot move.",
       client_not_yet:
-        "Moving a Codex session to another account is not available yet.",
+        "The session can continue on another account only from the agent's tab, once the limit is reached.",
       move_in_progress: "This session is already moving.",
       history_conflict:
         "The chosen account already has a session with the same id.",
@@ -714,6 +980,7 @@ export const en = {
       share_reached: "The project used up its share of this account's limit.",
       overflow_maximum_exceeded:
         "The chosen account exceeded its overflow maximum.",
+      account_held: "The chosen account is on hold.",
       unknown: "The session cannot be continued now.",
     } satisfies Record<Common_AdapterHandoverResumeReason | "unknown", string>,
     noteReasons: {
@@ -983,8 +1250,8 @@ export const en = {
     effort: "Effort",
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
-    latestFamily: (family: string) => `always the latest ${family}`,
     other: "Other model…",
+    notListed: "not in this account's list",
     custom: "Model ID",
     samePrice: "Same price",
     free: "Free",
@@ -998,10 +1265,12 @@ export const en = {
     outputRate: (usd: number) =>
       `${usd.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 6 })} per 1M output tokens`,
     listAsOf: (time: string) => `List as of ${time}`,
-    builtIn: (date: string) => `adehq list from ${date}`,
     configured: "From client settings",
     cached: "From client cache",
+    provider: "From the model provider",
+    client: "From the client",
     unavailable: "Model list unavailable",
+    fallback: "Use Default or enter a model ID.",
     refresh: "Refresh",
     refreshing: "Refreshing…",
     refreshed: "Model list refreshed",
@@ -1031,6 +1300,12 @@ export const en = {
       changeAccount: "Switch account",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account ${account}` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+      /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
+      limitReset: (account: string | null, restart: boolean) =>
+        `The limit of ${account ? `account ${account}` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+      goOn: "Restart and go on",
+      goOnWarning:
+        "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost.",
       limitStartRefused:
         "Starting on this account is refused for now: switch accounts.",
       closeOptions: "Close options",
@@ -1076,6 +1351,16 @@ export const en = {
       stopped: "The agent has stopped.",
       busy: "Wait for the current operation.",
       disconnected: "The core is disconnected.",
+      /** Once above the greyed items of the agent's menu (ADE-483). */
+      menuBusy: {
+        disconnected:
+          "The core is disconnected. These actions will be available once it reconnects.",
+        busy: "Another operation is running. These actions will be available when it finishes.",
+        handover:
+          "The agent is being handed over. These actions will be available when that ends or you stop the agent.",
+        starting:
+          "The agent is starting. These actions will be available once it has started.",
+      },
       pending: "The agent has yet to confirm the session.",
       unverified: "The session is unverified.",
       codexResumeUnavailable: "Resume is not available for Codex roles yet.",
@@ -1094,7 +1379,11 @@ export const en = {
       secondRole: "Add an agent",
       moveAction: "Move to another account",
       moveBlocked: (role: string) =>
-        `${role} is at its limit. No eligible account for an automatic move.`,
+        `${role}: limit reached. No eligible account for an automatic move.`,
+      moveHeld: (role: string, until: string) =>
+        `${role} cannot continue: the account is on hold until ${moment(until)}.`,
+      moveHoldEnded: (role: string) =>
+        `${role}: the account's hold has ended, start the agent again`,
       moveTo: "Account",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       moveApply: "Move",
@@ -1104,13 +1393,16 @@ export const en = {
       moveFallback: (reason: string) =>
         `${reason} The account changes by replacing the agent with a handover.`,
       /** What “Change account…” does, under it in the menu. */
-      accountNote: {
-        move: "Moves the session to another account",
-        replace: "Opens the agent handover",
-      },
+      accountNote: "Moves the session to another account",
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
+      moveSignedOut:
+        "No other account can take this session yet: sign in to one of those without extra charges first.",
+      /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
+      moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
+      moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,
+      movePlainHome: `The session cannot move: one of the two accounts keeps its sessions in its own folder, as an account not created in ${appName} does. To change the account, replace the agent: a new session gets the context.`,
       moveCodexTrustPending: `The session cannot move yet: Codex has not approved ${appName}'s hooks in that account. Start an agent on that account, trust the hooks when Codex asks, then retry. If Codex does not ask, update it to 0.178 or later, or turn the hooks on with /hooks.`,
       moveSkipped: {
         home: "This account's folder is not available.",
@@ -1124,8 +1416,14 @@ export const en = {
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
         codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
+        account_held: "This account is on hold.",
+        slowed: "This account is close to its limit, and the rest is kept.",
         unavailable: "This account is unavailable for the move.",
       } as Partial<Record<string, string>>,
+      moveSkippedHeld: (until: string) =>
+        `This account is on hold until ${moment(until)}.`,
+      moveSkippedSlowed: (until: string) =>
+        `This account is close to its limit, and the rest is kept until ${moment(until)}.`,
       moving: "Input to the terminal is closed while the move runs.",
       moveStep: {
         waiting_turn_end: "Moving: waiting for the end of the turn",
@@ -1183,9 +1481,9 @@ export const en = {
       state: {
         starting: "Starting",
         running: "Running",
-        waiting_input: "Waiting for you",
+        waiting_input: "Idle",
         waiting_approval: "Waiting for approval",
-        at_limit: "At limit",
+        at_limit: "Limit reached",
         ended: "Stopped",
         unknown: "State unknown",
       },
@@ -1246,9 +1544,12 @@ export const en = {
         "You can start several roles in this project. Running agents will keep working.",
       teamConfirm: "Switch to team mode",
       waiting: {
-        waiting_input: "Answer the agent",
-        waiting_approval: "Approve the agent's action",
-        at_limit: "The agent hit its limit",
+        permission: "Approve the agent's action",
+        question: "Answer the agent",
+        limit: "Agent limit reached",
+        start_unconfirmed: "The agent's start is not confirmed",
+        resumed_idle: "Session resumed, write to the agent",
+        limit_reset: "Limit reset, write to the agent",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -1463,8 +1764,8 @@ export const en = {
       truncated: "The text is cut.",
       codexSetup: {
         missing: `The ${appName} hooks are missing from this Codex home.`,
-        missingManaged: `The ${appName} hooks are missing from this Codex home. Open the account's projection in Accounts and check whether hooks.json was handed over to ${appName}.`,
-        approval_needed: `Open /hooks in Codex for this account and enable and approve the ${appName} hooks. Then start a new role session.`,
+        missingManaged: `${appName} cannot see this session: Codex runs without ${appName}'s hooks here. Update Codex to 0.178 or later and restart the agent: ${appName} passes its hooks to that Codex at the start.`,
+        approval_needed: `${appName} may not see what the agent is doing: Codex is not running all of ${appName}'s hooks. Start the agent if it is stopped, and trust the hooks when Codex asks in the terminal. If it does not ask, type /hooks, turn ${appName}'s hooks on, trust them and start a new session.`,
         approval_recorded: `Codex has saved an approval for the ${appName} hooks.`,
         unreadable: "The hook file could not be checked for this Codex home.",
         stopped: `The role is stopped. Dialogue will appear after you start the role and ${appName} confirms its session.`,
@@ -1662,7 +1963,7 @@ export const en = {
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
-      permissions: "Permissions: agent commands",
+      permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
       merges: "Ready to merge",
@@ -1680,11 +1981,18 @@ export const en = {
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
     },
+    /** On the row a pressed notification opened. */
+    fromNotice: "From the notification",
     retry: "Retry",
     loading: "Checking what is waiting for you…",
     away: "Waiting for the adehq core.",
     asksPermission: (role: string) => `${role}: your permission is needed`,
     asksAnswer: (role: string) => `${role}: waiting for your answer`,
+    atLimit: (role: string) => `${role}: limit reached`,
+    startUnconfirmed: (role: string) => `${role}: start not confirmed`,
+    resumedIdle: (role: string) =>
+      `${role}: session resumed, write to the agent`,
+    limitReset: (role: string) => `${role}: limit reset, write to the agent`,
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
@@ -1844,7 +2152,7 @@ export const en = {
       starting: "Starting",
       running: "Running",
       waiting_approval: "Waiting for approval",
-      at_limit: "At limit",
+      at_limit: "Limit reached",
       ended: "Ended",
       exited: "Exited",
       lost: "Lost",
@@ -2266,6 +2574,9 @@ export const en = {
     task: {
       branch: "Branch",
       holder: "Currently with",
+      folder: "Folder",
+      noFolder: "No separate folder",
+      folderDeleted: "Folder deleted",
       updated: "Updated",
       path: "Task path",
       history: "Handoffs",
@@ -3317,6 +3628,11 @@ export const en = {
         `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
       firstTaskNone: (name: string) =>
         `The ${name} starts without a message and waits for you to write.`,
+      agentIntroduction: "Introduction for the agent",
+      agentIntroductionHint:
+        "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
+      agentIntroductionUnchecked:
+        "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,
@@ -3471,11 +3787,24 @@ export const en = {
       agentState: {
         starting: "starting",
         running: "working",
-        waiting_input: "waiting for you",
+        waiting_input: "idle",
         waiting_approval: "waiting for approval",
-        at_limit: "at its limit",
+        at_limit: "limit reached",
         ended: "stopped",
         unknown: "status unknown",
+      },
+      /** What a role waits for the owner with (docs/contracts/waiting.md). */
+      waits: {
+        permission: "waiting for approval",
+        question: "waiting for an answer",
+        hooks_question: "waiting for an answer",
+        limit: "limit reached",
+        move_blocked: "limit reached",
+        account_held: "account on hold",
+        hold_ended: "start again",
+        start_unconfirmed: "start not confirmed",
+        resumed_idle: "session resumed, needs a message",
+        limit_reset: "limit reset, needs a message",
       },
     },
     badge: {
@@ -3541,11 +3870,6 @@ export const en = {
       } satisfies Record<WaitingKind, string>,
       questions: "Questions for you",
       openTerminal: "Open terminal",
-      pm: {
-        waiting_input: "The PM is waiting for your input",
-        waiting_approval: "The PM is waiting for approval",
-        at_limit: "The PM reached a limit",
-      },
       question: (from: string, question: string) =>
         `Question from ${from}: ${question}`,
       openTask: (key: string) => `Open task ${key}`,
@@ -4665,6 +4989,7 @@ export const en = {
       noModel: "Required model or effort unavailable",
       clientUnavailable: "Client or platform path unavailable",
       billing: "Subscription route unverified",
+      held: "Account on hold",
       noCandidate: "No eligible account",
       noRoles: "Add a role to preview account selection.",
       resume: "Can continue the session if the client verifies the move",
@@ -4803,6 +5128,20 @@ export const en = {
         duty: "Duty",
         reviewer: "Reviewer",
         agent: "Agent",
+      },
+      language: {
+        copied: (language: string) => `Answer language: ${language}`,
+        kept: (language: string) =>
+          `Answer language: ${language}. The role already has it, and the import keeps it.`,
+        unknown: (role: string) =>
+          `compact.json, sessions[].language, role “${role}”: ${appName} does not know this language. The role's answer language stays as it is.`,
+        clientUnavailable:
+          "Answer language: not available for this client yet. The import does not save it.",
+        saved: "Answer language saved for these roles:",
+      },
+      permission: {
+        row: (permission: string) => `Permissions: ${permission}`,
+        saved: "Permissions of these roles:",
       },
       receipt: (accounts: number, pins: number, roles: number) =>
         `Saved ${accounts} accounts, ${pins} project settings and ${roles} roles.`,
@@ -5281,8 +5620,6 @@ export const en = {
       noAnswer: "No answer",
       toggle: (count: number) => `Found: ${count}`,
       about: "About found and new folders",
-      codexWrites:
-        "The check starts Codex in this folder: it writes its own state files there (state databases and logs).",
       codexWritesAll:
         "“Check sign-in” starts Codex in the folder: it writes its own state files there (state databases and logs).",
       shared:
@@ -6038,6 +6375,7 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        account_held: "for the account's hold to end",
       } as Record<string, string>,
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {

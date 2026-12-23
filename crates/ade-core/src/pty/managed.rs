@@ -1,6 +1,9 @@
 //! Managed turns share the role tab's generation and lifecycle fence.
 
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::Path,
+    sync::{Mutex, atomic::Ordering},
+};
 
 use ade_platform::Paths;
 use serde_json::json;
@@ -13,14 +16,17 @@ use super::{
 use crate::{
     agents::{
         claude::LaunchPlan,
-        managed::{Permission, Queue, conflict, queue_path},
+        continuation::{self, Choice},
+        managed::{GoOn, Permission, Queue, conflict, queue_path},
+        waits::{Asked, Reset},
     },
     ipc::{error, internal},
+    store::Episode,
     supervisor::Service,
     wire::{
         agents::{
-            AccountClient, AdapterNote, AdapterVerification, DialogueSender, DialogueTurnAction,
-            DialogueTurnArgs, DialogueTurnResult,
+            AccountClient, AdapterNote, AdapterState, AdapterVerification, DialogueSender,
+            DialogueTurnAction, DialogueTurnArgs, DialogueTurnResult,
         },
         common::{ErrorCode, Principal, PrincipalKind},
         tasks::TaskActor,
@@ -188,6 +194,92 @@ impl Manager {
         Ok(senders)
     }
 
+    /// Gives a recovered managed dialogue the line that tells it to go on, as a turn of adehq's
+    /// with the episode's id (recovery.md, going on with the work). `kept` is what the writer
+    /// found against it. A generation that runs no more has nothing to give it to.
+    pub(crate) fn go_on(
+        &self,
+        service: &Service,
+        episode: &Episode,
+        adapter: &crate::claude::Generation,
+        kept: Option<&'static str>,
+    ) -> Result<GoOn> {
+        let offline = || conflict("managed_dialogue_offline");
+        let session = self.get(&episode.terminal_id).ok_or_else(offline)?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let process = session
+            .running()
+            .filter(|process| process.generation == adapter.generation)
+            .ok_or_else(offline)?;
+        let kept = match adapter.binding.state {
+            AdapterState::AtLimit => Some("waiting"),
+            _ => kept,
+        };
+        let id = Uuid::parse_str(&episode.id).map_err(|_| internal())?;
+        let text = continuation::line(
+            episode.cause,
+            crate::notifications::Language::chosen(service),
+        );
+        let held = process.writer.handover_held() || session.moving().is_some();
+        let mut runtime = process.managed.lock().expect("managed transport poisoned");
+        runtime
+            .as_mut()
+            .ok_or_else(offline)?
+            .go_on(id, &text, (held, adapter.began_turn()), kept)
+    }
+
+    /// Time alone can begin a wait or end it, with nothing else on the tab to publish.
+    pub(crate) fn wait_changed(&self, terminal: &str, generation: u64) {
+        if let Some(process) = self
+            .get(terminal)
+            .and_then(|session| session.running())
+            .filter(|process| process.generation == generation)
+        {
+            process.adapter_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    /// The permission request that is open in this generation (docs/contracts/waiting.md).
+    pub(crate) fn asked(&self, terminal: &str, generation: u64) -> Asked {
+        let Some(process) = self
+            .get(terminal)
+            .and_then(|session| session.running())
+            .filter(|process| process.generation == generation)
+        else {
+            return Asked::default();
+        };
+        let request = process
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+            .map(|runtime| {
+                let request = runtime
+                    .open_request()
+                    .map(|(id, question)| (id.to_owned(), question));
+                (request, runtime.addressed())
+            });
+        let mut asked = process
+            .agent
+            .as_ref()
+            .map(crate::notifications::Agent::asked_in_terminal)
+            .unwrap_or_default();
+        asked.addressed = process.writer.owner_input().submissions > 0;
+        let in_dialogue = request.is_some();
+        if let Some((request, message)) = request {
+            asked.addressed = message;
+            if let Some((id, question)) = request {
+                asked.request = Some(id);
+                asked.question = question;
+            }
+        }
+        asked.reset = self.limit_reset(terminal, &process).map(|reset| Reset {
+            written: reset.written || in_dialogue && asked.addressed,
+            ..reset
+        });
+        asked
+    }
+
     pub(crate) fn dialogue_turn(
         &self,
         service: &Service,
@@ -283,7 +375,11 @@ pub(super) fn tick(
             .claude_generation(&session.id, process.generation)
             .ok()??;
         if adapter.binding.session.verification != AdapterVerification::Verified
-            || adapter.binding.state != crate::wire::agents::AdapterState::WaitingInput
+            || adapter.binding.state != AdapterState::WaitingInput
+            || adapter.continuation == Some(Choice::AfterProof)
+                && service
+                    .recovery
+                    .holds_mail(&store, &adapter.binding.role_id, process.generation)
         {
             return None;
         }
@@ -302,7 +398,12 @@ pub(super) fn tick(
     if runtime.tick(mail, held).is_err() {
         service.trace("managed_turn.update_failed");
     }
-    runtime.permission()
+    let permission = runtime.permission();
+    if matches!(permission, Some(Permission::Asked | Permission::Settled)) {
+        // The next request can wait in the same state, with only its id new.
+        process.adapter_dirty.store(true, Ordering::Release);
+    }
+    permission
 }
 
 #[cfg(test)]
@@ -496,6 +597,7 @@ mod tests {
             turn_end: Mutex::default(),
             launch: Mutex::default(),
             last_task_report: Default::default(),
+            turn_processes: Default::default(),
             return_stop: Mutex::default(),
         });
         *session.running.lock().unwrap() = Some(process.clone());

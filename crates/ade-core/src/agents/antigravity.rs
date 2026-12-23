@@ -9,9 +9,12 @@ use ade_platform::{Environment, LaunchSpec, quote_hook_argument};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::claude::{
-    Confirmation, Generation, LaunchPlan, LaunchRequest, LaunchedGeneration, SessionStartEvidence,
-    StartSource, UsageRecord, version_at_least,
+use super::{
+    claude::{
+        Confirmation, Generation, LaunchPlan, LaunchRequest, LaunchedGeneration,
+        SessionStartEvidence, StartSource, UsageRecord, version_at_least,
+    },
+    turn_end::{Named, OwnTask, TaskKind, TurnOutcome},
 };
 use crate::{
     supervisor::timestamp,
@@ -33,6 +36,10 @@ pub(crate) const SETTINGS_FILE: &str = "agy-settings.json";
 /// The folder passed with `--add-dir`: a workspace that holds ADE's hooks plugin.
 pub(crate) const WORKSPACE_DIR: &str = "agy-workspace";
 const PLUGIN_DIR: &str = ".agents/plugins/ade";
+/// The introduction, relative to the plugin (adapters.md 4.6).
+const RULE_FILE: &str = "rules/introduction.md";
+/// The answer language, relative to the plugin (adapters.md 2.1.2).
+const LANGUAGE_FILE: &str = "rules/AGENTS.md";
 const EVENTS: &[&str] = &[
     "SessionStart",
     "PreInvocation",
@@ -73,20 +80,25 @@ pub(crate) fn agy_home(owner_home: &Path) -> PathBuf {
 }
 
 /// The files of a generation that ADE wrote, relative to its directory, for the clean-up.
-pub(crate) fn generated_files() -> [PathBuf; 3] {
+pub(crate) fn generated_files() -> [PathBuf; 5] {
     [
         PathBuf::from(SETTINGS_FILE),
         Path::new(WORKSPACE_DIR)
             .join(PLUGIN_DIR)
             .join("plugin.json"),
         Path::new(WORKSPACE_DIR).join(PLUGIN_DIR).join("hooks.json"),
+        Path::new(WORKSPACE_DIR).join(PLUGIN_DIR).join(RULE_FILE),
+        Path::new(WORKSPACE_DIR)
+            .join(PLUGIN_DIR)
+            .join(LANGUAGE_FILE),
     ]
 }
 
 /// The folders under the generation's directory, deepest first.
-pub(crate) fn generated_dirs() -> [PathBuf; 4] {
+pub(crate) fn generated_dirs() -> [PathBuf; 5] {
     let plugin = Path::new(WORKSPACE_DIR).join(PLUGIN_DIR);
     [
+        plugin.join("rules"),
         plugin.clone(),
         plugin
             .parent()
@@ -250,6 +262,7 @@ pub(crate) fn launch(
         usage: None,
         notes,
         gate_stop: None,
+        profile: None,
     };
     let reports_enabled = settings.is_some();
     Ok(LaunchPlan {
@@ -272,6 +285,7 @@ pub(crate) fn launch(
         }),
         settings,
         files,
+        texts: Vec::new(),
         recorded,
     })
 }
@@ -328,6 +342,28 @@ fn plugin_files(forwarder: &str) -> Vec<(PathBuf, Value)> {
         ),
         (dir.join("hooks.json"), json!({ "ade": hooks })),
     ]
+}
+
+/// An always-on rule of the workspace plugin: its place in the generation's directory and its text.
+/// The vendor documents plugin rules; ADE has not recorded one in a run (adapters.md 4.6).
+pub(super) fn introduction_rule(text: &str) -> (PathBuf, String) {
+    (
+        Path::new(WORKSPACE_DIR).join(PLUGIN_DIR).join(RULE_FILE),
+        format!(
+            "---\ntrigger: always_on\ndescription: \"The project and the app this agent runs in\"\n---\n\n{text}\n"
+        ),
+    )
+}
+
+/// The rule of the answer language, `name` in English. No run with one is recorded yet
+/// (adapters.md 2.1.2).
+pub(super) fn language_rule(name: &str) -> (PathBuf, String) {
+    (
+        Path::new(WORKSPACE_DIR)
+            .join(PLUGIN_DIR)
+            .join(LANGUAGE_FILE),
+        format!("Always answer in {name}.\n"),
+    )
 }
 
 impl LaunchPlan {
@@ -524,7 +560,13 @@ impl Generation {
             }
             Some("tool_use") if pending => WaitingApproval,
             Some("tool_use") => Running,
-            Some("idle" | "error") if !at_limit => WaitingInput,
+            Some("idle" | "error") if !at_limit => {
+                // Escape ends a turn without a `Stop`; only the status line shows it.
+                if matches!(self.binding.state, Running | WaitingApproval) {
+                    self.turn.over(now);
+                }
+                WaitingInput
+            }
             Some("authenticating") if verified && !at_limit => WaitingInput,
             _ => return,
         };
@@ -533,8 +575,14 @@ impl Generation {
 
     fn antigravity_hook(&mut self, event: Option<&str>, body: &JsonObject, now: i64) {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
+        match event {
+            Some("PreToolUse" | "PostToolUse") => self.turn.began(),
+            Some("Stop") => self.antigravity_stop(body, now),
+            _ => {}
+        }
         let state = match event {
             Some("PreInvocation") => {
+                self.turn.forget_named();
                 self.binding.last_error = None;
                 self.binding.limit = None;
                 Running
@@ -542,7 +590,7 @@ impl Generation {
             Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
             Some("Stop") if field(body, "terminationReason").as_str() == Some("ERROR") => {
                 let error = field(body, "error").as_str().unwrap_or_default();
-                if error.contains("Error 429") || error.contains("RESOURCE_EXHAUSTED") {
+                if is_rate_limit(error) {
                     let resets_at = self.quota_reset.filter(|reset| *reset > now);
                     self.binding.last_error = Some("rate_limit".into());
                     self.binding.limit = Some(AdapterLimit {
@@ -557,7 +605,7 @@ impl Generation {
                     AtLimit
                 } else {
                     self.binding.last_error = Some(
-                        if error.contains("Error 401") || error.contains("UNAUTHENTICATED") {
+                        if is_signed_out(error) {
                             "authentication_failed"
                         } else {
                             "error"
@@ -572,6 +620,42 @@ impl Generation {
         };
         self.state(state, now);
     }
+}
+
+impl Generation {
+    /// What a `Stop` says of the turn's end (https://antigravity.google/docs/hooks). `fullyIdle:
+    /// false` names no task, and was never recorded.
+    fn antigravity_stop(&mut self, body: &JsonObject, now: i64) {
+        let error = field(body, "error").as_str().unwrap_or_default();
+        let (outcome, code) = match field(body, "terminationReason").as_str() {
+            Some("ERROR") if is_rate_limit(error) => (TurnOutcome::Failed, Some("rate_limit")),
+            Some("ERROR") if is_signed_out(error) => {
+                (TurnOutcome::SignedOut, Some("authentication_failed"))
+            }
+            Some("ERROR") => (TurnOutcome::Failed, Some("error")),
+            Some("USER_CANCELED") => (TurnOutcome::Interrupted, None),
+            Some("NO_TOOL_CALL") => (TurnOutcome::Done, None),
+            _ => (TurnOutcome::Over, None),
+        };
+        let tasks = (field(body, "fullyIdle").as_bool() == Some(false)).then_some(OwnTask {
+            id: None,
+            kind: TaskKind::Other,
+            since: now,
+        });
+        let named = Named {
+            tasks: tasks.into_iter().collect(),
+            ..Named::default()
+        };
+        self.turn.ended(now, outcome, code, named);
+    }
+}
+
+fn is_rate_limit(error: &str) -> bool {
+    error.contains("Error 429") || error.contains("RESOURCE_EXHAUSTED")
+}
+
+fn is_signed_out(error: &str) -> bool {
+    error.contains("Error 401") || error.contains("UNAUTHENTICATED")
 }
 
 /// The latest reset of a quota bucket with nothing left: `remaining_fraction` or

@@ -55,9 +55,15 @@ export function Dropdown<T extends string>(props: {
   onChange: (value: T) => void;
   name?: string;
   disabled?: boolean;
+  /**
+   * The choice is being saved: nothing opens or changes, and the button keeps
+   * the focus, which a disabled one loses together with its panel's keys.
+   */
+  busy?: boolean;
   describedBy?: string;
   class?: string;
   onOpen?: () => void;
+  onClose?: () => void;
   footer?: () => JSX.Element;
   /** Open below the field at its exact width, including on phones. */
   anchored?: boolean;
@@ -159,7 +165,7 @@ export function Dropdown<T extends string>(props: {
   };
 
   const show = (at = selectedIndex()) => {
-    if (props.disabled || open()) return;
+    if (props.disabled || props.busy || open()) return;
     setActive(usable(at) ? at : first());
     setOpen(true);
     props.onOpen?.();
@@ -208,11 +214,15 @@ export function Dropdown<T extends string>(props: {
   const close = (focus = true) => {
     if (!open()) return;
     setOpen(false);
+    props.onClose?.();
     if (focus) button?.focus();
   };
+  onCleanup(() => {
+    if (open()) props.onClose?.();
+  });
   const choose = (index: number) => {
     const option = props.options[index];
-    if (!option || option.disabled) return;
+    if (!option || option.disabled || props.busy) return;
     close();
     if (option.value !== props.value) props.onChange(option.value);
   };
@@ -352,6 +362,10 @@ export function Dropdown<T extends string>(props: {
         event.stopPropagation();
         close();
       }}
+      onFocusOut={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !root?.contains(next)) close(false);
+      }}
       data-anchored={props.anchored ? "" : undefined}
     >
       <button
@@ -369,12 +383,9 @@ export function Dropdown<T extends string>(props: {
         title={description()}
         aria-activedescendant={open() ? optionId(active()) : undefined}
         disabled={props.disabled}
+        aria-disabled={props.busy ? "true" : undefined}
         onClick={() => (open() ? close() : show())}
         onKeyDown={onKeyDown}
-        onBlur={(event) => {
-          const next = event.relatedTarget;
-          if (!(next instanceof Node) || !root?.contains(next)) close(false);
-        }}
       >
         <Show when={selected()?.icon}>
           {(icon) => <span class="dropdown-icon">{icon()()}</span>}

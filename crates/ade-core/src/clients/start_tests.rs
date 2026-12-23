@@ -14,26 +14,26 @@ use ade_platform::{
 use super::*;
 use crate::homes::codex_process::{self, Procs, Recorded, Shape};
 
-const NODE_LINE: &str = "#!/usr/bin/env node\n";
+pub(crate) const NODE_LINE: &str = "#!/usr/bin/env node\n";
 const CODEX: AccountClient = AccountClient::Codex;
 const CLAUDE: AccountClient = AccountClient::ClaudeCode;
 const QWEN: AccountClient = AccountClient::QwenCode;
 
 /// A folder with a space and Cyrillic letters, as a user's own can have.
-struct Prefix {
+pub(crate) struct Prefix {
     _dir: tempfile::TempDir,
     root: PathBuf,
 }
 
 impl Prefix {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Мои программы");
         fs::create_dir(&root).unwrap();
         Self { _dir: dir, root }
     }
 
-    fn file(&self, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
+    pub(crate) fn file(&self, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
         let mut path = self.root.clone();
         path.extend(name.split('/'));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -42,7 +42,7 @@ impl Prefix {
     }
 
     /// npm's command file. It ends with 9, so a start through it shows.
-    fn launcher(&self, folder: &str, client: AccountClient) -> PathBuf {
+    pub(crate) fn launcher(&self, folder: &str, client: AccountClient) -> PathBuf {
         self.file(
             &format!("{folder}/{}.cmd", client.program()),
             "@echo off\r\nexit /b 9\r\n",
@@ -50,7 +50,7 @@ impl Prefix {
     }
 
     /// The command file and its package, whose command is the file `bin` with `text`.
-    fn install(
+    pub(crate) fn install(
         &self,
         folder: &str,
         client: AccountClient,
@@ -231,6 +231,39 @@ fn qwens_own_command_file_starts_as_before() {
     assert_eq!(
         choose(QWEN, std::slice::from_ref(&npm), Some(&vendor), &node),
         Ok(npm)
+    );
+}
+
+/// The folder of Qwen Code's own installer: its command file is in `bin`, Node and the script beside.
+#[test]
+fn qwens_own_installer_starts_with_its_node_and_script() {
+    let prefix = Prefix::new();
+    let vendor = prefix.launcher("qwen-code/bin", QWEN);
+    assert_eq!(start(QWEN, &vendor, &no_node), Ok(None));
+    let node = prefix.file("qwen-code/node/node.exe", "MZ");
+    assert_eq!(start(QWEN, &vendor, &no_node), Ok(None));
+    let script = prefix.file("qwen-code/lib/cli-entry.js", NODE_LINE);
+    assert_eq!(
+        start(QWEN, &vendor, &no_node),
+        Ok(Some((node, vec![script.into()])))
+    );
+    // The same files say nothing about another client or a command file in another folder.
+    let codex = prefix.launcher("qwen-code/bin", CODEX);
+    assert_eq!(start(CODEX, &codex, &no_node), Ok(None));
+    let shim = prefix.launcher("qwen-code/shims", QWEN);
+    assert_eq!(start(QWEN, &shim, &no_node), Ok(None));
+}
+
+/// Windows opens the folder in any letter case, and PATH may spell it so.
+#[test]
+fn qwens_own_installer_is_known_in_any_letter_case() {
+    let prefix = Prefix::new();
+    let vendor = prefix.launcher("qwen-code/BIN", QWEN);
+    let node = prefix.file("qwen-code/node/node.exe", "MZ");
+    let script = prefix.file("qwen-code/lib/cli-entry.js", NODE_LINE);
+    assert_eq!(
+        start(QWEN, &vendor, &no_node),
+        Ok(Some((node, vec![script.into()])))
     );
 }
 
@@ -476,6 +509,67 @@ fn npm_stand_ins_for_qwen_and_claude_start_without_cmd_on_windows() {
     let args = [&["--exact", "clients::start::tests::stand_in"][..], &ARGS].concat();
     native.args = args.iter().map(OsString::from).collect();
     assert_eq!(expand(&platform, &native).unwrap().program, program);
+    assert_eq!(run(&native).0, Some(0));
+    let got: Vec<String> = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(got, args);
+}
+
+/// Quotes, line breaks, Cyrillic letters and what `cmd.exe` would expand, as a person can type them
+/// into a role's introduction.
+const TEXT: &str =
+    "Ты единственный агент \"проекта\".\n\n- `ade context`: 100% %PATH% wow!\r\nC:\\dir\\";
+
+/// The introduction (adapters.md 4.6) reaches every client that Windows finds as a command file.
+#[test]
+fn an_introduction_arrives_unchanged_through_command_files_on_windows() {
+    if host_os() != HostOs::Windows {
+        return;
+    }
+    let prefix = Prefix::new();
+    let print =
+        format!("{NODE_LINE}process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
+    let (codex, _) = prefix.install("npm", CODEX, "bin/codex.js", &print);
+    let (qwen, _) = prefix.install("npm", QWEN, "cli-entry.js", &print);
+    let own = prefix.launcher("qwen-code/bin", QWEN);
+    prefix.file("qwen-code/lib/cli-entry.js", &print);
+    let (claude, program) = prefix.install("npm", CLAUDE, "bin/claude.exe", "");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let (platform, env) = native(&prefix, "introduction");
+    let node = prefix.file("qwen-code/node/node.exe", "");
+    fs::copy(node_on_path(&platform, &env).unwrap(), node).unwrap();
+    let run = |spec: &LaunchSpec| {
+        crate::accounts::probe::capture_vendor_output(&platform, spec, WAIT, 64 * 1024).unwrap()
+    };
+
+    let joined = format!("--append-system-prompt={TEXT}");
+    let toml = format!(
+        "developer_instructions={}",
+        toml::Value::String(TEXT.into())
+    );
+    for (launcher, args) in [
+        (&codex, vec!["-c", &toml]),
+        (&qwen, vec![&joined]),
+        (&own, vec![&joined]),
+    ] {
+        let mut spec = spec(launcher, &prefix, env.clone());
+        spec.args = args.iter().map(OsString::from).collect();
+        let (code, output) = run(&spec);
+        assert_eq!(code, Some(0), "{}", launcher.display());
+        let got: Vec<String> = serde_json::from_slice(&output).unwrap();
+        assert_eq!(got, args, "{}", launcher.display());
+    }
+
+    let mut env = env;
+    let record = prefix.root.join("arguments.json");
+    env.set(NATIVE_RECORD, &record);
+    let mut native = spec(&claude, &prefix, env);
+    let args = [
+        "--exact",
+        "clients::start::tests::stand_in",
+        // The test program takes no options of the client's, so the text stands alone.
+        TEXT,
+    ];
+    native.args = args.iter().map(OsString::from).collect();
     assert_eq!(run(&native).0, Some(0));
     let got: Vec<String> = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
     assert_eq!(got, args);

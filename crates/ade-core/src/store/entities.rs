@@ -8,7 +8,7 @@ use super::{
     TerminalRecord, Uuid, WorktreeRecord,
 };
 use crate::wire::{
-    agents::{AccountClient, AdapterRole},
+    agents::{AccountClient, AdapterRole, RoleProfile},
     control::{ControlRole, ControlSet, ControlStartedBy},
 };
 
@@ -52,7 +52,12 @@ impl Store {
         .transpose()
     }
 
+    pub(crate) fn role_profile(&self, role: &str) -> Result<Option<RoleProfile>, StoreError> {
+        role_profile(&self.connection, role)
+    }
+
     fn project_role(&self, mut role: AdapterRole) -> Result<AdapterRole, StoreError> {
+        role.profile = self.role_profile(&role.id)?;
         role.recovery = self.role_recovery_view(&role.id)?;
         role.handover = self
             .latest_handover(&role.id)?
@@ -354,7 +359,8 @@ pub(super) fn apply_changes(
             Change::RemoveProjectRoles { project_id, at } => {
                 super::tasks::remove_holders(connection, Some(project_id), None, None, *at)?;
                 connection.execute(
-                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL
+                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL,
+                       introduction = NULL
                      WHERE project_id = ?1 AND removed_at IS NULL",
                     params![project_id, at],
                 )?;
@@ -403,14 +409,37 @@ pub(super) fn apply_changes(
             Change::PutRoleAccount { role, binding } => {
                 connection.execute(
                     "INSERT INTO role_accounts (role_id, client, account_id) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id",
+                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id,
+                       chosen_by = CASE WHEN role_accounts.account_id = excluded.account_id
+                         THEN role_accounts.chosen_by END
+                     WHERE role_accounts.chosen_by IS NULL OR NOT EXISTS (
+                       SELECT 1 FROM roles r JOIN project_account_settings s
+                         ON s.project_id = r.project_id
+                       WHERE r.id = ?1 AND s.plan_mode = 'managed')",
                     params![role, enum_text(binding.client)?, binding.account_id],
                 )?;
+            }
+            Change::ChooseRoleAccount { role, binding } => {
+                connection.execute(
+                    "UPDATE role_accounts SET chosen_by = NULL WHERE role_id = ?1",
+                    [role],
+                )?;
+                connection.execute(
+                    "INSERT INTO role_accounts (role_id, client, account_id, chosen_by)
+                     VALUES (?1, ?2, ?3, 'person')
+                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id,
+                       chosen_by = excluded.chosen_by",
+                    params![role, enum_text(binding.client)?, binding.account_id],
+                )?;
+            }
+            Change::ClearRoleAccounts(role) => {
+                connection.execute("DELETE FROM role_accounts WHERE role_id = ?1", [role])?;
             }
             Change::RemoveRole { role, by, at } => {
                 super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
                 connection.execute(
-                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL WHERE id = ?1",
+                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL,
+                       introduction = NULL WHERE id = ?1",
                     params![role, at],
                 )?;
                 super::tasks::fail_removed_mail(connection, *at)?;
@@ -423,6 +452,9 @@ pub(super) fn apply_changes(
                 at,
             } => {
                 super::creations::put_waiting_role(connection, role, *standing, *first_prompt, *at)?
+            }
+            Change::PutRoleIntroduction { role, text } => {
+                super::creations::put_introduction(connection, role, text)?
             }
             Change::RemoveWaitingRole { role, by, at } => {
                 super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
@@ -452,6 +484,13 @@ pub(super) fn apply_changes(
                     ],
                 )?;
             }
+            Change::SetRoleProfile(id, profile, at) => {
+                put_profile(connection, id, *profile)?;
+                connection.execute(
+                    "UPDATE roles SET updated_at = ?2 WHERE id = ?1",
+                    params![id, at],
+                )?;
+            }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
             Change::PutHandover(record) => super::handovers::put_handover(connection, record)?,
             Change::PutMove(record) => super::moves::put_move(connection, record)?,
@@ -470,6 +509,48 @@ pub(super) fn apply_changes(
     Ok(())
 }
 
+pub(super) fn role_profile(
+    connection: &Connection,
+    role: &str,
+) -> Result<Option<RoleProfile>, StoreError> {
+    let profile = read_one(
+        connection,
+        "SELECT answer_language, permission FROM role_profiles WHERE role_id = ?1",
+        [role],
+        |row| {
+            Ok(RoleProfile {
+                answer_language: optional_text(row, "answer_language")?,
+                permission: from_string(row.get("permission")?)?,
+            })
+        },
+    )?;
+    Ok(profile.and_then(RoleProfile::kept))
+}
+
+/// A role that asks for nothing has no row, as before it was ever asked.
+pub(super) fn put_profile(
+    connection: &Connection,
+    role: &str,
+    profile: RoleProfile,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO role_profiles (role_id, answer_language, permission) VALUES (?1, ?2, ?3)
+         ON CONFLICT(role_id) DO UPDATE SET
+           answer_language = excluded.answer_language, permission = excluded.permission",
+        params![
+            role,
+            optional_enum_text(profile.answer_language)?,
+            enum_text(profile.permission)?
+        ],
+    )?;
+    connection.execute(
+        "DELETE FROM role_profiles
+         WHERE role_id = ?1 AND answer_language IS NULL AND permission = 'default'",
+        [role],
+    )?;
+    Ok(())
+}
+
 fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     use crate::supervisor::timestamp;
     let key: String = row.get("key")?;
@@ -477,6 +558,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     Ok(AdapterRole {
         sandbox: Some(from_text(row, "sandbox")?),
         sandbox_by: optional_json(row, "sandbox_by")?,
+        profile: None,
         id: row.get("id")?,
         project_id: row.get("project_id")?,
         key,
@@ -794,6 +876,17 @@ fn put_worktree(connection: &Connection, record: &WorktreeRecord) -> Result<(), 
 }
 
 fn put_terminal(connection: &Connection, record: &TerminalRecord) -> Result<(), StoreError> {
+    use crate::wire::terminals::State;
+    let state = enum_text(record.state)?;
+    let ended = matches!(record.state, State::Exited | State::Lost)
+        && read_one(
+            connection,
+            "SELECT state FROM terminals WHERE id = ?1",
+            [&record.id],
+            |row| Ok(row.get::<_, String>("state")?),
+        )?
+        .as_deref()
+            != Some(state.as_str());
     let written: Result<(), StoreError> = upsert!(connection, terminals, [id: record.id], [], {
         project_id: record.project_id,
         worktree_id: record.worktree_id,
@@ -813,16 +906,13 @@ fn put_terminal(connection: &Connection, record: &TerminalRecord) -> Result<(), 
         closed_at: record.closed_at,
     });
     written?;
-    if matches!(
-        record.state,
-        crate::wire::terminals::State::Closed
-            | crate::wire::terminals::State::Exited
-            | crate::wire::terminals::State::Lost
-    ) {
+    // The end of a session, its next start and a close answer a blocked move. An ended tab
+    // written again, as a rename does, keeps the block it waits with (waiting.md 1).
+    if ended || matches!(record.state, State::Closed | State::Starting) {
         connection.execute(
             "UPDATE account_move_blocks SET cleared_at = ?2 WHERE terminal_id = ?1 AND cleared_at IS NULL
              AND (?3 OR NOT EXISTS (SELECT 1 FROM account_moves WHERE terminal_id = ?1 AND finished_at IS NULL))",
-            params![record.id, record.updated_at, record.state == crate::wire::terminals::State::Closed],
+            params![record.id, record.updated_at, record.state == State::Closed],
         )?;
     }
     Ok(())

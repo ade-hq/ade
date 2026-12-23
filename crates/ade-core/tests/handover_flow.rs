@@ -654,6 +654,8 @@ fn waiting_idle_and_cancelling_leave_the_original_preferences() {
 }
 
 const EXCERPT: &str = "Continue from the fixture transcript.";
+/// What Claude Code begins a turn with when a background command of the agent has ended.
+const NOTICE: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
 
 fn outgoing_fixture(fixture: &mut Fixture) -> (Value, Launch, String) {
     let source = fixture.start("claude_code");
@@ -808,6 +810,35 @@ fn a_draft_prevents_the_stop_hold_even_after_confirmed_idle() {
     assert_eq!(ok(&more)["written"], 1);
     assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"e");
     assert_eq!(launch.input.try_recv(), Err(mpsc::TryRecvError::Empty));
+}
+
+#[test]
+fn a_draft_prevents_the_stop_hold_after_a_turn_that_the_client_began() {
+    let mut fixture = Fixture::new();
+    let (source, launch, session) = outgoing_fixture(&mut fixture);
+    let terminal = &source["terminal"];
+    fixture.report(terminal, "Stop", json!({"session_id": session}));
+
+    let (mut controller, stream) = fixture.attach(terminal);
+    let input = fixture.core.request(
+        &mut *controller,
+        12,
+        "terminal.input",
+        json!({"stream": stream, "expect_generation": 1, "data": "ZA=="}),
+    );
+    assert_eq!(ok(&input)["written"], 1);
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"d");
+
+    fixture.report(
+        terminal,
+        "UserPromptSubmit",
+        json!({"session_id": session, "prompt": NOTICE}),
+    );
+    fixture.report(terminal, "Stop", json!({"session_id": session}));
+    // Claude's idle report counts five seconds after the last input.
+    thread::sleep(Duration::from_millis(5_100));
+    confirm_idle(&mut fixture, terminal, &session);
+    assert_waited_stop_refused(&mut fixture, &source);
 }
 
 #[test]
@@ -1096,6 +1127,153 @@ fn a_refused_launch_and_a_failed_spawn_keep_preferences_and_binding() {
         assert_eq!(tab["id"], source["terminal"]["id"]);
         assert_eq!(tab["state"], "exited");
         assert_eq!(tab["generation"], if fail_spawn { 2 } else { 1 });
+        assert!(fixture.launch.try_recv().is_err());
+    }
+}
+
+/// The request's language goes to the successor and is saved with it, not before.
+#[test]
+fn a_handover_brings_its_language_with_the_successor() {
+    const ASKED: &str = "Answer the user in English.";
+    for fail_spawn in [false, true] {
+        let mut fixture = Fixture::new();
+        let source = fixture.start("claude_code");
+        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+        fixture.bind(&source["terminal"], &launch);
+        let role = source["role"]["id"].clone();
+        let set = fixture.read(
+            "role.set_profile",
+            json!({"role_id": role, "answer_language": "ru"}),
+        );
+        let ru = json!({"answer_language": "ru"});
+        assert_eq!(ok(&set)["role"]["profile"], ru);
+
+        let codex = fixture.account("codex");
+        let reply = fixture.write(
+            "agent.relaunch",
+            json!({
+                "role_id": role, "expect_generation": 1, "session": "new", "client": "codex",
+                "account_id": codex, "profile": {"answer_language": "en"},
+                "handover": {"confirm": true, "note": "skip"}
+            }),
+        );
+        let pending = ok(&reply).clone();
+        assert_eq!(pending["handover"]["phase"], "confirming", "{pending}");
+        assert_eq!(fixture.role()["profile"], ru);
+        assert_eq!(
+            fixture.role()["handover"]["to"]["profile"],
+            json!({"answer_language": "en"})
+        );
+
+        fixture.fail_spawn.store(fail_spawn, Ordering::Release);
+        let result = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));
+        if fail_spawn {
+            assert_eq!(result["error"]["code"], "spawn_failed", "{result}");
+            assert_eq!(fixture.role()["profile"], ru);
+            continue;
+        }
+        let en = json!({"answer_language": "en"});
+        assert_eq!(ok(&result)["role"]["profile"], en);
+        let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+        assert_eq!(ok(&tabs)["terminals"][0]["agent"]["profile"], en);
+        assert_eq!(fixture.role()["profile"], en);
+        let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
+        let asked = incoming.args.iter().filter(|arg| arg.contains(ASKED));
+        assert_eq!(asked.count(), 1, "{:?}", incoming.args);
+    }
+}
+
+/// The new agent gets the role's full access the way its own client takes it.
+#[test]
+fn a_handover_carries_the_saved_full_access_to_the_other_client() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    fixture.bind(&source["terminal"], &launch);
+    let full = json!({"role_id": source["role"]["id"], "permission": "full"});
+    ok(&fixture.read("role.set_profile", full));
+    let codex = fixture.account("codex");
+    let pending = fixture.start_confirmation(&source, "codex", &codex);
+    let result = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));
+    let profile = json!({"answer_language": null, "permission": "full"});
+    assert_eq!(ok(&result)["role"]["profile"], profile);
+    let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
+    assert_eq!(incoming.client, "codex");
+    // Codex reads `-c` before a subcommand or the prompt; other launch settings stand there too.
+    let args = &incoming.args;
+    let mut options = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest
+        .next()
+        .filter(|arg| *arg != "--" && arg.starts_with('-'))
+    {
+        match arg.as_str() {
+            "-c" => options.push(rest.next().expect("a value after -c").as_str()),
+            "--model" => _ = rest.next(),
+            _ => {}
+        }
+    }
+    for (key, pair) in [
+        ("approval_policy", "approval_policy=\"never\""),
+        ("sandbox_mode", "sandbox_mode=\"danger-full-access\""),
+    ] {
+        let before = options.iter().filter(|option| **option == pair).count();
+        assert_eq!(before, 1, "{pair} before a subcommand or prompt: {args:#?}");
+        // No second value of the same key anywhere, which could win over this one.
+        let named = args.iter().filter(|arg| arg.contains(key)).count();
+        assert_eq!(named, 1, "{key} once: {args:#?}");
+    }
+}
+
+/// Event: the Claude Code settings of the account that takes over forbid full access. Known in
+/// time, the old agent keeps running; changed later, the handover fails and nothing starts.
+#[test]
+fn a_handover_to_claude_settings_that_forbid_full_access_is_refused() {
+    for late in [false, true] {
+        let mut fixture = Fixture::new();
+        let source = fixture.start("claude_code");
+        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+        fixture.bind(&source["terminal"], &launch);
+        let role = &source["role"]["id"];
+        let full = json!({"role_id": role, "permission": "full"});
+        ok(&fixture.read("role.set_profile", full));
+        let account = source["terminal"]["accounts"][0]["account_id"].clone();
+        let settings = fixture._temp.path().join("claude_code-home/settings.json");
+        let forbid = r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#;
+        let refused = if late {
+            let pending = fixture.start_confirmation(&source, "claude_code", &account);
+            fs::write(&settings, forbid).unwrap();
+            fixture.write("agent.handover_confirm", confirm_args(&pending, "start"))
+        } else {
+            fs::write(&settings, forbid).unwrap();
+            fixture.write(
+                "agent.relaunch",
+                json!({
+                    "role_id": role, "expect_generation": 1, "session": "new",
+                    "client": "claude_code", "account_id": account,
+                    "handover": {"confirm": true, "note": "skip"}
+                }),
+            )
+        };
+        assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
+        let blocked = json!({"what": "permission_profile_blocked", "client": "claude_code"});
+        assert_eq!(refused["error"]["details"], blocked, "{refused}");
+        let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+        let tab = &ok(&tabs)["terminals"][0];
+        assert_eq!(tab["generation"], 1, "{tab}");
+        if late {
+            assert_eq!(tab["state"], "exited", "{tab}");
+            // The record keeps the cause's code, and its client is the one it was to start.
+            let handover = fixture.role()["handover"].clone();
+            assert_eq!(handover["phase"], "failed", "{handover}");
+            let failure = &handover["failure"];
+            assert_eq!(failure["code"], "unsupported", "{failure}");
+            assert_eq!(failure["what"], blocked["what"], "{failure}");
+            assert_eq!(failure["reason"], blocked["what"], "{failure}");
+            assert_eq!(handover["to"]["client"], blocked["client"], "{handover}");
+        } else {
+            assert_eq!(tab["state"], "running", "{tab}");
+        }
         assert!(fixture.launch.try_recv().is_err());
     }
 }
@@ -1872,6 +2050,61 @@ mod account_relaunch {
         ok(&input);
     }
 
+    /// Types one letter, reports what follows it, and returns what a move lost when it was rolled
+    /// back.
+    fn lost_after_typing(setup: &mut MoveFixture, reports: &[(&str, Value)]) -> Value {
+        let tab = setup.started["terminal"].clone();
+        let (mut controller, stream_id) = setup.fixture.attach(&tab);
+        thread::sleep(Duration::from_millis(5));
+        let input = setup.fixture.core.request(
+            &mut *controller,
+            15,
+            "terminal.input",
+            json!({"stream":stream_id,"expect_generation":1,"data":"eA=="}),
+        );
+        ok(&input);
+        for (event, payload) in reports {
+            setup.fixture.report(&tab, event, payload.clone());
+        }
+
+        let mut stream = setup.send(Uuid::now_v7(), 0);
+        let target = setup.fixture.launch.recv_timeout(BOUND).unwrap();
+        setup.confirm(&target, setup.source_transcript.clone());
+        let rollback = setup.fixture.launch.recv_timeout(BOUND).unwrap();
+        setup.confirm(&rollback, setup.source_transcript.clone());
+        let reply = setup.fixture.core.read(&mut *stream);
+        let details = &reply["error"]["details"];
+        assert_eq!(details["outcome"], "rolled_back", "{reply}");
+        details["lost"].clone()
+    }
+
+    #[test]
+    fn a_rolled_back_move_names_the_draft_that_a_turn_of_the_clients_own_followed() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        let mut setup = MoveFixture::new();
+        let notice = json!({"session_id":setup.session,"prompt":NOTICE});
+        let end = json!({"session_id":setup.session});
+        let reports = [("UserPromptSubmit", notice), ("Stop", end)];
+        let lost = lost_after_typing(&mut setup, &reports);
+        assert_eq!(lost, json!(["prompt_input"]));
+    }
+
+    #[test]
+    fn a_rolled_back_move_names_a_line_typed_while_the_last_turn_ran() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        let mut setup = MoveFixture::new();
+        let tab = setup.started["terminal"].clone();
+        let prompt = json!({"session_id":setup.session,"prompt":"Fix the build"});
+        setup.fixture.report(&tab, "UserPromptSubmit", prompt);
+        let end = json!({"session_id":setup.session});
+        let lost = lost_after_typing(&mut setup, &[("Stop", end)]);
+        assert_eq!(lost, json!(["prompt_input"]));
+    }
+
     #[test]
     fn a_wrong_target_transcript_rolls_back_account_model_and_effort() {
         if std::env::consts::OS != "linux" {
@@ -2033,7 +2266,7 @@ fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let mut store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(29));
+    assert_eq!(status.schema_version, Some(33));
     let connection = Connection::open(database).unwrap();
     let v12_backup: String = connection
         .query_row(

@@ -85,7 +85,8 @@ struct Prepared {
     ids: plan::Ids,
     view: ImportPreview,
     paths: Vec<ade_platform::FileId>,
-    unchanged: bool,
+    /// What a confirmation did when it left no receipt in the store.
+    unrecorded: Option<ImportReceipt>,
 }
 
 // A session can start while the owner reviews quotas. Only the live ranking
@@ -148,7 +149,7 @@ impl Service {
                 ids,
                 view,
                 paths: plan.paths,
-                unchanged: false,
+                unrecorded: None,
             });
             Ok(displayed)
         })()
@@ -177,8 +178,8 @@ impl Service {
                 .iter_mut()
                 .find(|item| item.view.preview_id == id)
                 .ok_or(ImportError::Decision("preview_expired"))?;
-            if preview.unchanged {
-                return Ok(None);
+            if let Some(receipt) = &preview.unrecorded {
+                return Ok(Err(receipt.clone()));
             }
             if !preview.view.ready {
                 return Err(ImportError::Decision("choices_required"));
@@ -198,20 +199,38 @@ impl Service {
             if plan.view != preview.view || plan.paths != preview.paths {
                 return Err(ImportError::Decision("destination_changed"));
             }
-            let receipt =
-                account_import::apply(&tx, id, &plan.accounts, &plan.pins, &plan.roles, plan.at)?;
+            for role in &plan.roles {
+                if !self
+                    .history_session_allowed(&store, role.pending.client, &role.pending.session_id)
+                    .map_err(|_| ImportError::Decision("destination_changed"))?
+                {
+                    return Err(ImportError::Decision("destination_changed"));
+                }
+            }
+            let receipt = account_import::apply(
+                &tx,
+                id,
+                &plan.accounts,
+                &plan.pins,
+                &plan.roles,
+                &plan.languages,
+                plan.at,
+            )?;
             let settings = plan
                 .pins
                 .iter()
                 .map(|pin| store.project_accounts(&pin.project_id))
                 .collect::<Result<Vec<_>, _>>()?;
             tx.commit().map_err(StoreError::from)?;
-            preview.unchanged = receipt == ImportReceipt::default();
-            Ok(Some((receipt, plan, settings)))
+            let recorded =
+                !(plan.accounts.is_empty() && plan.pins.is_empty() && plan.roles.is_empty());
+            preview.unrecorded = (!recorded).then(|| receipt.clone());
+            Ok(Ok((receipt, plan, settings)))
         })()
         .map_err(ImportError::wire)?;
-        let Some((receipt, plan, settings)) = plan else {
-            return Ok(ImportReceipt::default());
+        let (receipt, plan, settings) = match plan {
+            Ok(written) => written,
+            Err(receipt) => return Ok(receipt),
         };
         let mut gates = Vec::new();
         for (row, added) in plan.accounts {
@@ -230,6 +249,20 @@ impl Service {
             gates.push(crate::pty::GateScope::Project(settings.project_id.clone()));
             self.hub
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);
+        }
+        for language in &receipt.languages {
+            if plan
+                .roles
+                .iter()
+                .any(|role| role.row.id == language.role_id)
+            {
+                continue;
+            }
+            if let Ok(Some(mut role)) = store.role(&language.role_id) {
+                self.pty.live_role_view(&store, &mut role);
+                self.hub
+                    .publish(SubscriptionData::RoleUpdated { role }, None);
+            }
         }
         for role in plan.roles {
             let event = if role.new {

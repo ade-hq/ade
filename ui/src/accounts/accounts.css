@@ -462,7 +462,8 @@
 }
 
 .accounts-form input[type="radio"],
-.accounts-form input[type="checkbox"] {
+.accounts-form input[type="checkbox"],
+.account-plan input[type="checkbox"] {
   flex-shrink: 0;
   inline-size: 1.25rem;
   block-size: 1.25rem;
@@ -631,6 +632,12 @@
   padding-inline: var(--space-1);
   font-size: var(--text-sm);
   font-weight: 600;
+}
+
+.accounts-found-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }
 
 .accounts-found .candidates[hidden] {
@@ -899,7 +906,7 @@
   overflow: auto;
 }
 
-.account-import :is(fieldset, article, label, code, p, h4, select) {
+.account-import :is(fieldset, article, label, code, p, h4) {
   min-inline-size: 0;
 }
 
@@ -948,7 +955,7 @@
   margin-inline-end: var(--space-2);
 }
 
-.account-import :is(input:not([type="checkbox"]), select) {
+.account-import input:not([type="checkbox"]) {
   display: block;
   max-inline-size: 100%;
 }

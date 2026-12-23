@@ -57,6 +57,11 @@
   gap: 0 var(--space-1);
 }
 
+.model-catalog-status > [role="status"] {
+  min-inline-size: 0;
+  overflow-wrap: normal;
+}
+
 .model-catalog-refresh {
   border: none;
   padding: 0;
@@ -72,7 +77,8 @@
 }
 
 .dropdown[data-has-footer] .dropdown-option-label,
-.dropdown[data-has-footer] .dropdown-option-hint {
+.dropdown[data-has-footer] .dropdown-option-hint,
+.model-effort-picker .dropdown-option-label {
   overflow: hidden;
   overflow-wrap: normal;
   text-overflow: ellipsis;

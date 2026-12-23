@@ -68,6 +68,46 @@ linux_only() {
   }
 }
 
+# The runner image points apt at this list: Azure's Ubuntu mirror with priority 1, then
+# archive.ubuntu.com and security.ubuntu.com. apt asks the lowest number first and goes on to the
+# next mirror only when a request fails, so a mirror that stalls is asked again and again.
+mirror_list=/etc/apt/apt-mirrors.txt
+
+# The mirrors of that list in the order apt asks them.
+mirror_order() {
+  awk -F'\t' 'NF && !/^#/ {
+    priority = 999999
+    if (match($2, /priority:[0-9]+/)) priority = substr($2, RSTART + 9, RLENGTH - 9)
+    print priority "\t" $1
+  }' "$mirror_list" | sort -n | cut -f2 | paste -sd' '
+}
+
+# Runs one apt-get command up to three times. $2 holds the time limit of each attempt in seconds;
+# the limit is inside sudo, so apt-get itself ends and frees its lock. After an attempt that
+# reached its limit, the mirror with priority 1 moves behind the others.
+apt_attempts() {
+  local what=$1 limit status reason attempt=0
+  local -a limits
+  read -ra limits <<<"$2"
+  shift 2
+  for limit in "${limits[@]}"; do
+    attempt=$((attempt + 1))
+    [[ ! -f $mirror_list ]] ||
+      echo "apt $what, attempt $attempt: limit $limit s, mirrors in order: $(mirror_order)"
+    status=0
+    apt_part "$what, attempt $attempt" \
+      sudo timeout --kill-after=10s "${limit}s" apt-get "$@" || status=$?
+    [[ $status -ne 0 ]] || return 0
+    reason="apt-get failed with exit status $status"
+    if [[ $status -eq 124 || $status -eq 137 ]]; then
+      reason="time limit reached (exit status $status)"
+      [[ ! -f $mirror_list ]] || sudo sed -i 's/priority:1$/priority:4/' "$mirror_list"
+    fi
+    echo "apt $what, attempt $attempt: $reason" >&2
+  done
+  return "$status"
+}
+
 # One part of apt_install. apt's output goes to a file, shown only in its last lines on failure;
 # errors go to the job log. Prints the seconds and returns the command's status.
 apt_part() {
@@ -75,6 +115,9 @@ apt_part() {
   shift
   "$@" >"$log" || status=$?
   echo "apt $what: $((SECONDS - start)) s"
+  local hosts
+  hosts=$(sed -nE 's#^(Get|Hit|Ign|Err):[0-9]+ (https?://[^/ ]+).*#\2#p' "$log" | sort -u | paste -sd' ')
+  [[ -z $hosts ]] || echo "apt $what: asked $hosts"
   [[ $status -eq 0 ]] || tail -n 20 "$log"
   return "$status"
 }
@@ -160,10 +203,13 @@ apt_install() {
   grep -rh '^deb\|^URIs' /etc/apt/sources.list /etc/apt/sources.list.d/
   echo 'Active apt sources for ADE:'
   grep -h '^deb\|^URIs' "$ubuntu_sources"
-  sudo apt-get "${sources[@]}" -o APT::Update::Error-Mode=any update
+  apt_attempts update '60 60 60' "${sources[@]}" -o APT::Update::Error-Mode=any update || {
+    echo 'apt could not update the package lists in 3 attempts' >&2
+    exit 1
+  }
   # Not -qq: the last lines of a failed download then show what it was fetching.
-  local -a install=("${sources[@]}" install -y -q --no-install-recommends) limit
-  local attempt status reason archives='' uris
+  local -a install=("${sources[@]}" install -y -q --no-install-recommends)
+  local archives='' uris
   if [[ -n $restored ]]; then
     name_package_entry "$@"
     eval "$(apt-config shell archives Dir::Cache::archives/d)"
@@ -171,23 +217,10 @@ apt_install() {
     uris=$(sudo apt-get "${install[@]}" -o Acquire::ForceHash=SHA256 --print-uris "$@") || uris=''
     reuse_packages "$archives" "$uris" "$restored"
   fi
-  # Download alone first: it is safe to stop, and the cache keeps what has arrived. The limit is
-  # inside sudo, so apt-get itself ends and frees its lock. The last attempt has none, so that a
-  # slow download that works still passes; the job's limit bounds it.
-  for attempt in 1 2 3; do
-    limit=()
-    [[ $attempt -eq 3 ]] || limit=(timeout --kill-after=10s 90s)
-    status=0
-    apt_part "download, attempt $attempt" \
-      sudo "${limit[@]}" apt-get "${install[@]}" --download-only "$@" || status=$?
-    [[ $status -ne 0 ]] || break
-    reason="apt-get failed with exit status $status"
-    if [[ ${#limit[@]} -gt 0 && ($status -eq 124 || $status -eq 137) ]]; then
-      reason="time limit reached (exit status $status)"
-    fi
-    echo "apt download, attempt $attempt: $reason" >&2
-  done
-  [[ $status -eq 0 ]] || {
+  # Download alone first: it is safe to stop, and the cache keeps what has arrived. The last
+  # attempt has the longest limit, so that a slow download that works still passes. All six limits
+  # end before the shortest job limit of 15 minutes, so that the job fails with a reason.
+  apt_attempts download '90 90 180' "${install[@]}" --download-only "$@" || {
     echo 'apt could not download the ADE system packages in 3 attempts' >&2
     exit 1
   }

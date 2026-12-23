@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::{Result, Service, get, needs_confirm, own_skills};
 use crate::{
+    claude::ProfileScope,
     homes::{
         ProjectionError, StdFs,
         activate::NoSeam,
@@ -116,12 +117,6 @@ pub(super) fn record_home(record: &AccountRecord) -> AccountHome {
     account_home(&record.account, record.canonical.as_path())
 }
 
-fn codex_home(record: &AccountRecord) -> Option<&Path> {
-    (record.account.client == AccountClient::Codex)
-        .then(|| record.account.home.canonical_path.as_deref().map(Path::new))
-        .flatten()
-}
-
 /// The engine's state as the wire shows it: paths without key paths, each once.
 pub(crate) fn wire_state(
     state: &ProjectionState,
@@ -184,7 +179,7 @@ impl Service {
     ) -> std::result::Result<Outcome, ProjectionError> {
         let lock = self.accounts.projections.lock(&home.account_id);
         let finder = self.accounts.projections.finder(&self.platform);
-        let core = std::env::current_exe()
+        let core = ade_platform::own_exe()
             .map_err(|_| ProjectionError::new(crate::homes::Reason::Io, "core"))?;
         let git = RunnerGit(&self.git);
         // Only a generation reads the projects; the drift check runs under the store's lock.
@@ -216,7 +211,7 @@ impl Service {
             },
             memory,
             seam: &NoSeam,
-            core: &core,
+            core,
         };
         let before = service::run(&ctx, home, Action::Get).ok();
         let outcome = service::run(&ctx, home, action);
@@ -361,6 +356,7 @@ impl Service {
         });
         if let Some(record) = record
             && record.account.projection == Projection::Ade
+            && self.check_account_home(&record).is_ok()
         {
             let _ = self.projection(&record_home(&record), Action::Drift);
         }
@@ -379,18 +375,20 @@ impl Service {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        for home in queued {
-            let _ = self.projection(&home, Action::Drift);
-        }
         let records = self
             .store_handle()
             .and_then(|store| store.lock().expect("store poisoned").accounts().ok())
             .unwrap_or_default();
-        for record in records
-            .into_iter()
-            .filter(|record| record.account.projection == Projection::Ade)
-        {
+        for record in records.into_iter().filter(|record| {
+            record.account.projection == Projection::Ade && self.check_account_home(record).is_ok()
+        }) {
             let home = record_home(&record);
+            if queued
+                .iter()
+                .any(|pending| pending.account_id == home.account_id)
+            {
+                let _ = self.projection(&home, Action::Drift);
+            }
             let due = matches!(
                 self.projection(&home, Action::Get),
                 Ok(Outcome::State(ref state)) if state.state == StateName::Waiting
@@ -418,6 +416,7 @@ impl Service {
         };
         if record.account.projection != Projection::Ade
             || record.account.client != AccountClient::Codex
+            || self.check_account_home(&record).is_err()
         {
             return false;
         }
@@ -426,47 +425,73 @@ impl Service {
 
     /// Whether Codex has saved approval for ADE's SessionStart hook in this home, in `hooks.json`
     /// or as the hook a launch carries. An older Codex runs no launch hook, whatever its config
-    /// says, so the launch approval counts only with `launch_hooks`.
+    /// says, so the launch approval counts only with `launch_hooks`. An approval saved in another
+    /// folder than the registered one is not read.
     pub(crate) fn codex_hook_approved(
         &self,
         record: &AccountRecord,
         launch_hooks: impl FnOnce() -> bool,
     ) -> bool {
-        let home = record.account.home.canonical_path.as_deref();
-        home.is_some_and(|home| self.codex_home_approved(Path::new(home), launch_hooks))
+        self.codex_account_home(record)
+            .is_some_and(|home| self.codex_approval_saved(home, launch_hooks))
     }
 
+    /// The same for a running generation, which knows its account's folder without the record.
     pub(crate) fn codex_home_approved(
         &self,
+        profile: &ProfileScope,
         home: &Path,
         launch_hooks: impl FnOnce() -> bool,
     ) -> bool {
+        profile.current() && self.codex_approval_saved(home, launch_hooks)
+    }
+
+    fn codex_approval_saved(&self, home: &Path, launch_hooks: impl FnOnce() -> bool) -> bool {
         let paths = &self.platform.paths;
         let fs = StdFs::new(paths.clone());
         codex_hooks::session_start_approved(&fs, home, &paths.dirs().data) == Some(true)
             || (codex_hooks::scoped_session_start_approved(&fs, home) && launch_hooks())
     }
 
+    /// The folder of a Codex account, while it is still the registered one.
+    fn codex_account_home<'a>(&self, record: &'a AccountRecord) -> Option<&'a Path> {
+        let home = record.account.home.canonical_path.as_deref()?;
+        (record.account.client == AccountClient::Codex && self.check_account_home(record).is_ok())
+            .then(|| Path::new(home))
+    }
+
     /// Whether the next launch on this account opens Codex's question about ADE's hooks. Every
-    /// launch carries them, whoever the home's configuration belongs to.
+    /// launch carries them, whoever the home's configuration belongs to. In a replaced folder
+    /// nothing starts, so no question is announced.
     pub(crate) fn codex_will_ask(&self, record: &AccountRecord) -> bool {
-        codex_home(record).is_some_and(|home| {
+        self.codex_question_ahead(record, true)
+    }
+
+    /// `codex_will_ask`, which without `probe` starts no client: a version nobody has read yet
+    /// announces no question.
+    pub(super) fn codex_question_ahead(&self, record: &AccountRecord, probe: bool) -> bool {
+        self.codex_account_home(record).is_some_and(|home| {
             codex_hooks::scoped_review_pending(&StdFs::new(self.platform.paths.clone()), home)
-                && self.codex_takes_launch_hooks()
+                && self.codex_runs_launch_hooks(probe)
         })
     }
 
     /// Whether a launch on this account needs a person first: Codex would ask, or the hook that
-    /// confirms the session is switched off. Nobody answers at an unattended start.
+    /// confirms the session is switched off. Nobody answers at an unattended start. A replaced
+    /// folder has its own refusal and is not counted here.
     pub(crate) fn codex_needs_person(&self, record: &AccountRecord) -> bool {
         self.codex_will_ask(record)
-            || (codex_home(record).is_some()
+            || (self.codex_account_home(record).is_some()
                 && !self.codex_hook_approved(record, || true)
                 && self.codex_takes_launch_hooks())
     }
 
     /// Whether the Codex a launch would start takes ADE's hooks on its command line.
     pub(crate) fn codex_takes_launch_hooks(&self) -> bool {
+        self.codex_runs_launch_hooks(true)
+    }
+
+    fn codex_runs_launch_hooks(&self, probe: bool) -> bool {
         let Ok(base) = self.platform.shells.base_environment(false) else {
             return false;
         };
@@ -474,6 +499,10 @@ impl Service {
         self.preferred_codex_launcher()
             .or_else(|| super::detection::program(&self.platform, client, &base.env))
             .and_then(|program| {
+                if !probe {
+                    let paths = self.platform.paths.as_ref();
+                    return self.accounts.versions.observed(paths, client, &program);
+                }
                 super::versions::verified_program(
                     self,
                     client,
@@ -498,6 +527,7 @@ impl Service {
         account_id: &str,
     ) -> Result<ProjectionResult> {
         let record = projected(store, account_id)?;
+        self.require_account_home(&record)?;
         let home = record_home(&record);
         let outcome = self
             .projection(&home, Action::Get)
@@ -509,7 +539,9 @@ impl Service {
     }
 
     fn record(&self, store: &Mutex<Store>, account_id: &str) -> Result<AccountRecord> {
-        projected(&store.lock().expect("store poisoned"), account_id)
+        let record = projected(&store.lock().expect("store poisoned"), account_id)?;
+        self.require_account_home(&record)?;
+        Ok(record)
     }
 
     pub(crate) fn projection_apply(
@@ -684,6 +716,7 @@ pub(super) mod fixture {
                         updated_at: timestamp(AT),
                     },
                     limit_failure: None,
+                    profile_retired: false,
                     file_id: paths.file_id(&home).unwrap(),
                     canonical,
                     sole_writer_confirmed_at: None,
@@ -919,6 +952,113 @@ mod tests {
                     "needs a person, {projection:?}: {told}"
                 );
             }
+        }
+    }
+
+    const CODEX_ACCOUNT: &str = "01a254bc-f780-7004-8004-448000000004";
+
+    /// A created Codex account in the store, with a Codex that takes launch hooks.
+    fn codex_account() -> (fixture::Created, AccountRecord) {
+        let created = fixture::created(&[ACCOUNT]);
+        let service = &created.service;
+        let program = service.platform.paths.home().join(".local/bin/codex");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "fixture").unwrap();
+        ade_platform::set_permission_bits(&program, 0o755).unwrap();
+        created.world.register_program(
+            &program,
+            Arc::new(|ctx, _| {
+                ctx.write_out(b"codex-cli 0.178.0\n").unwrap();
+                ctx.exit(0);
+            }),
+        );
+        let mut record = created.records[0].clone();
+        record.account.id = CODEX_ACCOUNT.into();
+        record.account.client = AccountClient::Codex;
+        let store = service.store_handle().unwrap();
+        store
+            .lock()
+            .unwrap()
+            .change_accounts(&[crate::store::Change::PutAccount(&record)])
+            .unwrap();
+        (created, record)
+    }
+
+    /// Saves the trust as Codex does: a new `config.toml` renamed over the old one.
+    fn trust_all(home: &Path) {
+        let config: String = LAUNCH_HOOKS
+            .iter()
+            .map(|label| {
+                format!(
+                    "[hooks.state.'/<session-flags>/config.toml:{label}:0:0']\ntrusted_hash = 'x'\n"
+                )
+            })
+            .collect();
+        let next = home.join("config.toml.next");
+        std::fs::write(&next, config).unwrap();
+        std::fs::rename(&next, home.join("config.toml")).unwrap();
+    }
+
+    fn home_approved(service: &Service, record: &AccountRecord) -> bool {
+        let directory = crate::claude::ProfileDirectory::registered(record);
+        let profile = ProfileScope::Bound(service.platform.paths.clone(), directory);
+        service.codex_home_approved(&profile, record.canonical.as_path(), || true)
+    }
+
+    #[test]
+    fn a_trust_codex_saves_keeps_the_folder_and_ends_the_question() {
+        // Without LOCALAPPDATA the fake Windows has no default Codex location to find.
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
+        let (created, record) = codex_account();
+        let service = &created.service;
+        let home = record.canonical.as_path();
+        std::fs::write(home.join("config.toml"), "model = 'fixture'\n").unwrap();
+        assert!(service.check_account_home(&record).is_ok());
+        assert!(service.codex_will_ask(&record));
+        assert!(service.codex_needs_person(&record));
+        assert!(service.codex_trust_pending(CODEX_ACCOUNT, true));
+        assert!(!service.codex_hook_approved(&record, || true));
+        assert!(!home_approved(service, &record));
+
+        trust_all(home);
+        assert!(service.check_account_home(&record).is_ok());
+        assert!(service.codex_hook_approved(&record, || service.codex_takes_launch_hooks()));
+        assert!(home_approved(service, &record));
+        assert!(!service.codex_will_ask(&record));
+        assert!(!service.codex_needs_person(&record));
+        assert!(!service.codex_trust_pending(CODEX_ACCOUNT, true));
+    }
+
+    #[test]
+    fn a_trust_in_a_replaced_folder_counts_for_nothing_and_asks_nothing() {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
+        let (created, record) = codex_account();
+        let service = &created.service;
+        let home = record.canonical.as_path();
+        trust_all(home);
+        assert!(service.codex_hook_approved(&record, || true));
+        assert!(home_approved(service, &record));
+
+        std::fs::rename(home, home.with_extension("parked")).unwrap();
+        std::fs::create_dir(home).unwrap();
+        // Also without a saved trust the folder's own refusal is what the person sees.
+        for trusted in [false, true] {
+            if trusted {
+                trust_all(home);
+            }
+            assert!(service.check_account_home(&record).is_err());
+            assert!(!service.codex_hook_approved(&record, || true), "{trusted}");
+            assert!(!home_approved(service, &record), "{trusted}");
+            assert!(!service.codex_will_ask(&record), "{trusted}");
+            assert!(!service.codex_needs_person(&record), "{trusted}");
+            assert!(
+                !service.codex_trust_pending(CODEX_ACCOUNT, true),
+                "{trusted}"
+            );
         }
     }
 }

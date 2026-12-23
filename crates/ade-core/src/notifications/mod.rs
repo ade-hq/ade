@@ -7,6 +7,7 @@ pub(crate) use agent::claude_hooks;
 mod telegram;
 #[cfg(test)]
 mod tests;
+mod turns;
 mod waiting;
 
 use std::{
@@ -33,7 +34,8 @@ use crate::{
 };
 
 pub(crate) use agent::Agent;
-pub(crate) use waiting::Asks;
+pub(crate) use turns::Typed;
+pub(crate) use waiting::{Asks, Language};
 
 const TOKEN_ACCOUNT: &str = "notifications:telegram";
 const PAIR_LIFETIME: Duration = Duration::from_secs(300);
@@ -264,7 +266,7 @@ impl Notifications {
             message.render(Reason::Approval),
             None,
             "Open the request",
-            Some(&card.id),
+            Some(crate::remote::waiting_address(&card.id)),
         );
     }
 
@@ -315,14 +317,7 @@ impl Notifications {
                         3,
                         format!(
                             "started a new session: ADE cannot resume sessions with this version of {}",
-                            match entry.client {
-                                crate::wire::agents::AccountClient::ClaudeCode => "Claude Code",
-                                crate::wire::agents::AccountClient::Codex => "Codex",
-                                crate::wire::agents::AccountClient::QwenCode => "Qwen Code",
-                                crate::wire::agents::AccountClient::Antigravity =>
-                                    "Antigravity CLI",
-                                crate::wire::agents::AccountClient::OpenCode2 => "OpenCode 2",
-                            }
+                            agent::client_name(entry.client)
                         ),
                     ),
                     RestoreOutcome::Removed => (4, "role or project removed".into()),
@@ -382,7 +377,7 @@ impl Notifications {
         self.deliver_labelled(service, reason, rendered, link, "Open terminal", None);
     }
 
-    /// `row` is the row of the list of what waits that a press on the desktop's notice opens.
+    /// `address` is what a press on the desktop's notice opens in ADE's window.
     fn deliver_labelled(
         &self,
         service: &Arc<Service>,
@@ -390,9 +385,8 @@ impl Notifications {
         rendered: (String, String),
         link: Option<String>,
         label: &'static str,
-        row: Option<&str>,
+        address: Option<String>,
     ) {
-        let address = row.map(crate::remote::waiting_address);
         let (channels, binding) = {
             let inner = self.inner.lock().expect("notifications poisoned");
             (inner.settings.channels, inner.settings.binding.clone())

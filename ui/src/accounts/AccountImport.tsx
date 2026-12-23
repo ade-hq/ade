@@ -1,5 +1,7 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
+import { languageName } from "../core/answer-language";
+import { permissionName } from "../core/role-permission";
 import { pickPolicySetting, settingText } from "../core/settings-registry";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
@@ -12,6 +14,7 @@ import type {
   Common_AccountKind,
   Common_AccountOverage,
 } from "../ipc/wire.generated";
+import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
 import { PercentField } from "./AccountPlanEditor";
 import { pickJsonFile } from "./folderPicker";
@@ -182,6 +185,24 @@ function reason(key: string): string {
     : text.reasons.failed;
 }
 
+/** What the import does with the role's answer language, named in the file. */
+function languageLine(
+  role: string,
+  found: NonNullable<Preview["roles"][number]["language"]>,
+): string {
+  const words = text.language;
+  switch (found.status) {
+    case "copied":
+      return words.copied(languageName(found.answer_language));
+    case "kept":
+      return words.kept(languageName(found.answer_language));
+    case "unknown":
+      return words.unknown(role);
+    case "client_unavailable":
+      return words.clientUnavailable;
+  }
+}
+
 function disposition(key: string): string {
   return Object.hasOwn(text.dispositions, key)
     ? text.dispositions[key as keyof typeof text.dispositions]
@@ -207,6 +228,28 @@ function FieldPath(props: { path: string }) {
         )}
       </For>
     </code>
+  );
+}
+
+/** A choice of a row under its label; the first option leaves it open. */
+function ImportChoice<T extends string>(props: {
+  label: string;
+  value: T | null | undefined;
+  options: DropdownOption<T | "">[];
+  change: (value: T | null) => void;
+}) {
+  const id = createUniqueId();
+  return (
+    <div class="project-account-field">
+      <label for={id}>{props.label}</label>
+      <Dropdown<T | "">
+        id={id}
+        label={props.label}
+        value={props.value ?? ""}
+        options={[{ value: "", label: text.choose }, ...props.options]}
+        onChange={(value) => props.change(value === "" ? null : value)}
+      />
+    </div>
   );
 }
 
@@ -794,35 +837,25 @@ export function AccountImport(props: { actions: AccountActions }) {
                                 </label>
                                 <Show when={!picked()?.skip}>
                                   <Show when={row.replacement_required}>
-                                    <label>
-                                      {text.replacement}
-                                      <select
-                                        value={picked()?.replacement ?? ""}
-                                        onChange={(event) =>
-                                          account(index(), {
-                                            replacement:
-                                              event.currentTarget.value || null,
-                                          })
-                                        }
-                                      >
-                                        <option value="">{text.choose}</option>
-                                        <For
-                                          each={result().account_options.filter(
-                                            (item) =>
-                                              item.client === "qwen_code" &&
-                                              !item.selection.startsWith(
-                                                "source:",
-                                              ),
-                                          )}
-                                        >
-                                          {(item) => (
-                                            <option value={item.selection}>
-                                              {item.label} · {item.home}
-                                            </option>
-                                          )}
-                                        </For>
-                                      </select>
-                                    </label>
+                                    <ImportChoice
+                                      label={text.replacement}
+                                      value={picked()?.replacement}
+                                      options={result()
+                                        .account_options.filter(
+                                          (item) =>
+                                            item.client === "qwen_code" &&
+                                            !item.selection.startsWith(
+                                              "source:",
+                                            ),
+                                        )
+                                        .map((item) => ({
+                                          value: item.selection,
+                                          label: `${item.label} · ${item.home}`,
+                                        }))}
+                                      change={(replacement) =>
+                                        account(index(), { replacement })
+                                      }
+                                    />
                                   </Show>
                                   <Show when={row.review}>
                                     <label>
@@ -858,49 +891,28 @@ export function AccountImport(props: { actions: AccountActions }) {
                                         }
                                       />
                                     </label>
-                                    <label>
-                                      {text.kind}
-                                      <select
-                                        value={picked()?.kind ?? ""}
-                                        onChange={(event) =>
-                                          account(index(), {
-                                            kind: (event.currentTarget.value ||
-                                              null) as Common_AccountKind | null,
-                                          })
-                                        }
-                                      >
-                                        <option value="">{text.choose}</option>
-                                        <For each={kinds}>
-                                          {(kind) => (
-                                            <option value={kind}>
-                                              {text.kinds[kind]}
-                                            </option>
-                                          )}
-                                        </For>
-                                      </select>
-                                    </label>
-                                    <label>
-                                      {text.overage}
-                                      <select
-                                        value={picked()?.overage ?? ""}
-                                        onChange={(event) =>
-                                          account(index(), {
-                                            overage: (event.currentTarget
-                                              .value ||
-                                              null) as Common_AccountOverage | null,
-                                          })
-                                        }
-                                      >
-                                        <option value="">{text.choose}</option>
-                                        <For each={overages}>
-                                          {(overage) => (
-                                            <option value={overage}>
-                                              {text.overages[overage]}
-                                            </option>
-                                          )}
-                                        </For>
-                                      </select>
-                                    </label>
+                                    <ImportChoice
+                                      label={text.kind}
+                                      value={picked()?.kind}
+                                      options={kinds.map((kind) => ({
+                                        value: kind,
+                                        label: text.kinds[kind],
+                                      }))}
+                                      change={(kind) =>
+                                        account(index(), { kind })
+                                      }
+                                    />
+                                    <ImportChoice
+                                      label={text.overage}
+                                      value={picked()?.overage}
+                                      options={overages.map((overage) => ({
+                                        value: overage,
+                                        label: text.overages[overage],
+                                      }))}
+                                      change={(overage) =>
+                                        account(index(), { overage })
+                                      }
+                                    />
                                     <Show
                                       when={
                                         row.issue === "choose_client_default" ||
@@ -1209,6 +1221,28 @@ export function AccountImport(props: { actions: AccountActions }) {
                               <Show when={row.effort_deferred}>
                                 <p>{text.effortDeferred}</p>
                               </Show>
+                              <Show when={row.language}>
+                                {(found) => (
+                                  <p
+                                    class={
+                                      found().status === "unknown"
+                                        ? "accounts-warning"
+                                        : undefined
+                                    }
+                                  >
+                                    {languageLine(row.title, found())}
+                                  </p>
+                                )}
+                              </Show>
+                              <Show when={row.permission}>
+                                {(permission) => (
+                                  <p>
+                                    {text.permission.row(
+                                      permissionName(permission()),
+                                    )}
+                                  </p>
+                                )}
+                              </Show>
                               <Show when={row.issue}>
                                 {(issue) => (
                                   <p class="accounts-warning">
@@ -1237,27 +1271,19 @@ export function AccountImport(props: { actions: AccountActions }) {
                                 <Show
                                   when={row.project_id && !picked()?.project_id}
                                   fallback={
-                                    <label>
-                                      {text.project}
-                                      <select
-                                        value={picked()?.project_id ?? ""}
-                                        onChange={(event) =>
-                                          role(index(), {
-                                            project_id:
-                                              event.currentTarget.value || null,
-                                          })
-                                        }
-                                      >
-                                        <option value="">{text.choose}</option>
-                                        <For each={result().projects}>
-                                          {(project) => (
-                                            <option value={project.id}>
-                                              {project.name}
-                                            </option>
-                                          )}
-                                        </For>
-                                      </select>
-                                    </label>
+                                    <ImportChoice
+                                      label={text.project}
+                                      value={picked()?.project_id}
+                                      options={result().projects.map(
+                                        (project) => ({
+                                          value: project.id,
+                                          label: project.name,
+                                        }),
+                                      )}
+                                      change={(project_id) =>
+                                        role(index(), { project_id })
+                                      }
+                                    />
                                   }
                                 >
                                   <p>
@@ -1293,36 +1319,26 @@ export function AccountImport(props: { actions: AccountActions }) {
                                     {text.useKey}
                                   </button>
                                 </Show>
-                                <label>
-                                  {text.roleAccount}
-                                  <select
-                                    value={picked()?.account ?? ""}
-                                    onChange={(event) =>
-                                      role(index(), {
-                                        account:
-                                          event.currentTarget.value || null,
-                                      })
-                                    }
-                                  >
-                                    <option value="">{text.choose}</option>
-                                    <For each={result().account_options}>
-                                      {(option) => (
-                                        <option value={option.selection}>
-                                          {option.label} ·{" "}
-                                          {
-                                            strings.accounts.clients[
-                                              option.client
-                                            ]
-                                          }
-                                          {option.selection ===
-                                          row.suggested_account
-                                            ? ` · ${text.suggested}`
-                                            : ""}
-                                        </option>
-                                      )}
-                                    </For>
-                                  </select>
-                                </label>
+                                <ImportChoice
+                                  label={text.roleAccount}
+                                  value={picked()?.account}
+                                  options={result().account_options.map(
+                                    (option) => ({
+                                      value: option.selection,
+                                      label: [
+                                        option.label,
+                                        strings.accounts.clients[option.client],
+                                        ...(option.selection ===
+                                        row.suggested_account
+                                          ? [text.suggested]
+                                          : []),
+                                      ].join(" · "),
+                                    }),
+                                  )}
+                                  change={(account) =>
+                                    role(index(), { account })
+                                  }
+                                />
                               </Show>
                             </article>
                           );
@@ -1376,6 +1392,32 @@ export function AccountImport(props: { actions: AccountActions }) {
                 <p role="status">
                   {text.receipt(done().accounts, done().pins, done().roles)}
                 </p>
+                <Show when={done().languages?.length}>
+                  <p>{text.language.saved}</p>
+                  <ul>
+                    <For each={done().languages}>
+                      {(entry) => (
+                        <li>
+                          <span translate="no">{entry.title}</span>:{" "}
+                          {languageName(entry.answer_language)}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+                <Show when={done().permissions?.length}>
+                  <p>{text.permission.saved}</p>
+                  <ul>
+                    <For each={done().permissions}>
+                      {(entry) => (
+                        <li>
+                          <span translate="no">{entry.title}</span>:{" "}
+                          {permissionName(entry.permission)}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
                 <button
                   type="button"
                   class="quiet"

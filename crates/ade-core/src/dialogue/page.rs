@@ -105,6 +105,44 @@ fn read_line(
     Ok((consumed, kept))
 }
 
+/// Whether a line from `from` on yields an item that `wanted` accepts. Only lines with `mark`
+/// are decoded, so a long record costs one read. A last line without its end was cut off or is
+/// being written, and may be the wanted one wherever it stops: an error, not a no.
+pub(super) fn any(
+    path: &Path,
+    source: &dyn Source,
+    from: u64,
+    mark: &[u8],
+    wanted: impl Fn(&DialogueItem) -> bool,
+) -> io::Result<bool> {
+    let options = ReadOptions::default();
+    let mut file = open(path, options)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut reader = BufReader::with_capacity(CHUNK as usize, file);
+    let mut line = Vec::new();
+    let mut position = from;
+    loop {
+        let (consumed, kept) = read_line(&mut reader, &mut line, options)?;
+        if consumed == 0 {
+            return Ok(false);
+        }
+        if kept
+            && line.windows(mark.len()).any(|part| part == mark)
+            && source
+                .decode_with(&line, position, options)
+                .iter()
+                .any(&wanted)
+        {
+            return Ok(true);
+        }
+        // A row over `MAX_LINE` is dropped, and is longer than any message looked for here.
+        if kept && line.last() != Some(&b'\n') {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        position += consumed;
+    }
+}
+
 /// Lines from `from` on, oldest first: the follow direction.
 #[cfg(test)]
 pub(super) fn after(

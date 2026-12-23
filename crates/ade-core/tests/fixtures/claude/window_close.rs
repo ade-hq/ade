@@ -459,6 +459,49 @@ fn leaving_the_window_open_restores_the_roles_that_already_stopped() {
     );
 }
 
+/// Event: the app is opened again while both windows of the account take no start, and only one
+/// of them says when it resets. The other one could last longer, so no time is promised.
+#[test]
+fn two_full_windows_give_a_time_only_when_both_have_one() {
+    for week_reset in [None, Some(RESET)] {
+        let mut fixture = Fixture::new(FakeContainment::Cgroup);
+        fixture.account();
+        let first = fixture.start();
+        fixture.verify(&first, "startup");
+        prepare(&mut fixture, Uuid::now_v7());
+        fixture.core.stop(&mut *fixture.connection);
+        let account = first["terminal"]["accounts"][0]["account_id"]
+            .as_str()
+            .unwrap();
+        let read_at = chrono::Utc::now();
+        let soon = read_at + chrono::TimeDelta::hours(1);
+        let reading = json!({
+            "source": "claude_statusline", "read_at": read_at.to_rfc3339(), "verdict": "full",
+            "windows": [
+                {"name":"five_hour","used_percent":98,"resets_at":soon.to_rfc3339(),
+                 "window_minutes":null,"reached":false},
+                {"name":"seven_day","used_percent":99,"resets_at":week_reset,
+                 "window_minutes":null,"reached":false},
+            ]
+        });
+        fixture
+            .db()
+            .execute(
+                "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+                params![account, reading.to_string(), read_at.timestamp_millis()],
+            )
+            .unwrap();
+        restart(&mut fixture);
+        let line = &status(&mut fixture)["restore_summary"][0];
+        assert_eq!(line["state"], "waiting_limit", "{line}");
+        assert_eq!(
+            fixture.listed()[0]["restore_limit"],
+            json!({"resets_at": week_reset})
+        );
+    }
+}
+
 #[test]
 fn a_full_reading_without_a_reset_blocks_resume_only_while_fresh() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);

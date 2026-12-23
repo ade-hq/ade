@@ -4,6 +4,7 @@
 // The demo source implements it, and in the desktop window the core-backed
 // source (core-source.ts) does, with the core's actions on top.
 import { createContext } from "solid-js";
+import { blockedByHold, holdEnded } from "../core/moves";
 import type { StoreStartup } from "../core/store-diagnostics";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -28,6 +29,7 @@ import type {
   Common_ProjectCreationRef,
   Common_TaskMail,
   Common_Terminal,
+  Common_Waits,
   Common_Worktree,
   Session_CloseBehavior,
   Session_RestoreEntry,
@@ -53,6 +55,8 @@ export interface ProjectAgent {
   state: Common_AdapterState | "standalone";
   /** Running, with its session linked only after the first message (ADE-266). */
   firstMessage?: true;
+  /** What it waits for the owner with (docs/contracts/waiting.md). */
+  waits?: Common_Waits["reason"] | "account_held" | "hold_ended";
 }
 
 /**
@@ -129,10 +133,20 @@ export function leadingAgentTerminal(terminals: readonly Common_Terminal[]) {
   );
 }
 
+/** The tab that has waited for the owner the longest, whatever its role. */
+export function longestWaiting(terminals: readonly Common_Terminal[]) {
+  const waiting = terminals.filter((terminal) => terminal.waits);
+  return waiting.sort((a, b) =>
+    a.waits!.since.localeCompare(b.waits!.since),
+  )[0];
+}
+
+/** What the project's card says: a role that waits comes before the leading one. */
 export function leadingAgent(
   terminals: readonly Common_Terminal[],
 ): ProjectAgent | null {
-  const chosen = leadingAgentTerminal(terminals);
+  const waiting = longestWaiting(terminals);
+  const chosen = waiting ?? leadingAgentTerminal(terminals);
   const client = chosen?.hand_session?.client;
   if (client && !chosen?.agent) return { client, state: "standalone" };
   const agent = chosen?.agent;
@@ -140,7 +154,20 @@ export function leadingAgent(
   return {
     client: agent.client,
     state: chosen.state === "lost" ? "unknown" : agent.state,
-    ...(awaitsFirstMessage(chosen) ? { firstMessage: true as const } : {}),
+    ...(waiting?.waits
+      ? {
+          waits:
+            waiting.waits.reason !== "move_blocked"
+              ? waiting.waits.reason
+              : holdEnded(waiting)
+                ? ("hold_ended" as const)
+                : blockedByHold(waiting)
+                  ? ("account_held" as const)
+                  : waiting.waits.reason,
+        }
+      : awaitsFirstMessage(chosen)
+        ? { firstMessage: true as const }
+        : {}),
   };
 }
 
@@ -254,9 +281,23 @@ export interface Repository {
 }
 
 export type CoreConnection =
-  | { state: "connecting" }
+  /** `last` is why there was no core before this try; null on a first one. */
+  | { state: "connecting"; last: { error: unknown } | null }
   | { state: "live" }
   | { state: "failed"; error: unknown; retryInMs: number };
+
+/**
+ * Why there is no core, for as long as that holds: between two tries and
+ * during the next one, which has no `retryInMs` (ADE-507).
+ */
+export function connectionProblem(
+  connection: CoreConnection,
+): { error: unknown; retryInMs: number | null } | null {
+  if (connection.state === "failed") return connection;
+  if (connection.state === "connecting" && connection.last)
+    return { error: connection.last.error, retryInMs: null };
+  return null;
+}
 
 /** The core's own state while connected (core-ipc 3): `ready` when it serves. */
 export type CoreState = "starting" | "ready" | "degraded" | "stopping";
@@ -461,9 +502,32 @@ export interface CreationActions {
   outcome(opId: string): Promise<Result<"operation.get">["operation"]>;
 }
 
+export interface ProfileRecoveryReview {
+  review_id: string;
+  account_id: string;
+  expires_at: string;
+  was_default: boolean;
+  projects: { id: string; name: string }[];
+  roles: { id: string; name: string }[];
+}
+
+export interface ProfileRecoveryRegistration {
+  account_id: string;
+  new_account_id: string;
+  label: string;
+}
+
+/** Negotiated for the local desktop owner. Confirm is a single operation. */
+export interface ProfileRecoveryActions {
+  review(accountId: string): Promise<ProfileRecoveryReview>;
+  confirm(reviewId: string): Promise<ProfileRecoveryRegistration>;
+  cancel(reviewId: string): Promise<{ cancelled: boolean }>;
+}
+
 /** The core's accounts (accounts.md 6.2), live from the `accounts` topic. */
 export interface AccountActions {
   list(): readonly Common_Account[];
+  profileRecovery?(): ProfileRecoveryActions | null;
   /** `rescan` walks the folders again; otherwise a scan under ten minutes old answers. */
   detect(rescan?: boolean): Promise<Result<"account.detect">>;
   importPreview(
@@ -532,6 +596,11 @@ export interface AccountActions {
   modelOptions(
     args: Args<"account.model_options">,
   ): Promise<Result<"account.model_options">>;
+  passiveModelOptions?():
+    | ((
+        args: Args<"account.model_options">,
+      ) => Promise<Result<"account.model_options">>)
+    | null;
   refreshModelOptions(
     args: Args<"account.model_options_refresh">,
   ): Promise<Result<"account.model_options_refresh">>;

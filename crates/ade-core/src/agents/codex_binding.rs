@@ -8,7 +8,10 @@ use std::{
 
 use serde_json::Value;
 
-use super::claude::{Confirmation, Generation, SessionStartEvidence, StartSource};
+use super::{
+    claude::{Confirmation, Generation, SessionStartEvidence, StartSource},
+    turn_end::{Named, TurnOutcome},
+};
 use crate::wire::{
     accounts::{AccountClient, parse_limit_timestamp},
     agents::{
@@ -104,6 +107,37 @@ struct RolloutState {
     usage_limit_completion: bool,
     completed_turn: Option<String>,
     turn_started: Option<i64>,
+    /// The turn ended by itself, without an error.
+    done: bool,
+    /// How the record ended its turn, with the code of an error.
+    end: Option<(TurnOutcome, Option<String>)>,
+}
+
+/// How a turn ended by its closing record. The codes are those of Codex 0.180.0's source
+/// (https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs
+/// `CodexErrorInfo`); a code decides, never the message.
+fn turn_end(payload: &Value) -> Option<(TurnOutcome, Option<String>)> {
+    match payload["type"].as_str()? {
+        "turn_aborted" => return Some((TurnOutcome::Interrupted, None)),
+        "task_complete" | "turn_complete" => {}
+        _ => return None,
+    }
+    if payload["error"].is_null() {
+        return Some((TurnOutcome::Done, None));
+    }
+    let info = &payload["error"]["codex_error_info"];
+    // A code that carries data is an object with the code as its one key.
+    let code = info
+        .as_str()
+        .or_else(|| Some(info.as_object()?.keys().next()?.as_str()));
+    let outcome = match code {
+        Some("cyber_policy" | "bio_policy" | "misalignment_policy_violation") => {
+            TurnOutcome::Refused
+        }
+        Some("unauthorized") => TurnOutcome::SignedOut,
+        _ => TurnOutcome::Failed,
+    };
+    Some((outcome, code.map(str::to_owned)))
 }
 
 /// The display state and whether its record ended a turn at a subscription limit.
@@ -186,18 +220,28 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             usage_limit_completion,
             completed_turn,
             turn_started,
+            done: next == AdapterState::WaitingInput
+                && payload["type"] != "turn_aborted"
+                && payload["error"].is_null(),
+            end: turn_end(payload),
         });
     }
     shown
 }
 
 fn bound_rollout(state: &Generation) -> Option<RolloutState> {
-    if state.binding.session.verification != AdapterVerification::Verified {
+    if state.binding.session.verification != AdapterVerification::Verified
+        || !state.profile.current()
+    {
         return None;
     }
     let id = state.binding.session.id.as_deref()?;
     let path = crate::dialogue::codex::find(&state.home.join("sessions"), id).ok()??;
-    rollout_state(&path)
+    if !state.profile.current() {
+        return None;
+    }
+    let rollout = rollout_state(&path)?;
+    state.profile.current().then_some(rollout)
 }
 
 pub(crate) fn completed_turn_started(state: &Generation, id: &str) -> Option<i64> {
@@ -205,6 +249,28 @@ pub(crate) fn completed_turn_started(state: &Generation, id: &str) -> Option<i64
     (rollout.completed_turn.as_deref() == Some(id))
         .then_some(rollout.turn_started)
         .flatten()
+}
+
+/// When the generation's own process reported the session. The rollout is the session's, so an
+/// earlier record in it belongs to an earlier generation.
+fn bound_at(state: &Generation) -> Option<i64> {
+    let at = state.binding.session.bound_at.as_ref()?.as_deref()?;
+    parse_limit_timestamp(at)
+}
+
+/// Whether the last turn is known to have ended by itself in this generation; `None` when the
+/// generation reported no session: Codex does so with the first message, so it saw no turn. The
+/// rollout outlives the process, so this also answers for an ended generation.
+pub(crate) fn last_turn_done(state: &Generation) -> Option<bool> {
+    if state.binding.session.verification != AdapterVerification::Verified {
+        return None;
+    }
+    let own_end = bound_rollout(state)
+        .filter(|rollout| rollout.done)
+        .zip(bound_at(state));
+    Some(own_end.is_some_and(|(rollout, bound)| {
+        parse_limit_timestamp(&rollout.recorded).is_some_and(|recorded| recorded >= bound)
+    }))
 }
 
 pub(crate) fn running_now(state: &Generation) -> bool {
@@ -237,14 +303,7 @@ pub(crate) fn limit_prompt_at(
     {
         return Err("not_idle");
     }
-    let bound_at = state
-        .binding
-        .session
-        .bound_at
-        .as_ref()
-        .and_then(Option::as_deref)
-        .and_then(parse_limit_timestamp)
-        .ok_or("no_session_id")?;
+    let bound_at = bound_at(state).ok_or("no_session_id")?;
     if !rollout.usage_limit_completion || recorded < bound_at || recorded > at {
         return Err("not_at_limit");
     }
@@ -277,19 +336,52 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) {
     if state.binding.client != AccountClient::Codex || state.binding.state == AdapterState::Ended {
         return;
     }
-    let Some(RolloutState {
-        shown, recorded, ..
-    }) = bound_rollout(state)
-    else {
+    let Some(rollout) = later_rollout(state) else {
         return;
     };
-    if shown == state.binding.state
-        || (state.binding.state == AdapterState::WaitingApproval
-            && recorded <= state.binding.state_since)
+    follow_turn(state, &rollout);
+    if rollout.shown != state.binding.state {
+        state.state(rollout.shown, at);
+    }
+}
+
+/// The record's state, unless an approval shown by the hook is later than it.
+fn later_rollout(state: &Generation) -> Option<RolloutState> {
+    bound_rollout(state).filter(|rollout| {
+        state.binding.state != AdapterState::WaitingApproval
+            || rollout.recorded > state.binding.state_since
+    })
+}
+
+/// Reads the end of the last turn alone, for a generation that ends.
+pub(crate) fn read_turn(state: &mut Generation) {
+    if state.binding.client == AccountClient::Codex
+        && let Some(rollout) = later_rollout(state)
     {
+        follow_turn(state, &rollout);
+    }
+}
+
+/// The end of the last turn, from a record of this generation: Codex names no background work, so
+/// its processes decide.
+fn follow_turn(state: &mut Generation, rollout: &RolloutState) {
+    let Some(recorded) = parse_limit_timestamp(&rollout.recorded) else {
+        return;
+    };
+    if bound_at(state).is_none_or(|bound| recorded < bound) {
         return;
     }
-    state.state(shown, at);
+    match &rollout.end {
+        Some((outcome, code)) => {
+            if state.turn.end.as_ref().is_none_or(|end| end.at != recorded) {
+                state
+                    .turn
+                    .ended(recorded, *outcome, code.as_deref(), Named::default());
+            }
+        }
+        None if rollout.shown == AdapterState::Running => state.turn.began(),
+        None => {}
+    }
 }
 
 #[cfg(test)]
@@ -327,6 +419,7 @@ mod tests {
             usage: None,
             notes: vec![AdapterNote::SessionPending],
             gate_stop: None,
+            profile: None,
         };
         Generation::new_unbound(binding, 1, PathBuf::from("/fixture/codex"))
     }
@@ -594,5 +687,94 @@ mod tests {
         );
         assert!(!observe(&mut state, &done, 2));
         assert_eq!(state.binding.state, AdapterState::Starting);
+    }
+
+    #[test]
+    fn only_a_turn_that_ended_by_itself_is_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = generation();
+        state.home = dir.path().to_path_buf();
+        let start = report(
+            AdapterReportSource::CodexHook,
+            Some("SessionStart"),
+            json!({"session_id": "s-1", "source": "startup"}),
+        );
+        assert!(observe(&mut state, &start, 1));
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let rollout = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
+        // It has begun, and no end of it can be read.
+        assert_eq!(last_turn_done(&state), Some(false));
+        let limit = json!({"codex_error_info": "usage_limit_exceeded"});
+        for (events, done) in [
+            (vec![], Some(false)),
+            (vec![json!({"type": "task_started"})], Some(false)),
+            (
+                vec![
+                    json!({"type": "task_started"}),
+                    json!({"type": "task_complete"}),
+                ],
+                Some(true),
+            ),
+            (
+                vec![
+                    json!({"type": "task_started"}),
+                    json!({"type": "turn_aborted"}),
+                ],
+                Some(false),
+            ),
+            (
+                vec![json!({"type": "task_complete", "error": limit})],
+                Some(false),
+            ),
+            (
+                vec![
+                    json!({"type": "task_complete"}),
+                    json!({"type": "task_started"}),
+                ],
+                Some(false),
+            ),
+        ] {
+            let mut text = format!(
+                "{}\n",
+                json!({"type": "session_meta", "payload": {"id": "s-1"}})
+            );
+            for payload in &events {
+                let at = "2026-12-11T00:00:02.000Z";
+                let line = json!({"timestamp": at, "type": "event_msg", "payload": payload});
+                text.push_str(&format!("{line}\n"));
+            }
+            std::fs::write(&rollout, text).unwrap();
+            assert_eq!(last_turn_done(&state), done, "{events:?}");
+        }
+    }
+
+    #[test]
+    fn a_resumed_generation_does_not_take_the_end_of_an_earlier_one_for_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let rollout = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
+        let meta = json!({"type": "session_meta", "payload": {"id": "s-1"}});
+        let end = |at: &str| json!({"timestamp": at, "type": "event_msg", "payload": {"type": "task_complete"}});
+        let earlier = end("2026-12-11T00:00:02.000Z");
+        std::fs::write(&rollout, format!("{meta}\n{earlier}\n")).unwrap();
+
+        let mut state = generation();
+        state.home = dir.path().to_path_buf();
+        state.binding.session_mode = AdapterSessionMode::Resume;
+        state.binding.session.id = Some("s-1".into());
+        assert_eq!(last_turn_done(&state), None, "it has reported nothing");
+        let resumed = report(
+            AdapterReportSource::CodexHook,
+            Some("SessionStart"),
+            json!({"session_id": "s-1", "source": "resume"}),
+        );
+        let bound = parse_limit_timestamp("2026-12-11T00:01:00.000Z").unwrap();
+        assert!(observe(&mut state, &resumed, bound));
+        assert_eq!(last_turn_done(&state), Some(false));
+        let own = end("2026-12-11T00:01:05.000Z");
+        std::fs::write(&rollout, format!("{meta}\n{earlier}\n{own}\n")).unwrap();
+        assert_eq!(last_turn_done(&state), Some(true));
     }
 }

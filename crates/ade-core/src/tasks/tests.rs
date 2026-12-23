@@ -1907,6 +1907,7 @@ fn worker_stops_use_generation_evidence_and_activity_rearms_the_notice() {
             usage: None,
             notes: Vec::new(),
             gate_stop: None,
+            profile: None,
         };
         let mut adapter = Generation::new_unbound(adapter, 1, core.root.path().into());
         let shared = core.service.store_handle().unwrap();
@@ -2890,11 +2891,14 @@ fn same_maker_exception_refuses_available_account_and_records_active_limit() {
         add_account(&core.database(), &project, &account, "claude_code", 1);
         let home = core.root.path().join("account-home");
         std::fs::create_dir(&home).unwrap();
-        let canonical = home.canonicalize().unwrap();
+        let paths = &core.service.platform.paths;
+        let canonical = paths.canonicalize(&home).unwrap();
+        let file_id = paths.file_id(canonical.as_path()).unwrap();
         let sign_in = serde_json::to_string(&AccountSignIn::default()).unwrap();
         db.execute(
-            "UPDATE accounts SET home_path = ?2, home_canonical = ?2, sign_in = ?3 WHERE id = ?1",
-            params![account, canonical.to_str().unwrap(), sign_in],
+            "UPDATE accounts SET home_path = ?2, home_canonical = ?2, sign_in = ?3,
+             home_file_id = ?4 WHERE id = ?1",
+            params![account, canonical.as_str(), sign_in, file_id.as_str()],
         )
         .unwrap();
         let call = |caller: &Caller, op: &str, args: Value| {

@@ -1,5 +1,6 @@
 //! Owns the service lifetime, one store connection, and the recovery/shutdown order.
 
+mod continuation;
 #[cfg(test)]
 pub(crate) mod dispatch_tests;
 pub(crate) mod duty;
@@ -172,7 +173,7 @@ pub(crate) struct Service {
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(feature = "test-loopback")]
     pub(crate) claude_test_registry: std::sync::OnceLock<url::Url>,
-    #[cfg(feature = "test-loopback")]
+    #[cfg(any(test, feature = "test-loopback"))]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
     pub(crate) approvals: crate::control::approvals::Approvals,
     pub(crate) approval_pending_ms: i64,
@@ -193,11 +194,19 @@ impl Service {
     pub(crate) fn codex_processes(
         &self,
     ) -> Arc<dyn crate::homes::codex_process::Procs + Send + Sync> {
-        #[cfg(feature = "test-loopback")]
+        #[cfg(any(test, feature = "test-loopback"))]
         if let Some(processes) = self.codex_processes.get() {
             return processes.clone();
         }
         Arc::new(crate::homes::codex_process::ProcProcs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_codex_processes(
+        &self,
+        processes: Arc<dyn crate::homes::codex_process::Procs + Send + Sync>,
+    ) {
+        assert!(self.codex_processes.set(processes).is_ok(), "new service");
     }
 
     /// The core's Git runner, for the source repository's reads (homes.md 1.6).
@@ -328,7 +337,7 @@ impl Service {
             hook_test_instance: std::sync::OnceLock::new(),
             #[cfg(feature = "test-loopback")]
             claude_test_registry: std::sync::OnceLock::new(),
-            #[cfg(feature = "test-loopback")]
+            #[cfg(any(test, feature = "test-loopback"))]
             codex_processes: std::sync::OnceLock::new(),
             unit_kind,
             recovery: duty::Duty::default(),
@@ -517,6 +526,7 @@ impl Service {
         let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
         let _ = self.reload_environment(false);
         let opened = opened.and_then(|mut store| {
+            store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
             let status = store.status()?;
@@ -575,7 +585,7 @@ struct Config {
     skip_folder_trust: bool,
     stop_grace: Duration,
     vendor_timeout: Duration,
-    limit_room_percent: u8,
+    limit_room_percent: crate::pick::Room,
     limit_fresh_ms: i64,
     reading_min_interval_ms: i64,
     usage_event_ms: i64,
@@ -744,7 +754,13 @@ impl Config {
                 1,
                 15_000,
             )? as u64),
-            limit_room_percent: number("limit_room_percent", 90, 0, 100)? as u8,
+            // An absent key stays absent: only then the two bounds of room differ (pick.md).
+            limit_room_percent: crate::pick::Room(
+                file.contains_key("limit_room_percent")
+                    .then(|| number("limit_room_percent", 0, 0, 100))
+                    .transpose()?
+                    .map(|percent| percent as u8),
+            ),
             limit_fresh_ms: number("limit_fresh_ms", 300_000, 1, i64::MAX)?,
             reading_min_interval_ms: number("reading_min_interval_ms", 60_000, 1, i64::MAX)?,
             usage_event_ms: number("usage_event_ms", 10_000, 1, i64::MAX)?,
@@ -909,6 +925,8 @@ pub(crate) fn run_service(
     lan_addresses: Option<Vec<Ipv4Addr>>,
     serving: impl FnOnce(&Arc<Service>),
 ) -> Result<(), StartError> {
+    // Reads and keeps the path while the file is certainly the one this core runs from.
+    let _ = ade_platform::own_exe();
     let guard = platform
         .lifetime
         .acquire_instance()
@@ -1160,8 +1178,14 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 clients.spawn_blocking(move || service.mail_tick());
             }
             _ = recovery_tick.tick(), if initialized => {
+                // On a thread of its own: a vendor's reader can take seconds.
+                let standing = service.clone();
+                clients.spawn_blocking(move || standing.pty.look_at_limits(&standing));
                 let service = service.clone();
-                clients.spawn_blocking(move || duty::tick(&service));
+                clients.spawn_blocking(move || {
+                    crate::pty::lifecycle::managed_plan::follow_holds(&service);
+                    duty::tick(&service);
+                });
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

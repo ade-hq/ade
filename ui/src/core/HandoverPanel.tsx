@@ -1,6 +1,7 @@
 // S3-H5: the «Заменить агента» panel (handover.md 5.1, 5.2). It opens under
 // the role tab's header, as the move form does, and asks the core what a
 // target gets before the owner starts (`agent.handover_pack`, 4.2).
+import { isTauri } from "@tauri-apps/api/core";
 import {
   For,
   Match,
@@ -11,6 +12,7 @@ import {
   createSignal,
   createUniqueId,
   onCleanup,
+  onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { createStarts, type Start } from "../accounts/StartAccounts";
@@ -28,6 +30,16 @@ import type {
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
+import {
+  accountName,
+  createLaunchPreview,
+  launchLine,
+  planItem,
+  refusedBeforePress,
+  shownAccount,
+  shownArgs,
+} from "./launch-account";
 import {
   OWNER_NOTE_MAX,
   WAIT_MS,
@@ -37,6 +49,7 @@ import {
   resumeReasons,
 } from "./handover";
 import { PackView } from "./HandoverPack";
+import { ProfileRecovery, profileProblem } from "./ProfileRecovery";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import "./handover.css";
 
@@ -53,13 +66,16 @@ export type HandoverSubmit = {
   args: Omit<Args<"agent.relaunch">, "role_id" | "expect_generation">;
   /** A new session with the pack, rather than the session continued. */
   pack: boolean;
+  /** The chosen account cannot start: shown at once, and nothing is sent. */
+  refusal?: unknown;
   /** «Остановить и применить сейчас» on a working agent: ask first. */
   interrupts: boolean;
 };
 
 type Preview = Common_AdapterHandoverPackPreview;
 type Previewed =
-  | { state: "loading" }
+  /** `last` is the estimate before this one, for the same client. */
+  | { state: "loading"; last?: Preview }
   | { state: "ready"; preview: Preview }
   | { state: "failed" };
 
@@ -101,6 +117,49 @@ function clientReason(start: Start | undefined): string | undefined {
   }
 }
 
+/** A finger's click can come this long after the finger is lifted. */
+const CLICK_WAIT_MS = 400;
+
+/**
+ * A press lands on what it began on. A browser drops the click when the form
+ * moves between pointer-down and pointer-up, so what the form reads meanwhile
+ * is drawn after the press.
+ */
+function createPress() {
+  const [pressed, setPressed] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const endIn = (ms: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => setPressed(false), ms);
+  };
+  const lifted = () => endIn(CLICK_WAIT_MS);
+  // A task later, when the click's own `change` has been handled.
+  const ended = () => endIn(0);
+  window.addEventListener("pointerup", lifted, true);
+  window.addEventListener("pointercancel", ended, true);
+  window.addEventListener("click", ended, true);
+  onCleanup(() => {
+    clearTimeout(timer);
+    window.removeEventListener("pointerup", lifted, true);
+    window.removeEventListener("pointercancel", ended, true);
+    window.removeEventListener("click", ended, true);
+  });
+  return {
+    begin: () => {
+      clearTimeout(timer);
+      setPressed(true);
+    },
+    /** `read`, with its value held while a press lasts. */
+    hold: <T,>(read: () => T): (() => T) => {
+      const held = createMemo<{ value: T }>(
+        (last) => (last && pressed() ? last : { value: read() }),
+        { equals: (a, b) => a.value === b.value },
+      );
+      return () => held().value;
+    },
+  };
+}
+
 export function HandoverPanel(props: {
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
@@ -108,6 +167,8 @@ export function HandoverPanel(props: {
   sandbox?: true;
   /** «Песочница рабочей копии», one of the panel's fields. */
   worktreeSandbox: JSX.Element;
+  /** «Язык ответов», for the client chosen in the panel. */
+  answerLanguage: (client: () => Common_AccountClient) => JSX.Element;
   /** Why no operation of the role may start now, if one may not. */
   blocked: () => string | undefined;
   /** The header's own check of Resume, while the core's answer is missing. */
@@ -123,6 +184,7 @@ export function HandoverPanel(props: {
     title: createUniqueId(),
     client: createUniqueId(),
     account: props.accountFieldId ?? createUniqueId(),
+    profile: createUniqueId(),
     resumeWhy: createUniqueId(),
     noteWhy: createUniqueId(),
     owner: createUniqueId(),
@@ -136,9 +198,35 @@ export function HandoverPanel(props: {
   const [client, setClient] = createSignal<Common_AccountClient>(current());
   const sameClient = () => client() === current();
   /** The account chosen; empty leaves the choice to the role and the order. */
-  const [account, setAccount] = createSignal(
+  const [listed, setListed] = createSignal(
     props.sandbox ? "" : (props.currentAccount() ?? ""),
   );
+  // ADE-485: in a project with a plan the core names the account until the
+  // person picks one here, and only a pick is sent. Empty is «По плану».
+  const planMode = usePlanMode({
+    actions: () => (props.sandbox ? null : props.controls.accounts()),
+    projectId: props.controls.projectId,
+  });
+  const planned = () => planMode() === "managed";
+  const [picked, setPicked] = createSignal<string>();
+  const pickAccount = (id: string) => {
+    setListed(id);
+    setPicked(id);
+  };
+  const account = () =>
+    planned()
+      ? picked() ||
+        shownAccount(launch.preview(), picked() === "") ||
+        (sameClient() ? (props.currentAccount() ?? "") : "")
+      : listed();
+  /**
+   * The account the estimate is asked for. It says whether the session can go on, and the plan's
+   * account follows from that, so for the same client it is the session's own one until a pick.
+   */
+  const estimated = () =>
+    planned() && !picked() && sameClient()
+      ? (props.currentAccount() ?? "")
+      : account();
   const [model, setModel] = createSignal(agent().model ?? "");
   const [effort, setEffort] = createSignal(agent().effort ?? "");
   const [context, setContext] = createSignal<"resume" | "new">();
@@ -148,12 +236,14 @@ export function HandoverPanel(props: {
   const [ownerNote, setOwnerNote] = createSignal("");
   const [showing, setShowing] = createSignal(false);
   let showButton: HTMLButtonElement | undefined;
+  const press = createPress();
 
   const chooseClient = (next: Common_AccountClient) => {
     if (next === client()) return;
     setClient(next);
     const back = next === current();
-    setAccount(back ? (props.currentAccount() ?? "") : "");
+    setListed(back ? (props.currentAccount() ?? "") : "");
+    setPicked(undefined);
     setModel(back ? (agent().model ?? "") : "");
     setEffort(back ? (agent().effort ?? "") : "");
     setShowing(false);
@@ -206,7 +296,7 @@ export function HandoverPanel(props: {
     () => ({
       actions: props.sandbox ? null : props.controls.accounts(),
       chosen: client(),
-      own: sameClient(),
+      own: sameClient() || planned(),
     }),
     ({ actions, chosen, own }) => {
       setDefaultAccount(null);
@@ -231,26 +321,46 @@ export function HandoverPanel(props: {
   );
   const accountOptions = (): DropdownOption<string>[] => {
     const now = Date.now();
-    const listed = accounts().map((each) => ({
+    const rows = accounts().map((each) => ({
       value: each.id,
       label: each.label,
-      hint:
-        sameClient() && each.id === props.currentAccount()
+      hint: recovering(each.id)
+        ? text.profile.attention
+        : sameClient() && each.id === props.currentAccount()
           ? [text.now, limitLine(each, now)].filter(Boolean).join(" · ")
           : limitLine(each, now),
+      disabled: Boolean(recovering(each.id)),
     }));
+    const previous = attemptedProfiles().get(account());
+    if (previous && !rows.some((option) => option.value === account())) {
+      rows.unshift({
+        value: account(),
+        label: previous.label,
+        hint: text.profile.attention,
+        disabled: true,
+      });
+    }
+    if (planned())
+      return [
+        { value: "", label: planItem(launch.preview(), nameOf) },
+        ...rows,
+      ];
     const keepsOwn =
       sameClient() &&
-      listed.some((option) => option.value === props.currentAccount());
+      rows.some((option) => option.value === props.currentAccount());
     return keepsOwn
-      ? listed
-      : [
-          { value: "", label: text.defaultAccount(defaultAccount()) },
-          ...listed,
-        ];
+      ? rows
+      : [{ value: "", label: text.defaultAccount(defaultAccount()) }, ...rows];
+  };
+  const nameOf = (id: string) => accountName(props.controls.accounts(), id);
+  /** The list shows the plan's item until the person's own choice counts. */
+  const shownOption = () => {
+    if (!planned()) return account();
+    const choice = launch.preview()?.choice;
+    return picked() ?? (choice?.applies ? choice.account_id : "");
   };
 
-  const modelOptions = createModelOptions(props.controls.accounts, () =>
+  const readOptions = createModelOptions(props.controls.accounts, () =>
     props.sandbox
       ? undefined
       : {
@@ -260,6 +370,70 @@ export function HandoverPanel(props: {
           role_id: agent().role_id,
         },
   );
+  const modelOptions = {
+    ...readOptions,
+    options: press.hold(readOptions.options),
+    unavailable: press.hold(readOptions.unavailable),
+  };
+  const recoveryScope = createMemo(
+    () => ({
+      client: client(),
+      account: account(),
+      project: props.controls.projectId(),
+      role: agent().role_id,
+      terminal: props.terminal.id,
+      generation: props.terminal.generation,
+      connection: props.controls.client(),
+      actions: props.controls.accounts(),
+    }),
+    {
+      // A status update replaces the terminal snapshot, not the review target.
+      equals: (a, b) =>
+        a.client === b.client &&
+        a.account === b.account &&
+        a.project === b.project &&
+        a.role === b.role &&
+        a.terminal === b.terminal &&
+        a.generation === b.generation &&
+        a.connection === b.connection &&
+        a.actions === b.actions,
+    },
+  );
+  const catalog = () => modelOptions.options()?.catalog;
+  // The negotiated profile reasons join the generated union with the core change.
+  const catalogError = (): string | null | undefined => catalog()?.error;
+  const recoveryAccount = () => {
+    if (client() !== "codex" || catalogError() !== "profile_changed") return;
+    const id = catalog()?.account_id;
+    if (!id || (account() && id !== account())) return;
+    return accounts().find((row) => row.id === id);
+  };
+  const [attemptedProfiles, setAttemptedProfiles] = createSignal(
+    new Map<string, { label: string; status: "pending" | "registered" }>(),
+  );
+  const [attemptedScope, setAttemptedScope] =
+    createSignal<ReturnType<typeof recoveryScope>>();
+  const [freshRegistrations, setFreshRegistrations] = createSignal(
+    new Set<string>(),
+  );
+  const recovering = (id: string) => attemptedProfiles().get(id)?.status;
+  const hasProfileAlternative = () => {
+    const affected = catalog()?.account_id ?? account();
+    return accounts().some(
+      (row) =>
+        row.id !== affected &&
+        row.home.state === "ok" &&
+        row.sign_in.state !== "signed_out" &&
+        row.sign_in.state !== "expired" &&
+        !recovering(row.id),
+    );
+  };
+  const freshRegistration = () => freshRegistrations().has(estimated());
+  const selectRegistration = (id: string) => {
+    if (!accounts().some((row) => row.id === id)) return;
+    pickAccount(id);
+    onSettled(() => document.getElementById(ids.account)?.focus());
+  };
 
   // The core's estimate for the target, asked when it changes, at most once
   // per 500 ms (handover.md 4.2).
@@ -267,15 +441,19 @@ export function HandoverPanel(props: {
     (): Common_AdapterHandoverTarget => ({
       session: "new",
       client: client(),
-      ...(account() ? { account_id: account() } : {}),
+      ...(estimated() ? { account_id: estimated() } : {}),
       ...(!props.sandbox && model() ? { model: model() } : {}),
       ...(!props.sandbox && effort() ? { effort: effort() } : {}),
     }),
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
-  const [previewed, setPreviewed] = createSignal<Previewed>({
+  const [answered, setAnswered] = createSignal<Previewed>({
     state: "loading",
   });
+  const previewed = press.hold(answered);
+  let last:
+    | { client: Common_AdapterHandoverTarget["client"]; preview: Preview }
+    | undefined;
   let lastAsked = 0;
   let asked = 0;
   // «Повторить запрос» after a refused estimate asks again for the same target.
@@ -291,10 +469,13 @@ export function HandoverPanel(props: {
     ({ target, client: connected }) => {
       const turn = ++asked;
       if (!connected) {
-        setPreviewed({ state: "failed" });
+        setAnswered({ state: "failed" });
         return;
       }
-      setPreviewed({ state: "loading" });
+      setAnswered({
+        state: "loading",
+        last: last && last.client === target.client ? last.preview : undefined,
+      });
       const wait = Math.max(0, lastAsked + 500 - Date.now());
       const timer = setTimeout(() => {
         lastAsked = Date.now();
@@ -305,36 +486,40 @@ export function HandoverPanel(props: {
           })
           .then((result) => {
             if (turn !== asked) return;
-            setPreviewed(
-              isPreview(result)
-                ? { state: "ready", preview: result }
-                : { state: "failed" },
-            );
+            if (isPreview(result)) {
+              last = { client: target.client, preview: result };
+              setAnswered({ state: "ready", preview: result });
+            } else setAnswered({ state: "failed" });
           })
           .catch(() => {
-            if (turn === asked) setPreviewed({ state: "failed" });
+            if (turn === asked) setAnswered({ state: "failed" });
           });
       }, wait);
       return () => clearTimeout(timer);
     },
   );
+  // While the next estimate is on its way the fields keep the last one, so
+  // the choices neither move nor flip; «Заменить» waits for the new one.
   const preview = () => {
     const shown = previewed();
-    return shown.state === "ready" ? shown.preview : undefined;
+    if (shown.state === "ready") return shown.preview;
+    return shown.state === "loading" ? shown.last : undefined;
   };
 
   // «Продолжить эту сессию»: what the core says, or the header's own check
   // while the core has not answered.
   const resumeAvailable = () => {
+    if (freshRegistration()) return false;
     const answer = preview();
     if (answer) return answer.resume.available;
     return (
       sameClient() &&
-      (!account() || account() === props.currentAccount()) &&
+      (!estimated() || estimated() === props.currentAccount()) &&
       !props.resumeReason()
     );
   };
   const resumeWhy = () => {
+    if (freshRegistration()) return text.profile.freshSession;
     const answer = preview();
     if (answer && answer.resume.reasons.length)
       return resumeReasons(answer.resume.reasons);
@@ -345,6 +530,42 @@ export function HandoverPanel(props: {
   const chosenContext = (): "resume" | "new" =>
     context() === "new" || !resumeAvailable() ? "new" : "resume";
   const fresh = () => chosenContext() === "new";
+  // The account a press would start on, asked for the client, the model and
+  // the context that the press sends.
+  const launch = createLaunchPreview({
+    actions: props.controls.accounts,
+    args: () => {
+      if (!planned()) return undefined;
+      const named = model().trim();
+      return {
+        project_id: props.controls.projectId(),
+        role_id: agent().role_id,
+        session: chosenContext(),
+        ...(fresh() ? { client: client() } : {}),
+        ...(named ? { model: named } : {}),
+        ...(effort() ? { effort: effort() } : {}),
+      };
+    },
+    version: () => [
+      props.controls.accounts()?.list(),
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+      props.terminal.generation,
+    ],
+  });
+  /** Why the field shows no account of the person's, or one that cannot start. */
+  const choiceLine = press.hold(() => {
+    const choice = launch.preview()?.choice;
+    return picked() === undefined &&
+      choice &&
+      (!choice.applies || choice.reason)
+      ? launchLine(
+          launch.preview(),
+          chosenContext(),
+          props.currentAccount(),
+          nameOf,
+        )
+      : undefined;
+  });
   const accountMoves = () =>
     sameClient() &&
     Boolean(account()) &&
@@ -414,9 +635,17 @@ export function HandoverPanel(props: {
   const submitWhy = () => {
     const blocked = props.blocked();
     if (blocked) return blocked;
+    const resolved = account() || catalog()?.account_id;
+    if (resolved ? recovering(resolved) : attemptedScope() === recoveryScope())
+      return text.profile.chooseAccount;
+    const problem = profileProblem(catalogError());
+    if (problem?.binding) return problem.title;
     const state = previewed().state;
     if (state === "loading") return text.estimating;
     if (state === "failed") return text.estimateFailed;
+    // The account is named before the press.
+    if (planMode() === "loading" || (!picked() && launch.loading()))
+      return text.estimating;
     return undefined;
   };
   const send = () => {
@@ -431,11 +660,21 @@ export function HandoverPanel(props: {
           effort: effort() || null,
         };
     const owner = ownerNote().trim();
+    const next = launch.preview()?.next?.account_id;
+    const planAccount = picked()
+      ? { account_id: picked() }
+      : picked() === "" && planned()
+        ? { by_plan: true, ...(next ? { expect_account_id: next } : {}) }
+        : shownArgs(launch.preview());
     const args: HandoverSubmit["args"] = fresh()
       ? {
           session: "new",
-          ...(sameClient() ? {} : { client: client() }),
-          ...(account() ? { account_id: account() } : {}),
+          ...(sameClient() && !planned() ? {} : { client: client() }),
+          ...(planMode() !== "none"
+            ? planAccount
+            : account()
+              ? { account_id: account() }
+              : {}),
           ...choice,
           ...wait,
           handover: {
@@ -446,7 +685,11 @@ export function HandoverPanel(props: {
         }
       : {
           session: "resume",
-          ...(accountMoves() ? { account_id: account() } : {}),
+          ...(planMode() !== "none"
+            ? planAccount
+            : accountMoves()
+              ? { account_id: account() }
+              : {}),
           ...choice,
           ...wait,
         };
@@ -454,6 +697,10 @@ export function HandoverPanel(props: {
       args,
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
+      refusal:
+        picked() === undefined
+          ? refusedBeforePress(launch.preview(), agent().role_id)
+          : undefined,
     });
   };
 
@@ -513,6 +760,9 @@ export function HandoverPanel(props: {
       class="core-form role-tab-settings handover-panel"
       aria-labelledby={ids.title}
       ref={(element) => props.ref?.(element)}
+      onPointerDown={(event) => {
+        if (event.button === 0) press.begin();
+      }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();
@@ -545,7 +795,7 @@ export function HandoverPanel(props: {
           <span aria-hidden="true">×</span>
         </button>
       </div>
-      <div class="handover-columns">
+      <div class="handover-columns" data-place-scroll="">
         <div class="handover-fields">
           <div class="single-agent-field">
             <label for={ids.client}>{text.client}</label>
@@ -568,10 +818,13 @@ export function HandoverPanel(props: {
                 id={ids.account}
                 class="handover-account"
                 label={text.account}
-                value={account()}
+                value={shownOption()}
                 options={accountOptions()}
-                onChange={setAccount}
+                onChange={pickAccount}
               />
+              <Show when={choiceLine()}>
+                {(line) => <small class="handover-why">{line()}</small>}
+              </Show>
             </div>
           </Show>
           <Show when={!props.sandbox}>
@@ -581,15 +834,82 @@ export function HandoverPanel(props: {
                 model={model()}
                 effort={effort()}
                 anchored
+                describedBy={
+                  profileProblem(catalogError()) ? ids.profile : undefined
+                }
                 onModel={(value) => {
                   setModel(value);
                   setEffort("");
                 }}
                 onEffort={setEffort}
               />
+              <Show when={recoveryScope()} keyed>
+                {(scope) => {
+                  const principal = scope.connection?.welcome.principal;
+                  const desktopOwner = isTauri() && principal?.kind === "owner";
+                  const supported = scope.connection?.welcome.features.some(
+                    (feature: string) => feature === "account_profile_recovery",
+                  );
+                  return (
+                    <ProfileRecovery
+                      headingId={ids.profile}
+                      code={catalogError()}
+                      resolvedId={catalog()?.account_id}
+                      client={scope.client}
+                      hasAlternative={hasProfileAlternative}
+                      target={recoveryAccount()?.id}
+                      targetLabel={recoveryAccount()?.label}
+                      desktopOwner={desktopOwner}
+                      actions={
+                        scope.client === "codex" && desktopOwner && supported
+                          ? (scope.actions?.profileRecovery?.() ?? null)
+                          : null
+                      }
+                      connected={() =>
+                        props.controls.client() === scope.connection
+                      }
+                      accountField={() => document.getElementById(ids.account)}
+                      attempted={recovering}
+                      markAttempt={(id, attempted) => {
+                        if (attempted) setAttemptedScope(scope);
+                        else if (attemptedScope() === scope)
+                          setAttemptedScope(undefined);
+                        const label =
+                          recoveryAccount()?.label ?? text.profile.attention;
+                        setAttemptedProfiles((previous) => {
+                          const next = new Map(previous);
+                          if (attempted)
+                            next.set(id, { label, status: "pending" });
+                          else next.delete(id);
+                          return next;
+                        });
+                      }}
+                      registered={(receipt) => {
+                        setFreshRegistrations(
+                          (ids) => new Set([...ids, receipt.new_account_id]),
+                        );
+                        setAttemptedProfiles((previous) => {
+                          const entry = previous.get(receipt.account_id);
+                          return entry
+                            ? new Map(previous).set(receipt.account_id, {
+                                ...entry,
+                                status: "registered",
+                              })
+                            : previous;
+                        });
+                      }}
+                      selectable={(id) =>
+                        accounts().some((row) => row.id === id)
+                      }
+                      select={selectRegistration}
+                    />
+                  );
+                }}
+              </Show>
             </div>
             <HooksQuestion live={modelOptions} />
             {props.worktreeSandbox}
+            {props.answerLanguage(client)}
           </Show>
           <fieldset class="handover-choice">
             <legend>{text.context}</legend>
@@ -616,7 +936,9 @@ export function HandoverPanel(props: {
                 name={`${ids.title}-context`}
                 value="new"
                 checked={fresh()}
-                onChange={() => setContext("new")}
+                // Not `change`: pressed while already checked, for want of an
+                // answer, it is the owner's choice all the same.
+                onClick={() => setContext("new")}
               />
               <span>{text.fresh}</span>
             </label>
@@ -792,13 +1114,15 @@ export function HandoverPanel(props: {
             {text.retryEstimate}
           </button>
         </Show>
-        <Show when={submitWhy()}>
-          {(why) => (
-            <small id={ids.submitWhy} class="handover-why">
-              {why()}
-            </small>
-          )}
-        </Show>
+        {/* It keeps its room: a sheet on the window's bottom edge would move
+            every field as the line comes and goes. */}
+        <small
+          id={ids.submitWhy}
+          class="handover-why"
+          style={{ visibility: submitWhy() ? "visible" : "hidden" }}
+        >
+          {submitWhy() ?? text.estimating}
+        </small>
       </div>
     </form>
   );

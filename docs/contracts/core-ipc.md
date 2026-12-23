@@ -131,7 +131,7 @@ The desktop bridge is the Tauri shell process (`app/src-tauri`). It holds one en
 
 | Call | What the bridge does |
 | --- | --- |
-| `core_open()` returns `{conn}` and takes a channel | `CoreLifetime::start(StartWait::No)`, then `LocalIpc::connect(10 s)`. Every frame read from the core becomes one channel message: the type byte followed by the payload. Failure fails the command with `{code: "core_unreachable", detail}`, a bridge error outside the protocol. |
+| `core_open()` returns `{conn}` and takes a channel | `CoreLifetime::start(StartWait::No)`, then `LocalIpc::connect(10 s)`. Every frame read from the core becomes one channel message: the type byte followed by the payload. Failure fails the command with `{code: "core_unreachable", detail, cause?}`, a bridge error outside the protocol; `cause` names what kept the core from starting or answering, where the bridge can tell (`app/src-tauri/src/start_cause.rs`). |
 | `core_send(conn, body)` | `body` is a raw request body: type byte 0x00 and one JSON frame. The bridge writes it as one socket frame and resolves the call after the write. The client library sends one `core_send` at a time per connection and awaits it, so frames keep their order. |
 | `core_close(conn)` | Closes the socket. |
 | End of stream | When the core closes the connection or the socket fails, the bridge sends a last channel message, type byte 0xFF followed by UTF-8 JSON `{"reason": "eof" or "error", "detail"}`, and nothing after it. |
@@ -271,7 +271,7 @@ Unless the table says otherwise, `admitted` is false.
 | `already_exists` | no | `kind`, `id` of the existing entity. |
 | `conflict` | no | The entity's state does not allow the operation. `state`, or for a handover `reason` (and `pack_sha256`, required with `pack_changed`), 16.3. |
 | `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `stop`, `environment`, for an account move `turn_end` and `confirm`, accounts.md 5.4, and for a handover's pack `build`, handover.md 3.2), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
-| `unavailable` | yes | A dependency is missing. `dependency` (`git`, `shell`). |
+| `unavailable` | yes | A dependency is missing. `dependency` (`git`, `shell`). With `reason: "core_replaced"`: an update replaced the core's program file with one that cannot report to the running core, so no agent starts until the core restarts (adapters.md 3). |
 | `unsupported` | no | The platform cannot do this on this OS or in this state (`PlatformError::Unsupported`), such as `TERM` on Windows or `INT` with no foreground process group (platform.md 1.6). `what`. |
 | `os_error` | no | The platform reported an OS failure. `platform_code` (`PlatformError::code()`), `op`. |
 | `internal` | no | Bug. `incident`. |
@@ -440,7 +440,7 @@ The remote endpoint (4.8) accepts two schemes, neither with a `proof`; the local
 - Paths in requests (lead decision 10). A request path is a UTF-8 string. A relative path is `invalid_argument`. `Paths::canonicalize` refuses, and the core answers `path_unsupported` with the reason: a path that is not valid UTF-8 (`non_utf8`), a UNC path, `\\server\share` or `\\?\UNC\`, or a drive mapped to a share (`unc`), a device path `\\.\` (`device`), and `.` or `..` in the part that does not exist yet (`dot_component`). A local extended path `\\?\C:\...` is accepted, and its prefix is not part of the canonical form (platform.md 4.3). A path the platform cannot handle at its length gets `path_too_long`.
 - Paths the core sends have two types (`common.schema.json`). `DisplayPath` is any string of 1 to 32,767 characters without NUL: the spelling the user gave, an extended `\\?\C:\...` path included, the path as Git reports it, or, for an entry listed only for information, a refused path (a UNC path; a non-UTF-8 path with each undecodable byte shown as U+FFFD). `AbsPath` is a path the core can act on: canonical, starting with `/` or with a drive such as `C:\`. Every project, worktree and terminal carries its display path; a worktree also carries its canonical path, which is null exactly when `path_issue` is set.
 - Stored per project and worktree: the display path, the canonical path (`Paths::canonicalize`: links resolved in the existing part, UTF-8, compared as bytes) and the file id (`Paths::file_id`).
-- Identity. Two paths name the same object when their canonical paths are equal and their file ids are equal. A changed file id at an unchanged canonical path is never accepted inside an operation that deletes or rewrites something (`worktree.remove` and its branch step): there it gives `repository_identity_mismatch` or `worktree_identity_mismatch`, before admission. Only reconciliation re-verifies it (4.3, 4.4.6), with Git's own links as the second piece of evidence, then stores the new file id and publishes the entity, so the UI shows the re-verified state before the owner can act on it. On Linux `st_dev` may change after a reboot or a remount (platform.md 4.3), which a Fedora btrfs subvolume can do; this rule covers both without reading the boot. Containment is `Paths::is_within(root, path)` on canonical forms. A target that disappears keeps its last canonical path and file id and shows as `missing`.
+- Identity. Two paths name the same object when their canonical paths are equal and their file ids are equal. A changed file id at an unchanged canonical path is never accepted inside an operation that deletes or rewrites something (`worktree.remove` and its branch step): there it gives `repository_identity_mismatch` or `worktree_identity_mismatch`, before admission. An equal file id is not proof either: Linux can give a freed inode to the next folder. So a linked worktree is the recorded one only when Git keeps it under the administrative name of its row (the last part of `git rev-parse --git-dir`) and that record existed when the row last saw the checkout: the modification time of `commondir` in the administrative directory, which `git worktree add` writes once, is not after `seen_at`. A name that differs, or a time that cannot be read, makes it another worktree. Only reconciliation re-verifies a changed file id (4.3, 4.4.6), by this proof, then stores the new file id and publishes the entity, so the UI shows the re-verified state before the owner can act on it. On Linux `st_dev` may change after a reboot or a remount (platform.md 4.3), which a Fedora btrfs subvolume can do; this rule covers both without reading the boot. Containment is `Paths::is_within(root, path)` on canonical forms. A target that disappears keeps its last canonical path and file id and shows as `missing`.
 - New folder names, project keys and task slugs alike, follow one rule: lowercase ASCII letters, digits and `-`, 1 to 64 characters, no leading or trailing `-`, and not a Windows device name (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`). `Paths::check_slug` checks exactly this rule (platform.md 4.4). Existing repository folders keep their names.
 - Process identity on the wire is the platform's `ProcessIdentity`, `{pid, started, boot}`. `started` is a decimal string, because a Windows creation time does not fit in 2^53.
 - Exit status on the wire is the platform's `ExitStatus` in its serde form, forwarded unchanged (lead decision 6, platform.md 1.3): `{"kind": "unix_code", "code": <0 to 255>}`, `{"kind": "unix_signal", "signal": <n>, "name": <"SIGTERM" or null>, "core_dumped": <bool>}`, `{"kind": "windows_code", "code": <0 to 4294967295>}` or `{"kind": "unknown"}`. Signal numbers differ between Linux and macOS, so clients show `name` when present.
@@ -515,7 +515,7 @@ The projects root is one directory, by default `Paths::projects_root_default()` 
 
 `origin` is `{kind: "local"}` or `{kind: "invited", inviter_installation_id}`, with the inviter's UUIDv7. All projects created or migrated in S1 have local origin. Results recorded before schema 2 may omit the field when replayed.
 
-Repository identity is the main worktree's canonical path and file id together with the canonical path and file id of Git's common directory, recorded at registration. Before any Git operation the core checks, inside the project's queue, that `git rev-parse --path-format=absolute --show-toplevel --git-common-dir` run in the registered path still gives the recorded canonical paths and file ids; Git's output paths go through `Paths::canonicalize` before the comparison ([git rev-parse](https://git-scm.com/docs/git-rev-parse)). Different canonical paths give `repository_identity_mismatch` and set `state: identity_changed`; a path that no longer exists sets `missing`. Equal canonical paths with a changed file id (4.1): `worktree.remove` refuses with `repository_identity_mismatch` and changes nothing, while reconciliation (start-up, `project.register`, `worktree.list`) re-verifies: Git run in the path names the recorded top level and common directory, and each linked worktree Git still lists for the project points back to the administrative directory recorded for its row. Then the core stores the new file ids, logs `identity_reverified` and publishes `project.updated`; otherwise the project becomes `identity_changed`. ADE never follows a repository to a new place by itself.
+Repository identity is the main worktree's canonical path and file id together with the canonical path and file id of Git's common directory, recorded at registration. Before any Git operation the core checks, inside the project's queue, that `git rev-parse --path-format=absolute --show-toplevel --git-common-dir` run in the registered path still gives the recorded canonical paths and file ids; Git's output paths go through `Paths::canonicalize` before the comparison ([git rev-parse](https://git-scm.com/docs/git-rev-parse)). Different canonical paths give `repository_identity_mismatch` and set `state: identity_changed`; a path that no longer exists sets `missing`. Equal canonical paths with a changed file id (4.1): `worktree.remove` refuses with `repository_identity_mismatch` and changes nothing, while reconciliation (start-up, `project.register`, `worktree.list`) re-verifies: Git run in the path names the recorded top level and common directory, and each linked worktree Git still lists for the project points back to the administrative directory recorded for its row. Then the core stores the new file ids, with a new `seen_at` of the main worktree's row in the same write when the common directory's id changed, logs `identity_reverified` and publishes `project.updated`; otherwise the project becomes `identity_changed`. This is intended for another repository too: one cloned at the path of a live project keeps that project, with its roles and tasks. ADE never follows a repository to a new place by itself.
 
 **`project.list`** `{}` returns `{root, projects}`. The summary is what the collapsed worktree row shows. Events: none.
 
@@ -539,7 +539,7 @@ The first run in `runs` may include `jobs`, the paginated GitHub Actions jobs fo
 2. `Paths::file_id` of the canonical path succeeds, so the directory exists (`path_not_found`).
 3. `Paths::is_within(root, canonical)` holds and `Paths::is_within(<root>/.worktrees, canonical)` does not (`path_outside_root`, open choice O4). For `<root>/.sessions` and its descendants, including paths that resolve there, return `path_outside_root` with `details.root` and `details.reason: "sessions_reserved"`.
 4. Git, run in the path: `rev-parse --is-bare-repository --path-format=absolute --show-toplevel --git-dir --git-common-dir`. No repository: `not_a_repository` with `reason: "no_git"`. Bare: `not_a_repository` with `reason: "bare"`. A top level whose canonical path differs from the given one, or a `--git-dir` that differs from `--git-common-dir` (a linked worktree): `not_main_worktree`.
-5. Identity, by Git's common directory. A live project whose common directory has the same canonical path gives `already_exists` with its id; that catches the same repository reached through a symlink or another spelling. A removed project whose common directory is the same object by the rule of 4.1 is restored. A live project whose common directory has the same file id at another path is relocated if its state is `missing` or its recorded canonical checkout path no longer exists. Both keep their old id and origin and take the new display and canonical paths. Anything else is a new project: a repository moved to another file system, one whose file id changed with its move (after a remount, for example), or a new clone at a removed project's old path.
+5. Identity, by Git's common directory. A live project whose common directory has the same canonical path gives `already_exists` with its id; that catches the same repository reached through a symlink or another spelling. A removed project whose common directory is the same object by the rule of 4.1 is restored. A live project whose common directory has the same file id at another path is relocated if its state is `missing` or its recorded canonical checkout path no longer exists. Both keep their old id and origin and take the new display and canonical paths. An equal file id is not enough for either, since Linux can give a freed inode to a new directory: the common directory must also have been created no later than the project last saw its own, the later of `added_at` and `seen_at` of its main worktree's row. If it was created later, or the time cannot be read, the repository is a new project and the earlier one keeps its record, roles and tasks. Anything else is a new project: a repository moved to another file system, one whose file id changed with its move (after a remount, for example), or a new clone at a removed project's old path.
 6. `key`: as given, the stored key on restore or relocation, or derived from the directory's name for a new project (ASCII letters lowercased, digits kept, every other run of characters turned into one `-`, trimmed, cut to 64). It must follow the rule of 4.1 (`invalid_argument` at `/key`; a name with nothing to derive, such as one written in Cyrillic, gives `reason: "cannot_derive"` and the client asks the owner for a key) and must be free of conflicts with other live projects (`project_key_taken`).
 7. `name`: as given (1 to 255 characters), the stored name on restore or relocation, or the directory's name for a new project.
 8. `default_branch`: the target of `refs/remotes/origin/HEAD`; else `main` or `master` when exactly one of them exists; else the branch the main worktree's `HEAD` names, which also works before the first commit; else null.
@@ -627,7 +627,7 @@ Errors: `not_found`, `path_outside_root`, `path_too_long`, `worktree_path_taken`
 Preconditions, checked in this order inside the project's queue, all before admission (lead decision 11):
 
 1. Not the main worktree (`worktree_is_main`); state `ready` or `failed` (`conflict`); no `path_issue` (`path_unsupported`); `location: "external"` needs `confirm_external: true` (`external_needs_confirm`).
-2. Repository identity (4.3). Worktree identity: Git lists the path, and its canonical path and file id equal the row's (`worktree_identity_mismatch`). A changed file id is re-verified only by reconciliation (4.1), never here.
+2. Repository identity (4.3). Worktree identity: Git lists the path, its canonical path and file id equal the row's, and it is the recorded worktree by the proof of 4.1 (`worktree_identity_mismatch`), so a worktree added again outside ADE is never removed under the old row. A changed file id is re-verified only by reconciliation (4.1), never here.
 3. No live holder: no `starting` or `running` terminal has its cwd inside the worktree (`worktree_has_holders`). Holders are reserved in the same queue (4.4.7), so none can appear while the removal holds it. Processes ADE did not start, such as an editor or a shell outside ADE, are not seen; Git does not check for them either.
 4. No possible survivors: no generation whose cwd was inside the worktree (4.5.10) and no Git step run in it (4.4.8) is flagged `possible`, after the core has tried to clear each flag by the rules of 4.5.10. Otherwise `worktree_has_survivors`, which names the terminals and operations whose trees may still run. In S1 nothing overrides this (lead decision 21): the core neither stops nor kills anything for a removal, and the worktree can be removed once the flags clear, which in session containment means after a proven reboot. The UI shows the error with the terminals and operations it names and says why. A forced removal by the owner is a later stage's, with its own contract (open item OI6).
 5. Not locked, except by ADE's own `ade:creating:<op_id>` lock on a `failed` row (`worktree_locked`).
@@ -684,11 +684,15 @@ Rows apply in order; the first that matches decides.
 | Anything | `failed` with a `possible_git_survivors` holder | Unchanged until the flag clears; then the step's table is applied to the row only (4.4.8). |
 | First record `bare`, or the main worktree's identity changed (4.3) | | Project `not_a_repository` or `identity_changed`; worktree rows left as they are. |
 | Listed | No row | New row, `origin: discovered`, `location` by `is_within`, `task` for sibling rows, `path_issue` where needed. Event `worktree.added`. |
-| Listed at the recorded canonical path with another file id | `ready` or `missing` | If `git rev-parse --git-dir` inside it gives the recorded administrative directory: re-verified (4.1), the new file id is stored and logged as `identity_reverified`, and the row is `ready`. Otherwise it is a different worktree: the row is deleted and a `discovered` row added. Events `worktree.updated`, or `worktree.removed` and `worktree.added`. |
+| Listed at the recorded canonical path, not `prunable`, and not the recorded worktree by the proof of 4.1, whatever its file id | `ready` or `missing` | A different worktree: the row is deleted, unless the next row finds its worktree at another path, and a `discovered` row added. Events `worktree.removed` and `worktree.added`. |
+| Listed at another path, not `prunable`, and the recorded worktree by the proof of 4.1 (`git worktree move`, or a folder moved by hand and then `git worktree repair`) | `ready` or `missing` | The row keeps its id and takes the new paths, `location` and `task`. The main worktree's row follows a relocated project (4.3) in the same way. Event `worktree.updated`. |
+| Listed at the recorded canonical path with another file id, and the recorded worktree by the proof of 4.1 | `ready` or `missing` | Re-verified: the new file id is stored and logged as `identity_reverified`, and the row is `ready`. Event `worktree.updated`. |
 | Listed with ADE's lock `ade:creating:<op_id>` | `ready` (the unlock of 4.4.4 failed) | `git worktree unlock` under an internal `worktree.unlock` receipt attributed to the owner, whoever created the worktree, so a device revoked since then cannot refuse it (4.7); row updated. Event `worktree.updated`. |
 | Listed, not `prunable` | `ready` or `missing`, and something differs (head, branch, lock, or it was `missing`) | Row updated, `ready`. Event `worktree.updated`. |
-| Listed as `prunable` | `ready`, `missing` or `failed` | Row `missing` with Git's reason. ADE runs neither `git worktree prune` nor `repair`; a moved directory stays `missing` until the owner acts. |
+| Listed as `prunable` | `ready`, `missing` or `failed` | Row `missing` with Git's reason. ADE runs neither `git worktree prune` nor `repair`; a moved directory stays `missing` until the owner acts. `seen_at` stays as it was, because the folder may hold another worktree when it returns. |
 | Not listed | `ready`, `missing` or `failed` | Row deleted. Event `worktree.removed`. |
+
+A deleted row and the `discovered` row that replaces it, and all rows that change paths, are committed in one transaction, and their events follow the commit. A listed checkout that cannot be read, such as a locked worktree on a disk that is away, does not stop the others: they are reconciled first, then the read's error is returned. In such a run the rows of that checkout and every unlisted row stay as they are, and so does a row displaced from its path while Git still keeps its administrative directory, together with every row that would take its place.
 
 #### 4.4.7 Repository queue and holders
 
@@ -895,23 +899,26 @@ Either credential pairs one device and ends the whole offer. The offer lives in 
 ### 4.9 Agent notifications (`session.schema.json`)
 
 The owner at the machine can read `notifications.status` and set the two
-switches with `notifications.configure`. Both channels start off. For each
-live agent generation, the core delivers a waiting notice once until the
-agent resumes activity, and a limit notice once when it records a limit.
-Five minutes without terminal output or input can open a waiting episode.
+switches with `notifications.configure`. Both channels start off. What a
+role's tab waits for the owner with, and when each wait and a finished turn
+are told, is in waiting.md. For an agent in a tab without a role, the core
+delivers a waiting notice once per generation until the agent resumes
+activity, and a limit notice once when it records a limit; five minutes
+without terminal output or input can open a waiting episode there.
 A notice contains the project, agent, reason, and a terminal link when a
 remote endpoint is configured. The link uses the existing phone session
 and carries the project and terminal IDs with no pairing credential.
 
 A question to the owner and a proposal round are announced once each, when
 the core stores them: a repeated request, a restart and a reconnect announce
-nothing again, and an import of proposals announces nothing. So is each
-permission request of a role in a managed dialogue (adapters 13.6), in place of
-the approval notice of its waiting episode. The notice names the project and
-who asks, never the text. Its link opens the row in the list of what waits over
-all projects (`?section=overview&waiting=<ID>`, with the ID of the message, of
-the proposal, or of the role's terminal). These notices are in the language of the interface. The core
-reads the `language` setting, which the window and the phone save with
+nothing again, and an import of proposals announces nothing. So is each wait of
+a role's tab (waiting.md 4). The notice names the project and who asks, never
+the text. Its link opens the row in the list of what waits over all projects
+(`?section=overview&waiting=<ID>`, with the ID of the message, of the proposal,
+or of the role's terminal; for a terminal `&wait=<ID>` names the one wait, which
+the row's mark follows). The notice of a finished turn opens the tab itself
+(`?project=<ID>&tab=worktree&terminal=<ID>`). These notices are in the language
+of the interface. The core reads the `language` setting, which the window and the phone save with
 `settings.set`; while it is `system` or was never saved, the core takes the
 desktop's message locale on Linux, by the rule the window uses, and English
 elsewhere. The other notices are in English.
@@ -959,7 +966,7 @@ and from this provisioned-install implementation.
 
 Preparation writes the open tab IDs in order and the live role generations, vendor sessions, launch accounts, models, efforts, worktrees and working folders to the store with the request receipt. It waits for each agent to settle, sends its interactive interrupt if needed, and uses the existing orderly stop for the settled generations. For Claude Code, the interrupt settles once the verified transcript records it or terminal output stays quiet for two seconds after Escape reaches the client. The desktop runs the platform stop after preparation succeeds or the owner chooses **Закрыть всё равно** after a named failure. Ordered stop in 1.5 finishes the remaining generations and records them as interrupted for restore. If the platform must force the core to exit after preparation, the completed prepare receipt still marks the remaining entries for restore as interrupted. **Оставить работать** cancels the close, restores the stopped entries immediately, and reports any still-running agents whose turns received the interrupt. If the preparing connection closes while the core stays up, the core cancels after preparation settles.
 
-At the next start, after ordinary recovery, the core consumes the committed list once. It uses the same tab and the client's resume command with no prompt. It retains the account and never moves a role automatically. A role at its limit keeps its tab and session. A fresh account reading of Full or a current adapter limit with a future reset can defer launch. The role tab's optional `Terminal.restore_limit` records evidence for that generation, with `resets_at` nullable if the fresh reading gives no reset. The existing owner-authorized account move accepts that evidence. The field survives dismissal of the summary. A client with no resume starts a new session in the same tab. Removed roles and projects are reported as skipped. An ordinary crash or ordered stop with no prepared list creates no restore list.
+At the next start, after ordinary recovery, the core consumes the committed list once. It uses the same tab and the client's resume command with no prompt. It retains the account and never moves a role automatically. A role at its limit keeps its tab and session. A fresh account reading that is full by the start bound ([pick.md](pick.md#the-two-bounds-of-room), by default from 98%) or a current adapter limit with a future reset can defer launch. The role tab's optional `Terminal.restore_limit` records evidence for that generation, with `resets_at` nullable if the fresh reading gives no reset for a window that is full by that bound. The existing owner-authorized account move accepts that evidence. The field survives dismissal of the summary. A client with no resume starts a new session in the same tab. Removed roles and projects are reported as skipped. An ordinary crash or ordered stop with no prepared list creates no restore list.
 
 With the feature negotiated, `core.status` includes optional `close_behavior` and `restore_summary`. The summary describes each role's outcome and is available until dismissal or the next stop-all. The core also delivers one summary to enabled notification channels under 4.9, using the host's local time for reset dates.
 
@@ -1120,7 +1127,8 @@ CREATE TABLE worktrees (
   created_op TEXT REFERENCES operations(op_id) ON DELETE SET NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  seen_at INTEGER                     -- last time Git listed it
+  seen_at INTEGER                     -- last time the row was stored with its checkout read; never before
+                                      -- the time of Git's record (4.1)
 ) STRICT;
 CREATE INDEX worktrees_project ON worktrees(project_id);
 CREATE UNIQUE INDEX worktrees_canonical ON worktrees(project_id, canonical_path) WHERE canonical_path IS NOT NULL;
@@ -1574,10 +1582,10 @@ The protocol-1 feature `account_model_catalog` requires `accounts` and is availa
 
 | Operation | Family | Class | Target | Idempotency | Args / result |
 | --- | --- | --- | --- | --- | --- |
-| `account.model_options` | accounts | read | project or none | none needed | `account_resolve_args` / `account_model_options_result` |
+| `account.model_options` | accounts | read | project or none | none needed | `model_options_args` / `account_model_options_result` |
 | `account.model_options_refresh` | accounts | write (stores the catalogue) | account | by value | `account_model_options_refresh_args` / `account_model_options_result` |
 
-`account.model_options` uses the arguments and selection order of `account.resolve`, without launch admission, quota checks or fallback to another account. It reads local metadata and the last accepted snapshot. It starts no network discovery or sign-in. For a Codex cache candidate with an unverified executable it can run the local version check described below. The same check runs for a Codex account, created or kept, that lacks an approval of ADE's launch hooks: `codex_hooks_question: true` says that the next start there opens Codex's own question about them (homes.md 3.2). The field is absent when no question will come, so an account with all three hooks approved and a Codex older than 0.178 have none. With the feature enabled, a request with no resolved account returns an empty list and no account default. Existing account scope, client mismatch and authorization errors apply. Before negotiation, the response keeps the original three fields and refresh returns `unknown_op`. A new UI connected to an older core shows Default and custom input and omits live list status.
+`account.model_options` uses the selection arguments and precedence of `account.resolve` plus the optional negotiated `passive` flag, without launch admission, quota checks or fallback to another account. It reads local metadata and the last accepted snapshot. It starts no network discovery or sign-in. For a Codex cache candidate with an unverified executable it can run the local version check described below. The same check runs for a Codex account, created or kept, that lacks an approval of ADE's launch hooks: `codex_hooks_question: true` says that the next start there opens Codex's own question about them (homes.md 3.2). The field is absent when no question will come, so an account with all three hooks approved and a Codex older than 0.178 have none. An account whose folder was replaced has none either: nothing starts there, and the approval saved in that folder is not read. With `passive`, and in a refresh with `if_stale`, no check runs, and the field is also absent while the version of the executable is not known. With the feature enabled, a request with no resolved account returns an empty list and no account default. Existing account scope, client mismatch and authorization errors apply. Before negotiation, the response keeps the original three fields and refresh returns `unknown_op`. The legacy response projects the same scoped rows without catalogue metadata, display names or `codex_hooks_question`. When the core lacks catalogue support, the picker keeps Default and custom input available and treats the list as unavailable.
 
 `account.model_options_refresh` takes `{account_id, client, mode}`, with all three fields required. `mode` is `if_stale` or `force`. It refreshes the exact account shown in the read. It shares the read's account and client validation and returns the resulting snapshot in the same response. The account is the catalogue scope. Project and role arguments choose the account on reads. Project-local overrides belong to the vendor at launch. Run discovery with the account's launch provider and home in a neutral working directory. Where a supported source cannot establish account or provider scope, use `unsupported`.
 
@@ -1589,23 +1597,76 @@ With the feature enabled, `catalog` is required. Its fields are all required. It
 | --- | --- |
 | `account_id` | `Uuid7` or null if no account resolved |
 | `account_kind` | `AccountKind` of the resolved account, or null if there is none |
-| `source` | `vendor_api`, `vendor_client`, `vendor_cache`, `configured`, or `ade_builtin`, or null if there is no snapshot. `configured` identifies a client-supported local catalogue or provider list. |
+| `source` | `vendor_api`, `vendor_client`, `vendor_cache`, `configured`, or null if there is no snapshot. Readers also recognize the legacy `ade_builtin` value. `configured` identifies a client-supported local catalogue or provider list. |
 | `fetched_at` | UTC `Timestamp` of the last verified remote fetch or revalidation, including the recorded vendor timestamp of an eligible Codex cache entry, or null. File mtime, time of reading the cache and failed attempts never supply this value. |
 | `stale_at` | UTC `Timestamp` when the verified remote data becomes stale, or null when there is no applicable remote timestamp |
-| `published_on` | Calendar date `YYYY-MM-DD` of the packaged list when `source` is `ade_builtin`, otherwise null |
+| `published_on` | Always null on current responses. An older core may send a calendar date `YYYY-MM-DD` with `ade_builtin`. |
 | `refreshable` | Boolean. True when the selected account has a qualified refresh route or a rereadable configured source. |
 | `status` | `ready`, `stale`, `offline`, or `unavailable` |
 | `error` | null, or the last attempt's typed reason: `offline`, `timeout`, `rate_limited`, `auth_required`, `access_denied`, `unsupported`, `invalid_catalog`, or `source_failed` |
+
+**Profile status.** The optional `account_profile_status` feature requires both
+`accounts` and `account_model_catalog` and uses their existing owner and paired
+phone grants. With this feature, an otherwise generic authentication failure on
+either catalogue operation can identify a verified issue with the still-selected
+registration.
+
+| Error | Meaning |
+| --- | --- |
+| `profile_changed` | The directory's canonical path or file identity differs from the saved binding. |
+| `profile_missing` | The registered directory is absent. |
+| `profile_not_directory` | The registered path cannot resolve to a directory because a component or the target is not a directory. |
+| `profile_unreadable` | The core could not read the directory or verify its binding. |
+
+A profile error returns `unavailable` with an empty list, no default, no
+snapshot metadata and `refreshable: false`. The response carries no paths or
+file identities. If selection or registration changes before a negotiated reply,
+the core discards the old account's catalogue data. Sign-out, authorization
+refusals, unsupported sources and unresolved accounts keep their existing
+semantics. Clients that omit `account_profile_status` still receive
+`auth_required` for these binding failures. An older core can omit the feature
+in its welcome and continue to serve its existing catalogue response.
+
+**Passive catalogue reads.** The optional `account_model_catalog_passive`
+feature requires `account_model_catalog` and grants no additional operations.
+For a visible model menu, a negotiated caller may add `passive: true` to
+`account.model_options`. A Codex read then uses an already qualified executable
+and rechecks the matching home and native cache without starting or waiting
+for a client process. Missing qualification returns an unavailable catalogue.
+The vendor timestamp stays tied to the data. Without negotiation this argument
+is refused. Opening the effort menu never starts a polling loop.
+
+**Local profile recovery.** Only a local owner using peer authentication may
+negotiate `account_profile_recovery`. It requires `accounts`,
+`account_model_catalog` and `account_profile_status`. Without negotiation
+the three operations below return `unknown_op`. Paired devices keep the
+status explanation without gaining a recovery grant.
+
+- `account.profile.review {account_id}` inspects the recorded Codex directory
+  metadata and affected choices. It returns `{review_id, account_id, expires_at,
+  was_default, projects, roles}`. Each project or role carries only its ID
+  and name. A new review replaces the prior one and expires after five minutes.
+  The caller cannot supply a path.
+- `account.profile.cancel {review_id}` returns `{cancelled}` and invalidates a
+  matching outstanding review. Neither operation changes any registration.
+- `account.profile.confirm {review_id, accept_new_registration: true}` requires
+  a separate explicit decision and an operation ID. The core rechecks the
+  folder identity and affected choices, retires the old ID and records a new
+  registration in one transaction. It returns `{account_id, new_account_id,
+  label}`. A matching receipt replays the original result, including after a
+  restart. A new attempt with a cancelled, expired or superseded review fails
+  with `conflict`. A changed selection requires a fresh review. The UI never
+  retries a write automatically. See accounts 2.3 for the retained bindings.
 
 **Freshness and fallback.** For remote catalogues, `stale_at = fetched_at + 5 minutes` initially. This matches Codex’s 300-second TTL. Qwen’s native picker revalidates on open. A qualified subprocess route can start a process on each open after the TTL, subject to the refresh throttle. A validated remote snapshot is `ready` until that instant and `stale` from that instant. A qualified cache with unknown freshness is immediately `stale`. Future or invalid timestamps are unknown. A successful local read of a configured list is `ready` with no remote timestamp. A network failure explicitly identified as offline returns last good rows with `offline`. For the Anthropic Models API, connection failures caused by DNS lookup failure or an unreachable network or host qualify as offline. Other transient failures return last good rows with `stale` and their error. When no snapshot exists, return `unavailable` with no rows and the typed reason when known. A complete successful response may be empty. A partial, malformed or oversized result is a failed refresh. Sign-out, changes of account identity or provider, account removal, and confirmed credential rejection or access denial invalidate the affected snapshot. A snapshot may be reused only while the source can bind it to the same account and provider. Sources without reliable cross-session identity use session-scoped snapshots, dropping access on an unknown or changed binding. A late response may update only the scope and binding under which it started.
 
 **Codex vendor cache.** On a read, use the recorded `fetched_at` from the selected account home's `models_cache.json` when its `client_version` matches the value the installed Codex binary uses for its cache and its opaque `identity` is non-null. If ADE has no verified version for the resolved binary, the read can run or await the shared local `codex --version` probe with a 10-second budget. Bind the entry to the account through its home and ADE's existing sign-in checks (accounts.md 1.5). Compare the identity only in memory against the last accepted value for that account, when one exists. A difference counts as a changed binding and invalidates the previous snapshot. ADE never recomputes the identity, opens authentication files to check it, or persists it (accounts.md 1.3 and 1.5). Apply the same eligibility checks after a verified native update and take the timestamp from the updated entry. A missing or mismatched version, a missing or null identity, or Codex's invalidation marker makes the entry ineligible. A missing, invalid or future timestamp supplies no fetch time. Compute `stale_at` from the accepted timestamp with the usual five-minute window. A matching entry recorded at 15:37 local time therefore shows «Список на 15:37» on either path. A route without qualified refresh still shows the eligible cache with that timestamp and `refreshable: false`.
 
-**Claude subscription before qualification.** For a resolved Claude Code subscription whose native `/model` discovery route has yet to qualify, supply the dated ADE-bundled Claude list as `ade_builtin`, with `status: "ready"`, no remote timestamps and `refreshable: false`. Preserve the previous picker choices in a separate packaged catalogue with an explicit publication date. S4 data neither generates nor updates that catalogue. Its rows are suggestions without a live entitlement check. In both refresh modes, return the packaged list without starting discovery. Once the selected route qualifies, use the live and last-good rules above, including genuine offline and unavailable states. Confirmed sign-out, access denial or a changed account cannot substitute a packaged list for a failed live result.
+**Claude Code subscriptions.** Without a qualified source, an eligible subscription returns an empty `models` array, `status: "unavailable"`, `error: "unsupported"` and `refreshable: false`. The source, publication date and fetch timestamps are null. Both refresh modes report the same limitation without starting a client. The selected account’s configured default may appear in `default_model` independently of the list. Sign-out and invalid home bindings still take precedence. Managed routing and pick exceptions may consult existing offline policy support for eligible accounts. This conveys no vendor entitlement and supplies no picker rows. The checks on billing, installation, account scope and launch eligibility still apply.
 
 **Refresh.** On opening the picker for the current account, the UI reads the snapshot and calls `if_stale` for a stale or missing supported remote list. `force` requests source revalidation even when the snapshot is fresh. For a configured source, both modes re-read the authoritative local list on demand. A successful exit with an indistinguishable cached or bundled response cannot advance `fetched_at`. The core shares one in-flight refresh per scope across desktop and phone, applies a per-scope 30-second minimum between attempts in either mode, honors a longer vendor retry interval, and returns the current result with `refresh_throttled: true` when throttled. The picker announces the throttle for manual requests. Coalesced calls receive the result of the shared attempt. The attempt has a 10-second deadline covering transport, pagination and subprocess exit. No store lock spans discovery, and the core publishes only a complete result for the still-current binding. There are no events or operation receipts. Discovery is catalogue-only, with no prompt, inference, new sign-in, settings change or retry under a different account.
 
-**Picker.** In ADE-289's anchored Replace agent popover or dialog, use the model field's width and left edge for its menu. Put the status and action on the same footer line, for example “List as of 15:37 · ⟳ Refresh” / «Список на 15:37 · ⟳ Обновить». Use the same line directly below the closed field. Show the action only when `refreshable` is true. Format vendor time in the UI's locale and time zone, adding the date when it differs from today. For `ade_builtin`, use “adehq list from <date>” / «Список adehq от <дата>» and omit the refresh control. Label undated cached and configured lists in plain words. Keep the footer outside the scrollable rows. Its refresh button is separately focusable.
+**Picker.** In ADE-289's anchored Replace agent popover or dialog, use the model field's width and left edge for its menu. Put the status and action on the same footer line, for example “List as of 15:37 · ⟳ Refresh” / «Список на 15:37 · ⟳ Обновить». Use the same line directly below the closed field. Show the action only when `refreshable` is true. Format vendor time in the UI's locale and time zone, adding the date when it differs from today. For a legacy `ade_builtin` response, show that live choices are unavailable. Omit its suggestions, publication date and refresh control. Preserve the exact saved launch ID and effort as disabled selections when unsupported. Keep Default and manual entry available. Never resolve a saved alias to a different launch ID based on a display label or version. Label undated cached and configured lists in plain words. Keep the footer outside the scrollable rows. Its refresh button is separately focusable.
 
 Opening a stale refreshable list starts refresh automatically. While it runs, show “Refreshing…” / «Обновляем…» in the action slot, keep same-account rows selectable, and suppress duplicate refreshes. Keep the previous timestamp until a verified refresh changes it. The only warning line is for offline fallback. A stale list after another transient failure keeps its earlier timestamp and the refresh action. If no list exists, show an empty-list status and leave Default and custom text available. Announce refresh results in a status region and preserve the model draft and keyboard focus. Changing the account clears the previous rows and ignores late replies. A saved model that disappeared stays visible as the current selection. The vendor still accepts or refuses the selected launch ID.
 

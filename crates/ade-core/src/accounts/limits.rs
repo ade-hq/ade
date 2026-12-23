@@ -11,6 +11,7 @@ use serde_json::{Number, Value};
 use super::{Result, claude_usage, codex, get, store_error};
 use crate::{
     ipc::internal,
+    pick::{Purpose, Room},
     store::{AccountRecord, Store, StoreError},
     supervisor::{Service, now, timestamp},
     wire::accounts::{
@@ -31,7 +32,7 @@ pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneW
 }
 
 pub(crate) struct Policy {
-    pub(crate) room_percent: u8,
+    pub(crate) room_percent: Room,
     pub(crate) fresh_ms: i64,
     pub(crate) min_interval_ms: i64,
     probes: Mutex<HashMap<String, Weak<Mutex<()>>>>,
@@ -41,7 +42,7 @@ pub(crate) struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            room_percent: 90,
+            room_percent: Room::default(),
             fresh_ms: 300_000,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
@@ -62,7 +63,7 @@ impl Policy {
         lock
     }
 
-    pub(super) fn reading(
+    pub(crate) fn reading(
         &self,
         source: LimitSource,
         windows: Vec<AccountLimitWindow>,
@@ -74,7 +75,7 @@ impl Policy {
         {
             LimitVerdict::Unknown
         } else if windows.iter().any(|window| {
-            window.reached || used(window).is_some_and(|used| used > f64::from(self.room_percent))
+            window.reached || used(window).is_some_and(|used| self.full(Purpose::Move, used))
         }) {
             LimitVerdict::Full
         } else if complete
@@ -92,9 +93,57 @@ impl Policy {
             windows,
             codex_credits: None,
             codex_reset_grants: None,
+            incomplete: false,
         };
+        // Without any window there is nothing to add to: such a reading is unknown as it is.
+        reading.incomplete = !complete && !reading.windows.is_empty();
         self.refresh_verdict(&mut reading, at, false);
         reading
+    }
+
+    fn full(&self, purpose: Purpose, used: f64) -> bool {
+        self.room_percent.full(purpose, used)
+    }
+
+    /// Whether a window takes no start, nor its own session back.
+    pub(crate) fn closed(&self, window: &AccountLimitWindow) -> bool {
+        window.reached || used(window).is_some_and(|used| self.full(Purpose::Start, used))
+    }
+
+    /// When every window that takes no start has reset, if all of them say when.
+    pub(crate) fn closed_until(&self, reading: &AccountLimitReading) -> Option<i64> {
+        let closed = reading.windows.iter().filter(|window| self.closed(window));
+        let resets = closed.map(|window| parse_limit_timestamp(window.resets_at.as_deref()?));
+        resets.collect::<Option<Vec<_>>>()?.into_iter().max()
+    }
+
+    /// The verdict by the start bound (accounts.md 4.2). The stored one goes by the move bound,
+    /// so this compares the windows. `full` needs one window; `room` needs every one of them.
+    pub(crate) fn start_verdict(
+        &self,
+        reading: Option<&AccountLimitReading>,
+        at: i64,
+    ) -> LimitVerdict {
+        let Some(reading) = reading
+            .filter(|reading| reading.verdict_at(at, Some(self.fresh_ms)) != LimitVerdict::Unknown)
+        else {
+            return LimitVerdict::Unknown;
+        };
+        if reading.windows.iter().any(|window| self.closed(window)) {
+            return LimitVerdict::Full;
+        }
+        // The move bound can call a reading `full` before it looks at the rest of it.
+        let open = |window: &AccountLimitWindow| {
+            used(window).is_some()
+                && window.resets_at.as_deref().is_none_or(|reset| {
+                    parse_limit_timestamp(reset).is_some_and(|reset| reset >= at)
+                })
+        };
+        if !reading.incomplete && !reading.windows.is_empty() && reading.windows.iter().all(open) {
+            LimitVerdict::Room
+        } else {
+            LimitVerdict::Unknown
+        }
     }
 
     pub(super) fn refresh_verdict(
@@ -115,6 +164,7 @@ impl Service {
             let store = handle.lock().expect("store poisoned");
             self.pty.opencode_endpoint(&store, id)
         };
+        self.require_account_home(initial)?;
         let reading = endpoint.and_then(|endpoint| {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -126,6 +176,8 @@ impl Service {
         let at = now();
         let mut store = handle.lock().expect("store poisoned");
         let mut row = get(&store, id)?;
+        self.require_account_home(initial)?;
+        self.require_account_home(&row)?;
         if row.account.updated_at == initial.account.updated_at
             && row.file_id == initial.file_id
             && let Some(reading) = reading
@@ -139,7 +191,30 @@ impl Service {
     }
 
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
+        self.read_limits(id, false)
+    }
+
+    /// For a role that stands at its limit (4.3): the idle probe also beside a live session, whose
+    /// status line reports nothing while it stands. The session's last reading stays when the
+    /// probe cannot run or fails, as without a network.
+    pub(crate) fn read_limits_beside_session(&self, id: &str) -> Result<ReadLimitsResult> {
+        self.read_limits(id, true)
+    }
+
+    fn read_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
+        if !beside {
+            // A move reads its source at the limit. It gets the session's own reading, and does
+            // not wait behind a slow probe of a role that stands there.
+            let store = handle.lock().expect("store poisoned");
+            let row = get(&store, id)?;
+            if row.account.client == AccountClient::ClaudeCode
+                && self.check_account_home(&row).is_ok()
+                && store.has_live_claude_account(id).map_err(store_error)?
+            {
+                return Ok(self.limit_result(id, row.account.limits, now()));
+            }
+        }
         let lock = self.accounts.limits.probe_lock(id);
         let _probe = lock.lock().expect("account probe poisoned");
         let (row, source) = {
@@ -149,7 +224,9 @@ impl Service {
             let Some(source) = row.account.client.definition().capabilities.limit_probe else {
                 return Ok(self.limit_result(id, row.account.limits, at));
             };
+            self.require_account_home(&row)?;
             if source == LimitSource::ClaudeUsageCommand
+                && !beside
                 && store.has_live_claude_account(id).map_err(store_error)?
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
@@ -185,7 +262,11 @@ impl Service {
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
+            if claude_unavailable && beside {
+                return Ok(self.limit_result(id, row.account.limits, at));
+            }
             if claude_unavailable {
+                self.require_account_home(&row)?;
                 if store
                     .save_account_limits(&mut row, None, at)
                     .map_err(store_error)?
@@ -210,6 +291,7 @@ impl Service {
         let idle_claude = source == LimitSource::ClaudeUsageCommand;
         let mut credits = None;
         let mut reset_grants = None;
+        self.require_account_home(&row)?;
         let (source, windows, failure, block_version) = if idle_claude {
             let (outcome, version) = match claude_usage::prepare(&self.platform, &row, timeout) {
                 Ok(probe) => {
@@ -233,6 +315,7 @@ impl Service {
                             .unwrap_or(UsageNoneWhy::ProbeBlocked);
                         claude_usage::Outcome::Unavailable(why)
                     } else {
+                        self.require_account_home(&row)?;
                         probe.read(&self.platform, &row)
                     };
                     (outcome, Some(version))
@@ -260,13 +343,18 @@ impl Service {
             (source, windows, None, None)
         };
         let mut store = handle.lock().expect("store poisoned");
+        let mut current = get(&store, id)?;
+        self.require_account_home(&row)?;
+        self.require_account_home(&current)?;
         // A status-line update can supersede a reading while the block still applies.
-        if let Some(version) = block_version {
+        if let Some(version) = block_version
+            && current.file_id == row.file_id
+            && current.canonical == row.canonical
+        {
             store
                 .block_claude_usage_probe(id, &version)
                 .map_err(store_error)?;
         }
-        let mut current = get(&store, id)?;
         let at = now();
         // A reading taken across a sign-in change belongs to neither sign-in.
         let same_home = current.file_id == row.file_id
@@ -277,7 +365,8 @@ impl Service {
             && (current.account.kind != row.account.kind
                 || current.account.sign_in != row.account.sign_in
                 || current.account.limits != row.account.limits
-                || store.has_live_claude_account(id).map_err(store_error)?);
+                || beside && failure.is_some()
+                || !beside && store.has_live_claude_account(id).map_err(store_error)?);
         if same_home && !superseded {
             let changed = if let Some(why) = failure {
                 store.save_claude_limit_failure(&mut current, why, at)
@@ -334,6 +423,9 @@ impl Service {
         let Some(mut row) = store.account(&binding.account_id)? else {
             return Ok(None);
         };
+        if self.check_account_home(&row).is_err() {
+            return Ok(None);
+        }
         let (windows, complete) = claude_windows(rate_limits);
         let reading =
             self.accounts
@@ -366,7 +458,7 @@ impl Service {
         let Some(mut row) = store.account(&binding.account_id)? else {
             return Ok(());
         };
-        if row.account.client != AccountClient::QwenCode {
+        if row.account.client != AccountClient::QwenCode || self.check_account_home(&row).is_err() {
             return Ok(());
         }
         let changed = apply_qwen_effect(&self.accounts.limits, store, &mut row, effect, at)?;
@@ -438,9 +530,7 @@ fn lift_expired(
     if marked.state != SignInState::Expired || marked.source != SignInSource::Session {
         return Ok(false);
     }
-    let present = std::path::Path::new(&row.account.home.path)
-        .join("oauth_creds.json")
-        .is_file();
+    let present = row.canonical.as_path().join("oauth_creds.json").is_file();
     let restored = AccountSignIn {
         state: if present {
             SignInState::Configured
@@ -576,6 +666,7 @@ mod qwen_tests {
             created_at: AT,
             updated_at: AT,
             removed_at: None,
+            profile_retired: false,
         };
         store.change_accounts(&[Change::PutAccount(&row)]).unwrap();
         Fixture {

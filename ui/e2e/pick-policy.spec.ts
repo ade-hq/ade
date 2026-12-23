@@ -9,7 +9,11 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import type { ClientFrame } from "../src/ipc/wire";
-import type { Pick_hold, Pick_policy_policy } from "../src/ipc/wire.generated";
+import type {
+  Common_account_model_options_result,
+  Pick_hold,
+  Pick_policy_policy,
+} from "../src/ipc/wire.generated";
 import { accounts, singleProject, teamProject } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
@@ -105,6 +109,9 @@ type Setup = FixtureBuild & {
   policyState: "valid" | "invalid" | "unavailable";
   collide?: boolean;
   inspectInvalidDraft?: boolean;
+  trackPolicyRequests?: boolean;
+  catalogMode?:
+    "legacy" | "bundled" | "unavailable" | "switch" | "fixed" | "passive";
 };
 
 function bridge(setup: Setup) {
@@ -158,12 +165,33 @@ function bridge(setup: Setup) {
   let policy: object = setup.policy;
   let revision = { policy: "1".repeat(64), engine: 1 };
   let collide = setup.collide ?? !invalid;
+  let policyReads = 0;
+  let policyWrites = 0;
   const impact = "a".repeat(64);
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  let defaultAccount = setup.accounts[0];
+  let modelReads = 0;
+  const secondaryClient =
+    setup.catalogMode === "passive"
+      ? "codex"
+      : setup.catalogMode === "fixed"
+        ? "antigravity"
+        : null;
+  const secondaryAccount = secondaryClient
+    ? {
+        ...setup.accounts[1],
+        client: secondaryClient,
+        label: "Fixture secondary",
+        is_default: true,
+        sign_in: { ...setup.accounts[1].sign_in, method: null },
+      }
+    : null;
+  let passiveReads = 0;
+  let replacementVisible = false;
 
   function send(frame: object) {
     const bytes = encoder.encode(JSON.stringify(frame));
@@ -201,7 +229,9 @@ function bridge(setup: Setup) {
           snapshot: {
             core: status,
             projects: setup.projects,
-            accounts: setup.accounts,
+            accounts: secondaryAccount
+              ? [setup.accounts[0], secondaryAccount]
+              : setup.accounts,
             operations: [],
             terminals: [],
             worktrees: [],
@@ -209,12 +239,82 @@ function bridge(setup: Setup) {
         });
       case "project.list":
         return reply({ root: "/projects", projects: setup.projects });
-      case "account.model_options":
-        return reply({
+      case "account.model_options": {
+        if (args.account_id || args.project_id || args.role_id)
+          return refuse("invalid_argument");
+        if (secondaryAccount && args.client === secondaryAccount.client) {
+          const account = secondaryAccount;
+          const passive = args.passive === true;
+          const codex = args.client === "codex";
+          if (passive && !codex) return refuse("invalid_argument");
+          const catalog = (): Common_account_model_options_result => {
+            const id = codex
+              ? replacementVisible
+                ? "fixture-cache-replacement"
+                : "gpt-6.2-sol"
+              : "gemini-4-neon-high";
+            return {
+              default_model: null,
+              models: [
+                {
+                  id,
+                  display_name: replacementVisible
+                    ? "Fixture Cache Replacement"
+                    : undefined,
+                  output_micros_per_mtok: null,
+                  efforts: ["high"],
+                },
+              ],
+              efforts: ["high"],
+              catalog: {
+                account_id: account.id,
+                account_kind: account.kind,
+                source: codex ? "vendor_cache" : "configured",
+                fetched_at: codex ? at : null,
+                stale_at: codex
+                  ? new Date(Date.parse(at) + 300_000).toISOString()
+                  : null,
+                published_on: null,
+                refreshable: false,
+                status: "ready",
+                error: null,
+              },
+            };
+          };
+          if (passive) {
+            document.documentElement.dataset.pickPassiveReads = String(
+              ++passiveReads,
+            );
+            return window.addEventListener(
+              "fixture:pick-release-passive",
+              () => {
+                replacementVisible = passiveReads === 1;
+                reply(catalog());
+              },
+              { once: true },
+            );
+          }
+          return reply(catalog());
+        }
+        const account =
+          args.client === defaultAccount.client ? defaultAccount : undefined;
+        const afterSwitch = account?.id === setup.accounts[1].id;
+        const unavailable = !account || setup.catalogMode === "unavailable";
+        const bundled = !!account && setup.catalogMode === "bundled";
+        const result: Common_account_model_options_result = {
           default_model: null,
-          models:
-            args.client === "claude_code"
+          models: unavailable
+            ? []
+            : afterSwitch
               ? [
+                  {
+                    id: "fixture-night-model",
+                    display_name: "Fixture Night",
+                    output_micros_per_mtok: null,
+                    efforts: ["low"],
+                  },
+                ]
+              : [
                   {
                     id: "claude-sonnet-5-5",
                     display_name: "Fixture Claude",
@@ -231,13 +331,92 @@ function bridge(setup: Setup) {
                     id: "fixture-sonnet-model",
                     display_name: "Claude Sonnet 5.5",
                     output_micros_per_mtok: null,
+                    efforts:
+                      setup.catalogMode === "fixed"
+                        ? []
+                        : ["medium", "high", "xhigh"],
+                  },
+                  {
+                    id: "claude-opus-5-5",
+                    display_name: "Claude Opus 5.5",
+                    output_micros_per_mtok: null,
                     efforts: ["medium", "high", "xhigh"],
                   },
-                ]
-              : [],
-          efforts: ["medium", "high", "xhigh"],
-        });
+                ],
+          efforts: unavailable ? [] : ["medium", "high", "xhigh"],
+        };
+        if (setup.catalogMode !== "legacy") {
+          result.catalog = {
+            account_id: account?.id ?? null,
+            account_kind: account?.kind ?? null,
+            source: unavailable
+              ? null
+              : bundled
+                ? "ade_builtin"
+                : afterSwitch
+                  ? "vendor_client"
+                  : "configured",
+            fetched_at: afterSwitch
+              ? new Date(Date.now() - 600_000).toISOString()
+              : null,
+            stale_at: afterSwitch
+              ? new Date(Date.now() - 300_000).toISOString()
+              : null,
+            published_on: bundled ? at.slice(0, 10) : null,
+            refreshable: false,
+            status: unavailable
+              ? "unavailable"
+              : afterSwitch
+                ? "stale"
+                : "ready",
+            error: unavailable && account ? "unsupported" : null,
+          };
+        }
+        if (setup.catalogMode === "switch" && account && ++modelReads === 2) {
+          document.documentElement.dataset.pickModelReadPending = "";
+          window.addEventListener(
+            "fixture:pick-switch-default",
+            () => {
+              defaultAccount = { ...setup.accounts[1], is_default: true };
+              [
+                { ...setup.accounts[0], is_default: false },
+                defaultAccount,
+              ].forEach((updated, index) =>
+                send({
+                  t: "evt",
+                  sub: 1,
+                  ev: index + 2,
+                  name: "account.updated",
+                  data: { account: updated },
+                }),
+              );
+            },
+            { once: true },
+          );
+          window.addEventListener(
+            "fixture:pick-release-read",
+            () => {
+              reply(result);
+              delete document.documentElement.dataset.pickModelReadPending;
+            },
+            { once: true },
+          );
+          return;
+        }
+        reply(result);
+        if (account && setup.catalogMode && setup.catalogMode !== "switch")
+          document.documentElement.dataset.pickModelReply = setup.catalogMode;
+        return;
+      }
+      case "account.model_options_refresh":
+        document.documentElement.dataset.pickRefreshRequested = "";
+        return refuse("invalid_argument");
       case "pick.policy.get":
+        if (setup.trackPolicyRequests) {
+          const data = document.documentElement.dataset;
+          data.pickPolicyReads = String(++policyReads);
+          data.pickPolicyWrites ??= "0";
+        }
         if (failLoad) {
           failLoad = false;
           return refuse("os_error");
@@ -250,6 +429,10 @@ function bridge(setup: Setup) {
             })
           : reply({ policy, revision });
       case "pick.policy.replace": {
+        if (setup.trackPolicyRequests)
+          document.documentElement.dataset.pickPolicyWrites = String(
+            ++policyWrites,
+          );
         if (!frame.op_id) return refuse("invalid_argument");
         const expected = args.expected_revision as typeof revision;
         if (collide) {
@@ -372,7 +555,14 @@ function bridge(setup: Setup) {
                 t: "welcome",
                 protocol: 1,
                 core,
-                features: ["accounts", "account_model_catalog"],
+                features: [
+                  "accounts",
+                  "account_model_catalog",
+                  ...(setup.catalogMode === "passive" &&
+                  frame.features?.includes("account_model_catalog_passive")
+                    ? ["account_model_catalog_passive"]
+                    : []),
+                ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -392,7 +582,14 @@ async function open(
   page: Page,
   language: Setup["language"],
   policyState: Setup["policyState"] = "valid",
-  options?: Pick<Setup, "policy" | "collide" | "inspectInvalidDraft">,
+  options?: Pick<
+    Setup,
+    | "policy"
+    | "collide"
+    | "inspectInvalidDraft"
+    | "catalogMode"
+    | "trackPolicyRequests"
+  >,
 ) {
   await addCoreBridge<Setup>(page, bridge, {
     language,
@@ -484,7 +681,76 @@ async function capture(
 
 for (const language of ["en", "ru"] as const) {
   const text = labels[language];
+  const defaultSource =
+    language === "en"
+      ? `Suggestions from the client’s default account (${primaryAccount.label}).`
+      : `Варианты из аккаунта клиента по умолчанию (${primaryAccount.label}).`;
+  const unavailableSource =
+    language === "en"
+      ? "Default account suggestions are unavailable."
+      : "Нет вариантов из аккаунта по умолчанию.";
+  const maxEffort = language === "en" ? "Maximum" : "Максимальное";
   for (const width of [390, 1024, 1200, 1440]) {
+    test(`Manual model validation at ${width}px in ${language}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const policy = shortPolicy();
+      policy.kinds.standing = policy.kinds.standing.slice(0, 1);
+      const editor = await open(page, language, "valid", {
+        policy,
+        catalogMode: "unavailable",
+      });
+      const row = editor
+        .locator('[data-pick-kind="standing"]')
+        .getByRole("group", { name: `${text.row} 1`, exact: true });
+      await choose(
+        row.getByRole("combobox", { name: text.model }),
+        language === "en" ? "Enter model ID…" : "Ввести ID модели…",
+        page,
+      );
+      const manual = row.locator(".pick-rule-model-input");
+      const input = manual.getByRole("textbox", {
+        name: language === "en" ? "Model ID" : "Идентификатор модели",
+      });
+      const apply = manual.getByRole("button", {
+        name: language === "en" ? "Use model ID" : "Использовать ID",
+        exact: true,
+      });
+      const cancel = manual.getByRole("button", {
+        name: language === "en" ? "Cancel" : "Отмена",
+        exact: true,
+      });
+      const validation = manual.getByRole("alert");
+      await input.fill("invalid id");
+      await apply.click();
+      await expect(input).toHaveAttribute("aria-invalid", "true");
+      await expect(validation).toHaveText(
+        language === "en"
+          ? "Enter a valid model ID without spaces."
+          : "Введите корректный ID модели без пробелов.",
+      );
+
+      await page.evaluate(() => document.fonts.ready);
+      await manual.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await expect(page.locator("dialog.drawer[open]")).toHaveCount(0);
+      if (width >= 1200)
+        await expect(page.locator(".sections")).toBeInViewport();
+      for (const element of [input, apply, cancel, validation]) {
+        await expect(element).toBeVisible();
+        await expect(element).toBeInViewport({ ratio: 1 });
+      }
+      await shot(page, {
+        path: info.outputPath(
+          `${info.project.name}-pick-policy-${language}-${width}-manual-model-validation.png`,
+        ),
+        animations: "disabled",
+        fullPage: false,
+      });
+    });
+
     test(`Three numbered pick rules at ${width}px in ${language}`, async ({
       page,
     }, info) => {
@@ -521,6 +787,9 @@ for (const language of ["en", "ru"] as const) {
         exact: true,
       });
       await expect(effort).toBeEnabled();
+      await expect(
+        middle.getByText(defaultSource, { exact: true }),
+      ).toBeVisible();
       await expect(
         rules.last().getByRole("combobox", { name: text.model }),
       ).toHaveText("Claude Sonnet 5.5");
@@ -800,7 +1069,583 @@ for (const language of ["en", "ru"] as const) {
       await capture(page, info, `${language}-${width}-conflict`, advanced);
     });
   }
+
+  test(`keeps an unsupported saved effort visible in ${language}`, async ({
+    page,
+  }) => {
+    const policy = shortPolicy();
+    const saved = { ...policy.kinds.standing[0]!, effort: "max" as const };
+    policy.kinds.standing = [saved];
+    const editor = await open(page, language, "valid", {
+      policy,
+      collide: false,
+    });
+    const row = editor
+      .locator('[data-pick-kind="standing"]')
+      .getByRole("group", { name: `${text.row} 1`, exact: true });
+    const effort = row.getByRole("combobox", { name: text.effort });
+    await expect(row.getByText(defaultSource, { exact: true })).toBeVisible();
+    await expect(effort).toHaveText(maxEffort);
+    await effort.click();
+    const invalid = page.getByRole("option", { name: maxEffort, exact: true });
+    await expect(invalid).toBeVisible();
+    await expect(invalid).toBeDisabled();
+    await expect(invalid).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Escape");
+    await expect(
+      editor.getByRole("button", { name: text.save }),
+    ).toBeDisabled();
+
+    await choose(effort, language === "en" ? "High" : "Высокое", page);
+    await editor.getByRole("button", { name: text.save }).click();
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    const advanced = await openAdvanced(editor, text);
+    const json = advanced.getByRole("textbox", { name: text.document });
+    expect(JSON.parse(await json.inputValue()).kinds.standing).toEqual([
+      { ...saved, effort: "high" },
+    ]);
+  });
+
+  for (const catalogMode of ["legacy", "bundled", "unavailable"] as const) {
+    test(`keeps manual rules when suggestions are ${catalogMode} in ${language}`, async ({
+      page,
+    }) => {
+      const policy = shortPolicy();
+      const editor = await open(page, language, "valid", {
+        policy,
+        catalogMode,
+      });
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-pick-model-reply",
+        catalogMode,
+      );
+      const row = editor
+        .locator('[data-pick-kind="standing"]')
+        .getByRole("group", { name: `${text.row} 1`, exact: true });
+      const model = row.getByRole("combobox", { name: text.model });
+      await expect(
+        row.getByText(unavailableSource, { exact: true }),
+      ).toBeVisible();
+      const effort = row.getByRole("combobox", { name: text.effort });
+      await expect(effort).toHaveText(
+        language === "en" ? "Extra high" : "Очень высокое",
+      );
+      await expect(effort).toBeDisabled();
+      await model.click();
+      await expect(
+        page.getByRole("option", { name: "Claude Opus 5.5", exact: true }),
+      ).toBeDisabled();
+      await expect(
+        page.getByRole("option", { name: "Fixture Claude", exact: true }),
+      ).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      const advanced = await openAdvanced(editor, text);
+      await expect(
+        advanced.getByRole("textbox", { name: text.document }),
+      ).toHaveValue(JSON.stringify(policy, null, 2));
+    });
+  }
 }
+
+test("an open rule follows a default-account change and ignores a late old reply", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const policy = shortPolicy();
+  const editor = await open(page, "en", "valid", {
+    policy,
+    catalogMode: "switch",
+  });
+  const row = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 1", exact: true });
+  await expect(
+    row.getByText(
+      `Suggestions from the client’s default account (${primaryAccount.label}).`,
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await row.getByRole("combobox", { name: text.model }).click();
+  await expect(
+    page.getByRole("option", { name: "Fixture Claude", exact: true }),
+  ).toBeEnabled();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-pick-model-read-pending",
+    "",
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:pick-switch-default")),
+  );
+  const newSource = row.getByText(
+    `Last known suggestions from the client’s default account (${pausedAccount.label}).`,
+    { exact: true },
+  );
+  await expect(
+    page.getByRole("option", { name: "Fixture Night", exact: true }),
+  ).toBeEnabled();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture:pick-release-read")),
+  );
+  await expect(newSource).toBeVisible();
+  await expect(
+    page.getByRole("option", { name: "Fixture Claude", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("option", { name: "Claude Opus 5.5", exact: true }),
+  ).toBeDisabled();
+  await page.keyboard.press("Escape");
+  const advanced = await openAdvanced(editor, text);
+  await expect(
+    advanced.getByRole("textbox", { name: text.document }),
+  ).toHaveValue(JSON.stringify(policy, null, 2));
+});
+
+for (const language of ["en", "ru"] as const) {
+  test(`enters literal model IDs without a catalogue in ${language}`, async ({
+    page,
+  }) => {
+    const text = labels[language];
+    const manual = language === "en" ? "Enter model ID…" : "Ввести ID модели…";
+    const useId = language === "en" ? "Use model ID" : "Использовать ID";
+    const policy = shortPolicy();
+    policy.kinds.standing = policy.kinds.standing.slice(0, 1);
+    const editor = await open(page, language, "valid", {
+      policy,
+      catalogMode: "unavailable",
+      collide: false,
+    });
+    const standing = editor.locator('[data-pick-kind="standing"]');
+    const saved = standing.getByRole("group", { name: `${text.row} 1` });
+    const model = saved.getByRole("combobox", { name: text.model });
+    const inputName = language === "en" ? "Model ID" : "Идентификатор модели";
+    const savedInput = saved.getByRole("textbox", { name: inputName });
+    const save = editor.getByRole("button", { name: text.save });
+    await choose(model, manual, page);
+    await expect(savedInput).toBeFocused();
+    await expect(savedInput).toHaveValue("claude-opus-5-5");
+    await savedInput.fill("discard-this");
+    await saved
+      .getByRole("button", { name: language === "en" ? "Cancel" : "Отмена" })
+      .click();
+    await expect(savedInput).toHaveCount(0);
+    await expect(model).toBeFocused();
+    await expect(save).toBeDisabled();
+
+    await standing.getByRole("button", { name: text.addRule }).click();
+    const added = standing.getByRole("group", { name: `${text.row} 2` });
+    await choose(
+      added.getByRole("combobox", { name: text.client }),
+      "Claude Code",
+      page,
+    );
+    await save.click();
+    await expect(added.getByRole("alert")).toHaveText(text.modelError);
+    await choose(
+      added.getByRole("combobox", { name: text.model }),
+      manual,
+      page,
+    );
+    const input = added.getByRole("textbox", { name: inputName });
+    await input.fill("invalid id");
+    await added.getByRole("button", { name: useId }).click();
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(input).toBeFocused();
+    await input.fill("other");
+    await input.press("Enter");
+    await expect(added.getByRole("combobox", { name: text.model })).toHaveText(
+      "other",
+    );
+    await expect(
+      added.getByRole("combobox", { name: text.effort }),
+    ).toBeDisabled();
+    await added.getByRole("spinbutton").fill("2");
+
+    const advanced = await openAdvanced(editor, text);
+    const json = advanced.getByRole("textbox", { name: text.document });
+    const draft = JSON.parse(await json.inputValue()) as typeof policy;
+    expect(draft.kinds.standing).toEqual([
+      policy.kinds.standing[0],
+      { client: "claude_code", model: "other", tier: 2, effort: null },
+    ]);
+    const literal = "fixture/provider@2[1m]";
+    draft.kinds.standing[0] = {
+      ...draft.kinds.standing[0]!,
+      model: literal,
+      effort: null,
+    };
+    await json.fill(JSON.stringify(draft, null, 2));
+    await advanced.locator("summary").click();
+    await expect(model).toHaveText(literal);
+    await choose(model, manual, page);
+    await expect(savedInput).toHaveValue(literal);
+    await savedInput.fill("fixture/provider@3[1m]");
+    await saved.getByRole("button", { name: useId }).click();
+    await expect(model).toHaveText("fixture/provider@3[1m]");
+    await saved.getByRole("spinbutton").fill("3");
+    await save.click();
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    await openAdvanced(editor, text);
+    expect(JSON.parse(await json.inputValue()).kinds.standing).toEqual([
+      {
+        client: "claude_code",
+        model: "fixture/provider@3[1m]",
+        tier: 3,
+        effort: null,
+      },
+      draft.kinds.standing[1],
+    ]);
+  });
+}
+
+test("requires resolving manual model IDs before saving a dirty policy", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const policy = shortPolicy();
+  const editor = await open(page, "en", "valid", {
+    policy,
+    collide: false,
+    trackPolicyRequests: true,
+  });
+  const html = page.locator("html");
+  const form = editor.locator("form.pick-form");
+  const standing = editor.locator('[data-pick-kind="standing"]');
+  const first = standing.getByRole("group", { name: "Rule 1" });
+  const second = standing.getByRole("group", { name: "Rule 2" });
+  const model = second.getByRole("combobox", { name: text.model });
+  const input = second.getByRole("textbox", { name: "Model ID" });
+  const save = editor.getByRole("button", { name: text.save });
+  const advanced = editor.locator(".pick-policy-advanced");
+  const literal = "fixture/provider@2[1m]";
+
+  await choose(
+    first.getByRole("combobox", { name: text.effort }),
+    "Medium",
+    page,
+  );
+  await expect(save).toBeEnabled();
+  await choose(model, "Enter model ID…", page);
+  await input.fill(literal);
+  await expect(editor.getByRole("textbox", { name: "Model ID" })).toHaveCount(
+    1,
+  );
+  await expect(
+    second.getByText("Use the model ID or cancel to continue editing."),
+  ).toBeVisible();
+  await expect(save).toBeDisabled();
+  await expect(
+    editor.getByRole("button", { name: text.reload }),
+  ).toBeDisabled();
+  await expect(
+    first.getByRole("combobox", { name: text.model }),
+  ).toBeDisabled();
+  await expect(
+    second.getByRole("combobox", { name: text.client }),
+  ).toBeDisabled();
+  await expect(
+    first.getByRole("button", { name: text.moveDown }),
+  ).toBeDisabled();
+  await expect(
+    second.getByRole("button", { name: text.moveUp }),
+  ).toBeDisabled();
+  await expect(
+    second.getByRole("button", { name: text.removeRule }),
+  ).toBeDisabled();
+  await expect(
+    standing.getByRole("button", { name: text.addRule }),
+  ).toBeDisabled();
+
+  await input.press("Tab");
+  await expect(input).not.toBeFocused();
+  await expect(input).toHaveValue(literal);
+  await expect(model).not.toHaveText(literal);
+  await expect(advanced.locator("summary")).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await advanced.locator("summary").press("Enter");
+  await expect(advanced).toHaveJSProperty("open", false);
+  await standing.locator("summary").press("Enter");
+  await expect(standing).toHaveJSProperty("open", true);
+  await form.evaluate((element) =>
+    (element as HTMLFormElement).requestSubmit(),
+  );
+  await expect(input).toHaveValue(literal);
+  await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
+
+  await input.fill("invalid id");
+  await input.press("Enter");
+  await expect(input).toHaveAttribute("aria-invalid", "true");
+  await expect(second.getByRole("alert")).toHaveText(
+    "Enter a valid model ID without spaces.",
+  );
+  await form.evaluate((element) =>
+    (element as HTMLFormElement).requestSubmit(),
+  );
+  await expect(input).toHaveValue("invalid id");
+  await expect(input).toHaveAttribute("aria-invalid", "true");
+  await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
+  await expect(html).toHaveAttribute("data-pick-policy-reads", "1");
+  await expect(editor.getByText(text.repaired, { exact: true })).toHaveCount(0);
+
+  await second.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(input).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  const priorDraft = {
+    ...policy,
+    kinds: {
+      ...policy.kinds,
+      standing: [
+        { ...policy.kinds.standing[0]!, effort: "medium" },
+        policy.kinds.standing[1],
+      ],
+    },
+  };
+  await openAdvanced(editor, text);
+  const json = advanced.getByRole("textbox", { name: text.document });
+  expect(JSON.parse(await json.inputValue())).toEqual(priorDraft);
+  await advanced.locator("summary").click();
+
+  await choose(model, "Enter model ID…", page);
+  await input.fill(literal);
+  await second.getByRole("button", { name: "Use model ID" }).click();
+  await expect(input).toHaveCount(0);
+  await expect(model).toHaveText(literal);
+  await second.getByRole("spinbutton").fill("2");
+  await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
+  await save.click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
+  await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
+  await openAdvanced(editor, text);
+  expect(JSON.parse(await json.inputValue())).toEqual({
+    ...priorDraft,
+    kinds: {
+      ...priorDraft.kinds,
+      standing: [
+        priorDraft.kinds.standing[0],
+        { client: "claude_code", model: literal, tier: 2, effort: null },
+      ],
+    },
+  });
+});
+
+test("keeps a conflicted draft and its pending manual model ID until Cancel", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const conflictMessage =
+    "The saved policy changed while you were editing. Your draft is still here.";
+  const editor = await open(page, "en", "valid", {
+    policy: shortPolicy(),
+    collide: true,
+    trackPolicyRequests: true,
+  });
+  const html = page.locator("html");
+  const standing = editor.locator('[data-pick-kind="standing"]');
+  const first = standing.getByRole("group", { name: "Rule 1" });
+  const second = standing.getByRole("group", { name: "Rule 2" });
+  const advanced = editor.locator(".pick-policy-advanced");
+  const json = advanced.getByRole("textbox", { name: text.document });
+  const rebase = editor.getByRole("button", { name: "Rebase draft" });
+  const reload = editor.getByRole("button", { name: text.reload });
+  await choose(
+    first.getByRole("combobox", { name: text.effort }),
+    "Medium",
+    page,
+  );
+  await editor.getByRole("button", { name: text.save }).click();
+  await expect(
+    editor.getByText(conflictMessage, { exact: true }),
+  ).toBeVisible();
+  await expect(rebase).toBeEnabled();
+  await expect(json).toBeVisible();
+  const conflictedDraft = await json.inputValue();
+  await advanced.locator("summary").click();
+
+  await choose(
+    second.getByRole("combobox", { name: text.model }),
+    "Enter model ID…",
+    page,
+  );
+  const input = second.getByRole("textbox", { name: "Model ID" });
+  await input.fill("fixture/pending");
+  await expect(rebase).toBeDisabled();
+  await expect(reload).toBeDisabled();
+  await expect(input).toHaveValue("fixture/pending");
+  await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
+  await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
+
+  await second.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(rebase).toBeEnabled();
+  await expect(reload).toBeEnabled();
+  await openAdvanced(editor, text);
+  await expect(json).toHaveValue(conflictedDraft);
+  await expect(
+    editor.getByText(conflictMessage, { exact: true }),
+  ).toBeVisible();
+  await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
+  await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
+});
+
+test("exposes a saved literal ID alongside a catalogue row with the same label", async ({
+  page,
+}) => {
+  const policy = shortPolicy();
+  const savedId = "claude-opus-5-5-20261201";
+  policy.kinds.standing[0] = { ...policy.kinds.standing[0]!, model: savedId };
+  const editor = await open(page, "en", "valid", { policy });
+  const row = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 1" });
+  const model = row.getByRole("combobox", { name: "Model" });
+  await expect(
+    row.getByText(savedId, { exact: true }).filter({ visible: true }),
+  ).toBeVisible();
+  await expect(model).toHaveAttribute("title", savedId);
+  await model.click();
+  const choices = page.getByRole("option", {
+    name: "Claude Opus 5.5",
+    exact: true,
+  });
+  await expect(choices).toHaveCount(2);
+  await expect(
+    choices.and(page.locator('[aria-description="claude-opus-5-5"]')),
+  ).toBeEnabled();
+  const saved = choices.and(page.locator(`[aria-description="${savedId}"]`));
+  await expect(saved).toBeDisabled();
+  await expect(saved).toHaveAttribute("aria-selected", "true");
+});
+
+test("clears invalid effort from catalogued empty and encoded effort rows", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const policy = shortPolicy();
+  policy.kinds.standing = [
+    {
+      client: "claude_code",
+      model: "fixture-sonnet-model",
+      tier: 3,
+      effort: "max",
+    },
+    {
+      client: "antigravity",
+      model: "gemini-4-neon-high",
+      tier: 3,
+      effort: "max",
+    },
+  ];
+  const editor = await open(page, "en", "valid", {
+    policy,
+    catalogMode: "fixed",
+    collide: false,
+  });
+  const standing = editor.locator('[data-pick-kind="standing"]');
+  for (const index of [1, 2]) {
+    const effort = standing
+      .getByRole("group", { name: `Rule ${index}` })
+      .getByRole("combobox", { name: text.effort });
+    await expect(effort).toBeEnabled();
+    await expect(effort).toHaveText("Maximum");
+    await effort.click();
+    const saved = page.getByRole("option", { name: "Maximum", exact: true });
+    await expect(saved).toBeVisible();
+    await expect(saved).toBeDisabled();
+    await expect(saved).toHaveAttribute("aria-selected", "true");
+    await expect(
+      page.getByRole("option", { name: "High", exact: true }),
+    ).toHaveCount(0);
+    await page
+      .getByRole("option", { name: "Clear effort", exact: true })
+      .click();
+    await expect(effort).toBeDisabled();
+  }
+  await editor.getByRole("button", { name: text.save }).click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  const advanced = await openAdvanced(editor, text);
+  expect(
+    JSON.parse(
+      await advanced.getByRole("textbox", { name: text.document }).inputValue(),
+    ).kinds.standing,
+  ).toEqual(policy.kinds.standing.map((row) => ({ ...row, effort: null })));
+});
+
+test("watches the negotiated cache only while a rule model menu is open", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const text = labels.en;
+  const policy = shortPolicy();
+  policy.kinds.standing[1] = {
+    client: "codex",
+    model: "gpt-6.2-sol",
+    tier: 4,
+    effort: "high",
+  };
+  const editor = await open(page, "en", "valid", {
+    policy,
+    catalogMode: "passive",
+  });
+  const row = editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("group", { name: "Rule 2" });
+  const model = row.getByRole("combobox", { name: text.model });
+  const effort = row.getByRole("combobox", { name: text.effort });
+  const html = page.locator("html");
+  const releasePassive = () =>
+    page.evaluate(() =>
+      window.dispatchEvent(new Event("fixture:pick-release-passive")),
+    );
+  await expect(effort).toBeEnabled();
+  await page.clock.runFor(2_100);
+  await expect(html).not.toHaveAttribute("data-pick-passive-reads", /.+/);
+  await model.click();
+  await page.clock.runFor(2_100);
+  await expect(html).toHaveAttribute("data-pick-passive-reads", "1");
+  await releasePassive();
+  await expect(
+    page.getByRole("option", { name: "Fixture Cache Replacement" }),
+  ).toBeEnabled();
+  await expect(effort).toBeDisabled();
+  await page.clock.runFor(2_100);
+  await expect(html).toHaveAttribute("data-pick-passive-reads", "2");
+  await model.press("Escape");
+  await releasePassive();
+  await page.clock.runFor(2_100);
+  await expect(html).toHaveAttribute("data-pick-passive-reads", "2");
+  await expect(effort).toBeDisabled();
+  await expect(editor.getByRole("button", { name: text.save })).toBeDisabled();
+
+  await model.click();
+  await expect(effort).toBeEnabled();
+  // Change the client without an outside pointer event closing Model first.
+  await row.getByRole("combobox", { name: text.client }).press("Enter");
+  await page
+    .getByRole("option", { name: "Claude Code", exact: true })
+    .evaluate((option) => (option as HTMLElement).click());
+  await expect(model).toHaveAttribute("aria-expanded", "false");
+  await page.clock.runFor(2_100);
+  await expect(html).toHaveAttribute("data-pick-passive-reads", "2");
+
+  await choose(row.getByRole("combobox", { name: text.client }), "Codex", page);
+  await model.click();
+  await page.clock.runFor(2_100);
+  await expect(html).toHaveAttribute("data-pick-passive-reads", "3");
+  // Remove the watched row with its passive reply still pending.
+  await row
+    .getByRole("button", { name: text.removeRule })
+    .evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(row).toHaveCount(0);
+  await releasePassive();
+  await page.clock.runFor(2_100);
+  await expect(html).toHaveAttribute("data-pick-passive-reads", "3");
+  await expect(html).not.toHaveAttribute("data-pick-refresh-requested", "");
+});
 
 test("shows the full max effort label at 1200px in ru", async ({
   page,

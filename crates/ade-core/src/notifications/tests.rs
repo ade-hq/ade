@@ -74,6 +74,82 @@ fn what_the_owner_is_asked_is_announced_in_the_interface_language() {
 }
 
 #[test]
+fn each_wait_and_a_finished_turn_have_words_in_both_languages() {
+    use crate::wire::terminals::WaitReason;
+    use waiting::Language::{English, Russian};
+    for (reason, english, russian) in [
+        (
+            WaitReason::Permission,
+            "Needs your permission",
+            "Нужно ваше разрешение",
+        ),
+        (
+            WaitReason::Question,
+            "Asks you a question",
+            "Задаёт вам вопрос",
+        ),
+        (
+            WaitReason::HooksQuestion,
+            "Codex asks about adehq's hooks",
+            "Codex спрашивает о хуках adehq",
+        ),
+        (
+            WaitReason::Limit,
+            "Usage limit reached: the agent waits for you",
+            "Лимит исчерпан, агент ждёт вас",
+        ),
+        (
+            WaitReason::MoveBlocked,
+            "Usage limit reached: no account to move to",
+            "Лимит исчерпан: нет аккаунта для переноса",
+        ),
+        (
+            WaitReason::StartUnconfirmed,
+            "Start not confirmed: look in the terminal",
+            "Запуск не подтверждён: посмотрите в терминале",
+        ),
+        (
+            WaitReason::ResumedIdle,
+            "Session resumed, but the agent did not go on: write to it",
+            "Сессия возобновлена, но агент не продолжил: напишите ему",
+        ),
+    ] {
+        let asks = Asks::from(reason);
+        assert_eq!(asks.words(English).0, english);
+        assert_eq!(asks.words(Russian).0, russian);
+    }
+    assert_eq!(
+        Asks::TurnEnded.words(English),
+        ("Turn finished: look at the answer", "Open terminal")
+    );
+    assert_eq!(
+        Asks::TurnEnded.words(Russian),
+        ("Ход закончен: посмотрите ответ", "Открыть терминал")
+    );
+}
+
+#[test]
+fn a_reset_the_agent_did_not_use_has_words_of_its_own() {
+    use crate::wire::terminals::WaitReason;
+    use waiting::Language::{English, Russian};
+    let asks = Asks::from(WaitReason::LimitReset);
+    assert_eq!(
+        asks.words(English),
+        (
+            "The limit has reset, but the agent did not go on: write to it",
+            "Open in Overview"
+        )
+    );
+    assert_eq!(
+        asks.words(Russian),
+        (
+            "Лимит сброшен, но агент не продолжил: напишите ему",
+            "Открыть в «Обзоре»"
+        )
+    );
+}
+
+#[test]
 fn a_quiet_episode_rearms_on_output_but_an_explicit_wait_does_not() {
     let mut episode = Episode::default();
     assert_eq!(episode.record(Signal::Quiet), Some(Reason::NoOutput));

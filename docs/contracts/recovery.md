@@ -25,7 +25,7 @@ The owner saves three independent switches on each role, for reboot or core rest
 | Switch | Evidence that opens an episode | Event the guard stops |
 | --- | --- | --- |
 | After reboot or core restart | Either a different boot ID for an active generation, or saved intent showing the generation was running when the core began an orderly drain. Record the drain intent under the lifecycle fence before stopping the process. The next core start consumes it for that generation once, on the same boot or a new boot, after reconciling the end. | A package upgrade or service restart strands a running role. Requiring the saved intent keeps a role the owner had already stopped down. |
-| After limit reset | The ended generation carries an account gate stop or a verified vendor quota departure for its bound account. The episode waits for room as specified below. A live role at a limit is R3's concern. | A full reading for an unrelated account, or a limit prompt in a still-live tab, provokes a second start. |
+| After limit reset | The ended generation carries an account gate stop or a verified vendor quota departure for its bound account. The episode waits for room as specified below. A live role at a limit opens no episode: it can be moved (accounts.md 5) or go on [after the reset](#a-role-that-stands-at-its-limit-ade-484). | A full reading for an unrelated account, or a limit prompt in a still-live tab, provokes a second start. |
 | After crash | Same-boot core crash settlement or an unexpected nonzero or signaled exit of the role, established from the generation record and stop intent. Treat an exit with missing evidence as undecided until settlement can classify it. | A clean client exit or a stop requested by ADE is taken for a crash. |
 
 An explicit stop, pause, remove, reap, or window-close policy that stops the role cancels or suppresses R6, even when it races a trigger. Record the stop intent before ending the process. The separate window-reopen plan can resume a role when the owner asked it to, subject to the same session and authority fences. A verified limit stop takes precedence over crash, reboot and core restart for that generation. For example, an upgrade during a quota stop cannot revive a role whose owner left reset recovery off. An otherwise qualifying restart or crash still waits if account eligibility is blocked. A successful manual start, relaunch or completed move supersedes any pending episode for the previous generation. Enablement applies to subsequent qualifying ends. For a role already stopped at cutover, the owner can resume it explicitly after transferring authority. Restore-summary dismissal only acknowledges the summary.
@@ -34,9 +34,137 @@ An explicit stop, pause, remove, reap, or window-close policy that stops the rol
 
 1. The instance holding the core guard is the single recovery writer. After start-up settlement and before any unattended launch, it reconciles the recorded stop, policy, authority, latest role generation, process tree and any unfinished launch, move or handover. The new duty module schedules one due attempt per role and shares account probes. Its work serializes with IPC and manual role mutations under the existing project and tab fences. This prevents the boot scan and a reset event from working from the same stopped snapshot.
 2. The writer must prove the old generation and all possible survivors gone. A boot change can prove this for recorded processes from the earlier boot. On the same boot, use process identity and containment, including any prior possibly surviving generation that holds the session lease. If liveness is ambiguous, wait for settlement or give up. A missing tab, an expired duty lease or a PID alone cannot prove exit. This stops a replacement from racing a detached child or a reused PID.
-3. Resolve the verified vendor session ID against the saved client, account, home and worktree. Check that the saved transcript or rollout is accessible and that the adapter supports an exact-ID resume. Use the existing launch path with that ID and no startup prompt. It must preserve the role and tab IDs, increment the tab's generation, keep the task assignment, and reserve the client/session lease in the spawn transaction. A changed binding gives up. When an exact resume is unavailable, use the managed replacement rules below if enabled.
+3. Resolve the verified vendor session ID against the saved client, account, home and worktree. Check that the saved transcript or rollout is accessible and that the adapter supports an exact-ID resume. Use the existing launch path with that ID. The only startup prompt it may carry is adehq's own line for Claude Code and Codex in a terminal ([below](#going-on-with-the-work-ade-444)). The launch must preserve the role and tab IDs, increment the tab's generation, keep the task assignment, and reserve the client/session lease in the spawn transaction. A changed binding gives up. When an exact resume is unavailable, use the managed replacement rules below if enabled.
 4. Right at spawn admission, recheck the expected generation and binding, stop intent, policy, authority epoch and account eligibility under the existing fences. Commit the attempt's operation ID and spawn intent before creating the process. If the core stops between admission and recording the result, the next instance must settle that same attempt from its receipt, generation and process evidence before it can retry. Treat unknown or mismatched post-spawn evidence as a failed resume. Settle the attempted process and keep the session reserved while it may still be alive. This handles an owner edit, a competing manual launch, and a lost spawn result without launching twice.
-5. A live process is only the start of verification. For a resume, require the adapter's trusted same-ID evidence for the new generation. Use the native process and matching rollout proof for an idle Codex resume where available, and reject a later conflicting hook as an identity failure. Await resume confirmation without sending a turn. If the adapter cannot establish the ID within 60 seconds, stop the attempted generation through the ordinary lifecycle and record why.
+5. A live process is only the start of verification. For a resume, require the adapter's trusted same-ID evidence for the new generation. Use the native process and matching rollout proof for an idle Codex resume where available, and reject a later conflicting hook as an identity failure. Await resume confirmation without sending anything more; in a managed dialogue adehq's own line follows once the proof is recorded. A launch that carried the line can already be in a turn. If it proves to be another session, it is stopped all the same, and the extra line there is accepted. If the adapter cannot establish the ID within 60 seconds, stop the attempted generation through the ordinary lifecycle and record why.
+
+## Going on with the work (ADE-444)
+
+A resumed session waits for a message. So the core gives the agent one line of its own: the session was interrupted, why, read the rules again, go on. It does so only where ADE's own writer brings the role back. Manual resumes and the window-close restore open no episode, so they get no line and keep their own rules. Recovery itself stays off until the owner turns a switch on.
+
+### What carries it
+
+| Client and mode | Way | How the end of the last turn is known |
+| --- | --- | --- |
+| Claude Code, terminal | The first message of the launch that resumes the exact verified session | The ended generation stood in `waiting_input` and its `Stop` is newer than its last prompt, also without the turns that Claude Code began itself (control.md 7.1): such a turn does not finish the work before it. The core saves the state a generation ended in, so an open permission or question is not an ended turn. |
+| Codex, terminal | The same | The last turn record of the saved rollout is `task_complete` without an error, written after that generation reported the session: the rollout is the session's, and an older end belongs to an older generation. Codex keeps it and flushes it, and a shutdown inside a turn writes `turn_aborted` ([kept events](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/rollout/src/policy.rs#L153-L155), [shutdown](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/core/src/session/handlers.rs#L462-L482)), so this holds after a core stop. An open permission leaves the turn without an end. |
+| Claude Code, writing in the dialogue | The managed queue, after the proof, as a turn from `core` (adapters.md 13.6) | The queue's last settled turn is `complete`. |
+| Qwen Code, Antigravity CLI, terminal | None | Not used: without a way in, the person is told instead. |
+
+Nothing is typed into a terminal (adapters.md 6.6). A generation that saw no turn says nothing about the last one; the core then looks at the episode's earlier generations. A held limit means the turn was cut, whatever the record says. A stop at a start gate, the account's ceiling or the project's share, counts as a limit too: ADE stops the role there between turns, so its last turn had ended, but its work had not, and the line is sent. When the end is unknown the line is sent, and lets the agent stop.
+
+Two cases of Claude Code in a terminal, not built yet:
+
+- A turn that it began by itself because a background command ended (tasks.md 2.4) settles only itself. When the turn before it was cut, by a limit or an error, the work is still open and the line is sent, although the last turn has ended. Event: a lead is cut at its limit; after the reset a worker hands in, the lead reads that and ends its turn; then the computer restarts. ADE-527.
+- A lead or PM whose last `Stop` named its own open wait gets the line, although the turn had ended. The wait ended with the process, and without a turn the session would hear nothing (tasks.md 3.3). It costs one turn per role and restart, and several restarts before that turn has ended give one line. The conditions are those of every line: recovery is on for the role, the account is a subscription without extra charges and has room, and no person has begun to write. With recovery off no line is sent, and the role shows «не слышит сообщения». ADE-530.
+
+### Terminal: chosen and recorded before the launch
+
+The core chooses after every check of the attempt has passed: authority, session, account, sign-in, billing route, room and gates. The spawn transaction repeats them and writes the attempt and a `continuation` row `sent` together, before the process exists. If a check fails there, neither the launch nor the line happens. So the line never starts a turn on an API account, on one with overage or past a limit. No setting that would allow it is added.
+
+An episode has up to three launches. A later one looks for the line that an earlier one carried: a user message with exactly this text in the session's own record, not older than the `sent` row.
+
+| The record | The next launch |
+| --- | --- |
+| holds the line | does not carry it. It was received once. |
+| was read whole, to a finished last row, and does not hold it, and the client reported no message in that generation | carries it, with a new `sent` row. The process is proved gone before any launch, so the earlier line can no longer arrive. |
+| cannot be read, or lacks the line although the client reported a message | does not carry it. Whether it arrived is unknown. |
+
+This also settles a core that dies between the row and the launch.
+
+### Managed dialogue: after the proof
+
+On the writer's tick, under the tab's lifecycle fence, the core waits for a ready transport at most `recovery_confirm_ms` from the proof, checks authority and account again, and submits the line. The turn's id is the episode's id. It is saved as `submitting` before anything is written to Claude, as a mail notice is, and never as `queued`: a queued turn outlives its generation, and a later launch by hand would send it. A queue that has this id gets no second line. If the core dies after the save, the next launch looks for the id in the transcript, as for any turn. An unread-mail notice waits for the decision, so that mail does not take the turn first. The core does not see an unsent draft in the composer; the line leaves it as it is.
+
+### History
+
+Each decision is a `recovery_history` row of the kind `continuation`, with the generation and a reason. The kind joins the wire enum. The column has no fixed list, so the store needs no migration. An older reader that checks the list can refuse a history that has the kind. The text is not stored.
+
+| Reason | Meaning | The person waits |
+| --- | --- | --- |
+| `sent` | The launch carried the line. A second row follows. | no |
+| `delivered` | The record holds the line, or Claude repeated the managed turn's id. It does not say that the work was done. | no |
+| `unconfirmed` | No such evidence within `recovery_confirm_ms` of the proof (in a dialogue, of the submission), or it cannot be known whether an earlier launch delivered it. | yes |
+| `already_sent` | An earlier launch of this episode delivered it, and the role was interrupted again. | yes |
+| `no_transport` | Qwen Code, Antigravity CLI and any other client without a way in. | yes |
+| `nothing_open` | The last turn is known to have ended, and no limit stood. | no |
+| `handover` | Recovery started a fresh session, whose first message already says to continue. | no |
+| `duty` | An integrated duty asked for the resume, and can write to the role. | no |
+| `person_wrote`, `working`, `waiting` | Dialogue only: the person's message or one queued before the stop goes first; Claude already works; the role waits on a question, a permission or a limit. | no; a request or a limit is a wait of its own |
+| `unconfirmed_turn`, `not_ready`, `policy`, `account` | Dialogue only: an earlier turn is still uncertain; the transport did not become ready; the authority or the account no longer allows it. | yes |
+
+Rows other than `sent` are written after the proof, at most one for a generation. The episode's outcome does not depend on them.
+
+### A role that stands
+
+A role that was brought back, should have gone on and stands is a wait of the person: `resumed_idle` in waiting.md, for the reasons marked above. Losing the line is therefore never silent. The wait ends when the agent starts a turn or the person sends it a message; in a dialogue it stays while an earlier uncertain turn holds that message back.
+
+### The text
+
+It is sent in the interface language, by the rule the notifications use. In a dialogue it is signed as adehq's (adapters.md 13.6); in a terminal the text names adehq itself.
+
+- «adehq: сессия прервалась и теперь возобновлена. Причина: {лимит | перезапуск компьютера или adehq | сбой}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись.»
+- "adehq: the session was interrupted and is now resumed. Cause: {a limit | a restart of the computer or adehq | a crash}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
+
+For a role with the set `pm` or `lead` in Claude Code's terminal the text goes on, not built yet (ADE-530):
+
+- «В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.»
+- "In any case keep one wait open: run ade event wait in the background, exactly this command. When it ends, read what it brought, and start it again before you end your turn."
+
+A later launch that looks for the line accepts it with and without this addition, since the role's set can change in between.
+
+A role that is still running at its limit has no qualifying end, so it has no episode. The next section is its rule.
+
+## A role that stands at its limit (ADE-484)
+
+The process is alive and a used-up limit cut its turn. If it still stands after the reset, the core gives it the same line in a dialogue, where the person allowed that, and offers a restart in a terminal.
+
+### What each client does by itself
+
+Only Claude Code has a dialogue of adehq's.
+
+| Client | After the reset |
+| --- | --- |
+| Claude Code 2.1.234 and later, terminal | Goes on, up to three times in a row. Not after Escape, with the setting off, after a sleep of more than about 30 minutes across the reset, or when the reset is over 24 hours away, as a weekly one can be ([documentation](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset), read 2026-12-23) |
+| Claude Code, dialogue | Stands: `-p` runs, which the dialogue is, are not offered the wait (same page) |
+| Codex 0.180.0 | Stands. Queued messages go out right after the error, not at the reset ([source](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/chatwidget/turn_runtime.rs#L552-L605)) |
+| Qwen Code 0.31.0 | Stands: `insufficient_quota` fails at once ([source](https://github.com/QwenLM/qwen-code/blob/v0.31.0/packages/core/src/utils/retryErrorClassification.ts#L549)) |
+| OpenCode 2.6.7 | Stands once the turn has failed. A throttled call is first retried up to 10 times, at most 15 minutes apart ([source](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/model-retry.ts#L12-L33)). adehq starts no OpenCode role |
+| Antigravity CLI | Not known |
+
+### When the core acts
+
+Steps 1 to 3 are for every role that stands at its limit, with the recovery switch or without it. Otherwise Limits, the choice of an account and the wait would go on saying that the limit is used up after it has reset.
+
+1. At the limit the core reads the account. The latest reset of the reached windows is the one it waits for; where Codex marks both windows of a limit, the one at 100% counts. Without a reached window, as after a short 429, or without a date, there is nothing to prove.
+2. From that time it reads again, with the probe delays below. A reading taken after the reset that shows room is the proof: no window is used up, and each awaited window is gone or has a reset of its own later than the awaited one. The same figures with a new time of reading prove nothing, since a reader can repeat what it has kept. A window without a reset date is gone too: nobody has used it since. The status line has no windows of single models, so it says nothing about them. A later date moves the wait. A window that is used up meanwhile is awaited too, and each awaited window stays until a reading that can show it proves it over.
+3. 60 seconds after the proof the agent still stands if the same generation is in the same `at_limit`, with no turn, move, handover or open request since. In a dialogue the transport is also idle, with nothing queued and no uncertain turn. The 60 seconds are those that waiting.md gives Claude Code.
+
+The switch decides only whether adehq writes to the agent by itself. The line in a dialogue needs the authority `ade` and the switch "After limit reset" on. Without them the role gets the wait `limit_reset` and, in a terminal, the same button, which the person presses. The line and the restart both need a verified binding, a subscription without overage, an account that is not on hold and clear ceiling and share gates, checked right before each. A hold on the role's account keeps the line back and refuses the restart with `account_held` and its end ([holds](pick.md)). Once the hold is lifted or has run out, the next look decides on the line again. If a session that went on there has used up the new window meanwhile, the role waits for that window's reset instead.
+
+Today a live role on a Claude account blocks the probe of that account, so a standing role would hide its own reset. accounts.md 4.3 allows the probe here; when it cannot run or fails, the session's last reading stays. Claude Code on Windows has no probe and Qwen Code no reading that shows room, so nothing is proved there and the `limit` wait stays.
+
+### Dialogue: one line
+
+It is the line above, with the cause "a limit". The core writes a `continuation` row `sent` (no episode, the reset in `due_at`, a new turn id in `op_id`), saves the turn under that id as `submitting`, and then writes to Claude. The reasons and the second row are those above, but `at_limit` does not hold this line back.
+
+A second line needs a reset later than `due_at` of the last `sent` row. If the core dies, the generation ends too, and the next episode treats that row as an earlier launch's line: an id missing from the queue was never sent, one in the transcript arrived, anything else is `unconfirmed`.
+
+### Terminal: an offer
+
+Nothing is typed. In Claude Code and Codex the person can restart the session with the line as its first message. The offer stands in the role tab's header, in place of the line about the used-up limit; the row in Overview opens it. Antigravity CLI has no way in, so its line ends at "Write to it." and has no button. The same goes for a session that cannot be resumed. A restart without the person is a later card.
+
+| Place | Russian | English |
+| --- | --- | --- |
+| Header | «Лимит аккаунта {account} сброшен, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "The limit of account {account} has reset, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
+| Button | «Перезапустить и продолжить» | "Restart and go on" |
+| Price, to confirm | «Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.» | "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost." |
+
+The button calls `agent.relaunch` with `session: "resume"` and a new optional field `go_on`, the id of the wait. Nothing else about the restart can be chosen with it, and in a project with an account plan it stays on the session's own account (accounts.md 3.4). The core refuses with `conflict` if that wait is over, runs every check before it stops the process, and writes `sent` in the spawn transaction. A line that does not arrive becomes `resumed_idle`, as above.
+
+### Otherwise the person waits
+
+`limit_reset` (waiting.md) stands in a terminal from step 3 on, and in a dialogue from there on when the switch does not allow the line, or when the line was held back for a reason that makes the person wait, or did not arrive. New on the wire are this wait and `go_on`. The store stays at schema 32: the core keeps the awaited reset in memory, since no standing role outlives it.
 
 ## Account eligibility and wakeups
 
@@ -46,7 +174,11 @@ When exact resume is ineligible and the managed plan allows switching, R6 can co
 
 After recovering an eligible saved account, failback can run when a fresh reading confirms the recorded window's reset, the plan revision is still the one that was active at departure, R4 ranks the departed account first and the tab reaches verified idle. The idle check consumes that departure's failback before ranking or attempting another launch. A refused or failed return waits for a new departure and reset.
 
-An unattended launch uses the account that owns the saved binding. It must still be registered for that client, allowed for the project and role, signed in on the subscription path, and a subscription confirmed to have no metered overage. Re-resolve the saved account against current policy, then require a current reader verdict of room and pass the ceiling and project-share start gates. Check again where the spawn is committed. A missing, stale or incomplete reading and a sign-in state that needs attention cannot authorize a launch. The role waits on transient reading trouble and gives up on an unusable binding, changed account policy that makes the binding ineligible, or required sign-in. A project with a newly tightened cap cannot start a paid turn from a stale recovery plan. R3 owns any account move and R4-R5 own selection.
+An unattended launch uses the account that owns the saved binding. It must still be registered for that client, allowed for the project and role, signed in on the subscription path, and a subscription confirmed to have no metered overage. Re-resolve the saved account against current policy, then require a current reading with room by the start bound ([pick.md](pick.md#the-two-bounds-of-room), by default below 98%) and pass the ceiling and project-share start gates. Check again where the spawn is committed. A missing, stale or incomplete reading and a sign-in state that needs attention cannot authorize a launch. The role waits on transient reading trouble and gives up on an unusable binding, changed account policy that makes the binding ineligible, or required sign-in. A project with a newly tightened cap cannot start a paid turn from a stale recovery plan. R3 owns any account move and R4-R5 own selection.
+
+An account on hold is not eligible, whatever its reading. The episode waits with the reason `account_held` until the hold ends, wakes when it is lifted, and meanwhile looks for a successor as above. When a hold also leaves no successor, the role waits for its person (waiting.md 2) while the episode goes on.
+
+The start bound is for the same session on its own account, whatever ended it. A successor is another account and needs room by the move bound, by default at most 90%. So an agent at 93% goes on after a restart, and one at 98% waits for the reset with the reason `limit`. `full` pace changes neither bound here (pick.md, "The pace of an account").
 
 For a limit episode, persist the limiting account, blocking windows and next check. Use the latest known reset among the blocking windows and gates as the scheduled wake when all have a known end. If the vendor moves a reset, recompute it from the new reading. A reading that already shows room can wake recovery sooner. Missing reset dates mean waiting for the reader, including an undated quota error, without guessing a rolling window. Gate-provided reset estimates can schedule a check, and even a vendor timestamp only wakes the scheduler. A fresh room reading and clear start gates at admission still decide. A weekly window can keep a role blocked after a five-hour window resets.
 
@@ -99,7 +231,7 @@ Implemented on the ADE-274 branch, with migration 20. What the code does where t
 - Start-up: after settlement and the window-close restore, before Ready, the writer settles the previous instance's open episodes (an attempt left `starting` or `verifying` counts as failed), opens episodes from qualifying ends and consumes the drain intents. A window close records no drain intent: its restore plan decides. Afterwards a tick (`recovery_tick_ms`, one second) steps due episodes, and a generation's end wakes the scan.
 - Qualifying ends: a gate stop, the generation's own recorded limit, or a drain taken while the binding sat at its limit is a limit end; `reboot`, or a core stop or crash with a drain intent, is a reboot end; a same-boot core crash without one, or a nonzero or signaled exit, is a crash. An unknown exit status, a stop ADE asked for and a failed spawn open nothing. A stop, removal or reap marks the role's newest generation when it is admitted, even when the process had already ended, so the scan and the spawn admission both skip that generation. An attempt's own end belongs to its episode, so a given-up or cancelled episode keeps the role down until the owner resumes it.
 - Owner operations: `role.recovery.set` (owner only, by value, with `expect_revision`) and `role.recovery.history` (owner and project duty readers, oldest first, 100 entries by default and 500 at most). `AdapterRole.recovery` carries the switches, the authority and its revision, the open episode's state, cause, attempts, wait reason, next check and deadline, and the last outcome. The role's menu in the window and on the phone has «Восстановление» with the same fields.
-- Account at admission: recovery shares the move's checks of its target (accounts.md 5.3): a usable home, a stored and a live sign-in for Claude Code and Codex, a subscription without overage and the prepared billing route. Only a current reading that shows room admits a launch; a missing or stale reading is read once and otherwise waits, and Qwen Code, which has no reading that shows room, waits until it gives up with `no_evidence`. A wait keeps every blocker, the reached windows and the start gates; it wakes at the latest known reset when all have one, and earlier when the account gets a newer reading or the owner changes it. When the reading names no reset, the vendor's reset the ended generation recorded with its limit schedules the check. The launch gets the billing route the check proved, as an automatic move's target does: the preparation edits the spawn's own environment (for Codex it removes the API key fallback) and a Codex resume keeps `model_provider="openai"`; otherwise the episode gives up with `billing_route`. The spawn transaction checks the reading, the account policy and the account's sign-in, kind, overage and home against what the route check saw.
+- Account at admission: recovery shares the move's checks of its target (accounts.md 5.3): a usable home, a stored and a live sign-in for Claude Code and Codex, a subscription without overage and the prepared billing route. Its own account needs room by the start bound in place of the move's check 3, and a successor keeps that check. Only a current reading that shows this room admits a launch; a missing or stale reading is read once and otherwise waits, and Qwen Code, which has no reading that shows room, waits until it gives up with `no_evidence`. A wait keeps every blocker, the windows that are full by the bound, reached or not, and the start gates; it wakes at the latest known reset when all have one, and earlier when the account gets a newer reading or the owner changes it. When the reading names no reset, the vendor's reset the ended generation recorded with its limit schedules the check. The launch gets the billing route the check proved, as an automatic move's target does: the preparation edits the spawn's own environment (for Codex it removes the API key fallback) and a Codex resume keeps `model_provider="openai"`; otherwise the episode gives up with `billing_route`. The spawn transaction checks the reading, the account policy and the account's sign-in, kind, overage and home against what the route check saw.
 - Proof: the adapter's same-ID start report, or for an idle Codex resume the move's proof (accounts.md 5.4): the recorded native process alive and the expected rollout in the shared store. The Codex hook that arrives at the first prompt (ADE-265) while that proof is read counts as the same report when it confirms the resumed ID. A later conflicting report during the watch stops the attempt and gives up with `identity_mismatch`.
 - Crash budget: three crash episodes with an admitted launch in a rolling day, counted from the attempts' admission times, so an episode that waited past a day counts when its first launch is admitted.
 - Authority: `outside` needs the role stopped, a verified binding and no ADE generation of any role still holding the session (`session_held`, for example after a same-boot crash with possible survivors), and fences every ADE launch of that client and session ID through the session lease check (`not_resumable`, `outside_authority`). Leaving `outside` needs `outside_drained: true`, the owner's word that the outside launcher and its crash watch are off, the launches they had already started have finished, and every process they started for the role has exited, none of which ADE can see itself (otherwise `outside_not_drained`); the session's transcript found now where the resume would look (the account's launch home and, for Qwen Code, the runtime folder the account's launch gets), not only the saved resumable flag (otherwise `not_resumable` with `session_not_visible`); and no ADE generation holding it; the history records `outside_drained`. A change of authority while an attempt is `starting` or `verifying` is refused with `attempt_in_flight`.

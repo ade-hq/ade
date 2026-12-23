@@ -456,6 +456,9 @@ impl Snapshot {
             LimitVerdict::Unknown => resume.deferred.push(Deferred::ReadingNow),
             LimitVerdict::Room => {}
         }
+        if gate::refuse_held(store, &target.account.id).is_err() {
+            resume.reasons.push(Reason::AccountHeld);
+        }
         for check in gate::checks(
             store,
             target,

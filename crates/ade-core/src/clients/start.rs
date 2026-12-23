@@ -1,6 +1,7 @@
 //! Finding a client on Windows and starting the one npm installed (accounts.md 2.1). npm puts a
 //! command file on PATH, and `cmd.exe`, which runs it, takes no quote in an argument. So ADE starts
-//! what the command file would: Node on the package's script, or the package's own program.
+//! what the command file would: Node on the package's script, or the package's own program. The
+//! folder Qwen Code's own installer makes is started the same way.
 //!
 //! The command file stays the program that ADE stores, shows and compares. Only `expand`, called
 //! right before a process starts, puts the other one in its place.
@@ -15,6 +16,7 @@ use std::{
 
 use ade_platform::{
     Environment, HostOs, LaunchSpec, Platform, PlatformError, host_os, is_runnable_file,
+    portable::win_cmdline::{MAX_COMMAND_LINE, command_line},
 };
 use serde_json::Value;
 
@@ -160,21 +162,27 @@ pub(crate) fn expand<'a>(
     let Some((program, args)) = start(client, &spec.program, &node)? else {
         return Ok(Cow::Borrowed(spec));
     };
+    let launcher = &spec.program;
+    let own = standalone(client, launcher).map(|_| launcher.clone());
     let mut spec = spec.clone();
+    if let Some(launcher) = own {
+        // The command file sets it, and Qwen Code restarts itself with it after an update.
+        spec.env.set("QWEN_CODE_LAUNCHER_PATH", launcher);
+    }
     spec.program = program;
     spec.args.splice(0..0, args);
     Ok(Cow::Owned(spec))
 }
 
 /// The program and first arguments that `launcher` stands for. `None`: no package beside it, so it
-/// is not npm's.
+/// is not npm's, and not in the folder of Qwen Code's own installer.
 fn start(
     client: AccountClient,
     launcher: &Path,
     node: &dyn Fn() -> Option<PathBuf>,
 ) -> Result<Option<(PathBuf, Vec<OsString>)>, Problem> {
     Ok(match target(client, launcher)? {
-        None => None,
+        None => standalone(client, launcher).map(|(node, script)| (node, vec![script.into()])),
         Some(Target::Program(program)) => Some((program, Vec::new())),
         Some(Target::Script {
             node_args: mut args,
@@ -191,6 +199,21 @@ fn start(
             Some((program, args))
         }
     })
+}
+
+/// Node and the script in the folder of Qwen Code's own installer, for its command file
+/// `bin\qwen.cmd` (`writeShims` of its `scripts/create-standalone-package.js`, 0.29.9).
+fn standalone(client: AccountClient, launcher: &Path) -> Option<(PathBuf, PathBuf)> {
+    let bin = launcher
+        .parent()
+        .filter(|_| client == AccountClient::QwenCode)?;
+    let root = bin.parent().filter(|_| {
+        bin.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+    })?;
+    let node = root.join("node").join("node.exe");
+    let script = root.join("lib").join("cli-entry.js");
+    (node.is_file() && script.is_file()).then_some((node, script))
 }
 
 /// The script Node runs for the command file `launcher` of `client`.
@@ -276,6 +299,26 @@ fn node_on_path(platform: &Platform, env: &Environment) -> Option<PathBuf> {
         .ok()
 }
 
+/// Whether this launch still goes through `cmd.exe`, which takes no quote or line break in an
+/// argument.
+pub(crate) fn through_cmd(platform: &Platform, spec: &LaunchSpec) -> bool {
+    host_os() == HostOs::Windows
+        && expand(platform, spec).map_or(true, |spec| is_command_file(&spec.program))
+}
+
+/// Whether Windows takes this launch as one command line with `spare` UTF-16 units left. The line
+/// is the spawner's own, so this can be asked on every system.
+pub(crate) fn fits_windows_line(platform: &Platform, spec: &LaunchSpec, spare: usize) -> bool {
+    let units = |text: &OsStr| -> Vec<u16> { text.to_string_lossy().encode_utf16().collect() };
+    expand(platform, spec).is_ok_and(|spec| {
+        let args: Vec<_> = spec.args.iter().map(|arg| units(arg)).collect();
+        let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
+        let program = units(spec.program.as_os_str());
+        command_line(&program, &args, &units(OsStr::new("cmd.exe")))
+            .is_ok_and(|built| built.line.len() + spare < MAX_COMMAND_LINE)
+    })
+}
+
 /// A file Windows runs in `cmd.exe`.
 pub(crate) fn is_command_file(program: &Path) -> bool {
     program
@@ -285,4 +328,4 @@ pub(crate) fn is_command_file(program: &Path) -> bool {
 
 #[cfg(test)]
 #[path = "start_tests.rs"]
-mod tests;
+pub(crate) mod tests;

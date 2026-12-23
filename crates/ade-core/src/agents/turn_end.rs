@@ -1,0 +1,211 @@
+//! What a client said at the end of its last turn (tasks.md 2.4), in one form for every client.
+//! Each adapter reads its own client's fields and codes; nothing here knows a client's words.
+//! What no client said stays unknown and is never read as finished.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// How the last turn ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TurnOutcome {
+    /// By itself, without an error.
+    Done,
+    /// The person stopped it.
+    Interrupted,
+    /// It is over, and the client does not say how.
+    Over,
+    /// With any error that is none of the next two.
+    Failed,
+    /// The account's sign-in no longer holds.
+    SignedOut,
+    /// The model's provider refused the request because of its content.
+    Refused,
+}
+
+/// Whether work of the agent's own goes on after the end of its turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OwnWork {
+    GoesOn,
+    Nothing,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TaskKind {
+    Command,
+    /// ADE's own `event wait`, and nothing beside it in the command.
+    EventWait,
+    Subagent,
+    Monitor,
+    Other,
+}
+
+/// One piece of background work that the client named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OwnTask {
+    /// The client's id, absent when it gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<String>,
+    pub(crate) kind: TaskKind,
+    /// When the client first named it. It may have begun earlier.
+    pub(crate) since: i64,
+}
+
+/// A wake-up that the client has set for itself, with its time when it says one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WakeUp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) at: Option<i64>,
+}
+
+/// The work of its own that a client named at the end of a turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Named {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tasks: Vec<OwnTask>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) wake_ups: Vec<WakeUp>,
+    /// The client names every kind of its work, so an empty list says that there is none.
+    #[serde(default)]
+    pub(crate) whole: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TurnEnd {
+    pub(crate) at: i64,
+    pub(crate) outcome: TurnOutcome,
+    /// The client's own code of the error, never its message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) code: Option<String>,
+    /// What the tab's processes say. They are asked only where the client's lists do not answer.
+    #[serde(default)]
+    pub(crate) processes: OwnWork,
+}
+
+/// Kept with the generation. A state that an older core stored has none of it: unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Turn {
+    /// The end of the last turn. `None` while one runs, before the first, and as soon as a
+    /// prompt, a tool or a request comes after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) end: Option<TurnEnd>,
+    /// What the last report of an end named, and nothing of an earlier one.
+    #[serde(default)]
+    named: Named,
+    /// When each task was first named, by the client's id. Only for `since`: a failed or cut turn
+    /// brings no list, and the next list can name the same task again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    first_named: BTreeMap<String, i64>,
+}
+
+impl Turn {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The agent is at work again.
+    pub(crate) fn began(&mut self) {
+        self.end = None;
+    }
+
+    /// A new request to the model, from a client that does not name its work again at every end.
+    pub(crate) fn forget_named(&mut self) {
+        self.named = Named::default();
+        self.first_named.clear();
+    }
+
+    pub(crate) fn ended(
+        &mut self,
+        at: i64,
+        outcome: TurnOutcome,
+        code: Option<&str>,
+        mut named: Named,
+    ) {
+        for task in &mut named.tasks {
+            if let Some(since) = task.id.as_ref().and_then(|id| self.first_named.get(id)) {
+                task.since = *since;
+            }
+        }
+        if named.whole || !named.tasks.is_empty() {
+            self.first_named = named
+                .tasks
+                .iter()
+                .filter_map(|task| Some((task.id.clone()?, task.since)))
+                .collect();
+        }
+        self.named = named;
+        self.end_as(at, outcome, code);
+    }
+
+    /// The turn is over, and the client does not say how. What it named before still stands.
+    pub(crate) fn over(&mut self, at: i64) {
+        if self.end.is_none() {
+            self.end_as(at, TurnOutcome::Over, None);
+        }
+    }
+
+    fn end_as(&mut self, at: i64, outcome: TurnOutcome, code: Option<&str>) {
+        self.end = Some(TurnEnd {
+            at,
+            outcome,
+            code: code.map(str::to_owned),
+            processes: OwnWork::Unknown,
+        });
+    }
+
+    /// Points 2 and 3 of tasks.md 2.4: the client's own word first, then the tab's processes.
+    pub(crate) fn own_work(&self) -> OwnWork {
+        match &self.end {
+            None => OwnWork::Unknown,
+            Some(_) if !self.named.tasks.is_empty() || !self.named.wake_ups.is_empty() => {
+                OwnWork::GoesOn
+            }
+            Some(_) if self.named.whole => OwnWork::Nothing,
+            Some(end) => end.processes,
+        }
+    }
+
+    /// Whether the tab's processes have to be looked at. Once nothing is left of what the turns
+    /// started, nothing can come back before the next turn.
+    pub(crate) fn asks_processes(&self) -> bool {
+        self.end.is_some()
+            && !self.named.whole
+            && self.named.tasks.is_empty()
+            && self.named.wake_ups.is_empty()
+            && self.own_work() != OwnWork::Nothing
+    }
+}
+
+/// Whether a command line is one call of `ade event wait` and nothing else. A wrapper, a second
+/// command, a redirection or anything quoted makes it a command like any other.
+pub(crate) fn only_event_wait(command: &str) -> bool {
+    let plain = |char: char| char.is_ascii_alphanumeric() || " _-./:=@,".contains(char);
+    if !command.chars().all(plain) {
+        return false;
+    }
+    let mut words = command.split_ascii_whitespace();
+    let program = words.next().and_then(|path| path.rsplit('/').next());
+    if !matches!(program, Some("ade" | "ade.exe")) {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        match word {
+            "--json" => {}
+            "--session" | "--project" => {
+                words.next();
+            }
+            "event" => return words.next() == Some("wait"),
+            _ => return false,
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+#[path = "turn_end_tests.rs"]
+mod tests;

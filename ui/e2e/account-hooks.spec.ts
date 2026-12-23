@@ -507,3 +507,246 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+// ADE-456: a Codex session moves only between accounts created in the app.
+const moveLabels = {
+  ru: {
+    more: "Ещё действия",
+    change: "Сменить аккаунт…",
+    move: "Перенести на другой аккаунт",
+    replace: "Заменить агента",
+    account: "Аккаунт",
+    current: "Codex, рабочий",
+    created: "Codex, резервный",
+    adopted: "Codex, прежний",
+    plain:
+      "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Аккаунт сменится заменой агента с передачей контекста.",
+    moves: "Перенесёт сессию на другой аккаунт",
+    signedOut:
+      "Перенести сессию пока некуда: в другие аккаунты без доплаты нужно сначала войти. Аккаунт сменится заменой агента с передачей контекста.",
+    onlyCreated:
+      "Перенести сессию некуда: она переносится только между аккаунтами, созданными в adehq. Аккаунт сменится заменой агента с передачей контекста.",
+  },
+  en: {
+    more: "More actions",
+    change: "Change account…",
+    move: "Move to another account",
+    replace: "Replace agent",
+    account: "Account",
+    current: "Codex, work",
+    created: "Codex, spare",
+    adopted: "Codex, earlier",
+    plain:
+      "This session cannot move: its account was not created in adehq and keeps its sessions in its own folder. The account changes by replacing the agent with a handover.",
+    moves: "Moves the session to another account",
+    signedOut:
+      "No other account can take this session yet: sign in to one of those without extra charges first. The account changes by replacing the agent with a handover.",
+    onlyCreated:
+      "No other account can take this session: it moves only between accounts created in adehq. The account changes by replacing the agent with a handover.",
+  },
+} as const;
+
+const createdTarget = "01a254bc-f780-7004-8004-5eed00000456";
+const adoptedTarget = "01a254bc-f780-7004-8004-5eed00000457";
+
+for (const language of ["ru", "en"] as const) {
+  const text = moveLabels[language];
+  for (const width of [390, 1440]) {
+    test.describe(`a Codex session at its limit, ${language} at ${String(width)}px`, () => {
+      test.use({ viewport: { width, height: width === 390 ? 844 : 950 } });
+
+      const frame = async (page: Page, info: TestInfo, name: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-456-${name}-${language}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+      };
+
+      const codex = (
+        id: string,
+        label: string,
+        origin: "created" | "adopted",
+      ) => {
+        const base = accounts.find((item) => item.id === keyAccount)!;
+        return {
+          ...base,
+          id,
+          label,
+          kind: "subscription" as const,
+          home: { ...base.home, origin },
+        };
+      };
+
+      /** The role's header with «⋯» open. */
+      const openMenu = async (
+        page: Page,
+        list: NonNullable<ControlSetup["accounts"]>,
+      ) => {
+        await open(
+          page,
+          language,
+          `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+          {
+            ...codexTab(language, {
+              state: "at_limit",
+              limit: {
+                kind: "usage_limit",
+                resets_at: null,
+                source: "session_file",
+              },
+              session: {
+                ...terminals[0]!.agent!.session,
+                client: "codex",
+                verification: "verified",
+                resumable: true,
+              },
+            }),
+            accounts: list,
+          },
+        );
+        const header = page.locator(".project-terminals .role-tab-header");
+        await header
+          .getByRole("button", { name: text.more, exact: true })
+          .click();
+        return {
+          header,
+          change: header.getByRole("button", {
+            name: text.change,
+            exact: true,
+          }),
+        };
+      };
+
+      test("the move offers only the account created in the app", async ({
+        page,
+      }, info) => {
+        const { header, change } = await openMenu(page, [
+          codex(keyAccount, text.current, "created"),
+          codex(adoptedTarget, text.adopted, "adopted"),
+          codex(createdTarget, text.created, "created"),
+        ]);
+        await change.click();
+        const form = header.getByRole("form", { name: text.move, exact: true });
+        const picker = form.getByRole("combobox", { name: text.account });
+        await expect(picker).toHaveText(text.created);
+        await picker.click();
+        await expect(
+          header
+            .getByRole("listbox", { name: text.account })
+            .getByRole("option"),
+        ).toHaveText([text.created]);
+        await frame(page, info, "move-targets");
+      });
+
+      test("a session on an account not created in the app says it cannot move", async ({
+        page,
+      }, info) => {
+        const { header, change } = await openMenu(page, [
+          codex(keyAccount, text.current, "adopted"),
+          codex(createdTarget, text.created, "created"),
+        ]);
+        await expect(change).toBeEnabled();
+        await expect(change).toHaveAccessibleDescription(text.plain);
+        await frame(page, info, "plain-source");
+        await change.click();
+        // No targets to move to: the item opens the handover instead.
+        await expect(
+          header.getByRole("form", { name: text.replace, exact: true }),
+        ).toBeVisible();
+        await expect(
+          header.getByRole("form", { name: text.move, exact: true }),
+        ).toHaveCount(0);
+      });
+
+      for (const state of ["signed_in", "signed_out"] as const)
+        test(`with only such accounts left, ${state}, the move names the reason`, async ({
+          page,
+        }) => {
+          const adopted = codex(adoptedTarget, text.adopted, "adopted");
+          const { change } = await openMenu(page, [
+            codex(keyAccount, text.current, "created"),
+            { ...adopted, sign_in: { ...adopted.sign_in, state } },
+          ]);
+          await expect(change).toHaveAccessibleDescription(text.onlyCreated);
+        });
+
+      // ADE-482: the line under the item is in view, whole and heard once.
+      for (const [name, state, said] of [
+        ["one-line", "signed_in", text.moves],
+        ["long", "signed_out", text.signedOut],
+      ] as const) {
+        test(`the menu shows a ${name} reason under its item`, async ({
+          page,
+        }, info) => {
+          const target = codex(createdTarget, text.created, "created");
+          const { header, change } = await openMenu(page, [
+            codex(keyAccount, text.current, "created"),
+            // Its origin bars this one; the sign-in is the reason to name.
+            codex(adoptedTarget, text.adopted, "adopted"),
+            { ...target, sign_in: { ...target.sign_in, state } },
+          ]);
+          const menu = header.locator(".role-tab-menu");
+          const line = change
+            .locator("xpath=..")
+            .locator(".role-action-reason");
+          await expect(line).toHaveText(said);
+          await expect(line).toBeVisible();
+          await expect(change).toHaveAccessibleDescription(said);
+          await expect(change).not.toHaveAttribute("title");
+          await expect(line).not.toHaveAttribute("title");
+          const lines = await line.evaluate((element) => {
+            const text = document.createRange();
+            text.selectNodeContents(element.querySelector("span")!);
+            const box = element.getBoundingClientRect();
+            const rects = [...text.getClientRects()];
+            return {
+              count: new Set(rects.map(({ top }) => Math.round(top))).size,
+              whole: rects.every(
+                (rect) =>
+                  rect.left >= box.left &&
+                  rect.right <= box.right + 1 &&
+                  rect.bottom <= box.bottom + 2,
+              ),
+            };
+          });
+          expect(lines.whole).toBe(true);
+          if (name === "long") expect(lines.count).toBeGreaterThan(1);
+          else expect(lines.count).toBe(1);
+          await expect(menu).toBeInViewport({ ratio: 1 });
+          const shoot = async (at: string) => {
+            await page.evaluate(() =>
+              document.fonts.ready.then(() => undefined),
+            );
+            await shot(page, {
+              path: info.outputPath(
+                `ade-482-menu-${at}-${language}-${String(width)}.png`,
+              ),
+              animations: "disabled",
+            });
+          };
+          await shoot(name);
+
+          // In a low window the menu scrolls inside it down to its last item.
+          if (width !== 390 || name !== "long") return;
+          await page.setViewportSize({ width, height: 280 });
+          await expect(menu).toBeInViewport({ ratio: 1 });
+          expect(
+            await menu.evaluate(
+              (element) => element.scrollHeight - element.clientHeight,
+            ),
+          ).toBeGreaterThan(0);
+          const last = menu.getByRole("button").last();
+          await last.scrollIntoViewIfNeeded();
+          await expect(last).toBeInViewport({ ratio: 1 });
+          await shoot("scrolled");
+        });
+      }
+    });
+  }
+}

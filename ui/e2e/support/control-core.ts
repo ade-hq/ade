@@ -8,11 +8,13 @@ import type { Page } from "@playwright/test";
 import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
+  Common_AdapterHandoverFile,
   Common_AdapterRole,
   Common_ControlApproval,
   Common_ControlConsent,
   Common_ControlSession,
   Common_Project,
+  Common_RoleProfileInput,
   Common_RoleRecovery,
   Common_TaskDetail,
   Common_TaskMail,
@@ -585,8 +587,16 @@ export type ControlSetup = {
   /**
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
    * bridge refuses both. The requests are recorded with the control ones.
+   * `held` refuses an account on hold until that moment (pick.md, holds).
    */
-  launches?: ("started" | "package_unavailable")[];
+  launches?: (
+    | "started"
+    | "package_unavailable"
+    | "wait_over"
+    | { held: string; account: string }
+  )[];
+  /** The files of the role's pack: the core answers `agent.handover_pack`. */
+  handoverFiles?: Common_AdapterHandoverFile[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
   dialogueTurn?: Result<"dialogue.turn">["current"];
   /** The whole answer to `dialogue.read`, in place of the two around it. */
@@ -606,6 +616,10 @@ export type ControlSetup = {
   dialogueItems?: Result<"dialogue.read">["items"];
   /** Observe these searches and hold the first refusal for the first text. */
   paletteSearchTexts?: readonly [held: string, next?: string];
+  /** `role.set_profile` answers only when `releaseLanguage` lets it. */
+  holdLanguage?: boolean;
+  /** Whether adehq answers the clients' trust questions; without it an older core. */
+  skipFolderTrust?: boolean;
 };
 
 type PaletteSearchEntry = {
@@ -697,6 +711,7 @@ const phoneOps = [
   "control.overage.list",
   "control.overage.set",
   "role.set_control",
+  "role.set_profile",
   "project.set_agent_mode",
   "role.keep",
   "role.reap",
@@ -749,6 +764,7 @@ function controlBridge(setup: BridgeSetup) {
     environment: { source: "inherited", warning: null, read_at: setup.at },
     git: { available: true, version: null },
     projects_root: "/projects",
+    skip_folder_trust: setup.skipFolderTrust,
   };
   const control = setup.available
     ? { available: true }
@@ -793,6 +809,30 @@ function controlBridge(setup: BridgeSetup) {
         retryable: false,
         admitted: false,
         details,
+      },
+    });
+  // control.md 4.1: a value left out stays, and the defaults are no profile.
+  const saveProfile = (
+    role: Common_AdapterRole,
+    patch: Common_RoleProfileInput,
+  ) => {
+    const {
+      answer_language = role.profile?.answer_language ?? null,
+      permission = role.profile?.permission ?? "default",
+    } = patch;
+    if (permission === "full") role.profile = { answer_language, permission };
+    else if (answer_language) role.profile = { answer_language };
+    else delete role.profile;
+    publish("role.updated", { role });
+  };
+  let heldLanguage: (() => void) | undefined;
+  if (setup.holdLanguage)
+    Object.assign(window, {
+      ADE_CONTROL_RELEASE_LANGUAGE: () => {
+        const save = heldLanguage;
+        heldLanguage = undefined;
+        save?.();
+        return save !== undefined;
       },
     });
   const searchTexts = setup.paletteSearchTexts;
@@ -843,6 +883,28 @@ function controlBridge(setup: BridgeSetup) {
     failing: new Set(setup.waiting.failing),
     answered: new Set<string>(),
   };
+  /**
+   * The core's rule for an open request (docs/contracts/waiting.md). Any other
+   * wait is written in the fixture itself.
+   */
+  function withWait(terminal: Common_Terminal): Common_Terminal {
+    const { agent, generation, id, state } = terminal;
+    if (terminal.waits || state !== "running") return terminal;
+    if (agent?.state !== "waiting_approval") return terminal;
+    const since = agent.state_since;
+    const asked = waiting?.permissions[id];
+    const hooks =
+      agent.client === "codex" && agent.session.verification === "pending";
+    const reason = hooks
+      ? "hooks_question"
+      : asked?.tool === "AskUserQuestion"
+        ? "question"
+        : "permission";
+    const request = hooks ? since : (asked?.request_id ?? since);
+    const wait = `${hooks ? reason : "permission"}:${String(generation)}:${request}`;
+    return { ...terminal, waits: { id: wait, reason, since } };
+  }
+  setup.terminals = setup.terminals.map(withWait);
   const features = [
     "agents",
     "accounts",
@@ -895,6 +957,7 @@ function controlBridge(setup: BridgeSetup) {
     if (!waiting?.permissions[id] || !terminal?.agent) return false;
     delete waiting.permissions[id];
     terminal.agent.state = "running";
+    delete terminal.waits;
     publish("terminal.updated", { terminal });
     return true;
   }
@@ -1027,18 +1090,27 @@ function controlBridge(setup: BridgeSetup) {
         return undefined;
     }
   }
+  let asked = 1;
   const probe: WaitingProbe = (action, id = "") => {
     if (action === "answer") {
       if (!settlePermission(id) && !settleApproval(id)) settleWaiting(id);
     } else if (action === "next") {
-      // Another request of the tab takes the place of the one answered.
-      if (waiting)
-        waiting.permissions[id] = {
-          request_id: "request-2",
-          tool: "Bash",
-          input: '{"command":"npm test"}',
-          can_allow: true,
-        };
+      // Another request of the tab takes the place of the one answered, and
+      // the core publishes the tab with its id.
+      const terminal = setup.terminals.find((item) => item.id === id);
+      if (!waiting || !terminal?.agent) return;
+      waiting.permissions[id] = {
+        request_id: `request-${String(++asked)}`,
+        tool: "Bash",
+        input: '{"command":"npm test"}',
+        can_allow: true,
+      };
+      const next = { ...terminal };
+      delete next.waits;
+      publishTab({
+        ...next,
+        agent: { ...terminal.agent, state: "waiting_approval" },
+      });
     } else {
       waiting?.failing.clear();
       for (const whole of Object.values(waiting?.wholeInputs ?? {}))
@@ -1046,7 +1118,8 @@ function controlBridge(setup: BridgeSetup) {
     }
   };
   Object.assign(window, { ADE_CONTROL_WAITING: probe });
-  const publishTab: TerminalProbe = (terminal) => {
+  const publishTab: TerminalProbe = (published) => {
+    const terminal = withWait(published);
     const at = setup.terminals.findIndex((item) => item.id === terminal.id);
     setup.terminals[at] = terminal;
     publish("terminal.updated", { terminal });
@@ -1057,6 +1130,7 @@ function controlBridge(setup: BridgeSetup) {
     if (
       op.startsWith("control.") ||
       op.endsWith(".set_control") ||
+      op === "role.set_profile" ||
       op === "role.recovery.set" ||
       op === "project.set_agent_mode" ||
       (op === "settings.set" && args.id === "terminal_history_lines")
@@ -1163,7 +1237,17 @@ function controlBridge(setup: BridgeSetup) {
       case "agent.relaunch": {
         if (!setup.launches) break;
         requests.push({ op, args });
-        if (setup.launches.shift() !== "started")
+        const launch = setup.launches.shift();
+        if (typeof launch === "object")
+          return refuse(id, "account_unusable", {
+            account_id: launch.account,
+            reason: "account_held",
+            until: launch.held,
+          });
+        // recovery.md: the wait the restart answers has gone meanwhile.
+        if (launch === "wait_over")
+          return refuse(id, "conflict", { reason: "wait_over" });
+        if (launch !== "started")
           return refuse(id, "unavailable", {
             what: "managed_dialogue",
             reason: "package_unavailable",
@@ -1204,6 +1288,7 @@ function controlBridge(setup: BridgeSetup) {
           state: "running",
           exit: null,
           generation: before ? before.generation + 1 : 1,
+          waits: undefined,
           unread_mail: before?.unread_mail,
           unread_mail_count: before?.unread_mail_count,
           agent: {
@@ -1220,6 +1305,11 @@ function controlBridge(setup: BridgeSetup) {
           roles.push(role);
           publish("role.added", { role });
         }
+        // control.md 4.1: the request's profile is saved with the launch.
+        const patch = args.profile as Common_RoleProfileInput | undefined;
+        if (patch) saveProfile(role, patch);
+        if (role.profile) terminal.agent!.profile = role.profile;
+        else delete terminal.agent!.profile;
         publish("terminal.updated", { terminal });
         return reply(id, { role, terminal });
       }
@@ -1267,6 +1357,50 @@ function controlBridge(setup: BridgeSetup) {
         sessions = sessions.filter((item) => item !== found);
         publish("control.session.updated", { session: found, ended: true });
         return reply(id, { session: found });
+      }
+      case "agent.handover_pack": {
+        const files = setup.handoverFiles;
+        if (!files) break;
+        return reply(
+          id,
+          args.handover_id
+            ? {
+                handover_id: args.handover_id,
+                pack_sha256: "b".repeat(64),
+                changed: false,
+                pack_kept: true,
+                parts: [],
+                files,
+              }
+            : {
+                estimate: true,
+                resume: {
+                  available: true,
+                  via: "relaunch",
+                  reasons: [],
+                  checked: [],
+                  deferred: [],
+                },
+                note: {
+                  possible_after_wait: false,
+                  eligible_now: false,
+                  reason: "not_running",
+                },
+                confirm_default: false,
+                parts: [],
+              },
+        );
+      }
+      case "role.set_profile": {
+        const found = roles.find((item) => item.id === args.role_id);
+        if (!found) return refuse(id, "not_found");
+        const save = () => {
+          saveProfile(found, args as Common_RoleProfileInput);
+          reply(id, { role: found });
+        };
+        if (setup.holdLanguage) heldLanguage = save;
+        else save();
+        return;
       }
       case "role.set_control": {
         const found = roles.find((item) => item.id === args.role_id);
@@ -1464,6 +1598,15 @@ export function controlPaletteSearch(page: Page, release = false) {
         window as unknown as { ADE_CONTROL_PALETTE_SEARCH: PaletteSearchProbe }
       ).ADE_CONTROL_PALETTE_SEARCH(release),
     release,
+  );
+}
+
+/** Lets the held `role.set_profile` save and answer; false when none is held. */
+export function releaseLanguage(page: Page) {
+  return page.evaluate(() =>
+    (
+      window as unknown as { ADE_CONTROL_RELEASE_LANGUAGE: () => boolean }
+    ).ADE_CONTROL_RELEASE_LANGUAGE(),
   );
 }
 

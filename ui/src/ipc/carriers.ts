@@ -12,6 +12,8 @@ export interface Carrier {
   open(handlers: CarrierHandlers): Promise<void>;
   send(text: string): Promise<void>;
   setFrameLimit?(maxPayloadBytes: number): void;
+  /** How long `open` alone may take, where that is work of its own. */
+  readonly openBoundMs?: number;
   close(): void;
 }
 
@@ -66,6 +68,8 @@ export class BridgeError extends Error {
   constructor(
     readonly code: string,
     readonly detail: string,
+    /** What kept the core from opening, where the bridge can tell. */
+    readonly cause?: string,
   ) {
     super(detail ? `${code}: ${detail}` : code);
   }
@@ -90,9 +94,17 @@ const END = 0xff;
 function bridgeError(error: unknown): Error {
   if (error instanceof Error) return error;
   if (typeof error === "object" && error !== null && "code" in error) {
-    const { code, detail } = error as { code: unknown; detail?: unknown };
+    const { code, detail, cause } = error as {
+      code: unknown;
+      detail?: unknown;
+      cause?: unknown;
+    };
     if (typeof code === "string")
-      return new BridgeError(code, typeof detail === "string" ? detail : "");
+      return new BridgeError(
+        code,
+        typeof detail === "string" ? detail : "",
+        typeof cause === "string" ? cause : undefined,
+      );
   }
   return new Error(String(error));
 }
@@ -199,7 +211,16 @@ export async function restartDesktopCore(): Promise<void> {
   }
 }
 
+/**
+ * `core_open` starts the core and connects to it, and each of its steps has a
+ * limit: at most 10 s each to look for the core's task and to register it,
+ * 10 s for the start and 10 s for the endpoint (platform.md 3.2, core-ipc.md
+ * 2.2). A slow computer may need most of that, and its own error says more
+ * than ours, so this is past their sum: the command itself hangs.
+ */
+const OPEN_BOUND_MS = 60_000;
+
 /** The desktop window's carrier to the core. */
 export function desktopCarrier(): Carrier {
-  return bridgeCarrier(tauriBridge());
+  return { ...bridgeCarrier(tauriBridge()), openBoundMs: OPEN_BOUND_MS };
 }

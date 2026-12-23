@@ -1,11 +1,12 @@
 //! The agent CLI forwarder and the core's local report intake.
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     io::{self, Read, stdin},
     process::{Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -15,12 +16,19 @@ pub(crate) mod antigravity;
 pub mod claude;
 pub(crate) mod codex;
 pub(crate) mod codex_binding;
+pub(crate) mod continuation;
 pub(crate) mod folder_trust;
+pub mod introduction;
 pub(crate) mod managed;
 pub mod mcp;
 pub mod memory;
 pub(crate) mod opencode;
+pub(crate) mod own_program;
 pub(crate) mod qwen;
+pub(crate) mod role_profile;
+pub(crate) mod standing;
+pub(crate) mod turn_end;
+pub(crate) mod waits;
 
 use ade_platform::{PlatformConfig, Stage, hook_shell_command};
 use serde_json::{Value, json};
@@ -39,6 +47,37 @@ use crate::{
         session::Welcome,
     },
 };
+
+/// The message a turn starts with, in the client's own field.
+pub(crate) fn prompt_text(report: &ReportArgs) -> Option<&str> {
+    ["submitted_prompt", "prompt", "lastUserInput"]
+        .into_iter()
+        .find_map(|field| report.payload.get(field))
+        .and_then(Value::as_str)
+}
+
+/// Whether Claude Code began this turn itself: a background command of the agent ended, and the
+/// client wakes the agent with a notice where a person's words would be. A prompt that holds
+/// anything beside notices is a person's.
+pub(crate) fn client_began(report: &ReportArgs) -> bool {
+    report.source == AdapterReportSource::ClaudeHook
+        && report.event.as_deref() == Some("UserPromptSubmit")
+        && prompt_text(report).is_some_and(only_notices)
+}
+
+fn only_notices(prompt: &str) -> bool {
+    let mut rest = prompt.trim();
+    while let Some((_, after)) = rest
+        .strip_prefix("<task-notification>")
+        .and_then(|block| block.split_once("</task-notification>"))
+    {
+        rest = after.trim_start();
+        if rest.is_empty() {
+            return true;
+        }
+    }
+    false
+}
 
 const FORWARD_BOUND: Duration = Duration::from_secs(2);
 #[cfg(feature = "test-loopback")]
@@ -528,11 +567,28 @@ impl ReportOutcome {
 #[derive(Default)]
 pub(crate) struct ReportDiagnostics {
     counts: [AtomicU64; ReportOutcome::StoreUnavailable as usize + 1],
+    /// The terminal ids of the test reports `own_program` waits for.
+    awaited: Mutex<HashSet<String>>,
+    /// The file at the core's path whose test report arrived last.
+    serving: Mutex<Option<ade_platform::FileIdentity>>,
 }
 
 impl ReportDiagnostics {
     pub(crate) fn record(&self, outcome: ReportOutcome) {
         self.counts[outcome as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn await_test(&self, id: &str) {
+        let mut awaited = self.awaited.lock().expect("test reports poisoned");
+        awaited.insert(id.to_owned());
+    }
+
+    /// Ends the wait for `id`. False when nothing waited for it, or no longer.
+    fn end_test(&self, id: &str) -> bool {
+        self.awaited
+            .lock()
+            .expect("test reports poisoned")
+            .remove(id)
     }
 }
 
@@ -553,6 +609,9 @@ impl Service {
             return;
         };
         let args = report.args;
+        if self.adapter_reports.end_test(&args.terminal_id) {
+            return;
+        }
         if generation.is_some_and(|(terminal, generation)| {
             *terminal != args.terminal_id || *generation != args.generation
         }) {

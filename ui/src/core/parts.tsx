@@ -6,8 +6,11 @@ import {
   ProjectsSourceContext,
   type CoreActions,
 } from "../data/projects-source";
+import { CoreError } from "../ipc/client";
+import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { describeError, type ErrorTexts } from "./errors";
+import { heldText, holdsHref } from "./holds";
 import "./core.css";
 
 export function PathSegments(props: { path: string }) {
@@ -88,6 +91,19 @@ export function createAction(core: CoreActions | undefined): Action {
   };
 }
 
+/** «Снять паузу»: opens the accounts on hold. */
+export function LiftHoldLink() {
+  return (
+    <a href={holdsHref()} onClick={(event) => followInApp(event, holdsHref())}>
+      {strings.core.pickPolicy.lift}
+    </a>
+  );
+}
+
+const refusedByHold = (error: unknown) =>
+  error instanceof CoreError &&
+  heldText(error.code, error.payload.details) !== undefined;
+
 export function ErrorMessage(props: {
   error: unknown;
   plain?: boolean;
@@ -104,6 +120,11 @@ export function ErrorMessage(props: {
   return (
     <div class="core-error" role="alert">
       <p>{described().text}</p>
+      <Show when={refusedByHold(props.error)}>
+        <p>
+          <LiftHoldLink />
+        </p>
+      </Show>
       <Show when={props.note}>{(note) => <p>{note()}</p>}</Show>
       <Show when={!props.lineOnly && described().detail}>
         {(detail) => (
@@ -116,12 +137,18 @@ export function ErrorMessage(props: {
   );
 }
 
-/** «Создаём worktree, этап: …» while the action runs. */
+/**
+ * «Создаём worktree, этап: …» while the action runs. The line ends in its own
+ * ellipsis, so one in `what` is dropped.
+ */
 export function Progress(props: { action: Action; what: string }) {
   return (
     <Show when={props.action.running()}>
       <p class="core-progress" role="status">
-        {strings.core.working(props.what, props.action.phase())}
+        {strings.core.working(
+          props.what.replace(/…$/, ""),
+          props.action.phase(),
+        )}
       </p>
     </Show>
   );

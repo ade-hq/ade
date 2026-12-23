@@ -1,19 +1,43 @@
-import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
-import type { Common_AccountClient } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_RolePermission,
+} from "../ipc/wire.generated";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
-import { WorktreeSandboxField } from "./RoleControl";
+import { RoleProfileFields, WorktreeSandboxField } from "./RoleControl";
+import { shownLanguage, type RoleLanguage } from "./answer-language";
+import {
+  profilePatch,
+  shownPermission,
+  type RoleProfileValues,
+} from "./role-permission";
 import { ManagedLaunchNotice } from "./RoleTabHeader";
-import { ErrorMessage, Progress } from "./parts";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
+import {
+  accountName,
+  changedAccount,
+  createLaunchPreview,
+  planItem,
+  shownAccount,
+} from "./launch-account";
+import { StartError } from "./StartError";
+import { Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 // Match the clients the core can launch as managed roles.
@@ -78,6 +102,12 @@ export function CoreRoleForm(props: {
   const [model, setModel] = createSignal(props.defaults?.model ?? "");
   const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
+  const [language, setLanguage] = createSignal<RoleLanguage>();
+  const [permission, setPermission] = createSignal<Common_RolePermission>();
+  const saved = (): RoleProfileValues =>
+    props.single
+      ? props.controls.savedProfile("agent")
+      : { language: null, permission: "default" };
   const [managed, setManaged] = createSignal(false);
   const [folder, setFolder] = createSignal("");
   const folderId = createUniqueId();
@@ -111,6 +141,42 @@ export function CoreRoleForm(props: {
   const selectedAccount = () =>
     accounts().find((entry) => entry.id === account())?.id ?? "";
   const busy = () => props.controls.busy();
+  // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
+  const planMode = usePlanMode({
+    actions: props.controls.accounts,
+    projectId: props.controls.projectId,
+  });
+  const planned = () => planMode() === "managed";
+  const launch = createLaunchPreview({
+    actions: props.controls.accounts,
+    args: () =>
+      planned() && !resume()
+        ? { project_id: props.controls.projectId(), target: "new_agent" }
+        : undefined,
+    version: () => [
+      props.controls.accounts()?.list(),
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+    ],
+  });
+  /** The first item has no account yet, so the form starts nothing on it. */
+  const naming = () =>
+    !resume() &&
+    !selectedAccount() &&
+    (planMode() === "loading" || launch.loading());
+  /** The core's own answer to the last press is newer than the list's. */
+  const changed = () => changedAccount(props.controls.operationError());
+  const nameOf = (id: string) => accountName(props.controls.accounts(), id);
+  const firstAccount = () => {
+    if (!planned()) return text.launchOrder;
+    const now = changed();
+    return now
+      ? strings.core.launchAccount.byPlan(nameOf(now))
+      : planItem(launch.preview(), nameOf);
+  };
+  const expected = () => {
+    const shown = planned() && (changed() ?? shownAccount(launch.preview()));
+    return shown ? { expect_account_id: shown } : {};
+  };
   // A session taken over keeps its account; its models are not chosen here.
   const options = createModelOptions(props.controls.accounts, () =>
     resume()
@@ -129,6 +195,19 @@ export function CoreRoleForm(props: {
   let key: string | undefined;
   let heading: HTMLHeadingElement | undefined;
   onSettled(() => heading?.focus());
+  // The refusal stands below the form, past a phone's edge: the person who
+  // pressed the button sees it at once. Focus stays where it is, and an error
+  // of another operation of the project moves nothing.
+  let pressed = false;
+  let refusal: HTMLDivElement | undefined;
+  createEffect(
+    () => props.controls.operationError(),
+    (error) => {
+      if (!error || !pressed) return;
+      pressed = false;
+      refusal?.scrollIntoView({ block: "nearest" });
+    },
+  );
 
   return (
     <div class="core-role-form">
@@ -146,7 +225,7 @@ export function CoreRoleForm(props: {
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
-        submitDisabled={sandboxBlocked()}
+        submitDisabled={sandboxBlocked() || naming()}
         onCancel={props.onClose}
         onSubmit={({ area, name }) => {
           key ??= `role-${area}-${newOpId()}`;
@@ -155,6 +234,7 @@ export function CoreRoleForm(props: {
           const id = selectedAccount();
           const chosenModel = model().trim();
           const chosenEffort = effort();
+          pressed = true;
           props.controls.mutateRole(
             "agent.start",
             {
@@ -162,13 +242,17 @@ export function CoreRoleForm(props: {
               role: { key: props.single ? "agent" : key, title: name },
               client: client(),
               ...(sandbox() ? { sandbox: mode() } : {}),
+              ...profilePatch(client(), saved(), {
+                language: language(),
+                permission: permission(),
+              }),
               ...(source
                 ? { resume_from_session: { ...source, confirm_stop: true } }
                 : {
                     cwd: folder()
                       ? { kind: "worktree", worktree_id: folder() }
                       : { kind: "project" },
-                    ...(id ? { account_id: id } : {}),
+                    ...(id ? { account_id: id } : expected()),
                     ...(chosenModel ? { model: chosenModel } : {}),
                     ...(chosenEffort ? { effort: chosenEffort } : {}),
                     ...(managed() && writesInDialogue(client())
@@ -246,7 +330,7 @@ export function CoreRoleForm(props: {
                 value={selectedAccount()}
                 disabled={busy()}
                 options={[
-                  { value: "", label: text.launchOrder },
+                  { value: "", label: firstAccount() },
                   ...accounts().map((entry) => ({
                     value: entry.id,
                     label: entry.label,
@@ -301,6 +385,19 @@ export function CoreRoleForm(props: {
                 />
               </div>
             </Show>
+            <RoleProfileFields
+              client={client()}
+              language={shownLanguage(client(), saved().language, language())}
+              permission={shownPermission(
+                client(),
+                saved().permission,
+                permission(),
+              )}
+              busy={busy()}
+              folderTrustOff={props.controls.folderTrustOff()}
+              changeLanguage={setLanguage}
+              changePermission={setPermission}
+            />
           </div>
           <Show when={!resume() && writesInDialogue(client())}>
             <SettingsSwitch
@@ -329,16 +426,23 @@ export function CoreRoleForm(props: {
         </Show>
         <Show when={props.controls.operationError()}>
           {(error) => (
-            <Show
-              when={resume() && adoptionReason(error())}
-              fallback={<ErrorMessage error={error()} />}
+            <div
+              class="core-role-refusal"
+              ref={(element) => (refusal = element)}
             >
-              {(message) => (
-                <p class="core-error" role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
+              <Show
+                when={resume() && adoptionReason(error())}
+                fallback={
+                  <StartError controls={props.controls} error={error()} />
+                }
+              >
+                {(message) => (
+                  <p class="core-error" role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+            </div>
           )}
         </Show>
       </Show>

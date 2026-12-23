@@ -4,6 +4,7 @@ import { BridgeEnded, BridgeError } from "../ipc/carriers";
 import { CoreBye, CoreError } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
 import { strings } from "../strings";
+import { heldText } from "./holds";
 
 const text = strings.core;
 
@@ -54,9 +55,18 @@ export function reasonText(
   code: string,
   details: Record<string, unknown>,
 ): string | undefined {
+  if (details.reason === "core_replaced") return text.build.replaced;
   return (
     sandboxReason(details.platform_code ?? details.what) ??
-    unusableText(code, details)
+    heldText(code, details) ??
+    unusableText(code, details) ??
+    (details.what === "role_profile_client"
+      ? strings.answerLanguage.unavailable
+      : details.what === "permission_profile_blocked"
+        ? strings.rolePermission.blocked
+        : details.what === "permission_profile_launcher"
+          ? strings.rolePermission.launcher
+          : undefined)
   );
 }
 

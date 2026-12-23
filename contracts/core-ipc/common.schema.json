@@ -1346,13 +1346,15 @@
                       "overflow_maximum_exceeded",
                       "overflow_maximum_unknown",
                       "vendor_limit_reached",
-                      "vendor_limit_unknown"
+                      "vendor_limit_unknown",
+                      "account_held"
                     ]
                   },
                   "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "window": { "type": "string", "maxLength": 64 },
-                  "resets_at": { "$ref": "#/$defs/Timestamp" }
+                  "resets_at": { "$ref": "#/$defs/Timestamp" },
+                  "until": { "description": "account_held: when the hold ends (pick.md).", "$ref": "#/$defs/Timestamp" }
                 }
               }
             }
@@ -2137,6 +2139,7 @@
         "account_move_blocked": {
           "$ref": "#/$defs/AccountMoveBlocked"
         },
+        "waits": { "$ref": "#/$defs/Waits" },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
           "type": "object",
@@ -2169,6 +2172,12 @@
       "pattern": "^[a-z][a-z0-9_-]{0,31}$"
     },
     "AdapterPrompt": { "description": "A first prompt (adapters.md 2.1 step 6). Never stored after the launch.", "type": "string", "minLength": 1, "maxLength": 65536 },
+    "AdapterIntroduction": {
+      "description": "The single agent's additional instructions, passed at every launch and no prompt (adapters.md 4.6). Only with agent_mode single.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
     "AdapterVendorSessionId": {
       "description": "The agent CLI's own session id: a Claude Code session id, Codex thread id, Qwen Code session id or Antigravity conversation id (adapters.md 1.1).",
       "type": "string",
@@ -2223,10 +2232,47 @@
       "description": "Why a role tab shows less than usual (adapters.md 6.1).",
       "enum": [
         "hooks_disabled", "hooks_pending", "launch_shape", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
-        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable"
+        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable", "language_not_applied"
       ]
     },
     "SandboxMode": { "enum": ["off", "worktree"] },
+    "AnswerLanguage": { "enum": ["ru", "en"] },
+    "RolePermission": {
+      "description": "default: the client starts in the mode its own settings choose. full: it runs commands and edits files without asking (adapters.md 2.1.2).",
+      "enum": ["default", "full"]
+    },
+    "RoleProfile": {
+      "description": "What a role's launches ask of its client (control.md 4.1). null: as the client's own settings say.",
+      "type": "object",
+      "required": ["answer_language"],
+      "properties": {
+        "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] },
+        "permission": { "description": "Absent while it is default.", "$ref": "#/$defs/RolePermission" }
+      },
+      "additionalProperties": false
+    },
+    "RoleProfileInput": {
+      "description": "A patch over the saved profile: a member left out keeps its value, a null language clears it, the permission default clears the permission. Owner only.",
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] },
+        "permission": { "$ref": "#/$defs/RolePermission" }
+      },
+      "additionalProperties": false
+    },
+    "role_set_profile_args": {
+      "description": "The role and at least one member of RoleProfileInput.",
+      "type": "object",
+      "required": ["role_id"],
+      "minProperties": 2,
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] },
+        "permission": { "$ref": "#/$defs/RolePermission" }
+      },
+      "additionalProperties": false
+    },
     "SandboxAuthority": {
       "oneOf": [
         { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "owner" } }, "additionalProperties": false },
@@ -2249,6 +2295,7 @@
       ],
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
+        "profile": { "$ref": "#/$defs/RoleProfile" },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "session_mode": { "$ref": "#/$defs/AdapterSessionMode" },
@@ -2297,6 +2344,7 @@
       ],
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
+        "profile": { "$ref": "#/$defs/RoleProfile" },
         "control": {"$ref":"#/$defs/ControlRole"},
         "id": { "$ref": "#/$defs/Uuid7" },
         "project_id": { "$ref": "#/$defs/Uuid7" },
@@ -2472,7 +2520,7 @@
         "seq": { "type": "integer", "minimum": 1 },
         "episode_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
         "at": { "$ref": "#/$defs/Timestamp" },
-        "kind": { "enum": ["opened", "waiting", "attempt", "proof", "recovered", "failed", "cancelled", "pm_notice", "owner_notice", "authority", "policy"] },
+        "kind": { "enum": ["opened", "waiting", "attempt", "proof", "recovered", "failed", "cancelled", "pm_notice", "owner_notice", "authority", "policy", "continuation"] },
         "source": { "enum": ["core", "owner", "duty"] },
         "cause": { "oneOf": [{ "$ref": "#/$defs/RecoveryCause" }, { "type": "null" }] },
         "from_generation": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
@@ -2597,7 +2645,8 @@
         "client": { "$ref": "#/$defs/AccountClient" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
         "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
-        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
+        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "profile": { "description": "The request's patch over the role's saved profile. Absent when the request left it alone.", "$ref": "#/$defs/RoleProfileInput" }
       }
     },
     "AdapterHandoverNote": {
@@ -2785,7 +2834,7 @@
       "enum": [
         "pending", "unverified", "missing", "lease_held", "other_client", "not_found", "client_mismatch", "same_account", "plain_home",
         "client_not_yet", "move_in_progress", "history_conflict", "one_account", "home", "signed_out", "left_on_limit", "metered",
-        "reading_full", "ceiling_reached", "share_reached", "overflow_maximum_exceeded"
+        "reading_full", "ceiling_reached", "share_reached", "overflow_maximum_exceeded", "account_held"
       ]
     },
     "AdapterHandoverResume": {
@@ -2961,6 +3010,7 @@
       "required": ["project_id", "role", "client"],
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
+        "profile": { "$ref": "#/$defs/RoleProfileInput" },
         "managed": { "type": "boolean" },
         "control": {"$ref":"#/$defs/ControlStart"},
         "task": { "$ref": "#/$defs/task_assign_args" },
@@ -2986,6 +3036,8 @@
           "additionalProperties": false
         },
         "account_id": { "$ref": "#/$defs/Uuid7" },
+        "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
+        "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
         "model": { "$ref": "#/$defs/AdapterModel" },
         "effort": { "$ref": "#/$defs/AdapterEffort" },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -3005,12 +3057,15 @@
       "required": ["role_id", "expect_generation", "session"],
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
+        "profile": { "$ref": "#/$defs/RoleProfileInput" },
         "managed": { "type": "boolean" },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "expect_generation": { "type": "integer", "minimum": 1 },
         "session": { "$ref": "#/$defs/AdapterSessionMode" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "account_id": { "$ref": "#/$defs/Uuid7" },
+        "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
+        "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
         "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -3021,6 +3076,12 @@
           "description": "An integrated duty's recovery request: the authority revision role.list showed. Only the project's duty session sends it, in resume mode (recovery.md).",
           "type": "integer",
           "minimum": 0
+        },
+        "go_on": {
+          "description": "The id of the limit_reset wait this restart answers: the resumed session gets adehq's line to go on. Only in resume mode, with no other choice for the restart (recovery.md, a role that stands at its limit).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         }
       },
       "additionalProperties": false
@@ -3491,7 +3552,8 @@
         "verdict": { "enum": ["room", "full", "unknown"] },
         "windows": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/AccountLimitWindow" } },
         "codex_credits": { "$ref": "#/$defs/CodexCredits" },
-        "codex_reset_grants": { "$ref": "#/$defs/CodexResetGrants" }
+        "codex_reset_grants": { "$ref": "#/$defs/CodexResetGrants" },
+        "incomplete": { "description": "true when the source reported a window that is not in windows or could not be read whole; absent otherwise. The verdict does not show it when another window is already full.", "type": "boolean" }
       }
     },
     "CodexCredits": {
@@ -3799,8 +3861,37 @@
           },
           "required": ["project_id", "target"],
           "additionalProperties": false
+        },
+        {
+          "description": "The account the next press on this role starts on: the person's choice, and next without it (accounts.md 3.4). It asks no vendor.",
+          "type": "object",
+          "properties": {
+            "project_id": {"$ref": "#/$defs/Uuid7"},
+            "role_id": {"$ref": "#/$defs/Uuid7"},
+            "session": {"$ref": "#/$defs/AdapterSessionMode"},
+            "client": {"$ref": "#/$defs/AccountClient"},
+            "model": {"$ref": "#/$defs/AdapterModel"},
+            "effort": {"$ref": "#/$defs/AdapterEffort"},
+            "plan": false,
+            "target": false
+          },
+          "required": ["project_id", "role_id", "session"],
+          "additionalProperties": false
         }
       ]
+    },
+    "AccountPlanRoleChoice": {
+      "description": "The account the person chose for the role. applies is false when this press cannot use it: the request names another client, or the session cannot be carried there. reason says why it cannot start now.",
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "client": {"$ref": "#/$defs/AccountClient"},
+        "applies": {"type": "boolean"},
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]}
+      },
+      "required": ["account_id", "client", "applies", "reason", "retry_at"],
+      "additionalProperties": false
     },
     "account_plan_result": {
       "type": "object",
@@ -3838,7 +3929,8 @@
         "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]},
         "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
         "auto_move": {"type": "boolean"},
-        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}}
+        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}},
+        "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]}
       },
       "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],
       "additionalProperties": false
@@ -3859,7 +3951,7 @@
       "type": "object",
       "required": ["signal", "detail", "reading"],
       "properties": {
-        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted"] },
+        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held"] },
         "detail": { "type": "string", "maxLength": 512 },
         "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
       }
@@ -3905,8 +3997,20 @@
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "unavailable"] }
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "unavailable"] },
+        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again (accounts.md 5.3). Absent when no reset is known.", "$ref": "#/$defs/Timestamp" }
       }
+    },
+    "Waits": {
+      "description": "agents feature: what this role tab waits for the person with (docs/contracts/waiting.md). Absent when nothing waits.",
+      "type": "object",
+      "required": ["id", "reason", "since"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle", "limit_reset"] },
+        "since": { "$ref": "#/$defs/Timestamp" }
+      },
+      "additionalProperties": false
     },
     "AccountMoveBlocked": {
       "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",
@@ -4483,7 +4587,7 @@
         "published_on": { "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "refreshable": { "type": "boolean" },
         "status": { "enum": ["ready", "stale", "offline", "unavailable"] },
-        "error": { "enum": ["offline", "timeout", "rate_limited", "auth_required", "access_denied", "unsupported", "invalid_catalog", "source_failed", null] }
+        "error": { "enum": ["offline", "timeout", "rate_limited", "auth_required", "access_denied", "unsupported", "invalid_catalog", "source_failed", "profile_changed", "profile_missing", "profile_not_directory", "profile_unreadable", null] }
       },
       "additionalProperties": false
     },
@@ -4750,7 +4854,8 @@
           "enum": ["now", "later"]
         },
         "standing": { "$ref": "#/$defs/ProjectCreateStanding" },
-        "prompt": { "$ref": "#/$defs/AdapterPrompt" }
+        "prompt": { "$ref": "#/$defs/AdapterPrompt" },
+        "introduction": { "$ref": "#/$defs/AdapterIntroduction" }
       },
       "additionalProperties": false
     },
@@ -4768,7 +4873,11 @@
           "enum": ["now", "later"]
         },
         "standing": { "$ref": "#/$defs/ProjectCreateStanding" },
-        "prompt": { "$ref": "#/$defs/AdapterPrompt" }
+        "prompt": { "$ref": "#/$defs/AdapterPrompt" },
+        "introduction": {
+          "description": "As typed: a text the rule breaks is a problem of the plan.",
+          "type": "string"
+        }
       },
       "additionalProperties": false,
       "description": "A role of the draft; its key is as typed."
@@ -4836,7 +4945,7 @@
       }
     },
     "ProjectCreatePlanRole": {
-      "description": "A role as given, with the prompt replaced by its hash. account_id is the approved account for a role that starts now, the given one or null for a role that waits.",
+      "description": "A role as given, with the prompt and the introduction replaced by their hashes. account_id is the approved account for a role that starts now, the given one or null for a role that waits.",
       "type": "object",
       "required": ["key", "title", "client", "account_id", "start"],
       "properties": {
@@ -4855,7 +4964,8 @@
           "enum": ["now", "later"]
         },
         "standing": { "$ref": "#/$defs/ProjectCreateStanding" },
-        "prompt_sha256": { "$ref": "#/$defs/Sha256Hex" }
+        "prompt_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "introduction_sha256": { "$ref": "#/$defs/Sha256Hex" }
       }
     },
     "ProjectCreateWrite": {
@@ -5484,7 +5594,7 @@
       "report": { "$ref": "#/$defs/TaskReportRef" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskSameMaker": { "description": "The recorded exception that lets a reviewer of an author's maker count (tasks.md 5.2).", "type": "object", "required": ["id", "task_id", "reviewer_vendors", "author_vendors", "pool", "why", "by", "at"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "reviewer_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "author_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } },
-      "pool": { "description": "Every account of another maker the core looked at, and why none could be used.", "type": "array", "maxItems": 100, "items": { "type": "object", "required": ["account_id", "client", "vendor", "reason", "until"], "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "client": { "$ref": "#/$defs/AccountClient" }, "vendor": { "$ref": "#/$defs/TaskVendor" }, "reason": { "description": "Of account_unusable (accounts.md 4.4, 7), or one of the last two (tasks.md 5.2).", "enum": ["home_missing", "signed_out", "expired", "client_not_installed", "runtime_unavailable", "ceiling_reached", "ceiling_unknown", "share_reached", "share_unknown", "overflow_maximum_exceeded", "overflow_maximum_unknown", "vendor_limit_reached", "vendor_limit_unknown", "limit_reached", "needs_approval"] }, "until": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } } },
+      "pool": { "description": "Every account of another maker the core looked at, and why none could be used.", "type": "array", "maxItems": 100, "items": { "type": "object", "required": ["account_id", "client", "vendor", "reason", "until"], "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "client": { "$ref": "#/$defs/AccountClient" }, "vendor": { "$ref": "#/$defs/TaskVendor" }, "reason": { "description": "Of account_unusable (accounts.md 4.4, 7), or one of the last two (tasks.md 5.2).", "enum": ["home_missing", "signed_out", "expired", "client_not_installed", "runtime_unavailable", "ceiling_reached", "ceiling_unknown", "share_reached", "share_unknown", "overflow_maximum_exceeded", "overflow_maximum_unknown", "vendor_limit_reached", "vendor_limit_unknown", "account_held", "limit_reached", "needs_approval"] }, "until": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } } },
       "why": { "$ref": "#/$defs/TaskText" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskCiReceipt": { "description": "One check run on one exact commit, as GitHub reports it (tasks.md 5.3).", "type": "object", "required": ["id", "project_id", "head", "check", "check_id", "app", "status", "conclusion", "run", "runner", "accepted", "refused", "superseded_by", "read_at"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "head": { "$ref": "#/$defs/CommitId" },

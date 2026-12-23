@@ -29,6 +29,7 @@ fn reading(verdict: LimitVerdict, windows: Vec<AccountLimitWindow>) -> AccountLi
         read_at: timestamp(READ_AT),
         verdict,
         windows,
+        incomplete: false,
     }
 }
 

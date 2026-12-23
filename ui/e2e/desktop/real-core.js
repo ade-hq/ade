@@ -61,7 +61,11 @@
   async function press(label, scope) {
     const target = await until(`button «${label}»`, () => {
       const found = button(label, scope);
-      return found && !found.disabled ? found : null;
+      return found &&
+        !found.disabled &&
+        found.getAttribute("aria-disabled") !== "true"
+        ? found
+        : null;
     });
     target.click();
   }
@@ -307,7 +311,8 @@
       await shot("notice-start");
       return;
     }
-    // An agent's own notices have no row and offer no press.
+    // The notice of an agent in a tab without a role offers no press, and no
+    // role of this core waits or ends a turn here.
     const pressable = async (count) => {
       const end = Date.now() + 60_000;
       for (;;) {
@@ -349,8 +354,8 @@
     await check(
       `Overview shows the live PM and the three roles at ${width}px`,
       async () => {
-        await until("PM waiting for the owner", () =>
-          text(pm()?.querySelector(".ov-pm-state")).includes("Ждёт вас"),
+        await until("the PM after its start", () =>
+          text(pm()?.querySelector(".ov-pm-state")).includes("Свободен"),
         );
         const model = pm()?.querySelector(".ov-picker-value");
         if (
@@ -367,15 +372,17 @@
           !text(panel.querySelector('[data-block="pm"]')).includes("Команда 3")
         )
           throw new Error("the PM card does not count three roles");
-        const wait = panel.querySelector(".ov-pm-wait");
+        // A finished turn waits for nobody (docs/contracts/waiting.md).
+        const waiting = panel.querySelector('[data-block="waiting"]');
+        await until("the card «Ждёт вас» with nothing in it", () => {
+          const card = waiting?.querySelector(".ov-waiting");
+          return shown(card) && text(card).includes("Ничего не ждёт");
+        });
         if (
-          !shown(wait) ||
-          !text(wait).includes("ПМ ждёт вашего ответа") ||
-          !text(wait).includes("Открыть терминал")
+          waiting.querySelector(".ov-waiting-row") ||
+          button("Открыть терминал", waiting)
         )
-          throw new Error(
-            "the waiting card does not show how to answer the PM",
-          );
+          throw new Error("the PM's finished turn has a row in «Ждёт вас»");
       },
     );
     await check(
@@ -409,7 +416,7 @@
       });
       const [started, ...planned] = roster;
       if (
-        !text(started).includes("Ждёт вас") ||
+        !text(started).includes("Свободен") ||
         !text(started.querySelector(".agent-row-identity")).includes(
           "Запустили вы",
         )
@@ -493,12 +500,18 @@
       }
     });
     await shot(`ade-178-agents-${width}`);
-    await check(`the wait opens the PM terminal at ${width}px`, async () => {
+    await check(`the PM card opens its terminal at ${width}px`, async () => {
       await projectPanel("Обзор");
-      await press("ПМ ждёт вашего ответа Открыть терминал", panel);
+      await press("Диалог", panel.querySelector('[data-block="pm"]'));
       await until(
-        "the waiting row selects the Terminals tab",
+        "the PM card selects the Terminals tab",
         () => terminalsTab()?.getAttribute("aria-selected") === "true",
+      );
+      // A narrow window shows the dialogue or the terminal, a wide one both.
+      const views = terminalPanel().querySelector(".role-views");
+      if (shown(views)) await press("Терминал", views);
+      await until("the PM's terminal on screen", () =>
+        shown(terminalPanel()?.querySelector(".terminal-screen")),
       );
       await shellOutput("Trust this folder?");
     });
@@ -1368,7 +1381,7 @@
         toTop();
         await shot(`single-agent-working-${width}`);
         await typeToAgent("done");
-        await until("the agent waiting again", () => state() === "Ждёт вас");
+        await until("the agent waiting again", () => state() === "Свободен");
       },
     );
     await separately(

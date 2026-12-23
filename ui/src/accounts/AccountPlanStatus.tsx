@@ -1,5 +1,7 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { holdsHref } from "../core/holds";
+import { blockedByHold } from "../core/moves";
 import { ErrorMessage } from "../core/parts";
 import type { AccountActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
@@ -67,6 +69,8 @@ export function planReason(reason: string) {
       return text.clientUnavailable;
     case "billing_unverified":
       return text.billing;
+    case "account_held":
+      return text.held;
     default:
       return text.noCandidate;
   }
@@ -164,6 +168,7 @@ export function AccountPlanStatus(props: {
               ? value().reason
               : undefined;
           const actionHref = () => {
+            if (reason() === "account_held") return holdsHref();
             if (reason() !== "signed_out") return props.editHref;
             const id = value().skipped.find(
               (row) => row.reason === "signed_out",
@@ -219,9 +224,9 @@ export function AccountPlanStatus(props: {
                       {(at) => (
                         <>
                           {" · "}
-                          {text.reset(
-                            new Date(at()).toLocaleString(strings.locale),
-                          )}
+                          {(reason() === "account_held"
+                            ? strings.core.pickPolicy.expires
+                            : text.reset)(strings.usage.moment(at()))}
                         </>
                       )}
                     </Show>
@@ -235,7 +240,9 @@ export function AccountPlanStatus(props: {
                           >
                             {reason() === "signed_out"
                               ? text.signIn
-                              : text.edit}
+                              : reason() === "account_held"
+                                ? strings.core.pickPolicy.lift
+                                : text.edit}
                           </a>
                         </>
                       )}
@@ -297,23 +304,25 @@ export function PlanGate(props: { value: Gate }) {
         </span>
       </Show>
       <Show when={gate().resets_at}>
-        {(at) => (
-          <span>
-            {text.reset(new Date(at()).toLocaleString(strings.locale))}
-          </span>
-        )}
+        {(at) => <span>{text.reset(strings.usage.moment(at()))}</span>}
       </Show>
     </div>
   );
 }
 
 /** A role header and its dialogue share the same projected, durable outcome. */
-export function useRoleAccountPlan(input: {
+/**
+ * How the project picks accounts. `loading`: the core has not said yet, so no start may take an
+ * account for granted. `unknown`: it could not say, and it picks the account itself.
+ */
+export type PlanMode = "loading" | "managed" | "none" | "unknown";
+
+export function usePlanMode(input: {
   actions: () => AccountActions | null;
-  terminal: () => Common_Terminal | undefined;
-}) {
-  const [managed, setManaged] = createSignal<string>();
-  const projectId = () => input.terminal()?.project_id ?? undefined;
+  projectId: () => string | undefined;
+}): () => PlanMode {
+  const [read, setRead] = createSignal<{ project: string; mode: PlanMode }>();
+  const { projectId } = input;
   createEffect(
     () => {
       const actions = input.actions();
@@ -326,25 +335,37 @@ export function useRoleAccountPlan(input: {
     },
     ({ actions, project }) => {
       if (!project || !actions) {
-        setManaged(undefined);
+        setRead(undefined);
         return;
       }
       let active = true;
+      const answer = (mode: PlanMode) => {
+        if (active) setRead({ project, mode });
+      };
       void actions.getPlan(project).then(
-        (saved) => {
-          if (active)
-            setManaged(saved.mode === "managed" ? project : undefined);
-        },
-        () => {
-          if (active) setManaged(undefined);
-        },
+        (saved) => answer(saved.mode === "managed" ? "managed" : "none"),
+        () => answer("unknown"),
       );
       return () => {
         active = false;
       };
     },
   );
-  const enabled = () => !!projectId() && managed() === projectId();
+  return () => {
+    const project = projectId();
+    if (!project || !input.actions()?.planAvailable()) return "none";
+    const last = read();
+    return last?.project === project ? last.mode : "loading";
+  };
+}
+
+export function useRoleAccountPlan(input: {
+  actions: () => AccountActions | null;
+  terminal: () => Common_Terminal | undefined;
+}) {
+  const projectId = () => input.terminal()?.project_id ?? undefined;
+  const mode = usePlanMode({ actions: input.actions, projectId });
+  const enabled = () => mode() === "managed";
   const preview = usePlanPreview({
     actions: input.actions,
     projectId: () => (enabled() ? projectId() : undefined),
@@ -358,6 +379,7 @@ export function useRoleAccountPlan(input: {
         tab?.state,
         tab?.agent?.session.verification,
         tab?.account_move_blocked?.block_id,
+        tab && blockedByHold(tab),
         tab?.accounts?.[0]?.account_id,
       ] as const;
     },
@@ -388,5 +410,11 @@ export function useRoleAccountPlan(input: {
       ? text.switched(to, from)
       : text.switchedShare(to, from, strings.number(result.share_percent));
   };
-  return { enabled, preview, name, outcome };
+  return {
+    mode,
+    enabled,
+    preview,
+    name,
+    outcome,
+  };
 }

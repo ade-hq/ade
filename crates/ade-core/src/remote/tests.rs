@@ -88,6 +88,29 @@ fn the_window_and_a_paired_browser_get_one_address_of_a_row() {
     assert_eq!(format!("?{}", url.query().unwrap()), address);
 }
 
+#[test]
+fn a_wait_and_a_finished_turn_have_one_address_in_the_window_and_the_browser() {
+    let scratch = tempfile::tempdir().unwrap();
+    let remote = super::Remote::open(scratch.path());
+    remote.lock().key = Some(iroh::SecretKey::from_bytes(&[7; 32]));
+    let query = |link: Option<String>| {
+        let url = url::Url::parse(&link.unwrap()).unwrap();
+        format!("?{}", url.query().unwrap())
+    };
+    let wait = super::wait_address("tab-1", "permission:3:request-1");
+    assert_eq!(
+        wait,
+        "?section=overview&waiting=tab-1&wait=permission%3A3%3Arequest-1"
+    );
+    assert_eq!(
+        query(remote.wait_link("tab-1", "permission:3:request-1")),
+        wait
+    );
+    let tab = super::terminal_address("tab-1", "project-1");
+    assert_eq!(tab, "?project=project-1&tab=worktree&terminal=tab-1");
+    assert_eq!(query(remote.terminal_link("tab-1", "project-1")), tab);
+}
+
 fn secret(value: &str) -> PairArgs {
     PairArgs {
         secret: Some(value.into()),

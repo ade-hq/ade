@@ -1168,7 +1168,7 @@ for (const { width, height } of [
         "title",
         "gpt-6.2-sol",
       );
-      await expect(dev.locator(".agent-row-state")).toHaveText("Ждёт вас");
+      await expect(dev.locator(".agent-row-state")).toHaveText("Свободен");
       // No task: the cell says so rather than standing empty.
       await expect(dev.locator(".agent-row-task")).toHaveText("нет задачи");
 
@@ -1397,6 +1397,61 @@ for (const { width, height } of [
         });
       await expect(start).toBeFocused();
       await expect(start).toBeInViewport({ ratio: 1 });
+    });
+
+    // ADE-479
+    test("core: one Back returns to the same place of the list", async ({
+      page,
+    }) => {
+      // The project above is read again on the way back, and is long.
+      await addCore(page, [...longRoles, ...paymentRoles], {
+        projects: [longProject, payments, solo],
+        tasks: [paymentTask],
+      });
+      await openAgents(page, "/?section=agents");
+      const entry = projectWithoutRoles(page, solo.key);
+      const openProject = entry.getByRole("link", {
+        name: "Открыть проект",
+        exact: true,
+      });
+      for (const [link, id] of [
+        [row(page, "Разработчик", "Платёжный шлюз"), payments.id],
+        [openProject, solo.id],
+      ] as const) {
+        await expect(openProject).toBeVisible();
+        await link.evaluate((element) =>
+          element.scrollIntoView({ block: "center" }),
+        );
+        const top = (await link.boundingBox())!.y;
+        const from = page.url();
+        const length = await page.evaluate(() => history.length);
+        await link.click();
+        await expect(page).toHaveURL(new RegExp(`[?&]project=${id}(?:&|$)`));
+        await expect(page.locator(".project-page")).toBeVisible();
+        await expect(page).not.toHaveURL(/[?&]role=/);
+        const opened = page.url();
+        const after = await page.evaluate(() => history.length);
+        // The second time round the forward entry is replaced.
+        expect(after - length).toBe(id === payments.id ? 1 : 0);
+        const returned = async () => {
+          await page.goBack();
+          await expect(link).toBeFocused();
+          expect(page.url()).toBe(from);
+          await expect
+            .poll(async () => Math.abs((await link.boundingBox())!.y - top))
+            .toBeLessThan(2);
+        };
+        await returned();
+        await page.goForward();
+        await expect(page.locator(".project-page")).toBeVisible();
+        expect(page.url()).toBe(opened);
+        await returned();
+        expect(await page.evaluate(() => history.length)).toBe(after);
+        // The owner goes on in the list, so the next way back is its own.
+        await page.evaluate(() =>
+          window.dispatchEvent(new WheelEvent("wheel")),
+        );
+      }
     });
   });
 }

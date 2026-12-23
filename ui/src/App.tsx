@@ -44,6 +44,7 @@ import { TeamSourceContext } from "./team/team-source";
 import { NoticeProvider } from "./shell/notice";
 import { SectionPage } from "./shell/SectionPage";
 import { SectionsDrawer, SectionsRail } from "./shell/Sections";
+import { keepPlace, returnToPlace } from "./shell/list-place";
 import { createSections, type Section } from "./shell/section-list";
 import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
@@ -52,7 +53,7 @@ import type { Common_ProjectCreation } from "./ipc/wire.generated";
 import { startDraft } from "./wizard/draft";
 import { NewProject } from "./wizard/NewProject";
 import { createWizardNav, type WizardNav } from "./wizard/wizard-nav";
-import { WaitingContext, createWaiting } from "./waiting/waiting";
+import { WaitingContext, createWaiting, tabOf } from "./waiting/waiting";
 import type { WaitingOpeners } from "./waiting/WaitingRows";
 
 const TerminalDemo = lazy(() => import("./terminal/demo"));
@@ -401,6 +402,13 @@ export function App(props: {
   };
   watchDesktopOpens((address) =>
     clearPage(() => {
+      const tab = tabOf(address);
+      if (tab) {
+        keepPlace();
+        openWaiting.terminal(tab.projectId, tab.terminalId);
+        return;
+      }
+      if (sections.section() !== "overview") keepPlace();
       sections.open("overview");
       // The section takes the focus as it opens; the row comes after it.
       onSettled(() => waiting.openRow(address));
@@ -491,6 +499,7 @@ export function App(props: {
     () => sections.section(),
     (section, previous) => {
       if (previous === undefined || section === previous) return;
+      if (returnToPlace()) return;
       // The section's own title, or the Projects heading on the way back;
       // on the palette's way to a project's tab, without a scroll.
       const target =

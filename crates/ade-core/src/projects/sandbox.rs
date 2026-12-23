@@ -198,6 +198,7 @@ pub(crate) fn create(
             },
             &StartArgs {
                 sandbox: None,
+                profile: None,
                 managed: None,
                 project_id: project.id.clone(),
                 role: RoleName {
@@ -209,6 +210,8 @@ pub(crate) fn create(
                 resume_from_session: None,
                 cwd: Some(cwd),
                 account_id: None,
+                by_plan: false,
+                expect_account_id: None,
                 model: None,
                 effort: None,
                 prompt: None,
@@ -216,6 +219,7 @@ pub(crate) fn create(
                 control: None,
                 task: None,
             },
+            false,
         )?;
     }
 

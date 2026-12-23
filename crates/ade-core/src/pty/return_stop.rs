@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     ipc::Caller,
+    notifications::Typed,
     store::{
         EndReason, Store,
         tasks::{TaskMutation, TaskWrite},
@@ -108,12 +109,7 @@ impl Evidence {
             ) => {
                 self.complete = None;
                 self.idle = None;
-                let text = report
-                    .payload
-                    .get("submitted_prompt")
-                    .or_else(|| report.payload.get("prompt"))
-                    .or_else(|| report.payload.get("lastUserInput"))
-                    .and_then(serde_json::Value::as_str);
+                let text = crate::agents::prompt_text(report);
                 self.prompt = (!self.active
                     && text.is_some_and(matches_prompt)
                     && input.submissions == self.submissions + 1)
@@ -201,6 +197,14 @@ impl Evidence {
 
 impl Manager {
     #[cfg(test)]
+    pub(crate) fn test_type(&self, terminal: &str, data: &[u8]) {
+        let process = self.get(terminal).unwrap().running().unwrap();
+        let input = process.writer.reserve_input(data.len()).unwrap();
+        drop(input.submit(data.to_vec()).unwrap());
+        process.agent.as_ref().unwrap().input();
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_retry_return_stop(&self, service: &Service, id: &str) -> bool {
         let session = self.get(id).unwrap();
         let _fence = session.lifecycle.lock().unwrap();
@@ -211,6 +215,26 @@ impl Manager {
             &session,
             &process,
         )
+    }
+
+    /// What the person has typed or sent to this generation, to tell who started a turn. ADE
+    /// writes no message into a terminal, so what comes from there is theirs.
+    pub(crate) fn typed(&self, terminal: &str, generation: u64) -> Option<Typed> {
+        let process = self
+            .get(terminal)?
+            .running()
+            .filter(|process| process.generation == generation)?;
+        let dialogue = process
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+            .map(crate::agents::managed::Runtime::person_started);
+        Some(Typed {
+            submitted: process.writer.owner_input().submitted.map(|(text, _)| text),
+            entered: process.writer.entered(),
+            dialogue,
+        })
     }
 
     pub(crate) fn record_return_stop(

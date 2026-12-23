@@ -105,6 +105,8 @@ export function TerminalView(props: {
   client: CoreClient;
   label: string;
   focusRequested?: boolean;
+  /** Asked once the terminal can take the requested focus; false leaves it. */
+  mayFocus?: () => boolean;
   onFocusHandled?: () => void;
   ended?: boolean;
   initiallyDetached?: boolean;
@@ -478,7 +480,28 @@ export function TerminalView(props: {
     const onFocus = () => claim();
     terminal.textarea?.addEventListener("focus", onFocus);
     // A tap on a terminal that already has focus raises no focus event.
-    host.addEventListener("pointerdown", onFocus, true);
+    const field = host.parentElement ?? host;
+    field.addEventListener("pointerdown", onFocus, true);
+    // ADE-506: xterm takes a press only on its whole rows. One on the padding
+    // or on the strip under the last row would leave the terminal without the
+    // focus, so it counts as a press on the rows.
+    const onFieldPress = (event: MouseEvent) => {
+      if (
+        event.target instanceof Node &&
+        terminal.element?.contains(event.target)
+      )
+        return;
+      // A follower's own scrollbars lie past the mount's client box.
+      if (
+        event.target === host &&
+        (event.offsetX >= host.clientWidth ||
+          event.offsetY >= host.clientHeight)
+      )
+        return;
+      event.preventDefault();
+      terminal.focus();
+    };
+    field.addEventListener("mousedown", onFieldPress);
 
     const scheduleActions = () => {
       if (!actionsOpen() || actionsFrame) return;
@@ -568,7 +591,8 @@ export function TerminalView(props: {
       disposed = true;
       document.fonts.removeEventListener("loadingdone", onFontsLoaded);
       terminal.textarea?.removeEventListener("focus", onFocus);
-      host.removeEventListener("pointerdown", onFocus, true);
+      field.removeEventListener("pointerdown", onFocus, true);
+      field.removeEventListener("mousedown", onFieldPress);
       host.removeEventListener("paste", onPaste, true);
       programCopies++;
       cancelAnimationFrame(resizeFrame);
@@ -730,8 +754,9 @@ export function TerminalView(props: {
     () => [mounted(), props.focusRequested] as const,
     ([emulator, requested]) => {
       if (!emulator || !requested) return;
+      const focuses = !ended() && (props.mayFocus?.() ?? true);
       props.onFocusHandled?.();
-      if (!ended()) emulator.terminal.focus();
+      if (focuses) emulator.terminal.focus();
     },
   );
 

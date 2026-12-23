@@ -226,6 +226,52 @@ fn codex_setup_requires_a_click_and_keeps_folder_trust_with_the_selected_launche
 }
 
 #[test]
+fn codex_setup_writes_no_hooks_into_a_replaced_account_folder() {
+    let (mut fixture, home, _, started, recv) = start_fixture(Arc::default());
+    recv.recv_timeout(BOUND).unwrap();
+    let terminal = started["terminal"]["id"].clone();
+    let before = Instant::now();
+    let revision = loop {
+        let reply = ok(fixture.read("dialogue.read", json!({"terminal_id": terminal})));
+        let revision = reply["codex_setup"]["hook_revision"].clone();
+        if revision.is_string() {
+            break revision;
+        }
+        assert!(before.elapsed() < BOUND, "no hook revision: {reply}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let add_hooks = json!({"terminal_id": terminal,
+        "change":{"kind":"add_hooks","revision":revision}});
+    let hooks = home.join("hooks.json");
+    let original = home.with_extension("original");
+    fs::rename(&home, &original).unwrap();
+    fs::create_dir(&home).unwrap();
+    // On Windows the fakes derive the identity from the path, so the new folder is given one.
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        let id = serde_json::from_value(json!("fixture-replacement")).unwrap();
+        fixture
+            .machine
+            .set_faults(|faults| faults.paths.file_id_override = Some((home.clone(), id)));
+    }
+    // Neither folder has a hooks.json, so the reviewed revision itself still matches.
+    let refused = fixture.read("dialogue.configure_codex", add_hooks.clone());
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    assert_eq!(refused["error"]["details"]["state"], "codex_setup_changed");
+    assert!(!hooks.exists());
+
+    // The same request passes in the account's own folder.
+    fs::remove_dir(&home).unwrap();
+    fs::rename(&original, &home).unwrap();
+    fixture
+        .machine
+        .set_faults(|faults| faults.paths.file_id_override = None);
+    let added = ok(fixture.read("dialogue.configure_codex", add_hooks));
+    assert_eq!(added["state"], "approval_needed");
+    assert!(hooks.exists());
+    fixture.core.stop(&mut *fixture.connection);
+}
+
+#[test]
 fn codex_role_pins_no_daemon_and_legacy_overrides() {
     let (mut fixture, home, account, result, recv) = start_fixture(Arc::default());
     let launch = recv.recv_timeout(BOUND).unwrap();

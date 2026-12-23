@@ -240,6 +240,17 @@ pub(in crate::ipc) fn coarse(
     if asks_dialogue {
         return Err(denied(caller.seat(), op, "owner_only"));
     }
+    // The owner alone decides what a role asks of its client, on a start and on the saved role
+    // (control.md 4.1). `role.set_profile` is in no set, so it is refused below. The likely event:
+    // a PM that read a repository's text raises its own workers.
+    let brings_profile = match request {
+        Request::AgentStart(start) => start.args.profile.is_some(),
+        Request::AgentRelaunch(relaunch) => relaunch.args.profile.is_some(),
+        _ => false,
+    };
+    if brings_profile {
+        return Err(denied(caller.seat(), op, "owner_only"));
+    }
     let setting_id = match request {
         Request::SettingsSet(set) => Some(set.args.id.as_str()),
         Request::SettingsReset(reset) => Some(reset.args.id.as_str()),
@@ -1051,21 +1062,11 @@ pub(in crate::ipc) fn welcome(
         let scope = Scope::Project {
             project_id: project.clone(),
         };
-        let can_write = matches!(set, ControlSet::Pm | ControlSet::Lead)
-            || (set == ControlSet::Agent
-                && service.store_handle().is_some_and(|store| {
-                    store
-                        .lock()
-                        .expect("store poisoned")
-                        .agent_mode(project)
-                        .ok()
-                        .flatten()
-                        == Some(crate::wire::agents::AdapterAgentMode::Single)
-                }));
         for op in ["proposal.list", "proposal.get", "decision.list"] {
             add_grant(&mut grants, op, &scope);
         }
-        if can_write {
+        // The two sets the dispatch of these pages lets write (owner-pages.md, "Grants").
+        if matches!(set, ControlSet::Pm | ControlSet::Lead) {
             for op in crate::wire::owner_pages::WRITES {
                 add_grant(&mut grants, op, &scope);
             }

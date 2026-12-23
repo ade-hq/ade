@@ -460,6 +460,23 @@
   line-clamp: 2;
 }
 
+/* A name that leads to the role's terminal: one line, whole in its tooltip.
+   The holder stops clipping, so the focus ring shows. */
+.stepper-holder:has(> .team-link) {
+  display: block;
+  overflow: visible;
+}
+
+.stepper-holder > .team-link {
+  display: block;
+  max-inline-size: 100%;
+  margin-inline: 0;
+  overflow: hidden;
+  text-align: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Merged tasks reuse the shell's collapsible row. */
 
 .merged-tasks .row-panel {
@@ -1943,6 +1960,10 @@
   margin-block-start: var(--space-4);
 }
 
+.core-role-refusal {
+  scroll-margin-block: var(--space-3);
+}
+
 .roster-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -2536,6 +2557,15 @@ textarea.role-input {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+
+/* It waits for its account's name: drawn as a disabled button, and still
+   takes the focus. */
+.agent-row-actions > .ov-button[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
+  color: var(--text-muted);
+  cursor: not-allowed;
+  transform: none;
 }
 
 /* A phone's width, 390 px included: the buttons go under the role. */

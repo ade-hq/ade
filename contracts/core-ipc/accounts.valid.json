@@ -278,30 +278,34 @@
           "ready": false,
           "not_imported": [],
           "accounts": [],
-          "pins": [{
-            "name": "Fixture",
-            "project_id": "01a254bc-f780-7000-8000-5eed00000002",
-            "disposition": "keep",
-            "issue": "confirm_reduced_pin",
-            "original": ["work", "archive"],
-            "reduced": ["work"],
-            "omitted": [{"source_id": "archive", "reason": "unmapped"}],
-            "current": [],
-            "current_share": null,
-            "share": null,
-            "plan": {
-              "managed": false,
-              "current_auto_move": false,
-              "auto_move": false,
-              "quotas": [],
-              "candidates": [{
-                "kind": "standing",
-                "model": null,
-                "accounts": [],
-                "policy_clients": ["claude_code"]
-              }]
+          "pins": [
+            {
+              "name": "Fixture",
+              "project_id": "01a254bc-f780-7000-8000-5eed00000002",
+              "disposition": "keep",
+              "issue": "confirm_reduced_pin",
+              "original": ["work", "archive"],
+              "reduced": ["work"],
+              "omitted": [{ "source_id": "archive", "reason": "unmapped" }],
+              "current": [],
+              "current_share": null,
+              "share": null,
+              "plan": {
+                "managed": false,
+                "current_auto_move": false,
+                "auto_move": false,
+                "quotas": [],
+                "candidates": [
+                  {
+                    "kind": "standing",
+                    "model": null,
+                    "accounts": [],
+                    "policy_clients": ["claude_code"]
+                  }
+                ]
+              }
             }
-          }],
+          ],
           "roles": [],
           "projects": [],
           "account_options": []
@@ -336,6 +340,28 @@
       }
     },
     {
+      "name": "committed import with the permission of a role",
+      "ref": "accounts.schema.json#/$defs/import_confirm_response",
+      "message": {
+        "t": "res",
+        "id": 172,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "accounts": 0,
+          "pins": 0,
+          "roles": 1,
+          "permissions": [
+            {
+              "role_id": "01a254bc-f780-7000-8000-5eed00000003",
+              "title": "Fixture lead",
+              "permission": "full"
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "cancel an import preview",
       "ref": "accounts.schema.json#/$defs/import_cancel_request",
       "message": {
@@ -361,38 +387,198 @@
     {
       "name": "read model choices for the account chosen by launch order",
       "ref": "accounts.schema.json#/$defs/model_options_request",
-      "message": { "t": "req", "id": 146, "op": "account.model_options", "args": { "client": "codex" } }
+      "message": {
+        "t": "req",
+        "id": 146,
+        "op": "account.model_options",
+        "args": { "client": "codex" }
+      }
     },
     {
       "name": "model options with a named default, an output rate and advertised effort",
       "ref": "accounts.schema.json#/$defs/model_options_response",
-      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
-        "result": { "default_model": "example-model", "efforts": ["low", "high"],
-          "models": [{ "id": "example-model", "output_micros_per_mtok": 1000000, "efforts": ["high"] }] } }
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": "example-model",
+          "efforts": ["low", "high"],
+          "models": [
+            {
+              "id": "example-model",
+              "output_micros_per_mtok": 1000000,
+              "efforts": ["high"]
+            }
+          ]
+        }
+      }
     },
     {
       "name": "model options of a Codex account where the next start asks about ADE's hooks",
       "ref": "accounts.schema.json#/$defs/model_options_response",
-      "message": { "t": "res", "id": 146, "ev": 1, "ok": true,
-        "result": { "default_model": null, "efforts": ["low", "high"], "models": [], "codex_hooks_question": true } }
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": null,
+          "efforts": ["low", "high"],
+          "models": [],
+          "codex_hooks_question": true
+        }
+      }
     },
     {
       "name": "refresh the selected account catalogue by value",
       "ref": "accounts.schema.json#/$defs/model_options_refresh_request",
-      "message": { "t": "req", "id": 147, "op": "account.model_options_refresh",
-        "args": { "account_id": "01a254bc-f780-7006-8006-5eed00000006", "client": "claude_code", "mode": "force" } }
+      "message": {
+        "t": "req",
+        "id": 147,
+        "op": "account.model_options_refresh",
+        "args": {
+          "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+          "client": "claude_code",
+          "mode": "force"
+        }
+      }
     },
     {
       "name": "throttled refresh keeps the dated snapshot",
       "ref": "accounts.schema.json#/$defs/model_options_refresh_response",
-      "message": { "t": "res", "id": 147, "ev": 1, "ok": true,
+      "message": {
+        "t": "res",
+        "id": 147,
+        "ev": 1,
+        "ok": true,
         "result": {
-          "default_model": null, "efforts": ["low", "high"], "refresh_throttled": true,
-          "models": [{ "id": "example-model", "display_name": "Example", "output_micros_per_mtok": null, "efforts": null }],
+          "default_model": null,
+          "efforts": ["low", "high"],
+          "refresh_throttled": true,
+          "models": [
+            {
+              "id": "example-model",
+              "display_name": "Example",
+              "output_micros_per_mtok": null,
+              "efforts": null
+            }
+          ],
           "catalog": {
-            "account_id": "01a254bc-f780-7006-8006-5eed00000006", "account_kind": "api_key",
-            "source": "vendor_api", "fetched_at": "2026-12-17T15:37:00.000Z", "stale_at": "2026-12-17T15:42:00.000Z",
-            "published_on": null, "refreshable": true, "status": "ready", "error": null
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "account_kind": "api_key",
+            "source": "vendor_api",
+            "fetched_at": "2026-12-17T15:37:00.000Z",
+            "stale_at": "2026-12-17T15:42:00.000Z",
+            "published_on": null,
+            "refreshable": true,
+            "status": "ready",
+            "error": null
+          }
+        }
+      }
+    },
+    {
+      "name": "unavailable catalogue with profile_changed",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": null,
+          "efforts": ["low", "high"],
+          "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "account_kind": "subscription",
+            "source": null,
+            "fetched_at": null,
+            "stale_at": null,
+            "published_on": null,
+            "refreshable": false,
+            "status": "unavailable",
+            "error": "profile_changed"
+          }
+        }
+      }
+    },
+    {
+      "name": "unavailable catalogue with profile_missing",
+      "ref": "accounts.schema.json#/$defs/model_options_refresh_response",
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": null,
+          "efforts": ["low", "high"],
+          "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "account_kind": "subscription",
+            "source": null,
+            "fetched_at": null,
+            "stale_at": null,
+            "published_on": null,
+            "refreshable": false,
+            "status": "unavailable",
+            "error": "profile_missing"
+          }
+        }
+      }
+    },
+    {
+      "name": "unavailable catalogue with profile_not_directory",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": null,
+          "efforts": ["low", "high"],
+          "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "account_kind": "subscription",
+            "source": null,
+            "fetched_at": null,
+            "stale_at": null,
+            "published_on": null,
+            "refreshable": false,
+            "status": "unavailable",
+            "error": "profile_not_directory"
+          }
+        }
+      }
+    },
+    {
+      "name": "unavailable catalogue with profile_unreadable",
+      "ref": "accounts.schema.json#/$defs/model_options_refresh_response",
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": null,
+          "efforts": ["low", "high"],
+          "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "account_kind": "subscription",
+            "source": null,
+            "fetched_at": null,
+            "stale_at": null,
+            "published_on": null,
+            "refreshable": false,
+            "status": "unavailable",
+            "error": "profile_unreadable"
           }
         }
       }
@@ -445,7 +631,12 @@
               "program": null,
               "version": null,
               "home_variable": null,
-              "home_variables": ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"],
+              "home_variables": [
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_STATE_HOME"
+              ],
               "launch_available": false,
               "default_home": "/fixture/.config/opencode",
               "multi_account": true,
@@ -461,9 +652,7 @@
               "account_id": "019c0000-0000-7000-8000-000000000001",
               "generator": {
                 "name": "rulesync",
-                "evidence": [
-                  "CLAUDE.md: <!-- Generated by Rulesync -->"
-                ]
+                "evidence": ["CLAUDE.md: <!-- Generated by Rulesync -->"]
               }
             },
             {
@@ -1363,7 +1552,10 @@
               "reading": null
             },
             "skipped": [
-              { "account_id": "019c0000-0000-7000-8000-000000000004", "reason": "codex_trust_pending" }
+              {
+                "account_id": "019c0000-0000-7000-8000-000000000004",
+                "reason": "codex_trust_pending"
+              }
             ],
             "created_at": "2026-01-01T00:00:00.000Z"
           }
@@ -1541,9 +1733,7 @@
           "admitted": false,
           "details": {
             "account_id": "019c0000-0000-7000-8000-000000000001",
-            "missing": [
-              "enforced_cap"
-            ]
+            "missing": ["enforced_cap"]
           }
         }
       }
@@ -1594,9 +1784,7 @@
         "id": 1,
         "op": "events.subscribe",
         "args": {
-          "topics": [
-            "accounts"
-          ],
+          "topics": ["accounts"],
           "snapshot": true
         }
       }
@@ -2102,10 +2290,7 @@
                 "script_url": "https://chatgpt.com/codex/install.sh",
                 "source_host": "chatgpt.com",
                 "other_hosts": ["releases.openai.com"],
-                "files": [
-                  "~/.local/bin/codex",
-                  "~/.codex/packages/standalone"
-                ],
+                "files": ["~/.local/bin/codex", "~/.codex/packages/standalone"],
                 "profile_edit": "shell_profile",
                 "profile_files": ["~/.bashrc"],
                 "notes": []
@@ -2157,10 +2342,7 @@
                 },
                 {
                   "path": "/fixture/accounts/claude_code/a/.claude.json",
-                  "key_path": [
-                    "mcpServers",
-                    "alpha"
-                  ],
+                  "key_path": ["mcpServers", "alpha"],
                   "hash": null,
                   "refused": [],
                   "take_changes": false
@@ -2292,10 +2474,7 @@
                 },
                 {
                   "path": "/fixture/accounts/claude_code/a/.claude.json",
-                  "key_path": [
-                    "mcpServers",
-                    "alpha"
-                  ],
+                  "key_path": ["mcpServers", "alpha"],
                   "hash": null,
                   "refused": [],
                   "take_changes": false
@@ -2377,10 +2556,7 @@
                   },
                   {
                     "path": "/fixture/accounts/claude_code/a/.claude.json",
-                    "key_path": [
-                      "mcpServers",
-                      "alpha"
-                    ],
+                    "key_path": ["mcpServers", "alpha"],
                     "hash": null,
                     "refused": [],
                     "take_changes": false
@@ -2415,13 +2591,480 @@
         }
       }
     },
-    {"name": "own skills get request", "ref": "accounts.schema.json#/$defs/own_skills_get_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.get", "args": {}}},
-    {"name": "own skills with an account that waits", "ref": "accounts.schema.json#/$defs/own_skills_get_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"available": true, "on": true, "folder": "/fixture/orchard", "folder_state": "changed", "previous": {"skills": 1, "rules": 2, "approved_at": "2026-12-23T04:00:00.000Z"}, "skills": 1, "rules": 1, "accounts": [{"account_id": "019c0000-0000-7000-8000-000000000001", "label": "fixture", "client": "codex", "state": "waiting", "agents": [{"name": "fixture agent", "project": "fixture"}, {"name": null, "project": null}], "outside": false, "projection": {"state": "waiting", "reason": "client_running", "paths": []}}]}}},
-    {"name": "own skills preview of a named folder", "ref": "accounts.schema.json#/$defs/own_skills_preview_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.preview", "args": {"folder": "/fixture/orchard"}}},
-    {"name": "own skills difference with what is left out", "ref": "accounts.schema.json#/$defs/own_skills_preview_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"folder": "/fixture/orchard", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "items": [{"kind": "skill", "name": "marker", "change": "changed", "files": [{"path": "SKILL.md", "change": "changed"}], "everywhere": null, "dropped": ["model"], "only": null}, {"kind": "rule", "name": "fruit.md", "change": "added", "files": [], "everywhere": "codex", "dropped": [], "only": "claude_code"}], "left_out": [{"item": "skills/press", "why": "credential", "detail": ".env"}, {"item": "hooks.jsonc", "why": "hooks", "detail": null}], "needs_download": true}}},
-    {"name": "own skills applied by the content shown", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "apply", "folder": "/fixture/orchard", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
-    {"name": "own skills retry of one account", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "retry", "account_id": "019c0000-0000-7000-8000-000000000001"}}},
-    {"name": "own skills back to the version before", "ref": "accounts.schema.json#/$defs/own_skills_set_request", "message": {"t": "req", "id": 1, "op": "account.own_skills.set", "args": {"action": "back"}}},
-    {"name": "own skills after they were switched off", "ref": "accounts.schema.json#/$defs/own_skills_set_response", "message": {"t": "res", "id": 1, "ev": 1, "ok": true, "result": {"available": true, "on": false, "folder": "/fixture/orchard", "folder_state": null, "previous": {"skills": 1, "rules": 2, "approved_at": "2026-12-23T04:00:00.000Z"}, "skills": 0, "rules": 0, "accounts": []}}}
+    {
+      "name": "own skills get request",
+      "ref": "accounts.schema.json#/$defs/own_skills_get_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.get",
+        "args": {}
+      }
+    },
+    {
+      "name": "own skills with an account that waits",
+      "ref": "accounts.schema.json#/$defs/own_skills_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "available": true,
+          "on": true,
+          "folder": "/fixture/orchard",
+          "folder_state": "changed",
+          "previous": {
+            "skills": 1,
+            "rules": 2,
+            "approved_at": "2026-12-23T04:00:00.000Z"
+          },
+          "skills": 1,
+          "rules": 1,
+          "accounts": [
+            {
+              "account_id": "019c0000-0000-7000-8000-000000000001",
+              "label": "fixture",
+              "client": "codex",
+              "state": "waiting",
+              "agents": [
+                { "name": "fixture agent", "project": "fixture" },
+                { "name": null, "project": null }
+              ],
+              "outside": false,
+              "projection": {
+                "state": "waiting",
+                "reason": "client_running",
+                "paths": []
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "own skills preview of a named folder",
+      "ref": "accounts.schema.json#/$defs/own_skills_preview_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.preview",
+        "args": { "folder": "/fixture/orchard" }
+      }
+    },
+    {
+      "name": "own skills difference with what is left out",
+      "ref": "accounts.schema.json#/$defs/own_skills_preview_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "folder": "/fixture/orchard",
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "items": [
+            {
+              "kind": "skill",
+              "name": "marker",
+              "change": "changed",
+              "files": [{ "path": "SKILL.md", "change": "changed" }],
+              "everywhere": null,
+              "dropped": ["model"],
+              "only": null
+            },
+            {
+              "kind": "rule",
+              "name": "fruit.md",
+              "change": "added",
+              "files": [],
+              "everywhere": "codex",
+              "dropped": [],
+              "only": "claude_code"
+            }
+          ],
+          "left_out": [
+            { "item": "skills/press", "why": "credential", "detail": ".env" },
+            { "item": "hooks.jsonc", "why": "hooks", "detail": null }
+          ],
+          "needs_download": true
+        }
+      }
+    },
+    {
+      "name": "own skills applied by the content shown",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "apply",
+          "folder": "/fixture/orchard",
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "name": "own skills retry of one account",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": {
+          "action": "retry",
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "own skills back to the version before",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.own_skills.set",
+        "args": { "action": "back" }
+      }
+    },
+    {
+      "name": "own skills after they were switched off",
+      "ref": "accounts.schema.json#/$defs/own_skills_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "available": true,
+          "on": false,
+          "folder": "/fixture/orchard",
+          "folder_state": null,
+          "previous": {
+            "skills": 1,
+            "rules": 2,
+            "approved_at": "2026-12-23T04:00:00.000Z"
+          },
+          "skills": 0,
+          "rules": 0,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "name": "request profile review",
+      "ref": "accounts.schema.json#/$defs/profile_review_request",
+      "message": {
+        "t": "req",
+        "id": 921,
+        "op": "account.profile.review",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000502"
+        }
+      }
+    },
+    {
+      "name": "return profile review",
+      "ref": "accounts.schema.json#/$defs/profile_review_response",
+      "message": {
+        "t": "res",
+        "id": 921,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "expires_at": "2026-12-21T17:00:00.000Z",
+          "was_default": true,
+          "projects": [
+            {
+              "id": "019c0000-0000-7000-8000-000000000503",
+              "name": "Example"
+            }
+          ],
+          "roles": [
+            {
+              "id": "019c0000-0000-7000-8000-000000000504",
+              "name": "Developer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "request profile confirm",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_request",
+      "message": {
+        "t": "req",
+        "id": 922,
+        "op": "account.profile.confirm",
+        "op_id": "019c0000-0000-7000-8000-000000000506",
+        "args": {
+          "review_id": "019c0000-0000-7000-8000-000000000501",
+          "accept_new_registration": true
+        }
+      }
+    },
+    {
+      "name": "return profile confirm",
+      "ref": "accounts.schema.json#/$defs/profile_confirm_response",
+      "message": {
+        "t": "res",
+        "id": 922,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000502",
+          "new_account_id": "019c0000-0000-7000-8000-000000000505",
+          "label": "New registration"
+        }
+      }
+    },
+    {
+      "name": "request profile cancel",
+      "ref": "accounts.schema.json#/$defs/profile_cancel_request",
+      "message": {
+        "t": "req",
+        "id": 923,
+        "op": "account.profile.cancel",
+        "args": {
+          "review_id": "019c0000-0000-7000-8000-000000000507"
+        }
+      }
+    },
+    {
+      "name": "return profile cancel",
+      "ref": "accounts.schema.json#/$defs/profile_cancel_response",
+      "message": {
+        "t": "res",
+        "id": 923,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "cancelled": true
+        }
+      }
+    },
+    {
+      "name": "read a Codex model snapshot without probing",
+      "ref": "accounts.schema.json#/$defs/model_options_request",
+      "message": {
+        "t": "req",
+        "id": 924,
+        "op": "account.model_options",
+        "args": {
+          "client": "codex",
+          "passive": true
+        }
+      }
+    },
+    {
+      "name": "terminal.updated with what the tab waits for",
+      "ref": "events.schema.json#/$defs/terminal_upserted",
+      "message": {
+        "t": "evt",
+        "sub": 2,
+        "ev": 73,
+        "name": "terminal.updated",
+        "data": {
+          "terminal": {
+            "id": "01a254bc-f780-7006-8006-5eed00000006",
+            "project_id": "01a254bc-f780-7001-8001-5eed00000001",
+            "worktree_id": "01a254bc-f780-7002-8002-5eed00000002",
+            "cwd": "/home/user/project/demo",
+            "shell": {
+              "program": "/usr/bin/claude",
+              "args": []
+            },
+            "title": "fish demo",
+            "title_user": null,
+            "title_program": null,
+            "size": {
+              "cols": 100,
+              "rows": 30
+            },
+            "state": "running",
+            "generation": 2,
+            "process": {
+              "pid": 41237,
+              "started": "8812345",
+              "boot": "6b0f6d2e-61b1-4b8d-9d0f-3c9f0e3f4a11"
+            },
+            "exit": null,
+            "survivors": "none",
+            "output_epoch": "01a254bc-f780-7000-8000-5eed00000000",
+            "seq_head": 0,
+            "attached": 0,
+            "position": 0,
+            "created_at": "2026-12-08T08:25:00.000Z",
+            "agent": {
+              "role_id": "01a254bc-f780-7009-8009-5eed00000009",
+              "client": "claude_code",
+              "session_mode": "resume",
+              "model": null,
+              "effort": null,
+              "session": {
+                "client": "claude_code",
+                "id": "test-session-1",
+                "bound_by": "launch",
+                "verification": "verified",
+                "resumable": true,
+                "bound_at": null
+              },
+              "state": "at_limit",
+              "state_since": "2026-12-08T08:25:00.000Z",
+              "idle_confirmed_at": "2026-12-08T08:30:12.345Z",
+              "limit": {
+                "kind": "usage_limit",
+                "resets_at": null,
+                "source": "forwarder"
+              },
+              "last_error": null,
+              "usage": null,
+              "notes": []
+            },
+            "waits": {
+              "id": "limit:2:1796718300000",
+              "reason": "limit",
+              "since": "2026-12-08T08:25:00.000Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "terminal.updated with a resumed role that stands",
+      "ref": "events.schema.json#/$defs/terminal_upserted",
+      "message": {
+        "t": "evt",
+        "sub": 2,
+        "ev": 73,
+        "name": "terminal.updated",
+        "data": {
+          "terminal": {
+            "id": "01a254bc-f780-7006-8006-5eed00000006",
+            "project_id": "01a254bc-f780-7001-8001-5eed00000001",
+            "worktree_id": "01a254bc-f780-7002-8002-5eed00000002",
+            "cwd": "/home/user/project/demo",
+            "shell": {
+              "program": "/usr/bin/claude",
+              "args": []
+            },
+            "title": "fish demo",
+            "title_user": null,
+            "title_program": null,
+            "size": {
+              "cols": 100,
+              "rows": 30
+            },
+            "state": "running",
+            "generation": 2,
+            "process": {
+              "pid": 41237,
+              "started": "8812345",
+              "boot": "6b0f6d2e-61b1-4b8d-9d0f-3c9f0e3f4a11"
+            },
+            "exit": null,
+            "survivors": "none",
+            "output_epoch": "01a254bc-f780-7000-8000-5eed00000000",
+            "seq_head": 0,
+            "attached": 0,
+            "position": 0,
+            "created_at": "2026-12-08T08:25:00.000Z",
+            "agent": {
+              "role_id": "01a254bc-f780-7009-8009-5eed00000009",
+              "client": "claude_code",
+              "session_mode": "resume",
+              "model": null,
+              "effort": null,
+              "session": {
+                "client": "claude_code",
+                "id": "test-session-1",
+                "bound_by": "launch",
+                "verification": "verified",
+                "resumable": true,
+                "bound_at": null
+              },
+              "state": "waiting_input",
+              "state_since": "2026-12-08T08:25:00.000Z",
+              "idle_confirmed_at": null,
+              "limit": null,
+              "last_error": null,
+              "usage": null,
+              "notes": []
+            },
+            "waits": {
+              "id": "resumed_idle:2",
+              "reason": "resumed_idle",
+              "since": "2026-12-08T08:25:30.000Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "preview the account of the next press",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 804,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "role_id": "01a254bc-f780-7000-8000-5eed00000002",
+          "session": "resume"
+        }
+      }
+    },
+    {
+      "name": "preview the account of a new session with a named model",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 804,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "role_id": "01a254bc-f780-7000-8000-5eed00000002",
+          "session": "new",
+          "client": "codex",
+          "model": "gpt-5.6",
+          "effort": "high"
+        }
+      }
+    },
+    {
+      "name": "preview a press whose person's choice has no room",
+      "ref": "accounts.schema.json#/$defs/plan_preview_response",
+      "message": {
+        "t": "res",
+        "id": 804,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "outcome": null,
+          "active": null,
+          "next": {
+            "account_id": "01a254bc-f780-7000-8000-5eed00000004",
+            "client": "codex",
+            "model": "gpt-5.6",
+            "transition": "resume"
+          },
+          "reason": null,
+          "retry_at": null,
+          "limits": [],
+          "auto_move": true,
+          "skipped": [],
+          "choice": {
+            "account_id": "01a254bc-f780-7000-8000-5eed00000003",
+            "client": "codex",
+            "applies": true,
+            "reason": "vendor_limit_reached",
+            "retry_at": "2026-12-08T13:25:00.000Z"
+          }
+        }
+      }
+    }
   ]
 }

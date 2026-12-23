@@ -30,7 +30,8 @@ export interface AgentPick {
   effort?: string;
   /**
    * The role's first message as the person wrote it, empty for none; null
-   * while it is the introduction of the role's kind, untouched.
+   * while it is the introduction of the role's kind, untouched. The single
+   * agent has no first message: this is its introduction (projects.md 1.2).
    */
   prompt: string | null;
 }

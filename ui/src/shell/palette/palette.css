@@ -356,13 +356,13 @@
    the field stays at the top of the sheet, the rows scroll under it. */
 @media (max-width: 43.99rem) {
   .command-palette {
-    inset-block: auto var(--palette-keyboard, 0px);
+    inset-block: auto var(--sheet-keyboard, 0px);
     margin: 0;
     inline-size: 100%;
     max-inline-size: 100%;
     /* Keep the first rows in place as the search adds or removes results. */
     block-size: calc(
-      var(--palette-viewport, 100dvh) - env(safe-area-inset-top, 0px) -
+      var(--sheet-viewport, 100dvh) - env(safe-area-inset-top, 0px) -
         var(--space-6)
     );
     max-block-size: none;

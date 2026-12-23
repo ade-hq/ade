@@ -51,7 +51,7 @@ impl MachineLoadSource for LinuxMachineLoad {
         let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         let page_bytes = u64::try_from(page_bytes)
             .map_err(|_| PlatformError::io("read process page size", io::Error::last_os_error()))?;
-        let desktop_exe = std::env::current_exe()
+        let desktop_exe = crate::own_exe()
             .ok()
             .map(|core| core.with_file_name(DESKTOP_EXE));
         read_processes(

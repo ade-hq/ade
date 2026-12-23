@@ -124,6 +124,9 @@ pub(crate) fn locate(
     let Some(source) = source(client) else {
         return (client, Err(DialogueUnavailable::UnsupportedClient));
     };
+    if !generation.profile.current() {
+        return (client, Err(DialogueUnavailable::FileUnreadable));
+    }
     let session = &generation.binding.session;
     let located = match session.verification {
         AdapterVerification::Pending => Err(DialogueUnavailable::SessionPending),
@@ -132,7 +135,8 @@ pub(crate) fn locate(
             Err(DialogueUnavailable::SessionPending)
         }
         AdapterVerification::Verified => match source.locate(generation) {
-            Located::Found(path) => Ok(path),
+            Located::Found(path) if generation.profile.current() => Ok(path),
+            Located::Found(_) => Err(DialogueUnavailable::FileUnreadable),
             Located::Unavailable(reason) => Err(reason),
         },
     };
@@ -181,14 +185,27 @@ pub(crate) fn read_with(
         }
         Err(reason) => return Ok(DialogueReadResult::unavailable(client, reason)),
     };
-    read_file(
+    if !generation.profile.current() {
+        return Ok(DialogueReadResult::unavailable(
+            client,
+            DialogueUnavailable::FileUnreadable,
+        ));
+    }
+    let page = read_file(
         client,
         &path,
         generation.binding.session.id.clone(),
         generation.generation,
         args,
         options,
-    )
+    );
+    if !generation.profile.current() {
+        return Ok(DialogueReadResult::unavailable(
+            client,
+            DialogueUnavailable::FileUnreadable,
+        ));
+    }
+    page
 }
 
 pub(crate) fn read_file(
@@ -243,6 +260,39 @@ pub(crate) fn read_file(
     })
 }
 
+/// Whether the client's record at `path` holds a message to the agent that is exactly one of
+/// `texts`, dated `since` or later. Each of `texts` begins with `mark`. `tail` reads only that
+/// many bytes from the end.
+pub(crate) fn holds_message(
+    client: AccountClient,
+    path: &std::path::Path,
+    (mark, texts): (&str, &[String]),
+    since: i64,
+    tail: Option<u64>,
+) -> io::Result<bool> {
+    let source = source(client).ok_or(io::ErrorKind::Unsupported)?;
+    let from = match tail {
+        Some(tail) => std::fs::metadata(path)?.len().saturating_sub(tail),
+        None => 0,
+    };
+    page::any(path, source, from, mark.as_bytes(), |item| {
+        let DialogueItem::Message {
+            role: DialogueRole::User,
+            text,
+            at,
+            ..
+        } = item
+        else {
+            return false;
+        };
+        texts.iter().any(|wanted| wanted == text.trim())
+            && at
+                .as_deref()
+                .and_then(crate::wire::accounts::parse_limit_timestamp)
+                .is_none_or(|at| at >= since)
+    })
+}
+
 /// How long a generation whose file was not found waits before the search runs
 /// again (a Codex search walks a folder tree).
 const RETRY_MS: i64 = 5_000;
@@ -265,6 +315,10 @@ impl Watch {
     /// `terminal.dialogue_updated` carries. A binding that is not verified, or the
     /// session changing (`/clear`, a new session), forgets the file.
     pub(crate) fn grown(&mut self, generation: &Generation, now: i64) -> Option<u64> {
+        if !generation.profile.current() {
+            let old = std::mem::take(self);
+            return (old.size.is_some() || old.awaiting_first).then_some(0);
+        }
         let session = &generation.binding.session;
         let id = match (&session.verification, &session.id) {
             (AdapterVerification::Verified, Some(id)) => id,
@@ -299,7 +353,12 @@ impl Watch {
                 }
             },
         };
-        match std::fs::metadata(&path) {
+        let metadata = std::fs::metadata(&path);
+        if !generation.profile.current() {
+            let old = std::mem::take(self);
+            return (old.size.is_some() || old.awaiting_first).then_some(0);
+        }
+        match metadata {
             Ok(metadata) => {
                 let size = metadata.len();
                 (self.size.replace(size) != Some(size)).then_some(size)

@@ -8,6 +8,7 @@ mod detection;
 pub(crate) mod gate;
 mod generator;
 mod generator_choices;
+mod home_binding;
 pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
@@ -16,7 +17,9 @@ mod model_catalog;
 mod models;
 mod own_skills;
 mod plan_editor;
-pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable, plain_home};
+mod profile_recovery;
+pub(crate) use launch::{CODEX_OVERRIDES, QWEN_RUNTIME_VARIABLE, is_account_variable, plain_home};
+pub(crate) use profile_recovery::ProfileRoleChoice;
 pub(crate) mod limits;
 pub(crate) mod moves;
 pub(crate) mod probe;
@@ -72,6 +75,7 @@ pub(crate) struct Registry {
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
     imports: import::Previews,
+    profile_reviews: profile_recovery::Reviews,
     generator: generator_choices::Choices,
     // The journal is instance-local, so remember the last observed state in the same scope.
     observed: Mutex<HashMap<String, HomeState>>,
@@ -100,6 +104,7 @@ impl Default for Registry {
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
             imports: import::Previews::default(),
+            profile_reviews: profile_recovery::Reviews::default(),
             generator: generator_choices::Choices::default(),
             observed: Mutex::default(),
             scan: Mutex::default(),
@@ -214,7 +219,7 @@ impl Service {
         client: Option<AccountClient>,
     ) -> std::result::Result<ListResult, StoreError> {
         let accounts = store
-            .accounts()?
+            .registered_accounts()?
             .into_iter()
             .filter(|row| client.is_none_or(|client| row.account.client == client))
             .map(|row| self.account_view(row))
@@ -291,7 +296,16 @@ impl Service {
         let mut settings = settings.clone();
         let mut seen = std::collections::HashSet::new();
         for (index, entry) in settings.allowed.iter_mut().enumerate() {
-            let account = get(store, &entry.account_id)?.account;
+            let row = get(store, &entry.account_id)?;
+            if row.profile_retired
+                && !saved
+                    .allowed
+                    .iter()
+                    .any(|entry| entry.account_id == row.account.id)
+            {
+                return Err(unusable(&row.account.id, "home_missing"));
+            }
+            let account = row.account;
             if !seen.insert(account.id) {
                 return Err(invalid(
                     &format!("/args/allowed/{index}/account_id"),
@@ -352,6 +366,7 @@ impl Service {
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
             }
+            self.require_account_home(&row)?;
             let account = self.account_view(row);
             if let Some(reason) = unusable_reason(&account) {
                 return Err(unusable(&id, reason));
@@ -417,6 +432,17 @@ impl Service {
                 json!({"account_id": row.account.id}),
             ));
         }
+        if store
+            .retired_profile_identity(&home.file_id)
+            .map_err(store_error)?
+        {
+            return Err(error(
+                ErrorCode::Conflict,
+                "This home belongs to a retired registration",
+                false,
+                json!({"state": "profile_retired"}),
+            ));
+        }
         if args.client == AccountClient::Antigravity {
             if let Some(row) = client_default(&live, args.client)
                 .or_else(|| live.iter().find(|row| row.account.client == args.client))
@@ -434,7 +460,7 @@ impl Service {
         }
 
         let old = store
-            .removed_account(args.client, &home.canonical)
+            .removed_account(args.client, &home.canonical, &home.file_id)
             .map_err(store_error)?;
         let origin = old
             .as_ref()
@@ -470,7 +496,10 @@ impl Service {
         row.sole_writer_confirmed_at =
             (origin == HomeOrigin::Adopted && projection == Projection::Ade).then_some(at);
         row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
-        row.account.is_default = !live.iter().any(|row| row.account.client == args.client)
+        let registered = store.registered_accounts().map_err(store_error)?;
+        row.account.is_default = !registered
+            .iter()
+            .any(|row| row.account.client == args.client)
             || args.make_default == Some(true);
         let outcome = if let Some(old) = old {
             row.account.id = old.account.id;
@@ -484,7 +513,7 @@ impl Service {
         } else {
             RegisterOutcome::Registered
         };
-        let previous = clear_previous(&live, &row, at);
+        let previous = clear_previous(&registered, &row, at);
         let progress = progress();
         if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
             return Ok(result);
@@ -520,7 +549,7 @@ impl Service {
         if args.client == AccountClient::Antigravity {
             return Err(invalid("/args/client", "home_fixed"));
         }
-        let live = store.accounts().map_err(store_error)?;
+        let live = store.registered_accounts().map_err(store_error)?;
         let progress = progress();
         if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
             return Ok(result);
@@ -610,6 +639,12 @@ impl Service {
             .map(|lock| lock.lock().expect("projection poisoned"));
         let mut store = store.lock().expect("store poisoned");
         let mut row = get(&store, &args.account_id)?;
+        if row.profile_retired {
+            return Err(unusable(&row.account.id, "home_missing"));
+        }
+        if args.projection.is_some() || args.handover.is_some() {
+            self.require_account_home(&row)?;
+        }
         let adoption = if let Some(choice) = &args.handover {
             if args.projection != Some(Projection::Ade)
                 || args.confirm_sole_writer != Some(true)
@@ -733,6 +768,9 @@ impl Service {
         id: &str,
     ) -> Result<SetDefaultResult> {
         let mut row = get(store, id)?;
+        if row.profile_retired {
+            return Err(unusable(id, "home_missing"));
+        }
         if row.account.is_default {
             return Ok(SetDefaultResult {
                 account: self.account_view(row),
@@ -742,7 +780,7 @@ impl Service {
         let at = now();
         row.account.is_default = true;
         row.touch(at);
-        let previous = clear_previous(&store.accounts().map_err(store_error)?, &row, at);
+        let previous = clear_previous(&store.registered_accounts().map_err(store_error)?, &row, at);
         let _pass = self
             .lan
             .fence
@@ -893,6 +931,8 @@ impl Service {
     }
 
     fn account_view(&self, row: AccountRecord) -> Account {
+        let projection_bound =
+            row.account.projection == Projection::Ade && self.check_account_home(&row).is_ok();
         let mut account = row.account;
         let at = now();
         // The gate reads the stored verdict, before the view refreshes it.
@@ -900,8 +940,14 @@ impl Service {
         if let Some(reading) = &mut account.limits {
             self.accounts.limits.refresh_verdict(reading, at, false);
         }
-        account.home.state = home_state(row.canonical.as_path());
-        self.with_projection_state(&mut account, row.canonical.as_path());
+        if row.profile_retired {
+            account.home.state = HomeState::Missing;
+        } else {
+            account.home.state = home_state(row.canonical.as_path());
+            if projection_bound {
+                self.with_projection_state(&mut account, row.canonical.as_path());
+            }
+        }
         let mut observed = self
             .accounts
             .observed
@@ -920,14 +966,23 @@ impl Service {
     }
 
     fn publish_account(&self, row: AccountRecord, added: bool) -> Account {
+        let projection_bound =
+            row.account.projection == Projection::Ade && self.check_account_home(&row).is_ok();
+        let profile_retired = row.profile_retired;
         let mut account = row.account;
         account.ceiling = gate::ceiling(
             account.limit_ceiling_percent,
             account.limits.as_ref(),
             now(),
         );
-        account.home.state = home_state(row.canonical.as_path());
-        self.with_projection_state(&mut account, row.canonical.as_path());
+        if profile_retired {
+            account.home.state = HomeState::Missing;
+        } else {
+            account.home.state = home_state(row.canonical.as_path());
+            if projection_bound {
+                self.with_projection_state(&mut account, row.canonical.as_path());
+            }
+        }
         self.publish_account_snapshot(account, added)
     }
 
@@ -1051,7 +1106,7 @@ pub(crate) fn select(store: &Store, args: &ResolveArgs) -> Result<(String, Resol
     {
         return Ok((id, ResolvedBy::Project));
     }
-    let live = store.accounts().map_err(store_error)?;
+    let live = store.registered_accounts().map_err(store_error)?;
     client_default(&live, args.client)
         .map(|row| (row.account.id.clone(), ResolvedBy::ClientDefault))
         .ok_or_else(|| {
@@ -1111,6 +1166,7 @@ fn new_account(
         created_at: at,
         updated_at: at,
         removed_at: None,
+        profile_retired: false,
     }
 }
 

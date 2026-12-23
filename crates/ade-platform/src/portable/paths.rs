@@ -3,6 +3,7 @@
 //! The OS-specific parts (resolving links, file ids) live in each OS's `paths.rs`.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::api::paths::AdeDirs;
 use crate::error::{PathRefusal, PlatformError};
@@ -139,9 +140,28 @@ pub fn override_dirs(root: &Path) -> AdeDirs {
     }
 }
 
+/// The path this program was started from, read once: the first call is at the program's start.
+/// When a package update replaces the file of a running program, Linux answers `current_exe` with
+/// ` (deleted)` at the end, a path nobody can start; this one then names the new file. Whoever
+/// hands the path to another program, or looks for a file beside it, takes it from here.
+pub fn own_exe() -> std::io::Result<&'static Path> {
+    static OWN: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(path) = OWN.get() {
+        return Ok(path);
+    }
+    let path = std::env::current_exe()?;
+    Ok(OWN.get_or_init(|| path))
+}
+
+/// Whether another file, or none, has taken the place of the one this program runs from. Only
+/// Linux tells; elsewhere this is always false.
+pub fn own_exe_replaced() -> bool {
+    own_exe().is_ok_and(|own| std::env::current_exe().is_ok_and(|now| now != own))
+}
+
 /// The executable `name` (with this OS's suffix) beside the running executable (9.4).
 pub fn bundled_exe(name: &str) -> Result<PathBuf, PlatformError> {
-    let current = std::env::current_exe().map_err(|e| PlatformError::io("current_exe", e))?;
+    let current = own_exe().map_err(|e| PlatformError::io("current_exe", e))?;
     let dir = current.parent().ok_or_else(|| PlatformError::NotFound {
         what: "executable directory",
         detail: current.display().to_string(),
