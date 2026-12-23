@@ -1,7 +1,7 @@
 //! What the turns of a generation left running in its tab (tasks.md 2.4, point 3), for a client
 //! that does not say it: the tab's processes against those from before the first turn.
 
-use std::sync::OnceLock;
+use std::{sync::OnceLock, time::Instant};
 
 use ade_platform::ProcessIdentity;
 
@@ -9,7 +9,7 @@ use super::*;
 use crate::agents::turn_end::OwnWork;
 
 /// A process that has just ended a turn's work, or a hook's own, is gone at the next look.
-const LOOK_EVERY: Duration = Duration::from_secs(5);
+const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 250 } else { 5_000 });
 
 #[derive(Default)]
 pub(super) struct TurnProcesses {
@@ -27,7 +27,8 @@ fn begins_turn(report: &ReportArgs) -> Option<bool> {
         // Codex and Antigravity start their session with the first message.
         | (AntigravityHook, "SessionStart" | "PreInvocation")
         | (CodexHook, "SessionStart") => Some(true),
-        (ClaudeHook | QwenHook, "SessionStart" | "SessionEnd" | "Notification") => None,
+        (ClaudeHook | QwenHook, "SessionStart" | "SessionEnd" | "Notification")
+        | (AntigravityHook, "statusline") => None,
         (ClaudeHook | QwenHook | AntigravityHook | CodexHook | CodexNotify, _) => Some(false),
         _ => None,
     }

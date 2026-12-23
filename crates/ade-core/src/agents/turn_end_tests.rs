@@ -411,10 +411,8 @@ fn escape_in_antigravity_ends_the_turn_in_the_status_line_alone() {
     let root = tempfile::tempdir().unwrap();
     let mut agent = Agent::start(AccountClient::Antigravity, root.path());
     let status = |agent: &mut Agent, state: &str, at: i64| {
-        agent.source = AdapterReportSource::AntigravityStatusline;
         let shown = json!({"conversation_id": SESSION, "agent_state": state});
         assert!(agent.report("statusline", shown, at));
-        agent.source = AdapterReportSource::AntigravityHook;
     };
     agent.report("PreInvocation", json!({}), AT + 1);
     status(&mut agent, "idle", AT + 2);
