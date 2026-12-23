@@ -244,7 +244,10 @@ export function ModelPicker(props: {
           onClose={() => props.live?.setOpen("model", false)}
           footer={
             props.live
-              ? () => (catalogLabel() || refreshKept()) && footer()
+              ? // Where the plan picks the model, the list is no help.
+                () =>
+                  ((!props.planned && catalogLabel()) || refreshKept()) &&
+                  footer()
               : undefined
           }
           anchored={props.anchored}

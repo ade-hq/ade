@@ -127,6 +127,8 @@ type Setup = FixtureBuild & {
   after?: Previews;
   /** `hold`: the previews wait for `ADE_NAME_ACCOUNTS`; `refuse`: there are none. */
   naming?: "hold" | "refuse";
+  /** Of two reads of the plan sent together the second fails. */
+  secondPlanRead?: "refuse";
   /** The model lists, by account id. Without them the core cannot give any. */
   models?: Record<string, Result<"account.model_options">>;
 };
@@ -165,6 +167,7 @@ function bridge(setup: Setup) {
   };
   let previews = setup.previews;
   let naming = setup.naming;
+  let planRead = false;
   const refusals = [...(setup.refusals ?? [])];
   /** Every request that changes a role or anything else, in order. */
   const changes: { op: string; args: unknown }[] = [];
@@ -217,6 +220,22 @@ function bridge(setup: Setup) {
       case "account.detect":
         return result({ clients: [], candidates: [] });
       case "account.plan.get":
+        if (planRead && setup.secondPlanRead)
+          return send({
+            t: "res",
+            id,
+            ev: 1,
+            ok: false,
+            error: {
+              code: "internal",
+              message: "refused",
+              retryable: true,
+              admitted: false,
+              details: {},
+            },
+          });
+        planRead = true;
+        setTimeout(() => (planRead = false));
         return result({
           revision: 1,
           mode: "managed",
@@ -390,7 +409,7 @@ async function open(
   language: Language,
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
-    Pick<Setup, "byRole" | "models"> &
+    Pick<Setup, "byRole" | "models" | "secondPlanRead"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -1076,8 +1095,8 @@ for (const width of [390, 1440]) {
     });
 
     const op = "account.plan.preview";
-    await answerWith(page, op, preview(own, "start"));
     await holdAnswers(page, op);
+    await answerWith(page, op, preview(own, "start"));
     await publishEvent(page, "account.updated", 2, { account: chosen });
     await answerIsLate(page);
     const moved = await pressThroughAnswer(page, start, async () => {
@@ -1537,8 +1556,8 @@ async function pressAsPaused(
   picture: (name: string) => string,
 ) {
   const op = "account.plan.preview";
-  await answerWith(page, op, late);
   await holdAnswers(page, op);
+  await answerWith(page, op, late);
   await publishEvent(page, "account.updated", 2, { account: planned });
   await answerIsLate(page);
   await expect(pause).toHaveCount(0);
@@ -1609,7 +1628,7 @@ async function openPlanForm(
   page: Page,
   kind: "new role" | "project agent",
   language: Language,
-  scene: Pick<Setup, "previews" | "refusals" | "naming">,
+  scene: Pick<Setup, "previews" | "refusals" | "naming" | "secondPlanRead">,
 ) {
   const words = catalogs[language];
   const single = kind === "project agent";
@@ -1659,6 +1678,8 @@ async function openPlanForm(
     account: list(words.terminal.single.account),
     model: list(words.modelPicker.model),
     effort: list(words.modelPicker.effort),
+    /** Of what time the model list is, under the model. */
+    listTime: form.locator(".model-catalog-footer"),
     line: (client: string, model: string) =>
       form.getByText(words.core.launchAccount.planPick(client, model), {
         exact: true,
@@ -1705,6 +1726,7 @@ for (const kind of ["new role", "project agent"] as const) {
       await expect(line).toBeVisible();
       await expect(model).toBeDisabled();
       await expect(effort).toBeDisabled();
+      await expect(form.listTime).toHaveCount(0);
       await expect(model).toHaveText(byDefault);
       if (language === "ru") {
         await line.scrollIntoViewIfNeeded();
@@ -1718,6 +1740,7 @@ for (const kind of ["new role", "project agent"] as const) {
       await expect(form.client).toContainText("Claude Code");
       await expect(model).toBeEnabled();
       await expect(effort).toBeEnabled();
+      await expect(form.listTime).toBeVisible();
       await form.pick(model, "Claude Haiku 5.5");
       await form.start.click();
       await expect.poll(view.changed).toHaveLength(1);
@@ -1816,8 +1839,8 @@ for (const kind of ["new role", "project agent"] as const) {
     await form.chooseFullAccess();
     await expect(warning).toContainText(codexNote);
 
-    await answerWith(page, planOp, claudeByPlan);
     await holdAnswers(page, planOp);
+    await answerWith(page, planOp, claudeByPlan);
     await publishEvent(page, "account.updated", 2, { account: chosen });
     await answerIsLate(page);
     const moved = await pressThroughAnswer(page, start, async () => {
@@ -1901,6 +1924,121 @@ for (const kind of ["new role", "project agent"] as const) {
     });
 }
 
+// ADE-567: the agent's form reads the plan twice, for the account it names and for whether the plan
+// picks. With the second read lost it still starts what its account field names.
+test("The agent form follows the account it names when its other read of the plan fails", async ({
+  page,
+}) => {
+  const form = await openPlanForm(page, "project agent", "ru", {
+    previews: byPlan,
+    secondPlanRead: "refuse",
+  });
+  const { view } = form;
+  await expect(form.client).toContainText("Claude Code");
+  await expect(form.account).toContainText(view.words.byPlan(planned.label));
+  await expect.soft(form.line("Codex", "GPT-5.6")).toBeVisible();
+  await expect.soft(form.model).toBeDisabled();
+  await form.chooseFullAccess();
+  await expect(form.warning).toContainText(fullNote);
+  await expect.soft(form.warning).toContainText(codexNote);
+  await form.start.click();
+  await expect.poll(view.changed).toHaveLength(1);
+  expect((await form.asked())[0]).toMatchObject({
+    client: "codex",
+    expect_account_id: planned.id,
+    profile: { permission: "full" },
+  });
+});
+
+// ADE-567: the same for a replacement, whose form opens on the plan's item when the role has no
+// choice of its own.
+for (const unseen of ["no room", "a failed answer"] as const)
+  test(`A replacement starts nothing on an account nobody saw after ${unseen}`, async ({
+    page,
+  }, info) => {
+    const noRoom = unseen === "no room";
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: noRoom
+          ? { new: preview(null, "start"), resume: preview(null, "resume") }
+          : byPlan,
+        naming: noRoom ? undefined : "refuse",
+      },
+      "terminals",
+      false,
+    );
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const field = page.getByRole("combobox", {
+      name: view.handover.account,
+      exact: true,
+    });
+    const submit = page.getByRole("button", {
+      name: view.handover.submit,
+      exact: true,
+    });
+    const none = view.words.byPlanNone;
+    const note = page.getByRole("status").filter({
+      hasText: noRoom ? none : ru.terminal.single.limitsUnavailable,
+    });
+    await expect(field).toContainText(noRoom ? none : ru.accounts.plan.title);
+    await expect(note).toHaveCount(0);
+    await submit.click();
+    await expect(note).toBeInViewport();
+    expect(await view.changed()).toEqual([]);
+    await shot(page, {
+      path: info.outputPath(
+        `ade-567-replace-${unseen.replaceAll(" ", "-")}-ru-390.png`,
+      ),
+    });
+
+    if (noRoom) {
+      // An account picked by name answers it. Back on the plan's item it is the same again.
+      await field.click();
+      await page.getByRole("option", { name: chosen.label }).click();
+      await expect(note).toHaveCount(0);
+      await field.click();
+      await page.getByRole("option", { name: none }).click();
+      await expect(field).toContainText(none);
+      await expect(note).toHaveCount(0);
+      await submit.click();
+      await expect(note).toBeInViewport();
+      expect(await view.changed()).toEqual([]);
+
+      // The plan names an account while the button is down.
+      await holdAnswers(page, planOp);
+      await answerWith(page, planOp, byPlan.resume);
+      await publishEvent(page, "account.updated", 2, { account: planned });
+      await answerIsLate(page);
+      const moved = await pressThroughAnswer(page, submit, () =>
+        expect(note).toBeVisible(),
+      );
+      expect(moved).toBeLessThan(1);
+    } else {
+      await view.nameAccounts();
+      await publishEvent(page, "account.updated", 2, { account: planned });
+    }
+    await expect(field).toContainText(view.words.byPlan(own.label));
+    await expect(note).toHaveCount(0);
+    expect(await view.changed()).toEqual([]);
+
+    await submit.click();
+    await expect.poll(view.changed).toHaveLength(1);
+    const [sent] = await view.relaunches();
+    expect(sent).toMatchObject({
+      session: "resume",
+      expect_account_id: own.id,
+      ...(noRoom ? { by_plan: true } : {}),
+    });
+    expect(sent).not.toHaveProperty("account_id");
+  });
+
 // ADE-567: the release of a press can go to another window, so the form does not wait for it.
 test("A form shows a late answer when the window loses the focus during a press", async ({
   page,
@@ -1910,8 +2048,8 @@ test("A form shows a late answer when the window loses the focus during a press"
   });
   const before = form.line("Codex", "GPT-5.6");
   await expect(before).toBeVisible();
-  await answerWith(page, planOp, claudeByPlan);
   await holdAnswers(page, planOp);
+  await answerWith(page, planOp, claudeByPlan);
   await publishEvent(page, "account.updated", 2, { account: chosen });
   await answerIsLate(page);
   await pressThroughAnswer(page, form.start, async () => {
