@@ -1,10 +1,10 @@
 import {
   expect,
-  test,
   type Locator,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/watched-test";
 import { shot } from "./support/core-build";
 
 // Card T: the team-work concept on the project page, on demo data. The page

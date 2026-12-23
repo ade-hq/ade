@@ -3,11 +3,11 @@
 // start forms, which compare with it.
 import {
   expect,
-  test,
   type Locator,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/watched-test";
 import type {
   Common_AccountClient,
   Common_AdapterRole,

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./support/watched-test";
 import { fixtureWelcome } from "../src/ipc/fake/core";
 import type { ClientFrame } from "../src/ipc/wire";
 import type { TaskDiff } from "../src/overview/task-changes";

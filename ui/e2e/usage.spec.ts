@@ -7,11 +7,11 @@
 // desktop/real-core.js.
 import {
   expect,
-  test,
   type Locator,
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { test } from "./support/watched-test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
