@@ -28,6 +28,7 @@ import type {
   Common_ProjectCreationRef,
   Common_TaskMail,
   Common_Terminal,
+  Common_Waits,
   Common_Worktree,
   Session_CloseBehavior,
   Session_RestoreEntry,
@@ -53,6 +54,8 @@ export interface ProjectAgent {
   state: Common_AdapterState | "standalone";
   /** Running, with its session linked only after the first message (ADE-266). */
   firstMessage?: true;
+  /** What it waits for the owner with (docs/contracts/waiting.md). */
+  waits?: Common_Waits["reason"];
 }
 
 /**
@@ -129,10 +132,20 @@ export function leadingAgentTerminal(terminals: readonly Common_Terminal[]) {
   );
 }
 
+/** The tab that has waited for the owner the longest, whatever its role. */
+export function longestWaiting(terminals: readonly Common_Terminal[]) {
+  const waiting = terminals.filter((terminal) => terminal.waits);
+  return waiting.sort((a, b) =>
+    a.waits!.since.localeCompare(b.waits!.since),
+  )[0];
+}
+
+/** What the project's card says: a role that waits comes before the leading one. */
 export function leadingAgent(
   terminals: readonly Common_Terminal[],
 ): ProjectAgent | null {
-  const chosen = leadingAgentTerminal(terminals);
+  const waiting = longestWaiting(terminals);
+  const chosen = waiting ?? leadingAgentTerminal(terminals);
   const client = chosen?.hand_session?.client;
   if (client && !chosen?.agent) return { client, state: "standalone" };
   const agent = chosen?.agent;
@@ -140,7 +153,11 @@ export function leadingAgent(
   return {
     client: agent.client,
     state: chosen.state === "lost" ? "unknown" : agent.state,
-    ...(awaitsFirstMessage(chosen) ? { firstMessage: true as const } : {}),
+    ...(waiting?.waits
+      ? { waits: waiting.waits.reason }
+      : awaitsFirstMessage(chosen)
+        ? { firstMessage: true as const }
+        : {}),
   };
 }
 

@@ -843,6 +843,28 @@ function controlBridge(setup: BridgeSetup) {
     failing: new Set(setup.waiting.failing),
     answered: new Set<string>(),
   };
+  /**
+   * The core's rule for an open request (docs/contracts/waiting.md). Any other
+   * wait is written in the fixture itself.
+   */
+  function withWait(terminal: Common_Terminal): Common_Terminal {
+    const { agent, generation, id, state } = terminal;
+    if (terminal.waits || state !== "running") return terminal;
+    if (agent?.state !== "waiting_approval") return terminal;
+    const since = agent.state_since;
+    const asked = waiting?.permissions[id];
+    const hooks =
+      agent.client === "codex" && agent.session.verification === "pending";
+    const reason = hooks
+      ? "hooks_question"
+      : asked?.tool === "AskUserQuestion"
+        ? "question"
+        : "permission";
+    const request = hooks ? since : (asked?.request_id ?? since);
+    const wait = `${hooks ? reason : "permission"}:${String(generation)}:${request}`;
+    return { ...terminal, waits: { id: wait, reason, since } };
+  }
+  setup.terminals = setup.terminals.map(withWait);
   const features = [
     "agents",
     "accounts",
@@ -895,6 +917,7 @@ function controlBridge(setup: BridgeSetup) {
     if (!waiting?.permissions[id] || !terminal?.agent) return false;
     delete waiting.permissions[id];
     terminal.agent.state = "running";
+    delete terminal.waits;
     publish("terminal.updated", { terminal });
     return true;
   }
@@ -1027,18 +1050,27 @@ function controlBridge(setup: BridgeSetup) {
         return undefined;
     }
   }
+  let asked = 1;
   const probe: WaitingProbe = (action, id = "") => {
     if (action === "answer") {
       if (!settlePermission(id) && !settleApproval(id)) settleWaiting(id);
     } else if (action === "next") {
-      // Another request of the tab takes the place of the one answered.
-      if (waiting)
-        waiting.permissions[id] = {
-          request_id: "request-2",
-          tool: "Bash",
-          input: '{"command":"npm test"}',
-          can_allow: true,
-        };
+      // Another request of the tab takes the place of the one answered, and
+      // the core publishes the tab with its id.
+      const terminal = setup.terminals.find((item) => item.id === id);
+      if (!waiting || !terminal?.agent) return;
+      waiting.permissions[id] = {
+        request_id: `request-${String(++asked)}`,
+        tool: "Bash",
+        input: '{"command":"npm test"}',
+        can_allow: true,
+      };
+      const next = { ...terminal };
+      delete next.waits;
+      publishTab({
+        ...next,
+        agent: { ...terminal.agent, state: "waiting_approval" },
+      });
     } else {
       waiting?.failing.clear();
       for (const whole of Object.values(waiting?.wholeInputs ?? {}))
@@ -1046,7 +1078,8 @@ function controlBridge(setup: BridgeSetup) {
     }
   };
   Object.assign(window, { ADE_CONTROL_WAITING: probe });
-  const publishTab: TerminalProbe = (terminal) => {
+  const publishTab: TerminalProbe = (published) => {
+    const terminal = withWait(published);
     const at = setup.terminals.findIndex((item) => item.id === terminal.id);
     setup.terminals[at] = terminal;
     publish("terminal.updated", { terminal });
@@ -1204,6 +1237,7 @@ function controlBridge(setup: BridgeSetup) {
           state: "running",
           exit: null,
           generation: before ? before.generation + 1 : 1,
+          waits: undefined,
           unread_mail: before?.unread_mail,
           unread_mail_count: before?.unread_mail_count,
           agent: {

@@ -46,6 +46,7 @@ struct Queue {
     owner: OwnerInput,
     draft: Sha256,
     edited: bool,
+    entered: Option<i64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -59,6 +60,10 @@ impl Queue {
     fn owner_input(&mut self, data: &[u8]) {
         self.owner.position += 1;
         self.owner.submitted = None;
+        // Escape and Enter together make a new line, not a message.
+        if data.ends_with(b"\r") && !data.ends_with(b"\x1b\r") {
+            self.entered = Some(crate::supervisor::now());
+        }
         for (index, &byte) in data.iter().enumerate() {
             match byte {
                 b'\r' | b'\n' => {
@@ -242,6 +247,11 @@ impl Writer {
 
     pub fn owner_input(&self) -> OwnerInput {
         self.state.lock().expect("PTY input poisoned").owner
+    }
+
+    /// When the person last pressed Enter, also after a line edited beyond `submitted`.
+    pub fn entered(&self) -> Option<i64> {
+        self.state.lock().expect("PTY input poisoned").entered
     }
 
     pub fn stop_after_return(&self, position: u64) -> bool {

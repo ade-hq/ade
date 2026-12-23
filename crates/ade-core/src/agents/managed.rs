@@ -47,7 +47,7 @@ const PART_BYTES: usize = 64 * 1024;
 const FIELD_BYTES: usize = 1024;
 const FIELD_LIMIT: usize = 32;
 const OWN_ANSWER_CHARS: usize = 4096;
-const QUESTION_TOOL: &str = "AskUserQuestion";
+pub(crate) const QUESTION_TOOL: &str = "AskUserQuestion";
 const MAIL_PROMPT: &str =
     "ADE inbox notice: You have unread role mail. Read it with `ade mail inbox`.";
 
@@ -684,6 +684,25 @@ impl Runtime {
             (before, now) if *before == *now => Some(Permission::Waits),
             _ => Some(Permission::Asked),
         }
+    }
+
+    /// The id of the request the owner is asked now, and whether it is a question.
+    pub(crate) fn open_request(&self) -> Option<(&str, bool)> {
+        let approval = self.transport.approvals.front()?;
+        (!self.transport.fault).then_some((approval.id.as_str(), approval.tool == QUESTION_TOOL))
+    }
+
+    /// Whether the latest turn is a message the person sent from the composer. Those have an id
+    /// of version 4; a launch prompt gets another, whoever wrote it.
+    pub(crate) fn person_started(&self) -> bool {
+        self.queue
+            .0
+            .iter()
+            .rev()
+            .find(|turn| turn.view.state != State::Queued)
+            .is_some_and(|turn| {
+                !turn.view.mail && turn.from.is_none() && turn.view.id.get_version_num() == 4
+            })
     }
 
     pub(crate) fn noticed(&self) -> Vec<String> {

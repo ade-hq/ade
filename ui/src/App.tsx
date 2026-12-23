@@ -53,7 +53,7 @@ import type { Common_ProjectCreation } from "./ipc/wire.generated";
 import { startDraft } from "./wizard/draft";
 import { NewProject } from "./wizard/NewProject";
 import { createWizardNav, type WizardNav } from "./wizard/wizard-nav";
-import { WaitingContext, createWaiting } from "./waiting/waiting";
+import { WaitingContext, createWaiting, tabOf } from "./waiting/waiting";
 import type { WaitingOpeners } from "./waiting/WaitingRows";
 
 const TerminalDemo = lazy(() => import("./terminal/demo"));
@@ -402,6 +402,12 @@ export function App(props: {
   };
   watchDesktopOpens((address) =>
     clearPage(() => {
+      const tab = tabOf(address);
+      if (tab) {
+        keepPlace();
+        openWaiting.terminal(tab.projectId, tab.terminalId);
+        return;
+      }
       if (sections.section() !== "overview") keepPlace();
       sections.open("overview");
       // The section takes the focus as it opens; the row comes after it.

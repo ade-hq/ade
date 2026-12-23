@@ -683,13 +683,7 @@ impl Manager {
             let Ok(Some(adapter)) = store.claude_generation(&session.id, process.generation) else {
                 return;
             };
-            let switching = match managed_plan::read(&store, &project) {
-                Ok(Some(plan)) => plan.plan.auto_move,
-                Ok(None) => store
-                    .project_accounts(&project)
-                    .is_ok_and(|settings| settings.auto_move),
-                Err(_) => false,
-            };
+            let switching = store.moves_by_itself(&project).unwrap_or(false);
             if adapter.binding.state != AdapterState::AtLimit || !switching {
                 return;
             }

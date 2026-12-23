@@ -25,12 +25,12 @@ import { createStarts } from "../accounts/StartAccounts";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
-import { codexAsksAboutHooks } from "./hook-status";
 import type {
   Common_AccountClient,
   Common_AccountLimitWindow,
   Common_ControlApproval,
   Common_Terminal,
+  Common_Waits,
   Owner_pages_proposal,
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
@@ -53,7 +53,7 @@ import {
   Rows,
   keepFocus,
 } from "../waiting/WaitingRows";
-import { pendingApprovals } from "./approvals";
+import { minutesSince, pendingApprovals } from "./approvals";
 import {
   ApprovalRows,
   KeptConsents,
@@ -120,7 +120,7 @@ export function SingleAgent(props: {
     props.controls.setRoleView("terminal");
     props.onTerminals();
   };
-  const waiting = () => waitingFor(roleTab());
+  const waiting = () => roleTab()?.waits ?? null;
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
   const owner = () => {
@@ -278,7 +278,7 @@ export function SingleAgent(props: {
         </div>
         <Show when={anyWaiting()}>
           <AgentWaiting
-            kind={waiting()}
+            wait={waiting()}
             terminal={roleTab()}
             onOpen={toDialog}
             approvals={approvals()}
@@ -610,17 +610,16 @@ function HandAgent(props: {
   );
 }
 
-/** What the agent waits for from the owner: an answer, an approval, room. */
-type Waiting = "waiting_input" | "waiting_approval" | "at_limit";
-
-function waitingFor(terminal: Common_Terminal | undefined): Waiting | null {
-  const state = terminal?.agent?.state;
-  if (terminal?.state !== "running") return null;
-  return state === "waiting_input" ||
-    state === "waiting_approval" ||
-    state === "at_limit"
-    ? state
-    : null;
+/** What the agent waits for the owner with, in the words of its own page. */
+function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
+  switch (wait.reason) {
+    case "move_blocked":
+      return strings.terminal.role.moveBlocked(terminal.title);
+    case "hooks_question":
+      return strings.terminal.role.hookStatus.asksShort;
+    default:
+      return text.waiting[wait.reason];
+  }
 }
 
 /**
@@ -628,7 +627,7 @@ function waitingFor(terminal: Common_Terminal | undefined): Waiting | null {
  * approvals of role control (control.md section 10).
  */
 function AgentWaiting(props: {
-  kind: Waiting | null;
+  wait: Common_Waits | null;
   terminal: Common_Terminal | undefined;
   onOpen: () => void;
   approvals: readonly Common_ControlApproval[];
@@ -639,24 +638,18 @@ function AgentWaiting(props: {
   waiting: WaitingList | null;
   afterLast: () => () => HTMLElement | null | undefined;
 }) {
-  const minutes = () => {
-    const since = props.terminal?.agent?.state_since;
-    return since
-      ? Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60_000))
-      : 0;
-  };
   return (
     <Card
       area="agent-waiting"
       title={strings.overview.waiting.title}
       count={
-        (props.kind ? 1 : 0) +
+        (props.wait ? 1 : 0) +
         props.approvals.length +
         (props.proposals?.rows.length ?? 0)
       }
     >
-      <Show when={props.kind}>
-        {(kind) => (
+      <Show when={props.wait}>
+        {(wait) => (
           <ul class="ov-rows">
             <li>
               <button
@@ -666,14 +659,10 @@ function AgentWaiting(props: {
               >
                 <ArrowRight />
                 <span class="ov-row-main">
-                  {props.terminal?.account_move_blocked
-                    ? strings.terminal.role.moveBlocked(props.terminal.title)
-                    : props.terminal && codexAsksAboutHooks(props.terminal)
-                      ? strings.terminal.role.hookStatus.asksShort
-                      : text.waiting[kind()]}
+                  {props.terminal && waitText(props.terminal, wait())}
                 </span>
                 <span class="ov-row-meta">
-                  {strings.overview.ago(minutes())}
+                  {strings.overview.ago(minutesSince(wait().since))}
                 </span>
               </button>
             </li>

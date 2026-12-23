@@ -40,6 +40,9 @@ const EVENTS: &[&str] = &[
     "Notification",
     "SessionEnd",
 ];
+/// The first version with the `Interrupt` hook. An older one stops at a warning dialog for the
+/// name, before the session starts, so an unattended start would hang there.
+const INTERRUPT_VERSION: (u32, u32, u32) = (2, 1, 335);
 
 pub struct LaunchAccount {
     pub account_id: String,
@@ -443,7 +446,15 @@ impl LaunchPlan {
             let settings_path = generation_dir.join(SETTINGS_FILE);
             args.extend(["--settings".into(), utf8(&settings_path)?.into()]);
             state = AdapterState::Starting;
-            Some(settings(host_os(), utf8(forwarder)?, owner_line))
+            let mut settings = settings(host_os(), utf8(forwarder)?, owner_line);
+            if account
+                .client_version
+                .as_deref()
+                .is_some_and(|version| version_at_least(version, INTERRUPT_VERSION))
+            {
+                add_interrupt_hook(&mut settings, host_os(), utf8(forwarder)?);
+            }
+            Some(settings)
         };
         let mut recorded_args = args.clone();
         if let Some(prompt) = prompt {
@@ -646,6 +657,11 @@ pub(crate) fn version_at_least(value: &str, minimum: (u32, u32, u32)) -> bool {
     (major, minor, patch) >= minimum
 }
 
+fn add_interrupt_hook(settings: &mut Value, os: HostOs, forwarder: &str) {
+    let hook = hook_entry(os, forwarder, &["--ade-hook", "claude_hook", "Interrupt"]);
+    settings["hooks"]["Interrupt"] = json!([{ "hooks": [hook] }]);
+}
+
 /// The synchronous compaction hooks, added to the launch overlay of `settings`.
 fn add_compaction_hooks(settings: &mut Value, os: HostOs, forwarder: &str) {
     let hook = |event: &str| {
@@ -739,3 +755,5 @@ fn utf8(path: &Path) -> io::Result<&str> {
 
 #[cfg(test)]
 mod hook_shape_tests;
+#[cfg(test)]
+mod interrupt_tests;
