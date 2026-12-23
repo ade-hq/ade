@@ -282,7 +282,15 @@ impl Failure {
                 (6, "Run the same command after the owner decides.")
             }
             "not_found" => (1, "Check the key or id and the selected project."),
-            "branch_not_merged_or_pushed" => (1, unpublished_hint(&error.details)),
+            // The core does not fetch, and `checked` cannot show a remote that was never fetched.
+            "branch_not_merged_or_pushed" => (
+                1,
+                "If the project has a remote, run git fetch --all and repeat the command: the commit may be merged or pushed already. Otherwise merge it into the main branch, or push it with git push -u REMOTE BRANCH. Once it is pushed, the folder can go without --delete-branch; deleting the branch too needs its commits in the main branch.",
+            ),
+            "branch_not_merged" => (
+                1,
+                "Run git fetch --all and repeat the command: the branch may be merged already. Otherwise leave out --delete-branch, and the folder goes while the branch stays. Deleting the branch needs its commits in the main branch.",
+            ),
             _ => (1, "Check the reported error before trying again."),
         };
         Self { exit, error, hint }
@@ -359,15 +367,6 @@ fn compared(details: &JsonObject) -> impl Iterator<Item = (&str, &str)> {
         .into_iter()
         .flatten()
         .filter_map(|item| Some((item["ref"].as_str()?, item["commit"].as_str()?)))
-}
-
-/// A remote-tracking ref is as old as the last fetch, so a fetch comes first where there is one.
-fn unpublished_hint(details: &JsonObject) -> &'static str {
-    if compared(details).any(|(reference, _)| reference.starts_with("refs/remotes/")) {
-        "If it was merged or pushed since the last fetch, run git fetch --all and repeat the command. Otherwise merge it, or push it with git push -u REMOTE BRANCH, first."
-    } else {
-        "Merge it into the main branch, or push it with git push -u REMOTE BRANCH, then repeat the command."
-    }
 }
 
 #[cfg(test)]
