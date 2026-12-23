@@ -11,9 +11,9 @@ const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
 const otherKinds = new Set(["bin", "test", "example", "bench", "custom-build"]);
 // Every test whose path contains one of these is in loopback-tasks and every other one in
-// loopback-library, so a new test needs no entry. The modules beside `tasks` are there for their
-// time alone: they even out the two parts.
-const tasksPart = ["tasks::", "git::tests", "remote::tests"];
+// loopback-library, so a new test needs no entry. `ipc::control` is there for its time alone:
+// with it each part takes about half.
+const tasksPart = ["tasks::", "ipc::control"];
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");

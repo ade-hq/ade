@@ -270,14 +270,10 @@ test("the parts of the Rust tests cover each target once", () => {
         "--skip",
         "tasks::",
         "--skip",
-        "git::tests",
-        "--skip",
-        "remote::tests",
+        "ipc::control",
       ],
     ],
-    "loopback-tasks": [
-      [...loopback, "--lib", "--", "tasks::", "git::tests", "remote::tests"],
-    ],
+    "loopback-tasks": [[...loopback, "--lib", "--", "tasks::", "ipc::control"]],
     "loopback-rest": [
       [
         ...loopback,
@@ -306,7 +302,6 @@ test("the two parts of the loopback library run each test of the whole list once
     "cli::tasks::brief::tests::a_brief",
     "git::tests::a_worktree",
     "ipc::control::tests::a_call",
-    "remote::tests::a_relay",
     "tasks::tests::merge::a_merge",
     "tasks_of_a_later_module::tests::a_test",
   ];
@@ -319,7 +314,7 @@ test("the two parts of the loopback library run each test of the whole list once
       return selected(whole, commands[part][0]);
     },
   );
-  assert.deepEqual([library.length, tasks.length], [2, 4]);
+  assert.deepEqual([library.length, tasks.length], [2, 3]);
   const check = (list, first, second) =>
     requireEachTestOnce(list, {
       "loopback-library": first,
@@ -329,12 +324,7 @@ test("the two parts of the loopback library run each test of the whole list once
 
   // Each defect alone is refused by its name.
   for (const [list, first, second, message] of [
-    [
-      whole,
-      library.slice(1),
-      tasks,
-      "in neither part: ipc::control::tests::a_call",
-    ],
+    [whole, library.slice(1), tasks, "in neither part: git::tests::a_worktree"],
     [
       whole,
       [...library, tasks[0]],
