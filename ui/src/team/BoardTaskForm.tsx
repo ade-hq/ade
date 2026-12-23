@@ -4,6 +4,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import { newOpId } from "../ipc/client";
@@ -19,6 +20,7 @@ import {
   boardLabels,
   columns,
   type Assignee,
+  type BoardDraft,
   type BoardStatus,
 } from "./board";
 import { TeamBack } from "./parts";
@@ -28,6 +30,21 @@ import { isClosed, type Task } from "./team-source";
 
 const text = strings.team.board;
 
+/**
+ * What was typed in a form its page took away, by task id, "" for a new one.
+ * The session outlives the page.
+ */
+const unsaved = new WeakMap<
+  TeamSession,
+  Map<string, { initial: BoardDraft; draft: BoardDraft }>
+>();
+
+function unsavedOf(session: TeamSession) {
+  let forms = unsaved.get(session);
+  if (!forms) unsaved.set(session, (forms = new Map()));
+  return forms;
+}
+
 export function BoardTaskForm(props: {
   session: TeamSession;
   task?: Task;
@@ -36,25 +53,54 @@ export function BoardTaskForm(props: {
   onSaved: (key: string) => void;
 }) {
   const original = props.task;
-  const initial = boardDraft(original);
-  const [title, setTitle] = createSignal(initial.title);
-  const [body, setBody] = createSignal(initial.body);
-  const [status, setStatus] = createSignal<BoardStatus>(initial.status);
-  const [labels, setLabels] = createSignal(initial.labels);
-  const [parent, setParent] = createSignal(initial.parent);
-  const [pullRequest, setPullRequest] = createSignal(initial.pullRequest);
+  const forms = unsavedOf(props.session);
+  const formKey = original?.id ?? "";
+  const left = forms.get(formKey);
+  // An edit goes on from the task it began with, so it sends its own changes.
+  const initial = left?.initial ?? boardDraft(original);
+  const start = left?.draft ?? {
+    ...initial,
+    sprint: original ? initial.sprint : (props.sprintId ?? ""),
+  };
+  const [title, setTitle] = createSignal(start.title);
+  const [body, setBody] = createSignal(start.body);
+  const [status, setStatus] = createSignal<BoardStatus>(start.status);
+  const [labels, setLabels] = createSignal(start.labels);
+  const [parent, setParent] = createSignal(start.parent);
+  const [pullRequest, setPullRequest] = createSignal(start.pullRequest);
   const sprints = props.session.sprints;
   const sprintText = strings.team.sprint;
-  const [sprint, setSprint] = createSignal(
-    original ? initial.sprint : (props.sprintId ?? ""),
-  );
+  const [sprint, setSprint] = createSignal(start.sprint);
   const completedSprint = () => completedSprintForDoneTask(sprints, props.task);
   const [assignees, setAssignees] = createSignal<Assignee[]>([
-    ...initial.assignees,
+    ...start.assignees,
   ]);
   const [person, setPerson] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  let finished = false;
+  const finish = () => {
+    finished = true;
+    forms.delete(formKey);
+  };
+  onCleanup(() => {
+    if (finished) return;
+    const draft: BoardDraft = {
+      title: title(),
+      body: body(),
+      status: status(),
+      labels: labels(),
+      parent: parent(),
+      pullRequest: pullRequest(),
+      sprint: sprint(),
+      assignees: assignees(),
+    };
+    const typed = (["title", "body", "labels", "pullRequest"] as const).some(
+      (field) => draft[field] !== initial[field],
+    );
+    if (typed) forms.set(formKey, { initial, draft });
+    else forms.delete(formKey);
+  });
   const ids = {
     title: createUniqueId(),
     body: createUniqueId(),
@@ -120,6 +166,7 @@ export function BoardTaskForm(props: {
             ...(link ? { pull_request_url: link } : {}),
           },
         });
+        finish();
         props.onSaved(key);
         return;
       }
@@ -134,6 +181,7 @@ export function BoardTaskForm(props: {
         assignees: assignees(),
       });
       if (Object.keys(patch).length) await actions.update(original.id, patch);
+      finish();
       props.onSaved(original.id);
     } catch (error) {
       setError(boardError(error));
@@ -391,7 +439,10 @@ export function BoardTaskForm(props: {
           type="button"
           class="quiet"
           disabled={busy()}
-          onClick={props.onCancel}
+          onClick={() => {
+            finish();
+            props.onCancel();
+          }}
         >
           {text.cancel}
         </button>

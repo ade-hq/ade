@@ -50,6 +50,7 @@ async function open(
       return id;
     };
     bridge.invoke = (command, args) => {
+      if (command === "editor_options") return Promise.resolve([]);
       if (command !== "window_watch_opens") return invoke(command, args);
       const { channel } = args as { channel: { id: number } };
       let index = 0;
@@ -124,6 +125,59 @@ test("a press opens the row over an open palette", async ({ page }) => {
   await press(page, newQuestion);
   await expect(page.locator("dialog[open]")).toHaveCount(0);
   await expect(opener(page, newQuestion)).toBeFocused();
+});
+
+test("a dialog with typed text stays, and the last row waits for it", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.assign(window, { __ADE_DESKTOP__: { editorSupported: true } }),
+  );
+  await open(page, everythingWaits(), `/?project=${teamId}`);
+  await page.locator(".project-head-ide").click();
+  const dialog = page.locator(".editor-dialog");
+  await dialog.getByRole("combobox").click();
+  await dialog.getByRole("option", { name: "Другой", exact: true }).click();
+  const command = dialog.getByRole("textbox", { name: "Команда" });
+  await command.fill("code --reuse-window");
+  await press(page, newQuestion);
+  await press(page, newProposal);
+  await expect(command).toHaveValue("code --reuse-window");
+  await expect(command).toBeVisible();
+  await expect(page.locator(".waiting-page")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(opener(page, newProposal)).toBeFocused();
+  await expect(opener(page, newProposal)).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(opener(page, newQuestion)).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+});
+
+test("a task being written is there again after a press", async ({ page }) => {
+  await open(page, everythingWaits(), `/?project=${teamId}&tab=tasks`);
+  const create = page.getByRole("button", { name: "Новая задача" });
+  const title = page.getByRole("textbox", { name: "Название" });
+  const body = page.getByRole("textbox", { name: "Описание" });
+  await create.click();
+  await title.fill("Проверить текст квитанции");
+  await body.fill("Уточнить дату возврата.");
+  await press(page, newQuestion);
+  await expect(opener(page, newQuestion)).toBeFocused();
+  await page.goBack();
+  await create.click();
+  await expect(title).toHaveValue("Проверить текст квитанции");
+  await expect(body).toHaveValue("Уточнить дату возврата.");
+  // A form the owner cancels keeps nothing.
+  await page
+    .locator(".board-form")
+    .getByRole("button", { name: "Отмена", exact: true })
+    .click();
+  await create.click();
+  await expect(title).toHaveValue("");
 });
 
 test("an approval past the first five is on the page and open", async ({

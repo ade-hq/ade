@@ -262,7 +262,11 @@ async fn presses(
     managed: bool,
 ) {
     while let Some(Ok(signal)) = poll_fn(|cx| Pin::new(&mut signals).poll_next(cx)).await {
-        let Some(opening) = pressed(&mut rows.lock().await, &signal) else {
+        let opening = {
+            let mut rows = rows.lock().await;
+            pressed(&mut rows, &signal)
+        };
+        let Some(opening) = opening else {
             continue;
         };
         if !hand_over(&bus, &window, &opening).await
