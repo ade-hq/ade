@@ -234,9 +234,12 @@ interface BasisPart {
   said: string;
 }
 
-/** What is left, and on a wide card by which window of which account. */
+/**
+ * What is left and whether that reading is old, and on a wide card by which
+ * window of which account.
+ */
 function LimitCell(props: {
-  projectId: string;
+  project: Project;
   accounts: readonly LimitsAccount[];
   watch: LimitsWatch;
 }) {
@@ -267,18 +270,16 @@ function LimitCell(props: {
       left === null ? `< ${strings.percentOf(1)}` : strings.percentOf(left),
     );
   };
-  /** «устарело», «5 ч», and of a spent window when it resets. */
+  /** Beside the value: a phone shows no more than that of the reading. */
+  const stale = () =>
+    account() && known()?.stale ? strings.usage.limits.stale : null;
+  /** «5 ч», and of a spent window when it resets. */
   const window = () => {
     const limit = known();
     if (!limit || !account()) return null;
     const name = windowName(limit.window);
     const { end } = windowView(limit.window);
-    return [
-      limit.stale ? strings.usage.limits.stale : null,
-      limit.window.reached && end ? strings.usage.list([name, end]) : name,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    return limit.window.reached && end ? strings.usage.list([name, end]) : name;
   };
   const others = () => {
     const limit = now();
@@ -290,8 +291,8 @@ function LimitCell(props: {
   };
   /**
    * The parts by line. Only the account's name may be cut, so what leaves it
-   * no room has a line of its own: when a spent window resets, that the
-   * reading is old, and how many of the others are unknown.
+   * no room has a line of its own: when a spent window resets, and how many of
+   * the others are unknown.
    */
   const basis = (): BasisPart[][] => {
     const named = account();
@@ -301,19 +302,18 @@ function LimitCell(props: {
     const label: BasisPart = { kind: "account", said: named.label };
     const before: BasisPart[] = first ? [{ kind: "window", said: first }] : [];
     const after: BasisPart[] = last ? [{ kind: "others", said: last }] : [];
-    const rows =
-      limit?.window.reached || limit?.stale
-        ? [before, [label]]
-        : [[...before, label]];
+    const rows = limit?.window.reached
+      ? [before, [label]]
+      : [[...before, label]];
     if (limit?.unknown) rows.push(after);
     else rows.at(-1)?.push(...after);
     return rows;
   };
-  const href = () => usageHref("limits", { scope: props.projectId });
+  const href = () => usageHref("limits", { scope: props.project.id });
   const whole = () =>
-    [head(), ...basis().flatMap((row) => row.map(({ said }) => said))].join(
-      " · ",
-    );
+    [head(), stale(), ...basis().flatMap((row) => row.map(({ said }) => said))]
+      .filter(Boolean)
+      .join(" · ");
   return (
     <a
       class="project-now-limit"
@@ -322,7 +322,16 @@ function LimitCell(props: {
       title={`${whole()}. ${text.openLimits}`}
       onClick={(event) => followInApp(event, href())}
     >
-      <span class="project-now-left">{head()}</span>
+      {/* The links of two projects may say the same: read out, each names its own. */}
+      <span class="visually-hidden" translate="no">
+        {`${props.project.name}: `}
+      </span>
+      <span class="project-now-left">
+        {head()}
+        <Show when={stale()}>
+          {(word) => <span class="project-now-stale">{` · ${word()}`}</span>}
+        </Show>
+      </span>
       <For each={basis()} keyed={false}>
         {(row) => (
           <span class="project-now-basis">
@@ -399,7 +408,7 @@ function ProjectRow(props: {
         </For>
       </div>
       <LimitCell
-        projectId={project().id}
+        project={project()}
         accounts={props.accounts}
         watch={props.watch}
       />

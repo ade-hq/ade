@@ -64,6 +64,10 @@
   white-space: nowrap;
 }
 
+.project-now-stale {
+  color: var(--text-muted);
+}
+
 /* A pressed line's ground reaches past its text on both sides. */
 .project-now-line,
 .project-now-fold {

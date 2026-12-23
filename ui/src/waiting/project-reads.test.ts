@@ -323,11 +323,18 @@ test("a task that is handed on, renamed or closed is read again", async () => {
       next: null,
     }),
   });
+  const turns = queues();
+  /** Every read of a list that was asked for so far has ended. */
+  const settled = () =>
+    new Promise<void>((done) => {
+      turns.lists(() => Promise.resolve(done()));
+    });
+  const listReads = () => core.asked.filter((op) => op === "task.list").length;
   const reads = openProjectReads(
     core.client,
     projectId,
     { proposals: false, tasks: true },
-    queues(),
+    turns,
   );
   const rows = () => reads.tasks?.latest().rows;
   await expect.poll(rows).toMatchObject([{ holder: holder("lead") }]);
@@ -340,12 +347,16 @@ test("a task that is handed on, renamed or closed is read again", async () => {
   await expect.poll(rows).toMatchObject([{ holder: holder("worker") }]);
   change({ title: "Second title" });
   await expect.poll(rows).toMatchObject([{ title: "Second title" }]);
-  // Nothing «Обзор» shows has changed.
-  const asked = core.asked.length;
+  await settled();
+  const before = listReads();
+  // Overview shows nothing of this change, so it asks for no read. The turn
+  // ends before the task closes: two reads at once would become one.
   change({ updated_at: "2026-12-23T06:00:00.000Z", comment_count: 3 });
-  expect(core.asked).toHaveLength(asked);
+  await settled();
   change({ state: "closed", holder: null });
   await expect.poll(rows).toEqual([]);
+  await settled();
+  expect(listReads()).toBe(before + 1);
   reads.close();
 });
 

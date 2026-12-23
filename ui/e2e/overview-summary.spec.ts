@@ -366,6 +366,7 @@ const labels = {
       stands: "dev-2: ждёт подтверждения",
       works: "lead: PAY-12 Проверка срока карты перед списанием оплаты",
       left: /^осталось 28\s%$/,
+      limit: /^payments-app: осталось 28\s%/,
       basis: ["5 ч · Claude main · ещё 2"],
     },
     landing: "Claude Code: ждёт ответа",
@@ -382,7 +383,9 @@ const labels = {
     none: "Проектов пока нет. Новый проект создаётся в разделе «Проекты».",
     projects: "Проекты",
     failed: "Не удалось получить лимиты от ядра adehq.",
-    outdated: "устарело · 5 ч",
+    outdated: /^осталось 36\s% · устарело$/,
+    outdatedReached: "лимит исчерпан · устарело",
+    outdatedBasis: "5 ч · Claude of the whole shop team",
     mixed: "ещё 2, 1 неизвестен",
     noTask: "dev-1: нет задачи",
     stopped: "dev-1: остановлен",
@@ -397,6 +400,7 @@ const labels = {
       stands: "dev-2: waiting for approval",
       works: "lead: PAY-12 Проверка срока карты перед списанием оплаты",
       left: /^28% left$/,
+      limit: /^payments-app: 28% left/,
       basis: ["5h · Claude main · 2 more"],
     },
     landing: "Claude Code: waiting for an answer",
@@ -413,7 +417,9 @@ const labels = {
     none: "No projects yet. Create one in Projects.",
     projects: "Projects",
     failed: "Could not get the limits from the adehq core.",
-    outdated: "outdated · 5h",
+    outdated: /^36% left · outdated$/,
+    outdatedReached: "limit reached · outdated",
+    outdatedBasis: "5h · Claude of the whole shop team",
     mixed: "2 more, 1 unknown",
     noTask: "dev-1: no task",
     stopped: "dev-1: stopped",
@@ -538,7 +544,7 @@ const damaged = (page: Page) =>
     while (walker.nextNode()) {
       const node = walker.currentNode;
       const owner = node.parentElement!;
-      if (owner.closest(mayCut)) continue;
+      if (owner.closest(`${mayCut}, .visually-hidden`)) continue;
       for (const match of (node.textContent ?? "").matchAll(/[^\s-]+/g)) {
         const range = document.createRange();
         range.setStart(node, match.index);
@@ -625,6 +631,10 @@ for (const width of widths)
       await expect(left(page, "landing")).toHaveText(text.unknown);
       await expect(left(page, "analytics")).toHaveText(text.reached);
       await expect(left(page, "docs")).toHaveText(text.docsLeft);
+      // Two rows may say the same of their limits; the link names its project.
+      await expect(line(page, "payments", "limit")).toHaveAccessibleName(
+        text.payments.limit,
+      );
 
       const wide = width !== 390;
       const counts = row(page, "payments").locator(".project-now-counts");
@@ -652,8 +662,13 @@ for (const width of widths)
 
       const fold = summary(page).getByRole("button", { name: text.without });
       await expect(fold).toHaveAttribute("aria-expanded", "false");
+      const folded = (["archive", "notes", "sandbox"] as const).map((name) =>
+        summary(page).locator(`[data-project="${name}"]`),
+      );
+      for (const project of folded) await expect(project).toBeHidden();
       await frame(page, info, `nine-${at}`, width);
       await fold.click();
+      for (const project of folded) await expect(project).toBeVisible();
       await expect(summary(page).locator(".project-now-names a")).toHaveText([
         "archive",
         "notes",
@@ -712,16 +727,18 @@ for (const width of widths)
       await expect(summary(page).locator("p")).toHaveText(text.none);
       await frame(page, info, `none-${at}`, width);
       await summary(page).getByRole("link", { name: text.projects }).click();
-      await expect
-        .poll(() => new URL(page.url()).searchParams.get("section"))
-        .not.toBe("overview");
+      // The list of projects itself, empty here; it is the address without a
+      // section.
+      await expect(page.locator("#projects .empty-list")).toBeVisible();
+      await expect(summary(page)).toHaveCount(0);
+      expect(new URL(page.url()).searchParams.get("section")).toBeNull();
     });
 
     test(`what is not known of the limits is said, ${at}`, async ({
       page,
     }, info) => {
       const setup = setupOf(
-        ["payments", "bot", "shop", "docs"],
+        ["payments", "bot", "shop", "docs", "analytics"],
         [
           tab("payments", 1, "dev-1", "running"),
           tab("payments", 2, "dev-2", "running"),
@@ -730,6 +747,7 @@ for (const width of widths)
           tab("shop", 2, "dev-2", "waiting_input"),
           tab("bot", 1, "Агент", "running", { state: "lost" }, "codex"),
           tab("docs", 1, "dev-1", "running"),
+          tab("analytics", 1, "dev-1", "running"),
         ],
         [task("shop", 1, "SHOP-7", "Корзина на телефоне")],
         [
@@ -742,6 +760,14 @@ for (const width of widths)
             "claude_code",
             ["shop"],
             [limitWindow("five_hour", 64)],
+            "stale",
+          ),
+          account(
+            6,
+            "Claude of the analytics team",
+            "claude_code",
+            ["analytics"],
+            [limitWindow("five_hour", 100, { reached: true })],
             "stale",
           ),
         ],
@@ -759,9 +785,18 @@ for (const width of widths)
       await expect(line(page, "payments", "works")).toContainText(text.noTask);
       await expect(line(page, "shop", "stands")).toContainText(text.stopped);
       await expect(line(page, "bot", "stands")).toHaveText(text.lost);
-      if (width !== 390) {
+      // An old value never passes for the current one, on a phone either.
+      await expect(left(page, "shop")).toHaveText(text.outdated);
+      await expect(left(page, "analytics")).toHaveText(text.outdatedReached);
+      for (const name of ["shop", "analytics"] as const)
+        await expect(
+          left(page, name).locator(".project-now-stale"),
+        ).toBeVisible();
+      if (width === 390) {
+        await expect(basis(page, "shop")).toBeHidden();
+      } else {
         await expect(basis(page, "payments").last()).toHaveText(text.mixed);
-        await expect(basis(page, "shop").first()).toHaveText(text.outdated);
+        await expect(basis(page, "shop")).toHaveText([text.outdatedBasis]);
       }
       await frame(page, info, `limits-${at}`, width);
     });
@@ -841,15 +876,16 @@ for (const width of [390, 1440] as const)
       ).toHaveAttribute("data-terminal", tabId("bot", 1));
       await back();
 
-      const limit = line(page, "payments", "limit");
-      const href = (await limit.getAttribute("href"))!;
-      expect(href).toContain(idOf("payments"));
-      await limit.click();
-      await expect
-        .poll(() => new URL(page.url()).href)
-        .toBe(new URL(href, page.url()).href);
-      await expect(summary(page)).toHaveCount(0);
+      // «Лимиты», narrowed to this very project.
+      await line(page, "payments", "limit").click();
+      await expect(
+        page.locator('[data-usage="limits"] .usage-scope-name'),
+      ).toHaveText(names.payments);
+      const { searchParams } = new URL(page.url());
+      expect(searchParams.get("section")).toBe("limits");
+      expect(searchParams.get("scope")).toBe(idOf("payments"));
       await back();
+      await expect(line(page, "payments", "limit")).toBeFocused();
 
       // The line of projects without agents is as it was left.
       const fold = summary(page).getByRole("button", { name: text.without });
@@ -886,5 +922,9 @@ test("only the accounts of projects with a row are read, each once", async ({
   await expect(row(page, "shop").locator(".project-now-counts")).toHaveText(
     "1 встал · 1 работает",
   );
-  expect(await read()).toEqual(unread);
+  // With its first agent «archive» gets a row, and its account is read. A read
+  // that the move asked for would stand before this one.
+  await publishTerminal(page, tab("archive", 1, "dev-1", "running"));
+  await expect(line(page, "archive", "works")).toBeVisible();
+  await expect.poll(read).toEqual([uuid(6, 4), uuid(6, 7), uuid(6, 9)]);
 });
