@@ -708,6 +708,11 @@ export const en = {
       byPlanNone: "By the project plan: no account has room now",
       planPick: (client: string, model: string) =>
         `The plan picks the client and the model: ${client}, ${model}.`,
+      /** ADE-582: the core names nobody, and the plan can give any client. */
+      planPicks: "The plan picks",
+      newPair: (pair: string) => `Client and model: ${pair}.`,
+      /** In a replacement the person picks the client. */
+      planModel: (model: string) => `The plan picks the model: ${model}.`,
       newByPlan: (account: string) =>
         `Starts on “${account}” by the project plan`,
       newChosen: (account: string) =>
@@ -5355,7 +5360,7 @@ export const en = {
         clientDefault: (client: string) => `Default model of ${client}`,
       },
       byPlan: "By the project's plan",
-      byPlanHelp: "The plan picks the model and effort.",
+      byPlanHelp: "The plan picks the client, the model and the effort.",
       ownAccount: (plan: boolean) =>
         `The role will start on this account.${plan ? " You can return it to the plan when you start it." : ""}`,
       roleKey: "Role key (pm, lead or a worker slug)",

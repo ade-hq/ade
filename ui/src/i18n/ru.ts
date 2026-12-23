@@ -709,6 +709,11 @@ export const ru: typeof en = {
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
       planPick: (client: string, model: string) =>
         `Клиента и модель выберет план: ${client}, ${model}.`,
+      /** ADE-582: the core names nobody, and the plan can give any client. */
+      planPicks: "Выберет план",
+      newPair: (pair: string) => `Клиент и модель: ${pair}.`,
+      /** In a replacement the person picks the client. */
+      planModel: (model: string) => `Модель выберет план: ${model}.`,
       newByPlan: (account: string) =>
         `Начнётся на «${account}» по плану проекта`,
       newChosen: (account: string) =>
@@ -5399,7 +5404,7 @@ export const ru: typeof en = {
         clientDefault: (client: string) => `Модель по умолчанию ${client}`,
       },
       byPlan: "По плану проекта",
-      byPlanHelp: "Модель и усилие выберет план.",
+      byPlanHelp: "Клиента, модель и усилие выберет план.",
       ownAccount: (plan: boolean) =>
         `Роль будет запускаться на этом аккаунте.${plan ? " Вернуть её на план можно при запуске." : ""}`,
       roleKey: "Ключ роли (pm, lead или ключ воркера)",

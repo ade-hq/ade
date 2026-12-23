@@ -6,6 +6,7 @@ import {
   choiceReason,
   launchErrorText,
   launchLine,
+  newSessionPair,
   planItem,
   refusedBeforePress,
   shownAccount,
@@ -178,4 +179,22 @@ test("an account that changed names both", () => {
 test("a reason the app has no words for is still a sentence", () => {
   expect(choiceReason("something_new", null)).toBe(text.reasons.unavailable);
   expect(choiceReason("vendor_limit_reached", null)).toBe(text.reasons.limit);
+});
+
+test("a new session runs the plan's client and model, or the chosen account's client", () => {
+  const role = { client: "codex", model: "gpt-5.6" } as const;
+  const next = { client: "claude_code", model: "claude-opus-5-6" } as const;
+  const byPlan = { ...preview("a"), next } as LaunchPreview;
+  expect(newSessionPair(byPlan, role)).toEqual(next);
+  expect(newSessionPair(preview(null), role)).toBeUndefined();
+  expect(newSessionPair(undefined, role)).toBeUndefined();
+  // The chosen account is Codex: the role's own model goes with its own client only.
+  const chosen = { ...preview("a", {}), next } as LaunchPreview;
+  expect(newSessionPair(chosen, role)).toEqual(role);
+  expect(newSessionPair(chosen, next)).toEqual({
+    client: "codex",
+    model: null,
+  });
+  const other = { ...preview("a", { applies: false }), next } as LaunchPreview;
+  expect(newSessionPair(other, role)).toEqual(next);
 });

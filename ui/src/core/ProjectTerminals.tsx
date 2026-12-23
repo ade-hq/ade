@@ -254,6 +254,11 @@ export function createProjectTerminals(
     roleId: string;
     error: unknown;
   }>();
+  // ADE-582: the refusal of a role's start, shown under its row.
+  const [startRefused, setStartRefused] = createSignal<{
+    key: string;
+    error: unknown;
+  }>();
   // ADE-506: only the starts a person makes here set it. Recovery, a move, a
   // handover, another agent and another window start agents without it.
   const [startedAgent, setStartedAgent] = createSignal<StartedAgent>();
@@ -485,6 +490,8 @@ export function createProjectTerminals(
           .catch((error: unknown) => {
             if ("go_on" in args && args.go_on && "role_id" in args)
               setGoOnRefused({ roleId: args.role_id, error });
+            if (op === "agent.start" && "role" in args)
+              setStartRefused({ key: args.role.key, error });
             throw error;
           });
         if ("terminal" in result) {
@@ -721,6 +728,13 @@ export function createProjectTerminals(
     operationError,
     /** Why the role's restart after its limit was refused: its header says so. */
     goOnRefusal: (roleId: string) => goOnRefusal(roleId),
+    /** Why the last start of the role was refused, until another operation ends. */
+    startRefusal(key: string) {
+      const refused = startRefused();
+      return refused?.key === key && action.error() === refused.error
+        ? refused.error
+        : undefined;
+    },
     activity,
     attemptedAgent,
     attemptedLaunch,
