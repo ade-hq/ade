@@ -234,3 +234,35 @@ for (const width of [390, 1024, 1200, 1440]) {
     });
   });
 }
+
+const sentences = {
+  ru: "Создание картинок и видео, автоматизации OpenCode и публикация файлов в OpenCode Console в adehq выключены.",
+  en: "Image and video generation, OpenCode automations and publishing files to OpenCode Console are off in adehq.",
+};
+
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 1440]) {
+    test(`frame of the OpenCode card, ${language}, ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.addInitScript((chosen) => {
+        localStorage.setItem("ade.ui.language.v1", chosen);
+      }, language);
+      await addCoreBridge(page, coreBridge, {});
+      await page.goto("/?section=settings&settings=accounts");
+      await expect(page.locator("html")).toHaveAttribute("lang", language);
+      const card = page.locator(
+        'section.accounts-client[data-client="open_code2"]',
+      );
+      await expect(card.getByText(sentences[language])).toBeVisible();
+      await card.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`card-${language}-${width}-page.png`),
+      });
+      await shot(card, {
+        path: info.outputPath(`card-${language}-${width}.png`),
+      });
+    });
+  }
+}
