@@ -57,11 +57,13 @@ pub struct Members {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum UnitState {
     /// Proven empty by a complete check made after the stop: the cgroup's `cgroup.events` reads
-    /// `populated 0` (which covers its whole subtree), or the job's `ActiveProcesses` is 0.
+    /// `populated 0` (which covers its whole subtree), the job's `ActiveProcesses` is 0, or on
+    /// macOS the proof of an empty session and groups (1.5.1).
     Empty,
     /// Proven: this many members live (cgroup or job).
     Live { members: usize },
-    /// Session mode: nothing found, which does not prove the unit is empty.
+    /// Session mode: nothing found, which does not prove the unit is empty; on macOS the proof of
+    /// 1.5.1 failed or did not finish.
     NoneFound,
     /// Session mode: these members were found.
     Found { members: Vec<ProcessIdentity> },

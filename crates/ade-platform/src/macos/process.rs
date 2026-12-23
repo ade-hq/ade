@@ -19,6 +19,11 @@ use crate::{
 };
 
 const SAMPLE: Duration = Duration::from_millis(15);
+/// How long a stop that found no member keeps checking before it settles for `NoneFound`, so a
+/// zombie launchd has not reaped yet does not decide the answer (platform.md 1.5.1, Mac-3).
+const EMPTY_PROOF_SETTLE: Duration = Duration::from_millis(200);
+/// Full listings the proof of an empty unit makes one after the other (platform.md 1.5.1, step 3).
+const SESSION_LISTINGS: usize = 2;
 
 #[derive(Default)]
 struct Registry(Mutex<Vec<Weak<Tree>>>);
@@ -76,6 +81,7 @@ impl Host {
             started: info.started,
             containment: Containment::Session { sid: pid, tty },
             tty,
+            lineage: Mutex::new(Lineage::of_root(pid, info.started)),
             watch,
             child: Mutex::new(child),
             status: Mutex::new(None),
@@ -100,6 +106,40 @@ pub(super) struct Pipes {
     stderr: Option<ChildStderr>,
 }
 
+/// What any check of one tree has seen, kept for the proof of an empty unit (platform.md 1.5.1).
+#[derive(Clone)]
+struct Lineage {
+    /// Members by pid and start time.
+    members: HashSet<(u32, u128)>,
+    /// Process groups of those members.
+    groups: HashSet<u32>,
+    /// Sessions of those members.
+    sessions: HashSet<u32>,
+}
+
+impl Lineage {
+    /// The root leads its own session and group from `setsid` at spawn, so both ids are its pid.
+    fn of_root(pid: u32, started: u128) -> Self {
+        Self {
+            members: HashSet::from([(pid, started)]),
+            groups: HashSet::from([pid]),
+            sessions: HashSet::from([pid]),
+        }
+    }
+
+    fn remember(&mut self, members: &[ProcInfo]) {
+        for info in members {
+            self.members.insert((info.pid, info.started));
+            if info.group != 0 {
+                self.groups.insert(info.group);
+            }
+            if let Some(session) = session_of(info.pid) {
+                self.sessions.insert(session);
+            }
+        }
+    }
+}
+
 pub(super) struct Tree {
     boot: BootId,
     trace: Arc<Trace>,
@@ -108,6 +148,7 @@ pub(super) struct Tree {
     started: u128,
     containment: Containment,
     tty: Option<u64>,
+    lineage: Mutex<Lineage>,
     watch: Option<ExitWatch>,
     child: Mutex<Child>,
     status: Mutex<Option<ExitStatus>>,
@@ -235,10 +276,42 @@ impl Tree {
         {
             members.push(root);
         }
+        self.lineage
+            .lock()
+            .expect("tree lineage poisoned")
+            .remember(&members);
         (members, finished && stats.finished)
     }
 
-    fn unit_from(&self, members: Vec<ProcInfo>, finished: bool) -> UnitState {
+    /// `NoneFound` becomes `Empty` only by the proof of platform.md 1.5.1, finished by `deadline`.
+    fn unit_from(&self, members: Vec<ProcInfo>, finished: bool, deadline: Instant) -> UnitState {
+        let unit = self.found_from(members, finished);
+        if matches!(unit, UnitState::NoneFound) && self.proves_empty(deadline) {
+            UnitState::Empty
+        } else {
+            unit
+        }
+    }
+
+    /// The four steps of platform.md 1.5.1, in order. False when any step fails or passes the
+    /// deadline: a wrong `Empty` would let the core resume a session that something still writes.
+    fn proves_empty(&self, deadline: Instant) -> bool {
+        if self.try_status().is_none() {
+            return false;
+        }
+        let lineage = self.lineage.lock().expect("tree lineage poisoned").clone();
+        let gone = |&(pid, started): &(u32, u128)| {
+            Instant::now() < deadline && matches!(read_matching(pid, started), Ok(None))
+        };
+        lineage.members.iter().all(gone)
+            && (0..SESSION_LISTINGS).all(|_| sessions_empty(&lineage.sessions, deadline))
+            && lineage
+                .groups
+                .iter()
+                .all(|&group| Instant::now() < deadline && group_gone(group))
+    }
+
+    fn found_from(&self, members: Vec<ProcInfo>, finished: bool) -> UnitState {
         if !members.is_empty() {
             UnitState::Found {
                 members: members
@@ -415,22 +488,34 @@ impl Tree {
 
     fn wait_for_unit(&self, timeout: Duration, seen: &mut Vec<ProcInfo>) -> UnitState {
         let start = Instant::now();
+        let mut settle_until = None;
         loop {
             let _ = self.wait_activity(-1, Some(Duration::ZERO));
             let left = timeout.saturating_sub(start.elapsed());
-            let unit = if left.is_zero() {
+            let unit = if left.is_zero() && settle_until.is_some() {
+                // An earlier check after the reap found nothing; only the proof is missing.
+                return UnitState::NoneFound;
+            } else if left.is_zero() {
                 UnitState::Unknown {
                     reason: "process unit still live or unreadable at stop deadline",
                 }
             } else {
-                let (members, finished) =
-                    self.snapshot_with_seen(Instant::now() + left.min(MEMBERS_BOUND), seen);
-                self.unit_from(members, finished)
+                let deadline = Instant::now() + left.min(MEMBERS_BOUND);
+                let (members, finished) = self.snapshot_with_seen(deadline, seen);
+                self.unit_from(members, finished, deadline)
             };
-            if (self.try_status().is_some() && matches!(unit, UnitState::NoneFound))
+            if self.try_status().is_some() && matches!(unit, UnitState::NoneFound) {
+                settle_until.get_or_insert(Instant::now() + EMPTY_PROOF_SETTLE);
+            }
+            if matches!(unit, UnitState::Empty)
+                || settle_until.is_some_and(|until| Instant::now() >= until)
                 || timeout.saturating_sub(start.elapsed()).is_zero()
             {
-                return unit;
+                return match unit {
+                    // A check that could not finish does not undo an earlier one that found nothing.
+                    UnitState::Unknown { .. } if settle_until.is_some() => UnitState::NoneFound,
+                    unit => unit,
+                };
             }
             let pause = timeout.saturating_sub(start.elapsed()).min(SAMPLE);
             if self.try_status().is_some() {
@@ -449,7 +534,7 @@ impl Tree {
         let first_result = self.signal_members(first, &seen);
         if !forced {
             let unit = self.wait_for_unit(grace.saturating_sub(begun.elapsed()), &mut seen);
-            if matches!(unit, UnitState::NoneFound) {
+            if matches!(unit, UnitState::NoneFound | UnitState::Empty) {
                 return Ok(StopReport {
                     root: self.try_status().unwrap_or(ExitStatus::Unknown),
                     forced: false,
@@ -475,6 +560,48 @@ fn kill_group(group: u32, signal: i32) -> io::Result<()> {
     let group = positive_pid(group)?;
     // SAFETY: the caller has identified this group. A positive id addresses only that group.
     cvt(unsafe { libc::killpg(group, signal) }).map(drop)
+}
+
+/// The session of a live pid; `None` when it has ended or cannot be read.
+fn session_of(pid: u32) -> Option<u32> {
+    let pid = positive_pid(pid).ok()?;
+    // SAFETY: getsid reads one process's session id and has no memory effects.
+    let session = cvt(unsafe { libc::getsid(pid) }).ok()?;
+    u32::try_from(session).ok()
+}
+
+/// Step 3 of platform.md 1.5.1: one full listing holds no process of these sessions. `getsid`
+/// checks no permission, so other users' processes count. `ESRCH` means the pid has ended; any
+/// other failure, a partial listing or the deadline proves nothing.
+fn sessions_empty(sessions: &HashSet<u32>, deadline: Instant) -> bool {
+    let Ok(pids) = libproc::all_pids(deadline) else {
+        return false;
+    };
+    for pid in pids.into_iter().filter(|&pid| pid > 0) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        // SAFETY: getsid reads one process's session id and has no memory effects.
+        match cvt(unsafe { libc::getsid(pid) }) {
+            Ok(session) if u32::try_from(session).is_ok_and(|id| sessions.contains(&id)) => {
+                return false;
+            }
+            Ok(_) => {}
+            Err(error) if gone(&error) => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Step 4 of platform.md 1.5.1: only `ESRCH` proves that no such group exists. `EPERM` means it
+/// still holds a zombie or a process this user may not signal.
+fn group_gone(group: u32) -> bool {
+    let Ok(group) = positive_pid(group) else {
+        return false;
+    };
+    // SAFETY: signal 0 delivers nothing; a positive id addresses only that group.
+    matches!(cvt(unsafe { libc::killpg(group, 0) }), Err(error) if gone(&error))
 }
 
 fn read_matching(pid: u32, started: u128) -> io::Result<Option<ProcInfo>> {
@@ -548,8 +675,9 @@ impl ProcessTree for ProcessHandle {
     }
 
     fn unit(&self) -> Result<UnitState, PlatformError> {
-        let (members, finished) = self.tree.snapshot(Instant::now() + MEMBERS_BOUND);
-        Ok(self.tree.unit_from(members, finished))
+        let deadline = Instant::now() + MEMBERS_BOUND;
+        let (members, finished) = self.tree.snapshot(deadline);
+        Ok(self.tree.unit_from(members, finished, deadline))
     }
 
     fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError> {
