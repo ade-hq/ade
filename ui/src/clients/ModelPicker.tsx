@@ -66,8 +66,6 @@ export function ModelPicker(props: {
   onModel: (value: string) => void;
   onEffort?: (value: string) => void;
   disabled?: boolean;
-  /** The plan sets both: they stand locked, and a choice made here comes back after it. */
-  planned?: boolean;
   modelName?: string;
   effortName?: string;
   describedBy?: string;
@@ -78,11 +76,7 @@ export function ModelPicker(props: {
   const modelId = createUniqueId();
   const customId = createUniqueId();
   const effortId = createUniqueId();
-  const [typing, setEditing] = createSignal(false);
-  const editing = () => typing() && !props.planned;
-  const chosen = () => (props.planned ? "" : props.model);
-  const chosenEffort = () => (props.planned ? "" : props.effort);
-  const disabled = () => props.disabled || props.planned;
+  const [editing, setEditing] = createSignal(false);
   const [effortFocused, setEffortFocused] = createSignal(false);
   const [refreshFocused, setRefreshFocused] = createSignal(false);
   // A press elsewhere takes the focus: what stands for it goes after the press.
@@ -183,12 +177,12 @@ export function ModelPicker(props: {
     const factor = Math.max(price, baseline) / Math.min(price, baseline);
     return text.priceDifference(price > baseline, factor);
   };
-  const current = () => models().find((item) => item.id === chosen());
+  const current = () => models().find((item) => item.id === props.model);
   const selection = () =>
-    editing() ? other : chosen() ? listed(chosen()) : "";
+    editing() ? other : props.model ? listed(props.model) : "";
   const efforts = () => {
-    if (props.live && (chosen() || editing()) && !current()) return [];
-    const selected = chosen() || defaultModel();
+    if (props.live && (props.model || editing()) && !current()) return [];
+    const selected = props.model || defaultModel();
     return (
       models().find((item) => item.id === selected)?.efforts ??
       sourcedOptions()?.efforts ??
@@ -196,7 +190,7 @@ export function ModelPicker(props: {
     );
   };
   const savedEffort = () => {
-    const value = chosenEffort();
+    const value = props.effort;
     return value && !efforts().includes(value) ? value : undefined;
   };
   const effortOptions = () => {
@@ -226,10 +220,8 @@ export function ModelPicker(props: {
     props.onModel(custom ? "" : value.slice(6));
     if (custom) onSettled(() => input?.focus());
   };
-  // The plan's model is not this client's own one.
-  const namedDefault = () => (props.planned ? undefined : defaultModel());
   const defaultLabel = () => {
-    const model = namedDefault();
+    const model = defaultModel();
     return model ? text.namedDefault(modelName(model)) : text.default;
   };
   return (
@@ -254,7 +246,7 @@ export function ModelPicker(props: {
               value: "",
               label: defaultLabel(),
               hint: priceHint(defaultModel() ?? "", defaultPrice()),
-              description: namedDefault() ?? undefined,
+              description: defaultModel() ?? undefined,
             },
             ...models().map((model) => ({
               value: listed(model.id),
@@ -262,14 +254,14 @@ export function ModelPicker(props: {
               hint: priceHint(model.id, model.output_micros_per_mtok),
               description: model.id,
             })),
-            ...(chosen() && !editing() && !current()
+            ...(props.model && !editing() && !current()
               ? [
                   {
-                    value: listed(chosen()),
-                    label: modelName(chosen()),
+                    value: listed(props.model),
+                    label: modelName(props.model),
                     // Without a list there is nothing to miss it in.
                     hint: source() ? text.notListed : undefined,
-                    description: chosen(),
+                    description: props.model,
                     disabled: true,
                   },
                 ]
@@ -277,7 +269,7 @@ export function ModelPicker(props: {
             { value: other, label: text.other },
           ]}
           onChange={chooseModel}
-          disabled={disabled()}
+          disabled={props.disabled}
         />
         <Show when={editing()}>
           <label for={customId}>{text.custom}</label>
@@ -286,18 +278,18 @@ export function ModelPicker(props: {
             id={customId}
             class="role-input"
             name={props.modelName}
-            value={chosen()}
+            value={props.model}
             maxlength={200}
             autocomplete="off"
             autocapitalize="off"
             spellcheck={false}
             required
-            disabled={disabled()}
+            disabled={props.disabled}
             onInput={(event) => props.onModel(event.currentTarget.value)}
           />
         </Show>
         <Show when={!editing() && props.modelName}>
-          <input type="hidden" name={props.modelName} value={chosen()} />
+          <input type="hidden" name={props.modelName} value={props.model} />
         </Show>
       </div>
       <Show
@@ -327,10 +319,10 @@ export function ModelPicker(props: {
             onClose={() => props.live?.setOpen("effort", false)}
             anchored={props.anchored}
             name={props.effortName}
-            value={chosenEffort() ?? ""}
+            value={props.effort ?? ""}
             options={effortOptions()}
             onChange={(value) => props.onEffort?.(value)}
-            disabled={disabled()}
+            disabled={props.disabled}
           />
         </div>
       </Show>
