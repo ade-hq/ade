@@ -34,7 +34,6 @@ import {
   namedArgs,
   shownArgs,
 } from "./launch-account";
-import { ErrorMessage } from "./parts";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
@@ -44,6 +43,7 @@ import {
 } from "./RoleControl";
 import { roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
+import { StartError } from "./StartError";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
@@ -804,7 +804,7 @@ export function CoreRoster(props: {
           !props.adding && waiting().length > 0 && props.controls.action.error()
         }
       >
-        {(error) => <ErrorMessage error={error()} />}
+        {(error) => <StartError controls={props.controls} error={error()} />}
       </Show>
     </section>
   );
