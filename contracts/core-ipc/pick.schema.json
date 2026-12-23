@@ -550,6 +550,7 @@
       ],
       "properties": {
         "slowed_from": {"$ref":"#/$defs/slowed_from"},
+        "own": {"$ref":"#/$defs/tuple"},
         "decision_id": {"$ref":"common.schema.json#/$defs/Uuid7"},
         "at": {"type":"string","format":"date-time"},
         "op_id": {"$ref":"common.schema.json#/$defs/Uuid7"},

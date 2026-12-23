@@ -1,5 +1,7 @@
 //! Policy fixtures, snapshot cases as tables, and the snapshot as the store gives it.
 
+mod own_pair;
+
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 

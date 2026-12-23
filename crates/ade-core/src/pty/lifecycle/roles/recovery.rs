@@ -780,18 +780,23 @@ impl Manager {
         let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
         excluded.extend(managed_plan::needing_person(service, store, plan)?);
         let (kind, review) = managed_plan::active_route(store, &exact.role)?;
-        let asked = managed_plan::history::Asked::recovery(
-            &store.lock().expect("store poisoned"),
-            duty.map(|(_, receipt)| &receipt.request.principal),
-            op_id,
-            &exact.role,
-        )?;
+        let (asked, mut request) = {
+            let db = store.lock().expect("store poisoned");
+            let asked = managed_plan::history::Asked::recovery(
+                &db,
+                duty.map(|(_, receipt)| &receipt.request.principal),
+                op_id,
+                &exact.role,
+            )?;
+            let request = managed_plan::successor(&db, &exact.role, kind, &exact.source)?;
+            (asked, request)
+        };
         loop {
             let pick = match managed_plan::choose(
                 service,
                 store,
                 plan.clone(),
-                managed_plan::successor(&exact.role, kind, &exact.source, true),
+                request.clone(),
                 review.clone(),
                 exact.location.cwd.as_path(),
                 (excluded.clone(), Some(asked.clone())),
@@ -838,6 +843,9 @@ impl Manager {
                     if cause.code == ErrorCode::MoveNotSupported
                         || cause.code == ErrorCode::NotResumable =>
                 {
+                    if managed_plan::start_fresh_on(&mut request, &pick) {
+                        continue;
+                    }
                     self.managed_handover(
                         service,
                         store,

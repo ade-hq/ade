@@ -98,6 +98,27 @@ impl Store {
         })
     }
 
+    /// The choice that a generation was started with, if the plan made one.
+    pub(crate) fn pick_decision_of(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<DecisionRecord>, StoreError> {
+        let record = read_one(
+            &self.connection,
+            "SELECT data FROM pick_history
+             WHERE op_id IS NOT NULL AND decision_id =
+               (SELECT json_extract(launch, '$.decision_id') FROM generations
+                WHERE terminal_id = ?1 AND n = ?2)",
+            params![terminal, sqlite_integer(generation)?],
+            |row| super::entities::from_json(row, "data"),
+        )?;
+        Ok(match record {
+            Some(HistoryRecord::Decision(decision)) => Some(*decision),
+            _ => None,
+        })
+    }
+
     /// The choice an operation was admitted with. A refused one is not found by its operation.
     pub fn pick_decision_for_op(&self, op: Uuid) -> Result<Option<DecisionRecord>, StoreError> {
         let record = read_one(
@@ -587,6 +608,7 @@ mod tests {
                 },
             },
             slowed_from: None,
+            own: None,
             considered: Vec::new(),
             excluded_makers: Vec::new(),
         };
