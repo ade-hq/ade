@@ -30,6 +30,7 @@ import {
   type RoleTask,
 } from "../core/CoreRoster";
 import { describeError } from "../core/errors";
+import { HookStatusChip } from "../core/HookStatusLine";
 import {
   createProjectTerminals,
   type ProjectTerminalActions,
@@ -106,6 +107,8 @@ function RosterRow(props: {
   activity: string;
   unreadMail?: boolean;
   unreadMailCount?: number;
+  /** The tab of a role that has one, for its hook status. */
+  terminal?: Common_Terminal;
 }) {
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
@@ -132,6 +135,12 @@ function RosterRow(props: {
       </span>
       <AgentRowName id={nameId} name={props.name}>
         <UnreadMail shown={props.unreadMail} count={props.unreadMailCount} />
+        <Show when={props.terminal}>
+          {(terminal) => (
+            // This roster has no «Запуск не подтверждён» of its own.
+            <HookStatusChip terminal={terminal()} launchNoticeShown={false} />
+          )}
+        </Show>
       </AgentRowName>
       <span id={detailsId} class="agent-row-details">
         <span class="agent-row-model" {...modelIdAttributes(props.modelId)}>
@@ -304,6 +313,7 @@ function CoreTabRow(props: {
         state={roleStateLabel(props.terminal)}
         unreadMail={props.terminal.unread_mail}
         unreadMailCount={props.terminal.unread_mail_count}
+        terminal={props.terminal}
         task={props.task}
         activity=""
       />

@@ -566,3 +566,21 @@
   font-weight: 600;
   white-space: nowrap;
 }
+
+/* ADE-413: a role whose work ADE cannot see, beside its name in a roster. */
+.hook-status-chip {
+  padding: 0.125rem 0.5rem;
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+/* The possible causes, under the header's line once asked for. */
+.hook-status > ul {
+  flex-basis: 100%;
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  list-style: disc;
+}

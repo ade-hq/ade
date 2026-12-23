@@ -529,6 +529,7 @@ export type WaitingFixture = {
 /** What a test does in the page's core, as another window or the core would. */
 type WaitingAction = "answer" | "recover";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
+type TerminalProbe = (terminal: Common_Terminal) => void;
 
 export type ControlSetup = {
   waiting?: WaitingFixture;
@@ -575,6 +576,10 @@ export type ControlSetup = {
   launches?: ("started" | "package_unavailable")[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
   dialogueTurn?: Result<"dialogue.turn">["current"];
+  /** The whole answer to `dialogue.read`, in place of the two around it. */
+  dialogueRead?: Result<"dialogue.read">;
+  /** The last limit readings of these accounts, by account id. */
+  limits?: Partial<Record<string, Common_Account["limits"]>>;
   /** What the session's record says; without it the record is missing. */
   dialogueItems?: Result<"dialogue.read">["items"];
   /** Observe these searches and hold the first refusal for the first text. */
@@ -960,6 +965,12 @@ function controlBridge(setup: BridgeSetup) {
     } else waiting?.failing.clear();
   };
   Object.assign(window, { ADE_CONTROL_WAITING: probe });
+  const publishTab: TerminalProbe = (terminal) => {
+    const at = setup.terminals.findIndex((item) => item.id === terminal.id);
+    setup.terminals[at] = terminal;
+    publish("terminal.updated", { terminal });
+  };
+  Object.assign(window, { ADE_CONTROL_TERMINAL: publishTab });
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (
@@ -1036,6 +1047,7 @@ function controlBridge(setup: BridgeSetup) {
           approval: null,
         });
       case "dialogue.read":
+        if (setup.dialogueRead) return reply(id, setup.dialogueRead);
         if (setup.dialogueTurn === undefined) break;
         if (setup.dialogueItems)
           return reply(id, {
@@ -1343,7 +1355,12 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     phoneOps,
     accounts: accounts.map((item) => {
       const overage = setup.overage?.[item.id];
-      return overage ? { ...item, overage } : item;
+      const limits = setup.limits?.[item.id];
+      return {
+        ...item,
+        ...(overage ? { overage } : {}),
+        ...(limits ? { limits } : {}),
+      };
     }),
   });
 }
@@ -1379,6 +1396,17 @@ export async function waitingCore(
         window as unknown as { ADE_CONTROL_WAITING: WaitingProbe }
       ).ADE_CONTROL_WAITING(action, id),
     { action, id },
+  );
+}
+
+/** The core publishes a tab as it is now: restarted, lost, another state. */
+export function publishTerminal(page: Page, terminal: Common_Terminal) {
+  return page.evaluate(
+    (terminal) =>
+      (
+        window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
+      ).ADE_CONTROL_TERMINAL(terminal),
+    terminal,
   );
 }
 
