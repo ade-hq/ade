@@ -10,12 +10,17 @@ import {
 } from "solid-js";
 import schema from "../../../contracts/core-ipc/pick-policy.schema.json";
 import defaultPolicy from "../../../crates/ade-core/src/pick/default-policy.json";
-import { createModelOptions, effortLabel } from "../clients/ModelPicker";
+import {
+  createModelOptions,
+  effortLabel,
+  heldModelOptions,
+} from "../clients/ModelPicker";
 import { modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { ChevronDown, TrashIcon } from "../shell/icons";
+import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 
 const text = strings.core.pickPolicy;
@@ -53,8 +58,12 @@ type Catalogs = ReadonlyMap<
 function createRuleSuggestions(
   accounts: () => AccountActions | null,
   client: Common_AccountClient,
+  hold: Hold,
 ) {
-  const live = createModelOptions(accounts, () => ({ client }));
+  const live = heldModelOptions(
+    createModelOptions(accounts, () => ({ client })),
+    hold,
+  );
   const suggestions = createMemo(() => {
     const options = live.options();
     const catalog = options?.catalog;
@@ -666,12 +675,14 @@ export function PickRuleForm(props: {
   disabled: boolean;
   manualEditor: ManualEditor;
   issue?: RuleIssue;
+  /** Keeps the rows as they are drawn while the form is pressed. */
+  hold: Hold;
   onChange: (policy: Policy) => void;
 }) {
   const catalogs = new Map(
     clients.map((client) => [
       client,
-      createRuleSuggestions(props.accounts, client),
+      createRuleSuggestions(props.accounts, client, props.hold),
     ]),
   );
   const tables = () =>

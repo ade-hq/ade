@@ -247,6 +247,12 @@
   font-size: var(--text-xs);
 }
 
+.press-note {
+  margin-block: var(--space-2) 0;
+  font-size: var(--text-xs);
+  scroll-margin-block: var(--space-3);
+}
+
 .core-form-actions {
   display: flex;
   flex-wrap: wrap;

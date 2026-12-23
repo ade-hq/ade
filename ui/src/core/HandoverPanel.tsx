@@ -18,7 +18,11 @@ import type { JSX } from "@solidjs/web";
 import { createStarts, type Start } from "../accounts/StartAccounts";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
-import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
+import {
+  ModelPicker,
+  createModelOptions,
+  heldModelOptions,
+} from "../clients/ModelPicker";
 import type { Args } from "../ipc/wire";
 import type {
   Common_Account,
@@ -29,6 +33,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
+import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
@@ -116,49 +121,6 @@ function clientReason(start: Start | undefined): string | undefined {
     default:
       return text.clientReasons.unknown;
   }
-}
-
-/** A finger's click can come this long after the finger is lifted. */
-const CLICK_WAIT_MS = 400;
-
-/**
- * A press lands on what it began on. A browser drops the click when the form
- * moves between pointer-down and pointer-up, so what the form reads meanwhile
- * is drawn after the press.
- */
-function createPress() {
-  const [pressed, setPressed] = createSignal(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const endIn = (ms: number) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => setPressed(false), ms);
-  };
-  const lifted = () => endIn(CLICK_WAIT_MS);
-  // A task later, when the click's own `change` has been handled.
-  const ended = () => endIn(0);
-  window.addEventListener("pointerup", lifted, true);
-  window.addEventListener("pointercancel", ended, true);
-  window.addEventListener("click", ended, true);
-  onCleanup(() => {
-    clearTimeout(timer);
-    window.removeEventListener("pointerup", lifted, true);
-    window.removeEventListener("pointercancel", ended, true);
-    window.removeEventListener("click", ended, true);
-  });
-  return {
-    begin: () => {
-      clearTimeout(timer);
-      setPressed(true);
-    },
-    /** `read`, with its value held while a press lasts. */
-    hold: <T,>(read: () => T): (() => T) => {
-      const held = createMemo<{ value: T }>(
-        (last) => (last && pressed() ? last : { value: read() }),
-        { equals: (a, b) => a.value === b.value },
-      );
-      return () => held().value;
-    },
-  };
 }
 
 export function HandoverPanel(props: {
@@ -371,11 +333,7 @@ export function HandoverPanel(props: {
           role_id: agent().role_id,
         },
   );
-  const modelOptions = {
-    ...readOptions,
-    options: press.hold(readOptions.options),
-    unavailable: press.hold(readOptions.unavailable),
-  };
+  const modelOptions = heldModelOptions(readOptions, press.hold);
   const recoveryScope = createMemo(
     () => ({
       client: client(),
@@ -651,8 +609,12 @@ export function HandoverPanel(props: {
       return text.estimating;
     return undefined;
   };
+  // The press sends the account the form showed; the core refuses a changed one.
+  const shownLaunch = press.hold(launch.preview);
   const send = () => {
     if (submitWhy()) return;
+    // A pause that came during the press is drawn after it.
+    if (isPaused(launch.preview()) && !isPaused(shownLaunch())) return;
     const wait = running()
       ? { wait_ms: chosenWhen() === "wait" ? WAIT_MS : 0 }
       : {};
@@ -663,12 +625,13 @@ export function HandoverPanel(props: {
           effort: effort() || null,
         };
     const owner = ownerNote().trim();
-    const next = launch.preview()?.next?.account_id;
+    const shown = shownLaunch() ?? launch.preview();
+    const next = shown?.next?.account_id;
     const planAccount = picked()
       ? { account_id: picked() }
       : picked() === "" && planned()
         ? { by_plan: true, ...(next ? { expect_account_id: next } : {}) }
-        : shownArgs(launch.preview());
+        : shownArgs(shown);
     const args: HandoverSubmit["args"] = fresh()
       ? {
           session: "new",
@@ -763,9 +726,7 @@ export function HandoverPanel(props: {
       class="core-form role-tab-settings handover-panel"
       aria-labelledby={ids.title}
       ref={(element) => props.ref?.(element)}
-      onPointerDown={(event) => {
-        if (event.button === 0) press.begin();
-      }}
+      onPointerDown={press.begin}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();

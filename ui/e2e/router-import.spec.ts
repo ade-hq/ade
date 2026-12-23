@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
@@ -1019,3 +1019,100 @@ for (const locale of ["en", "ru"] as const) {
       ).toBe(0);
     });
 }
+
+/**
+ * Scrolls the window in place under a mouse that lies still, sends its move
+ * once more from the same point, and says which rows the open list highlights
+ * meanwhile and how many moves the page itself heard.
+ */
+async function rowsOverStillMouse(
+  field: Locator,
+  mouse: { x: number; y: number },
+) {
+  return field.evaluate(async (button, { x, y }) => {
+    const rows = new Set<string>();
+    const sample = async (frames: number) => {
+      for (let frame = 0; frame < frames; frame++) {
+        await new Promise((done) => requestAnimationFrame(done));
+        const row = button.getAttribute("aria-activedescendant");
+        rows.add((row && document.getElementById(row)?.textContent) || "");
+      }
+    };
+    let moves = 0;
+    const heard = () => moves++;
+    window.addEventListener("pointermove", heard, true);
+    const scroller = button.closest('[role="dialog"], dialog')!;
+    const top = scroller.scrollTop;
+    for (const at of [top + 1, top - 1, top]) scroller.scrollTop = at;
+    await sample(60);
+    window.removeEventListener("pointermove", heard, true);
+    const under = document.elementFromPoint(x, y);
+    if (!under?.closest('[role="option"]'))
+      throw new Error("The mouse does not lie on the list");
+    under.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: x,
+        clientY: y,
+      }),
+    );
+    await sample(5);
+    return { rows: [...rows], moves };
+  }, mouse);
+}
+
+// ADE-575: WebKit repeats the last pointermove after a scroll. Only a mouse
+// that has moved takes a row, so the keys count from the list's own one.
+test("a list keeps its row over a mouse that lies still", async ({
+  page,
+  browserName,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { text, dialog, field } = await openImport(page, "ru");
+  const row = (name: string) =>
+    dialog.getByRole("option", { name, exact: true });
+  /** Opens the list by keyboard and leaves the mouse on the row. */
+  const restOn = async (list: Locator, name: string) => {
+    await list.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(list).toHaveAttribute("aria-expanded", "true");
+    const box = await row(name).boundingBox();
+    if (!box) throw new Error("The list is not drawn");
+    const mouse = {
+      x: Math.round(box.x + box.width / 2),
+      y: Math.round(box.y + box.height / 2),
+    };
+    await page.mouse.move(mouse.x, mouse.y);
+    await expect(row(name)).toHaveAttribute("data-active", "");
+    return mouse;
+  };
+
+  const kind = field(text.kind);
+  const mouse = await restOn(kind, text.kinds.prepaid);
+  await page.keyboard.press("Escape");
+  await expect(kind).toHaveAttribute("aria-expanded", "false");
+  await expect(kind).toHaveText(text.choose);
+  const reopened = async (name: string) => {
+    await page.keyboard.press("Enter");
+    await expect(kind).toHaveAttribute("aria-expanded", "true");
+    const { rows, moves } = await rowsOverStillMouse(kind, mouse);
+    if (browserName === "webkit") expect(moves).toBeGreaterThan(0);
+    expect(rows).toEqual([name]);
+  };
+  await reopened(text.choose);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(kind).toHaveText(text.kinds.subscription);
+  await reopened(text.kinds.subscription);
+  await page.keyboard.press("Escape");
+  await expect(kind).toHaveText(text.kinds.subscription);
+
+  // The keys scroll a long list under the mouse.
+  const place = field(text.project);
+  const still = await restOn(place, "Studio project 2");
+  await page.keyboard.press("End");
+  const { rows } = await rowsOverStillMouse(place, still);
+  expect(rows).toEqual(["Studio project 13"]);
+  await page.keyboard.press("Enter");
+  await expect(place).toHaveText("Studio project 13");
+});
