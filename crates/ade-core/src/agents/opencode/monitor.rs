@@ -151,9 +151,23 @@ impl Monitor {
     pub(crate) fn apply(
         &self,
         generation: &mut Generation,
+        write: impl FnMut(&[UsageRecord]) -> Result<(), crate::store::StoreError>,
+    ) -> Result<(), crate::store::StoreError> {
+        self.snapshot
+            .lock()
+            .expect("OpenCode reports poisoned")
+            .apply(&self.session, generation, write)
+    }
+}
+
+impl Snapshot {
+    fn apply(
+        &mut self,
+        session: &str,
+        generation: &mut Generation,
         mut write: impl FnMut(&[UsageRecord]) -> Result<(), crate::store::StoreError>,
     ) -> Result<(), crate::store::StoreError> {
-        let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        let snapshot = self;
         if !snapshot.records.is_empty() {
             let records = std::mem::take(&mut snapshot.records);
             let batch: Vec<_> = records.into_values().collect();
@@ -168,7 +182,7 @@ impl Monitor {
             && generation.binding.session.verification == AdapterVerification::Pending
         {
             let binding = &mut generation.binding.session;
-            binding.id = Some(self.session.clone());
+            binding.id = Some(session.to_owned());
             binding.bound_by = Some(AdapterBoundBy::Launch);
             binding.verification = AdapterVerification::Verified;
             binding.resumable = true;
@@ -519,6 +533,10 @@ mod tests {
     };
 
     use super::*;
+    use crate::{
+        agents::claude::LaunchedGeneration,
+        wire::agents::{AccountClient, AdapterBinding, AdapterSession, AdapterSessionMode},
+    };
 
     #[tokio::test]
     async fn event_connection_requires_the_pinned_ready_frame_and_bounds_pending_bytes() {
@@ -685,6 +703,40 @@ mod tests {
         .unwrap()
     }
 
+    fn generation(home: &Path) -> Generation {
+        Generation::launched(LaunchedGeneration {
+            binding: AdapterBinding {
+                role_id: "role".into(),
+                client: AccountClient::OpenCode2,
+                session_mode: AdapterSessionMode::New,
+                model: None,
+                effort: None,
+                session: AdapterSession {
+                    client: AccountClient::OpenCode2,
+                    id: None,
+                    bound_by: None,
+                    verification: AdapterVerification::Pending,
+                    resumable: false,
+                    bound_at: None,
+                },
+                state: AdapterState::Starting,
+                state_since: timestamp(1000),
+                idle_confirmed_at: None,
+                limit: None,
+                last_error: None,
+                usage: None,
+                notes: Vec::new(),
+                gate_stop: None,
+                profile: None,
+            },
+            generation: 1,
+            home: home.to_owned(),
+            previous: None,
+            prompt_passed: false,
+            reports_enabled: true,
+        })
+    }
+
     /// The routes one look reads, with the same answers every time.
     async fn serve(
         listener: TcpListener,
@@ -751,6 +803,7 @@ mod tests {
                 auto,
                 ..Snapshot::default()
             });
+            let mut role = generation(&cwd);
             for (permissions, forms, state, finished) in [
                 (permissions, forms, expected, false),
                 (&none, &none, AdapterState::WaitingInput, true),
@@ -791,13 +844,22 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                let snapshot = snapshot.lock().unwrap();
-                assert_eq!(snapshot.state, Some(state));
-                assert_eq!(
-                    matches!(snapshot.finished, Some((Turn::Succeeded, 2000))),
-                    finished
-                );
                 server.abort();
+                snapshot
+                    .lock()
+                    .unwrap()
+                    .apply("ses_fixture", &mut role, |_| Ok(()))
+                    .unwrap();
+                assert_eq!(role.binding.state, state);
+                // The end keeps its own time, not that of the answer.
+                assert_eq!(
+                    role.turn.end.as_ref().map(|end| (end.at, end.outcome)),
+                    finished.then_some((2000, TurnOutcome::Done))
+                );
+                assert_eq!(
+                    role.binding.idle_confirmed_at,
+                    finished.then(|| timestamp(2000))
+                );
             }
         }
     }
