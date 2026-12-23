@@ -304,20 +304,27 @@ fn a_shell_and_a_client_npm_installed_run_in_the_cores_terminals_on_windows() {
         codex_process::start_time(pid).is_none()
     });
 
-    let detected = reply(
-        &core,
-        &mut *socket,
-        request(6, "account.detect", json!({})),
-        |_| {},
-    );
-    let codex = detected["clients"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|info| info["client"] == "codex")
-        .unwrap();
+    let mut detect = || {
+        let message = request(6, "account.detect", json!({}));
+        let detected = reply(&core, &mut *socket, message, |_| {});
+        detected["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|info| info["client"] == "codex")
+            .unwrap()
+            .clone()
+    };
+    let mut codex = detect();
     assert_eq!(codex["installed"], true, "{codex}");
     assert_eq!(codex["program"], json!(launcher));
+    // The core reads the version in the background, so the first answer can lack it.
+    eventually("the client's version was not read", || {
+        if codex["version"].is_null() {
+            codex = detect();
+        }
+        !codex["version"].is_null()
+    });
     assert_eq!(codex["version"], "0.179.0");
 
     let message = mutation(
