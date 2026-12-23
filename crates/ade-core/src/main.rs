@@ -75,11 +75,15 @@ fn service(
         .and_then(run)
     {
         Ok(()) => {
-            tracing::info!("core stopped");
+            tracing::info!(version = %ade_platform::build_id(), "core stopped");
             ExitCode::SUCCESS
         }
         Err(error) => {
-            tracing::error!(exit_status = error.exit_status(), "core stopped");
+            tracing::error!(
+                version = %ade_platform::build_id(),
+                exit_status = error.exit_status(),
+                "core stopped"
+            );
             eprintln!("{error}");
             ExitCode::from(error.exit_status())
         }
