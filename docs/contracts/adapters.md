@@ -388,6 +388,34 @@ These operations are unavailable while confirmed idle is missing. `Stop`, `Sessi
 
 A state is never guessed from screen text. Event this avoids: parsing localized or redesigned terminal text, which changes with every agent CLI release.
 
+#### Hook status of a role (ADE-413, ADE-411)
+
+The notes above say that hooks are off, too old or not yet seen, and the UI turns them into one kind of hook status per role. `hookStatus` in `ui/src/core/hook-status.ts` is a pure function: the role's terminal (its `state` and its `agent` binding), the current time and whether the "Launch not confirmed" notice (control.md 6.4) is shown for the terminal's current generation go in; one kind and the place where it may appear come out. It reads nothing the core does not already send, runs no client and checks no file. It names no operating system and behaves the same on Linux, macOS and Windows. Rows are tested in this order; the first that applies wins:
+
+| Kind | When | Place |
+| --- | --- | --- |
+| `none` | The terminal is not `running`, has no agent, or the client is OpenCode. | nothing |
+| `too_old` | Note `unsupported_version`. | problem |
+| `off` | Note `hooks_disabled` (Claude Code, Qwen Code): ADE did not install its hooks for this launch. For Qwen Code the note is the same when its settings turn hooks off and when ADE could not use its settings files, so a text must not claim that the settings turned them off. | problem |
+| `not_recognised` | Codex, note `launch_shape`. | problem |
+| `not_approved` | Codex, note `hooks_pending` without `launch_shape`. | problem |
+| `reported_unmatched` | Note `session_unverified`: a report arrived for another session. | problem |
+| `reported` | `session.verification` is `verified`: the session is confirmed. Carries `session.bound_at`. For Codex this does not show that a hook report arrived (below). | tooltip only |
+| `waits_first_message` | Codex or Antigravity CLI, verification `pending`: they report with the first message (5.2). | nothing |
+| `waiting` | Claude Code or Qwen Code, verification `pending`, less than 30 s since `state_since`, or a state that a report already moved. | nothing |
+| `silent` | Claude Code or Qwen Code, verification `pending`, state still `starting` or `unknown`, 30 s or more since `state_since`. | problem |
+
+A problem place is the one short line in the role tab header and the chip in the roster. The tooltip place is the tooltip of the state label, with the time of `bound_at`; the confirmation of the session takes no room in the header. For Codex a verified binding can come from the rollout file alone (6.3), and a notify report changes no binding (3), so `reported` for Codex is not proof that a hook report arrived; no text for part 2 may say that hooks work for a Codex role. Two outcomes of the rule have no row of their own. A `state_since` that cannot be read as a time gives `waiting`, never `silent`, and so does one after the current time. A verification that is neither `verified` nor `pending` (that is, `unverified`) with none of the notes above gives `none`. Kinds with place nothing add no line anywhere. The notes come before the binding because a launch that was given no settings cannot have reported, and because a Codex session can be verified from its rollout file while its hooks are still untrusted.
+
+- The bound is one named constant, `HOOK_REPORT_BOUND_MS` (30,000 ms), the same 30 seconds as `REPORT_BOUND` in `crates/ade-core/src/pty/launch_state.rs`. A role at exactly 30 s is `silent`. If the core's bound changes, this section and the constant change together.
+- `silent` gives no line when the notice "Launch not confirmed" is shown for the same generation, because that notice already says the launch was not confirmed. The caller passes that fact in (`unverifiedLaunch` returns a launch for the terminal's generation); the function does not infer it. The kind stays `silent` and its place becomes nothing.
+- A Claude Code or Qwen Code role whose state a report has moved (for example to `running`) while its binding is still `pending` is `waiting`: a report arrived, so silence is not what the binding shows.
+- Causes ADE cannot know stay unknown, and no text names one as the cause. For `silent` they include the client waiting at its folder trust dialog, a policy the core cannot read (a macOS configuration profile, a Windows registry value, server-managed settings; the core reads only the managed settings file, 4.1), a hook command that does not start, and a settings file the core does not read. A Codex turn that ended without a hook, and hooks that stop in the middle of a session, are not seen at all: a Codex notify report changes no binding (3), and the core keeps no record of reports per role. `waits_first_message` never claims a failure, for the same reason.
+
+`state_since` and a core restart. The 30 s are counted from `state_since`. A new binding sets it to the spawn time (`agents/claude/launch.rs:503`, `agents/qwen.rs:221`, `agents/antigravity.rs:246`, `agents/codex.rs:140`), and later it changes only when the state itself changes (`agents/claude.rs:594-598`). A core restart does not carry a running role over: a crash or an ordered stop ends every terminal and the rows come back `lost` (core-ipc 1.6), the core does not resume agents by itself (10), and Resume starts a new generation with a new binding whose `state_since` is its own spawn time. The stored binding is read again only for ended generations and for the billing and session checks of recovery (`store/claude.rs:521-576`, `pty/lifecycle/roles/recovery.rs:475`). So there is no running role whose `state_since` was reset by a restart: a `lost` terminal gives `none`, and a resumed one waits its own 30 s from its own spawn. With lingering on Linux the core itself keeps running and nothing restarts.
+
+Wording rule for the text the UI shows (part 2, a later task). Each text starts with the consequence for the person, then the cause, then what to do. Example: "ADE cannot see what the agent is doing: hooks are off in Claude Code's settings." The word "hooks" is never the first or the only explanation. The `silent` line is short and does not pick a cause; the list of possible causes goes in the tooltip or behind a press. When "Launch not confirmed" is shown, `silent` adds no line.
+
 ### 6.2 Claude Code: from hooks
 
 The settings file of 4.1 registers `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`, `Stop`, `StopFailure`, `Notification` and `SessionEnd`, each with the forwarder command and its event name as the argument. Only `SessionEnd` uses a matcher, `clear|resume|fork|background`, for in-process session switches. Reports count only under the rules of section 3 and 5.2.
