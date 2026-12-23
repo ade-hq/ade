@@ -43,6 +43,12 @@ impl<'a> Case<'a> {
         let core = writes::start_core(root, None);
         let mut owner = core.owner();
         let (repo, project) = project(root, &mut owner, "alpha");
+        // Only a team project closes tasks.
+        owner.call(
+            "project.set_agent_mode",
+            json!({"project_id":project,"mode":"team"}),
+            None,
+        );
         fs::write(repo.join(".gitignore"), ".env*\n").unwrap();
         fs::write(repo.join("tracked.txt"), "one\n").unwrap();
         commit(&repo);
