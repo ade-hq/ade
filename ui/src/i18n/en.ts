@@ -3399,6 +3399,11 @@ export const en = {
         `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
       firstTaskNone: (name: string) =>
         `The ${name} starts without a message and waits for you to write.`,
+      agentIntroduction: "Introduction for the agent",
+      agentIntroductionHint:
+        "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
+      agentIntroductionUnchecked:
+        "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,
