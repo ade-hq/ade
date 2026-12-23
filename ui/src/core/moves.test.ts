@@ -14,6 +14,7 @@ import {
   originBars,
   plainHome,
   settled,
+  signInBars,
   withMove,
 } from "./moves";
 
@@ -255,6 +256,29 @@ describe("the accounts a move offers", () => {
     ];
     expect(offered(accounts, "current")).toEqual([]);
     expect(originBars(accounts, "current")).toBe(false);
+  });
+
+  test("the sign-in is the reason when an account without charges is signed out", () => {
+    const signIn = account("any", "claude_code", "created").sign_in;
+    const current = account("current", "claude_code", "created");
+    const charged = account("overage", "claude_code", "created", {
+      overage: "possible",
+    });
+    for (const state of ["signed_out", "expired"] as const) {
+      const out = account("out", "claude_code", "created", {
+        sign_in: { ...signIn, state },
+      });
+      expect(offered([current, out], "current")).toEqual([]);
+      expect(signInBars([current, out], "current")).toBe(true);
+      expect(signInBars([current, charged, out], "current")).toBe(true);
+    }
+    // Neither the session's own account nor one with charges makes it so.
+    const own = {
+      ...current,
+      sign_in: { ...signIn, state: "expired" },
+    } as const;
+    const both = { ...charged, sign_in: own.sign_in };
+    expect(signInBars([own, charged, both], "current")).toBe(false);
   });
 
   test("Claude Code moves from and to an account the app did not create", () => {

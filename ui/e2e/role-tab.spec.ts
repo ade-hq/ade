@@ -1777,13 +1777,13 @@ test.describe("role menu during a state change", () => {
     await expect(why).toHaveCount(0);
     expect(await placeOf()).toEqual(busyPlace);
 
-    await expect(account).toHaveAccessibleDescription(
-      "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.",
-    );
-    // ADE-281: while idle the kept line says, muted, what the click does.
+    const does =
+      "Сессию можно перенести, только когда она остановилась на лимите. Аккаунт сменится заменой агента с передачей контекста.";
+    await expect(account).toHaveAccessibleDescription(does);
+    // ADE-482: while idle the line says, muted, the same words in view.
     // Review B24: the line is in the item's own row, the button's wrapper.
     const line = account.locator("xpath=..").locator(".role-action-reason");
-    await expect(line).toHaveText("Откроет замену агента");
+    await expect(line).toHaveText(does);
     await expect(line).toBeVisible();
     const tone = (target: typeof line) =>
       target.evaluate((element) => getComputedStyle(element).color);

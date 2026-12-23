@@ -1181,13 +1181,12 @@ export const en = {
       moveFallback: (reason: string) =>
         `${reason} The account changes by replacing the agent with a handover.`,
       /** What “Change account…” does, under it in the menu. */
-      accountNote: {
-        move: "Moves the session to another account",
-        replace: "Opens the agent handover",
-      },
+      accountNote: "Moves the session to another account",
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
+      moveSignedOut:
+        "No other account can take this session: the ones without extra charges are signed out.",
       /** For a session of Codex or Qwen Code; `moveFallback` adds what to do. */
       moveFromPlainHome: `This session cannot move: its account was not created in ${appName} and keeps its sessions in its own folder.`,
       moveOnlyCreated: `No other account can take this session: it moves only between accounts created in ${appName}.`,

@@ -47,6 +47,18 @@ export const plainHome = (
   (account.client === "codex" || account.client === "qwen_code") &&
   account.home.origin !== "created";
 
+/** Another subscription without an overage, which the core asks for (5.3). */
+const uncharged = (
+  account: Common_Account,
+  currentId: string | undefined,
+): boolean =>
+  account.id !== currentId &&
+  account.kind === "subscription" &&
+  account.overage === "none";
+
+const signedOut = ({ sign_in }: Common_Account): boolean =>
+  sign_in.state === "signed_out" || sign_in.state === "expired";
+
 /**
  * Another account that a move could use, its origin aside. The core refuses one
  * with an overage or without a sign-in (accounts.md 5.3).
@@ -54,12 +66,7 @@ export const plainHome = (
 const usable = (
   account: Common_Account,
   currentId: string | undefined,
-): boolean =>
-  account.id !== currentId &&
-  account.kind === "subscription" &&
-  account.overage === "none" &&
-  account.sign_in.state !== "signed_out" &&
-  account.sign_in.state !== "expired";
+): boolean => uncharged(account, currentId) && !signedOut(account);
 
 /** The accounts a move by hand offers. */
 export function moveTargets(
@@ -79,6 +86,15 @@ export const originBars = (
   currentId: string | undefined,
 ): boolean =>
   accounts.some((account) => usable(account, currentId) && plainHome(account));
+
+/** Whether an account without charges is left out for its sign-in. */
+export const signInBars = (
+  accounts: readonly Common_Account[],
+  currentId: string | undefined,
+): boolean =>
+  accounts.some(
+    (account) => uncharged(account, currentId) && signedOut(account),
+  );
 
 const text = strings.terminal.role;
 

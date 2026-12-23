@@ -521,6 +521,9 @@ const moveLabels = {
     adopted: "Codex, прежний",
     plain:
       "Эту сессию нельзя перенести: её аккаунт создан не в adehq и хранит сессии в своей папке. Аккаунт сменится заменой агента с передачей контекста.",
+    moves: "Перенесёт сессию на другой аккаунт",
+    signedOut:
+      "Перенести сессию некуда: в остальных аккаунтах без доплаты не выполнен вход. Аккаунт сменится заменой агента с передачей контекста.",
     onlyCreated:
       "Перенести сессию некуда: она переносится только между аккаунтами, созданными в adehq. Аккаунт сменится заменой агента с передачей контекста.",
   },
@@ -535,6 +538,9 @@ const moveLabels = {
     adopted: "Codex, earlier",
     plain:
       "This session cannot move: its account was not created in adehq and keeps its sessions in its own folder. The account changes by replacing the agent with a handover.",
+    moves: "Moves the session to another account",
+    signedOut:
+      "No other account can take this session: the ones without extra charges are signed out. The account changes by replacing the agent with a handover.",
     onlyCreated:
       "No other account can take this session: it moves only between accounts created in adehq. The account changes by replacing the agent with a handover.",
   },
@@ -667,6 +673,76 @@ for (const language of ["ru", "en"] as const) {
         ]);
         await expect(change).toHaveAccessibleDescription(text.onlyCreated);
       });
+
+      // ADE-482: the line under the item is in view, whole and heard once.
+      for (const [name, state, said] of [
+        ["one-line", "signed_in", text.moves],
+        ["long", "signed_out", text.signedOut],
+      ] as const) {
+        test(`the menu shows a ${name} reason under its item`, async ({
+          page,
+        }, info) => {
+          const target = codex(createdTarget, text.created, "created");
+          const { header, change } = await openMenu(page, [
+            codex(keyAccount, text.current, "created"),
+            { ...target, sign_in: { ...target.sign_in, state } },
+          ]);
+          const menu = header.locator(".role-tab-menu");
+          const line = change
+            .locator("xpath=..")
+            .locator(".role-action-reason");
+          await expect(line).toHaveText(said);
+          await expect(line).toBeVisible();
+          await expect(change).toHaveAccessibleDescription(said);
+          await expect(change).not.toHaveAttribute("title");
+          await expect(line).not.toHaveAttribute("title");
+          const lines = await line.evaluate((element) => {
+            const text = document.createRange();
+            text.selectNodeContents(element.querySelector("span")!);
+            const box = element.getBoundingClientRect();
+            const rects = [...text.getClientRects()];
+            return {
+              count: new Set(rects.map(({ top }) => Math.round(top))).size,
+              whole: rects.every(
+                (rect) =>
+                  rect.left >= box.left &&
+                  rect.right <= box.right + 1 &&
+                  rect.bottom <= box.bottom + 2,
+              ),
+            };
+          });
+          expect(lines.whole).toBe(true);
+          if (name === "long") expect(lines.count).toBeGreaterThan(1);
+          else expect(lines.count).toBe(1);
+          await expect(menu).toBeInViewport({ ratio: 1 });
+          const shoot = async (at: string) => {
+            await page.evaluate(() =>
+              document.fonts.ready.then(() => undefined),
+            );
+            await shot(page, {
+              path: info.outputPath(
+                `ade-482-menu-${at}-${language}-${String(width)}.png`,
+              ),
+              animations: "disabled",
+            });
+          };
+          await shoot(name);
+
+          // In a low window the menu scrolls inside it down to its last item.
+          if (width !== 390 || name !== "long") return;
+          await page.setViewportSize({ width, height: 280 });
+          await expect(menu).toBeInViewport({ ratio: 1 });
+          expect(
+            await menu.evaluate(
+              (element) => element.scrollHeight - element.clientHeight,
+            ),
+          ).toBeGreaterThan(0);
+          const last = menu.getByRole("button").last();
+          await last.scrollIntoViewIfNeeded();
+          await expect(last).toBeInViewport({ ratio: 1 });
+          await shoot("scrolled");
+        });
+      }
     });
   }
 }

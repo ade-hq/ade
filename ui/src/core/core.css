@@ -851,20 +851,30 @@
   visibility: hidden;
 }
 
-/* A disabled row that says why (ADE-281 review B14): under its label, past
-   the icon, as the button pads them. The row keeps this one line, empty
-   while it can run, so the actions below never move (B9); a longer reason
-   ends in an ellipsis, whole in its tooltip and the button's description. */
+/* What an action does or why it cannot run (ADE-281 review B14, ADE-482):
+   under its label, past the icon, as the button pads them, on as many lines
+   as it needs. */
 .role-tab-menu .role-tab-action > .role-action-reason {
-  overflow: hidden;
-  block-size: 1rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   margin-block-end: var(--space-1);
   padding-inline: calc(var(--space-4) + 1rem + var(--space-2)) var(--space-4);
   color: var(--text-muted);
   font-size: var(--text-xs);
   line-height: 1rem;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+}
+
+/* The longest line of this opening, unseen, holds the row's height, so the
+   actions below never move while a reason comes and goes (B9). */
+.role-tab-menu .role-action-reason > span,
+.role-tab-menu .role-action-reason::after {
+  grid-area: 1 / 1;
+}
+
+.role-tab-menu .role-action-reason::after {
+  content: attr(data-kept);
+  visibility: hidden;
 }
 
 .role-tab-menu .role-tab-action > button.danger {
