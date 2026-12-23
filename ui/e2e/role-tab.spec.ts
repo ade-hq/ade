@@ -2880,6 +2880,8 @@ test.describe("account move", () => {
   const billingWords = {
     ru: {
       open: "Сменить аккаунт",
+      more: "Ещё действия",
+      menu: "Сменить аккаунт…",
       form: "Перенести на другой аккаунт",
       picker: "Аккаунт",
       move: "Перенести",
@@ -2893,6 +2895,8 @@ test.describe("account move", () => {
     },
     en: {
       open: "Switch account",
+      more: "More actions",
+      menu: "Change account…",
       form: "Move to another account",
       picker: "Account",
       move: "Move",
@@ -2938,10 +2942,16 @@ test.describe("account move", () => {
       `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
     );
     await answerWith(page, movePreview, { billing_route_verified: verified });
-    await page
-      .locator(".role-tab-limit")
-      .getByRole("button", { name: words.open, exact: true })
-      .click();
+    if (from.state === "running") {
+      const head = page.locator(".terminal-head");
+      await head.getByRole("button", { name: words.more }).click();
+      await head.getByRole("button", { name: words.menu }).click();
+    } else {
+      await page
+        .locator(".role-tab-limit")
+        .getByRole("button", { name: words.open, exact: true })
+        .click();
+    }
     const form = page.getByRole("form", { name: words.form });
     const warning = form.getByText(words.warning);
     const picker = form.getByRole("combobox", { name: words.picker });
