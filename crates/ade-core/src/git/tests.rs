@@ -49,7 +49,7 @@ impl TraceSink for Traced {
 impl Fixture {
     fn new() -> Option<Self> {
         // These fixtures exercise native Linux Git and process supervision.
-        if std::env::consts::OS != "linux" {
+        if !["linux", "macos"].contains(&std::env::consts::OS) {
             return None;
         }
         let root = tempfile::tempdir().unwrap();
