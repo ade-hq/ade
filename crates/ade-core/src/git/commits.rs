@@ -1,9 +1,7 @@
 //! What the commits in a folder changed that are not handed in yet (core-ipc.md 4.4.11). Only
 //! committed trees take part: the index and the files of the folder are not looked at.
 
-use super::changes::{
-    FILE_BYTES, FILE_LINES, Reading, empty_tree, has_key_name, read_folder, rows,
-};
+use super::changes::{FILE_BYTES, FILE_LINES, Reading, empty_tree, read_folder, rows};
 use super::review::oid;
 use super::runner::git_failure;
 use super::task_diff::{Budget, compare_trees, read_patch};
@@ -62,6 +60,7 @@ fn read(
     let Some(head) = &folder.tip.head else {
         return Ok(result);
     };
+    folder.git(&["update-ref", "refs/ade/read", head])?;
     let start = folder.start(head, &folder.target_tips(target, on_target)?, heads)?;
     result.since = Some(start.since);
     result.includes_handed_in = start.includes_handed_in;
@@ -78,7 +77,7 @@ fn read(
         };
         let bytes = compare_trees(folder.reads, folder.runner, folder.project, base, head)?;
         let mut budget = Budget::for_each_file(FILE_LINES, FILE_BYTES);
-        let patch = read_patch(&bytes, &mut budget, has_key_name)?;
+        let patch = read_patch(&bytes, &mut budget, |_| false)?;
         result.files = rows(patch.files);
         result.total = patch.total;
         result.truncated = patch.truncated;
@@ -137,7 +136,6 @@ impl Reading<'_> {
         let handed_in = heads.handed_in.iter().map(|(commit, _)| commit);
         let points: Vec<_> = target
             .iter()
-            .chain(&self.tree.base_commit)
             .chain(handed_in)
             .chain(&heads.below)
             // A stored commit must itself be a full one, never a revspec.
@@ -159,7 +157,12 @@ impl Reading<'_> {
                 }
             }
             [base] => Start {
-                base: Some(base.clone()),
+                base: heads
+                    .handed_in
+                    .iter()
+                    .find(|(_, open)| *open)
+                    .map(|(commit, _)| commit.clone())
+                    .or_else(|| Some(base.clone())),
                 since: if heads.handed_in.iter().any(|(commit, _)| commit == base) {
                     CommitsSince::HandedIn
                 } else {
@@ -173,7 +176,12 @@ impl Reading<'_> {
                 known.retain(|commit| target.contains(commit));
                 let from_target = self.nearest(head, &known)?.into_iter().next();
                 Start {
-                    base: Some(from_target.unwrap_or_else(|| first.clone())),
+                    base: bases
+                        .iter()
+                        .find(|base| heads.handed_in.iter().any(|(commit, _)| commit == *base))
+                        .cloned()
+                        .or(from_target)
+                        .or_else(|| Some(first.clone())),
                     since: CommitsSince::Branch,
                     includes_handed_in: heads
                         .handed_in
@@ -191,9 +199,7 @@ impl Reading<'_> {
         if points.is_empty() {
             return Ok(Vec::new());
         }
-        let command = ["rev-list", "--no-walk=unsorted", "--ignore-missing"];
-        let listed = self.git(&[&command[..], points, &["--"]].concat())?;
-        commits(&listed.checked()?)
+        Ok(points.iter().map(|point| (*point).to_owned()).collect())
     }
 
     /// The common commits of `head` and the points that are nearest to `head`.

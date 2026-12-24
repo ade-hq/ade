@@ -713,6 +713,7 @@ pub(in crate::ipc) fn scope(
             .map_err(|_| internal())?
             .filter(|tree| tree.project_id == project)
         {
+            Some(_) if matches!(request, Request::WorktreeCommits(_)) => true,
             Some(tree) => scope == b'P' || works_in(store, principal, &tree)?,
             None => false,
         },
