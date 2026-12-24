@@ -93,12 +93,24 @@ describe("the line under a refusal", () => {
       " · billing_route",
     ],
     // One reason for several causes.
-    ["spawn_failed", { platform_code: "sandbox_setup_failed" }, undefined, ""],
+    [
+      "spawn_failed",
+      { platform_code: "sandbox_setup_failed" },
+      undefined,
+      " · sandbox_setup_failed",
+    ],
     [
       "spawn_failed",
       { platform_code: "sandbox_linked_worktree_required" },
       undefined,
-      "",
+      " · sandbox_linked_worktree_required",
+    ],
+    // The system's own text says more than its code.
+    [
+      "os_error",
+      { platform_code: "io", reason: "No space left on device" },
+      undefined,
+      " · No space left on device",
     ],
   ])("%s %o keeps the core's message", async (code, details, texts, reason) => {
     const { detail } = await load();

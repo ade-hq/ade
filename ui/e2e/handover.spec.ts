@@ -2304,14 +2304,10 @@ const refusals = {
 const refusalDetail = (
   code: string,
   { reason, message }: (typeof refusals)[keyof typeof refusals],
-  recorded: boolean,
 ) =>
-  [
-    code,
-    ...(reason === "bubblewrap_missing"
-      ? [reason]
-      : [message, ...(recorded ? [reason] : [])]),
-  ].join(" · ");
+  [code, ...(reason === "bubblewrap_missing" ? [] : [message]), reason].join(
+    " · ",
+  );
 const refusalWords = {
   ru: {
     card: "Агент проекта",
@@ -2436,7 +2432,7 @@ for (const language of ["ru", "en"] as const) {
       const lines = [
         refused[language] ?? words.unknown,
         words.outgoing,
-        refusalDetail(words.code, refused, false),
+        refusalDetail(words.code, refused),
       ];
       await refusalFrames(page, header, block, lines, (width) =>
         info.outputPath(`ade-431-${name}-now-${language}-${width}.png`),
@@ -2470,7 +2466,7 @@ for (const language of ["ru", "en"] as const) {
         before ? words.stopping : words.starting,
         ...(reason ? [reason] : []),
         before ? words.outgoing : words.none,
-        refusalDetail(words.code, refused, true),
+        refusalDetail(words.code, refused),
       ];
       await refusalFrames(page, header, block, lines, (width) =>
         info.outputPath(`ade-431-${name}-later-${language}-${width}.png`),
@@ -2538,7 +2534,7 @@ for (const language of ["ru", "en"] as const) {
         before ? words.stopping : words.starting,
         refused[language],
         before ? words.outgoing : words.none,
-        refusalDetail(words.code, refused, true),
+        refusalDetail(words.code, refused),
       ];
       await expect(block.locator("p")).toHaveText(lines);
       await expect(line).toHaveCount(0);

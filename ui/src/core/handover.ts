@@ -353,7 +353,7 @@ export function failureDetail(
         failure.code,
         failure.message,
         failure.reason,
-        failureReason(handover) && failure.reason,
+        failureReason(handover) !== undefined,
       )
     : undefined;
 }

@@ -47,10 +47,10 @@ function what(details: Record<string, unknown>): string | null {
   return typeof value === "string" ? value : null;
 }
 
-/** The code that an error's cause goes by, wherever the core puts it; empty for none. */
-function causeCode(details: Record<string, unknown>): string {
-  const value = details.platform_code ?? what(details) ?? details.state;
-  return typeof value === "string" ? value : "";
+/** The code that an error's cause goes by, wherever the core puts it. */
+function causeCode(details: Record<string, unknown>): string | null {
+  const value = what(details) ?? details.platform_code ?? details.state;
+  return typeof value === "string" ? value : null;
 }
 
 /** An account that cannot start names why, when the core says (accounts.md 6.4). */
@@ -177,21 +177,20 @@ const severalCauses = new Set([
 ]);
 
 /**
- * The codes under a line, with the core's own message between them unless the line says the cause
- * in the app's words (ADE-660): `said` is that cause's code. A cause whose message holds more than
- * the words, a path or a number, belongs in `severalCauses` until the words name it.
+ * The codes under a line, with the core's own message between them unless the line has `said` the
+ * cause in the app's words (ADE-660). A cause whose message holds more than the words, a path or a
+ * number, belongs in `severalCauses` until the words name it.
  */
 export function coreDetail(
   code: string,
-  message?: string | null,
-  reason?: string | null,
-  said?: string | null,
+  message: string | null | undefined,
+  reason: string | null | undefined,
+  said: boolean,
 ): string {
-  const parts =
-    typeof said === "string" && !severalCauses.has(said)
-      ? [reason || said]
-      : [message, reason];
-  return [text.errorCode(code), ...parts].filter(Boolean).join(" · ");
+  const enough = said && !severalCauses.has(reason ?? "");
+  return [text.errorCode(code), enough ? null : message, reason]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** A screen's own line for a code, before the general ones. */
@@ -249,12 +248,7 @@ export function describeError(
       text: sandboxPaths
         ? text.sandbox.inspectPaths(sandboxPaths)
         : byCode(error.code),
-      detail: coreDetail(
-        error.code,
-        error.message,
-        what(details),
-        said ? causeCode(details) : null,
-      ),
+      detail: coreDetail(error.code, error.message, causeCode(details), said),
     };
   }
   if (error instanceof BridgeError)
