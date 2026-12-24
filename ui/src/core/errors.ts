@@ -96,13 +96,11 @@ export function reasonText(
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??
-    (details.what === "role_profile_client"
-      ? strings.answerLanguage.unavailable
-      : details.what === "permission_profile_blocked"
-        ? strings.rolePermission.blocked
-        : details.what === "permission_profile_launcher"
-          ? strings.rolePermission.launcher
-          : undefined)
+    (details.what === "permission_profile_blocked"
+      ? strings.rolePermission.blocked
+      : details.what === "permission_profile_launcher"
+        ? strings.rolePermission.launcher
+        : undefined)
   );
 }
 

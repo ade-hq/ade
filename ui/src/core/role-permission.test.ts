@@ -29,12 +29,6 @@ const texts = {
   ru: {
     next: "Применится при следующем запуске",
     qwen: "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
-    unavailable: "Для OpenCode пока недоступно",
-    openCode:
-      "В OpenCode полный доступ пока не применяется. OpenCode работает со своими настройками.",
-    both: "В OpenCode язык ответов и полный доступ пока не применяются. OpenCode работает со своими настройками.",
-    languageOnly:
-      "В OpenCode язык ответов пока не применяется. OpenCode работает со своими настройками.",
     blocked:
       "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у клиента».",
     launcher:
@@ -46,12 +40,6 @@ const texts = {
   en: {
     next: "Applies on next start",
     qwen: "Qwen Code will ask for permission until it trusts this folder.",
-    unavailable: "Not available for OpenCode yet",
-    openCode:
-      "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
-    both: "Answer language and full access are not applied in OpenCode yet. OpenCode runs with its own settings.",
-    languageOnly:
-      "Answer language is not applied in OpenCode yet. OpenCode runs with its own settings.",
     blocked:
       "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
     launcher:
@@ -127,11 +115,12 @@ test("a request carries only the values whose row shows another one", async () =
   ).toEqual({ profile: { answer_language: "ru", permission: "full" } });
 });
 
-test("OpenCode gets no full access, only the clear of a saved one", async () => {
+test("OpenCode takes full access as the others do", async () => {
   const { profilePatch, shownPermission } = await load("en");
-  // Picked while another client was chosen.
-  expect(shownPermission("open_code2", "default", "full")).toBe("default");
-  expect(profilePatch("open_code2", none, { permission: "full" })).toEqual({});
+  expect(shownPermission("open_code2", "default", "full")).toBe("full");
+  expect(profilePatch("open_code2", none, { permission: "full" })).toEqual({
+    profile: { permission: "full" },
+  });
   expect(profilePatch("open_code2", full, {})).toEqual({});
   expect(profilePatch("open_code2", full, { permission: "default" })).toEqual({
     profile: { permission: "default" },
@@ -167,11 +156,9 @@ test("the header marks what the running agent was launched with", async () => {
     );
     expect(marksFullAccess({ state }, agent("codex"), "full")).toBe(true);
   }
-  // OpenCode takes none of it, whatever is saved or recorded.
+  const openCode = agent("open_code2", asked);
   for (const state of ["running", "exited"] as const)
-    expect(marksFullAccess({ state }, agent("open_code2", asked), "full")).toBe(
-      false,
-    );
+    expect(marksFullAccess({ state }, openCode, "full")).toBe(true);
 });
 
 test.each([
@@ -198,17 +185,18 @@ test.each([
     ).toBeUndefined();
     // An older core has no setting, which is the client's own mode.
     expect(permissionMark(stopped, codex, "full")).toBe(fullAccess);
-    for (const setting of ["default", "full"] as const)
-      expect(
-        permissionMark(running, agent("open_code2", asked), "full", setting),
-      ).toBeUndefined();
+    const openCode = agent("open_code2", asked);
+    expect(permissionMark(running, openCode, "full", "default")).toBe(
+      fullAccess,
+    );
+    expect(permissionMark(running, openCode, "full", "full")).toBeUndefined();
   },
 );
 
 test("a form opens on what the core gives a new role", async () => {
   const { newRoleProfile, profilePatch } = await load("en");
   expect(newRoleProfile("codex", "full")).toEqual(full);
-  expect(newRoleProfile("open_code2", "full")).toEqual(none);
+  expect(newRoleProfile("open_code2", "full")).toEqual(full);
   expect(newRoleProfile("codex")).toEqual(none);
   const saved = newRoleProfile("codex", "full");
   expect(profilePatch("codex", saved, {})).toEqual({});
@@ -227,11 +215,8 @@ describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
     expect(savedPermissionNote(agent("codex", running), full)).toBeUndefined();
     expect(savedPermissionNote(agent("codex"), full)).toBe(words.next);
     expect(savedPermissionNote(agent("codex", running), none)).toBe(words.next);
-    expect(savedPermissionNote(agent("open_code2"), none)).toBe(
-      words.unavailable,
-    );
-    expect(savedPermissionNote(agent("open_code2"), full)).toBe(words.openCode);
-    expect(savedPermissionNote(agent("open_code2"), both)).toBe(words.both);
+    expect(savedPermissionNote(agent("open_code2"), none)).toBeUndefined();
+    expect(savedPermissionNote(agent("open_code2"), full)).toBe(words.next);
   });
 
   test("a running Qwen Code may ask only while folder trust is off", async () => {
@@ -271,19 +256,10 @@ describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
     expect(
       launchProfileLines("codex", full, { permission: "default" }),
     ).toEqual([words.client]);
-    // OpenCode: one note, which names only what the role will have.
     expect(launchProfileLines("open_code2", both, undefined)).toEqual([
-      words.both,
+      words.full,
+      words.language,
     ]);
-    expect(
-      launchProfileLines("open_code2", both, { answer_language: null }),
-    ).toEqual([words.openCode]);
-    expect(
-      launchProfileLines("open_code2", both, { permission: "default" }),
-    ).toEqual([words.languageOnly]);
-    expect(
-      launchProfileLines("open_code2", full, { permission: "default" }),
-    ).toEqual([]);
   });
 
   test.each([

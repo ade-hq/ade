@@ -1,6 +1,6 @@
 // ADE-418 (control.md 4.1 and section 10): the owner lets a role's client work
 // without asking, in both start forms, in the role's menu and when the agent is
-// replaced. OpenCode does not take it yet, so its row only clears a saved one.
+// replaced.
 import {
   expect,
   test,
@@ -45,10 +45,6 @@ const labels = {
     next: "Применится при следующем запуске",
     qwen: "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
     clientField: "Клиент",
-    unavailable: "Для OpenCode пока недоступно",
-    openCode:
-      "В OpenCode полный доступ пока не применяется. OpenCode работает со своими настройками.",
-    both: "В OpenCode язык ответов и полный доступ пока не применяются. OpenCode работает со своими настройками.",
     agents: "Агенты",
     add: "Добавить роль",
     name: "Название роли",
@@ -76,10 +72,6 @@ const labels = {
     next: "Applies on next start",
     qwen: "Qwen Code will ask for permission until it trusts this folder.",
     clientField: "Client",
-    unavailable: "Not available for OpenCode yet",
-    openCode:
-      "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
-    both: "Answer language and full access are not applied in OpenCode yet. OpenCode runs with its own settings.",
     agents: "Agents",
     add: "Add role",
     name: "Role name",
@@ -128,7 +120,7 @@ function worker(
         resumable: true,
       },
       notes: [],
-      ...(client === "open_code2" ? {} : profile),
+      ...profile,
     },
   };
   return {
@@ -469,21 +461,17 @@ for (const language of ["ru", "en"] as const) {
             await expect(row).toHaveAccessibleDescription(text.full);
           });
 
-      test("OpenCode keeps saved values visible until they are cleared", async ({
+      test("a role on OpenCode has full access and gives it up", async ({
         page,
       }, info) => {
         await open(page, workerTab, worker("open_code2", both));
         const { header, menu, row } = await openMenu(page);
-        // The chip would promise what OpenCode does not do.
         await expect(
           header
             .locator(".worktree-sandbox-mark")
             .filter({ hasText: text.full }),
-        ).toHaveCount(0);
-        // One note names both values, so it is said once.
-        await expect(row).toHaveAccessibleDescription(
-          `${text.full}. ${text.both}`,
-        );
+        ).toBeVisible();
+        await expect(row).toHaveAccessibleDescription(text.full);
         await expect(
           menu.getByRole("button", { name: text.language, exact: true }),
         ).toHaveAccessibleDescription(text.russian);
@@ -495,19 +483,10 @@ for (const language of ["ru", "en"] as const) {
         });
         await expect(choice).toBeEnabled();
         await expect(choice).toHaveText(text.full);
-        await expect(choice).toHaveAccessibleDescription(
-          `${text.unavailable} ${text.both}`,
-        );
-        await choice.click();
-        await expect(
-          field.getByRole("option", { name: text.full, exact: true }),
-        ).toBeDisabled();
+        await expect(choice).toHaveAccessibleDescription(text.note);
         await frame(page, info, "opencode");
-        await field
-          .getByRole("option", { name: text.client, exact: true })
-          .click();
-        await expect(choice).toHaveText(text.client);
-        await expect(choice).toHaveAccessibleDescription(text.unavailable);
+        await choose(field, text.client);
+        await expect(choice).toHaveAccessibleDescription(text.next);
         expect(await sent(page, "role.set_profile")).toEqual([
           { role_id: workerRole, permission: "default" },
         ]);
@@ -637,20 +616,12 @@ for (const language of ["ru", "en"] as const) {
         `${text.label}: ${text.full}`,
       ],
       [
-        "that OpenCode leaves both values out",
+        "the full access the role keeps on OpenCode",
         "open_code2",
         "OpenCode",
         both,
         undefined,
-        text.both,
-      ],
-      [
-        "only what the role will still have on OpenCode",
-        "open_code2",
-        "OpenCode",
-        both,
-        { answer_language: null },
-        text.openCode,
+        `${text.label}: ${text.full}`,
       ],
     ] as const)
       test(`the pack's check says ${name}`, async ({ page }) => {

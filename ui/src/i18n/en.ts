@@ -234,9 +234,6 @@ export const en = {
     asClient: "As the client",
     names: { ru: "Russian", en: "English" },
     nextStart: "Applies on next start",
-    unavailable: "Not available for OpenCode yet",
-    openCode:
-      "Answer language is not applied in OpenCode yet. OpenCode runs with its own settings.",
     notApplied:
       "This launch did not set the answer language. The agent answers as its client is set up.",
     willBe: (language: string) => `Answer language: ${language}`,
@@ -246,7 +243,6 @@ export const en = {
     asClient: "As the client",
     full: "Full access",
     nextStart: "Applies on next start",
-    unavailable: "Not available for OpenCode yet",
     clientDoesNotAsk:
       "The client will not ask for permission: its own settings say so.",
     clientReviews:
@@ -258,10 +254,6 @@ export const en = {
     codexNote:
       "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
     qwenTrust: "Qwen Code will ask for permission until it trusts this folder.",
-    openCode:
-      "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
-    openCodeBoth:
-      "Answer language and full access are not applied in OpenCode yet. OpenCode runs with its own settings.",
     blocked:
       "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
     launcher:
@@ -279,8 +271,6 @@ export const en = {
       changed: (roles: number) =>
         `Permissions changed for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
       none: "There are no roles to change.",
-      skipped: (roles: number) =>
-        `Roles on OpenCode left as they were: ${numbers.format(roles)}.`,
     },
   },
   worktreeSandbox: {

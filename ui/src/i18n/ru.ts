@@ -236,9 +236,6 @@ export const ru: typeof en = {
     asClient: "Как у клиента",
     names: { ru: "Русский", en: "Английский" },
     nextStart: "Применится при следующем запуске",
-    unavailable: "Для OpenCode пока недоступно",
-    openCode:
-      "В OpenCode язык ответов пока не применяется. OpenCode работает со своими настройками.",
     notApplied:
       "При этом запуске язык ответов не задан. Агент отвечает так, как настроен его клиент.",
     willBe: (language: string) => `Язык ответов: ${language}`,
@@ -248,7 +245,6 @@ export const ru: typeof en = {
     asClient: "Как у клиента",
     full: "Полный доступ",
     nextStart: "Применится при следующем запуске",
-    unavailable: "Для OpenCode пока недоступно",
     clientDoesNotAsk:
       "Клиент не будет спрашивать разрешений: так заданы его собственные настройки.",
     clientReviews:
@@ -260,10 +256,6 @@ export const ru: typeof en = {
       "Полный доступ в Codex отключает и его собственную песочницу: команды выполняются без ограничений и без запросов.",
     qwenTrust:
       "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
-    openCode:
-      "В OpenCode полный доступ пока не применяется. OpenCode работает со своими настройками.",
-    openCodeBoth:
-      "В OpenCode язык ответов и полный доступ пока не применяются. OpenCode работает со своими настройками.",
     blocked:
       "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у клиента».",
     launcher:
@@ -280,8 +272,6 @@ export const ru: typeof en = {
       changed: (roles: number) =>
         `Права изменены у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
       none: "Ролей, которым нужно изменить права, нет.",
-      skipped: (roles: number) =>
-        `Роли на OpenCode остались как были: ${numbers.format(roles)}.`,
     },
   },
   worktreeSandbox: {

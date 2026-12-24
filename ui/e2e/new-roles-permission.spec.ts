@@ -36,13 +36,14 @@ const labels = {
     full: "Полный доступ",
     apply: "Применить к существующим ролям",
     toFull: "Права изменятся на «Полный доступ» у 2 ролей.",
-    toClient: "Права изменятся на «Как у клиента» у 2 ролей.",
+    toClient: "Права изменятся на «Как у клиента» у 3 ролей.",
     next: "Вступит в силу при следующем запуске каждой роли.",
     means:
       "Клиент будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии ему доступны все файлы, доступные вам на этом компьютере.",
     confirm: "Применить",
     notNow: "Не сейчас",
-    done: "Права изменены у 2 ролей. Роли на OpenCode остались как были: 1.",
+    done: "Права изменены у 2 ролей.",
+    lowered: "Права изменены у 3 ролей.",
     none: "Ролей, которым нужно изменить права, нет.",
     stale: "Состояние изменилось",
     chip: "Права как у клиента",
@@ -62,13 +63,14 @@ const labels = {
     full: "Full access",
     apply: "Apply to existing roles",
     toFull: "Permissions will change to “Full access” for 2 roles.",
-    toClient: "Permissions will change to “As the client” for 2 roles.",
+    toClient: "Permissions will change to “As the client” for 3 roles.",
     next: "Takes effect from each role's next start.",
     means:
       "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
     confirm: "Apply",
     notNow: "Not now",
-    done: "Permissions changed for 2 roles. Roles on OpenCode left as they were: 1.",
+    done: "Permissions changed for 2 roles.",
+    lowered: "Permissions changed for 3 roles.",
     none: "There are no roles to change.",
     stale: "The state changed",
     chip: "Permissions as the client",
@@ -316,7 +318,7 @@ for (const language of ["ru", "en"] as const) {
       await dialog
         .getByRole("button", { name: text.confirm, exact: true })
         .click();
-      await expect(status).toHaveText(text.done);
+      await expect(status).toHaveText(text.lowered);
       expect(await sent(page, "role.apply_permission_default")).toEqual([
         { permission: "default" },
       ]);
@@ -346,7 +348,7 @@ for (const language of ["ru", "en"] as const) {
       await expect(parts(page).row).toHaveCount(0);
     });
 
-    test("equal roles and roles on OpenCode have no mark", async ({ page }) => {
+    test("equal roles have no mark, on OpenCode either", async ({ page }) => {
       const { terminals: tabs, roles: listed } = worker("codex", "full");
       await open(page, workerTab, {
         newRolesPermission: "full",
@@ -357,15 +359,17 @@ for (const language of ["ru", "en"] as const) {
       const mark = header.locator(".worktree-sandbox-mark");
       await expect(header).toBeVisible();
       await expect(mark).toHaveCount(0);
-      // The same tab, launched without it, has the mark; on OpenCode it has none.
+      // The same tab, launched without it, has the mark, whatever its client.
       const plain = worker("codex", "default").terminals[0]!;
       await publishTerminal(page, plain);
       await expect(mark).toHaveText(text.chip);
+      await publishTerminal(page, worker("open_code2", "full").terminals[0]!);
+      await expect(mark).toHaveCount(0);
       await publishTerminal(
         page,
         worker("open_code2", "default").terminals[0]!,
       );
-      await expect(mark).toHaveCount(0);
+      await expect(mark).toHaveText(text.chip);
     });
 
     // The form does not offer OpenCode; its value is in role-permission.test.ts.

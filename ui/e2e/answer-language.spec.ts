@@ -1,6 +1,6 @@
 // ADE-417 (control.md 4.1 and section 10): the owner chooses the language a
 // role answers in, in both start forms, in the role's menu and when the agent
-// is replaced. OpenCode takes none yet, so its row only clears a saved one.
+// is replaced.
 import {
   expect,
   test,
@@ -39,9 +39,6 @@ const labels = {
     ru: "Русский",
     en: "Английский",
     next: "Применится при следующем запуске",
-    unavailable: "Для OpenCode пока недоступно",
-    openCode:
-      "В OpenCode язык ответов пока не применяется. OpenCode работает со своими настройками.",
     agents: "Агенты",
     add: "Добавить роль",
     name: "Название роли",
@@ -63,9 +60,6 @@ const labels = {
     ru: "Russian",
     en: "English",
     next: "Applies on next start",
-    unavailable: "Not available for OpenCode yet",
-    openCode:
-      "Answer language is not applied in OpenCode yet. OpenCode runs with its own settings.",
     agents: "Agents",
     add: "Add role",
     name: "Role name",
@@ -110,8 +104,8 @@ function worker(
         verification: "verified",
         resumable: true,
       },
-      notes: client === "open_code2" && saved ? ["language_not_applied"] : [],
-      ...(client === "open_code2" ? {} : profile),
+      notes: [],
+      ...profile,
     },
   };
   return {
@@ -338,14 +332,12 @@ for (const language of ["ru", "en"] as const) {
         await frame(page, info, "menu");
       });
 
-      test("OpenCode keeps a saved language visible until it is cleared", async ({
+      test("a role on OpenCode takes another language and none", async ({
         page,
       }, info) => {
         await open(page, workerTab, worker("open_code2", "ru"));
         const { header, row } = await openMenu(page);
-        await expect(row).toHaveAccessibleDescription(
-          `${text.ru}. ${text.openCode}`,
-        );
+        await expect(row).toHaveAccessibleDescription(text.ru);
         await row.click();
         const field = header.locator(".answer-language-field");
         const choice = field.getByRole("combobox", {
@@ -354,29 +346,20 @@ for (const language of ["ru", "en"] as const) {
         });
         await expect(choice).toBeEnabled();
         await expect(choice).toHaveText(text.ru);
-        await expect(choice).toHaveAccessibleDescription(
-          `${text.unavailable} ${text.openCode}`,
-        );
-        await choice.click();
-        for (const name of [text.ru, text.en])
-          await expect(
-            field.getByRole("option", { name, exact: true }),
-          ).toBeDisabled();
+        await expect(choice).toHaveAccessibleDescription("");
+        await choose(field, text.en);
+        await expect(choice).toHaveAccessibleDescription(text.next);
         await frame(page, info, "opencode");
-        await field
-          .getByRole("option", { name: text.client, exact: true })
-          .click();
-        await expect(choice).toHaveText(text.client);
-        await expect(choice).toHaveAccessibleDescription(text.unavailable);
-        const cleared = [{ role_id: workerRole, answer_language: null }];
-        expect(await sent(page, "role.set_profile")).toEqual(cleared);
+        await choose(field, text.client);
+        const saved = [
+          { role_id: workerRole, answer_language: "en" },
+          { role_id: workerRole, answer_language: null },
+        ];
+        expect(await sent(page, "role.set_profile")).toEqual(saved);
 
         // Nothing is saved now, so choosing the same row sends nothing.
-        await choice.click();
-        await field
-          .getByRole("option", { name: text.client, exact: true })
-          .click();
-        expect(await sent(page, "role.set_profile")).toEqual(cleared);
+        await choose(field, text.client);
+        expect(await sent(page, "role.set_profile")).toEqual(saved);
       });
     });
   }
@@ -486,11 +469,11 @@ for (const language of ["ru", "en"] as const) {
         `${text.label}: ${text.en}`,
       ],
       [
-        "that OpenCode leaves it out",
+        "the language the role keeps on OpenCode",
         "open_code2",
         "OpenCode",
         undefined,
-        text.openCode,
+        `${text.label}: ${text.ru}`,
       ],
     ] as const)
       test(`the pack's check says ${name}`, async ({ page }) => {
