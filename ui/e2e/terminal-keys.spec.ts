@@ -1227,7 +1227,7 @@ test("a press on a link is ADE's or the program's, never both", async ({
     );
   });
   const file = "/home/user/project/demo/src/app.ts";
-  const deep = "docs/reports/2041/notes.md";
+  const deep = "docs/reports/annual/notes.md";
   const deepFile = `/home/user/project/demo/${deep}`;
   await open(page, role, {
     files: { "src/app.ts": file, [deep]: deepFile },
