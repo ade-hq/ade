@@ -5,6 +5,7 @@ use super::{
     *,
 };
 
+mod missing_package;
 mod restart;
 mod stopped_work;
 
@@ -382,19 +383,27 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
 struct Dialogue {
     told: Mutex<Vec<Value>>,
     deaf: AtomicBool,
+    started: mpsc::Sender<Launch>,
     launches: Mutex<mpsc::Receiver<Launch>>,
 }
 
 impl Dialogue {
     async fn install(core: &Core) -> Option<Arc<Self>> {
         let (program, version) = super::team_dialogue::dialogue_package(core).await?;
-        let (send, launches) = mpsc::channel();
+        let (started, launches) = mpsc::channel();
         let dialogue = Arc::new(Self {
             told: Mutex::default(),
             deaf: AtomicBool::new(false),
+            started,
             launches: Mutex::new(launches),
         });
-        let double = dialogue.clone();
+        dialogue.runs_from(core, program, version);
+        Some(dialogue)
+    }
+
+    /// Claude Code of this version at this path is this one.
+    fn runs_from(self: &Arc<Self>, core: &Core, program: PathBuf, version: &'static str) {
+        let double = self.clone();
         core.machine.register_program(
             program,
             Arc::new(move |ctx: ProcCtx, args| {
@@ -408,18 +417,17 @@ impl Dialogue {
                     .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
                     .unwrap()[1]
                     .clone();
-                send.send(Launch {
+                let launch = Launch {
                     pid: ctx.pid(),
                     env: ctx.environment().clone(),
                     session: session.clone(),
                     args,
                     input_bytes: Default::default(),
-                })
-                .unwrap();
+                };
+                double.started.send(launch).unwrap();
                 double.answer(&ctx, &session);
             }),
         );
-        Some(dialogue)
     }
 
     fn answer(&self, ctx: &ProcCtx, session: &str) {

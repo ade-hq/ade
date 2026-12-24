@@ -646,6 +646,12 @@ async fn npm_registry(
     (registry, task)
 }
 
+/// A registry that has this package and answers for one download of it.
+pub(crate) async fn serve_npm_fixture(pin: &NpmPackage<'_>) -> url::Url {
+    let bundle = bundle_for(pin.executable, pin.version);
+    npm_registry(pin, bundle, true).await.0
+}
+
 pub(crate) async fn install_npm_fixture(platform: &Platform, pin: &NpmPackage<'_>) -> PathBuf {
     let (registry, server) = npm_registry(pin, bundle_for(pin.executable, pin.version), true).await;
     let store = Store::new(platform);
