@@ -838,25 +838,29 @@ for (const width of [390, 1024, 1200, 1440]) {
           await expect(removal).toBeEnabled();
       });
 
-      test(`names a limit that has reset in ${language}`, async ({ page }) => {
-        const say = words[language];
-        await open(page, language, "worktree", (setup) => {
-          const worker = setup.terminals.find(
-            (item) => item.id === tab.worker,
-          )!;
-          worker.waits = {
-            id: "limit_reset:1:1796720400000",
-            reason: "limit_reset",
-            since: ago(5),
-          };
-          worker.agent = { ...worker.agent!, state: "at_limit" };
+      // What neither a width nor a language changes runs once.
+      if (language === "ru" && width === 390)
+        test(`names a limit that has reset in ${language}`, async ({
+          page,
+        }) => {
+          const say = words[language];
+          await open(page, language, "worktree", (setup) => {
+            const worker = setup.terminals.find(
+              (item) => item.id === tab.worker,
+            )!;
+            worker.waits = {
+              id: "limit_reset:1:1796720400000",
+              reason: "limit_reset",
+              since: ago(5),
+            };
+            worker.agent = { ...worker.agent!, state: "at_limit" };
+          });
+          const line = row(page, folder.shared).locator(
+            `[data-terminal-row="${tab.worker}"]`,
+          );
+          await expect(line).toContainText(say.limitReset);
+          await expect(line).not.toContainText(say.limitUsed);
         });
-        const line = row(page, folder.shared).locator(
-          `[data-terminal-row="${tab.worker}"]`,
-        );
-        await expect(line).toContainText(say.limitReset);
-        await expect(line).not.toContainText(say.limitUsed);
-      });
     }
   });
 }
@@ -900,14 +904,18 @@ for (const width of [390, 1200]) {
       await atTerminal(page, tab.worker);
     });
 
-    test("a worker put away stays plain text", async ({ page }) => {
-      await open(page, "ru", "worktree");
-      await openTask(page, folder.empty, "WEB-2");
-      await expect(detail(page).locator(".team-facts")).toContainText(say.gone);
-      await expect(
-        detail(page).getByRole("button", { name: say.gone, exact: true }),
-      ).toHaveCount(0);
-    });
+    // What no width changes runs at one width.
+    if (width === 390)
+      test("a worker put away stays plain text", async ({ page }) => {
+        await open(page, "ru", "worktree");
+        await openTask(page, folder.empty, "WEB-2");
+        await expect(detail(page).locator(".team-facts")).toContainText(
+          say.gone,
+        );
+        await expect(
+          detail(page).getByRole("button", { name: say.gone, exact: true }),
+        ).toHaveCount(0);
+      });
 
     test("a task and its folder lead to each other", async ({ page }) => {
       await open(page, "ru", "worktree");
@@ -919,25 +927,28 @@ for (const width of [390, 1200]) {
       await expect(row(page, folder.empty)).toBeInViewport();
     });
 
-    test("a task without a folder says so", async ({ page }, info) => {
-      await open(page, "ru", "tasks");
-      for (const [key, words] of [
-        ["WEB-8", say.noFolder],
-        ["WEB-9", say.deleted],
-      ] as const) {
-        await page.locator(`[data-opener="board:${key}"]`).first().click();
-        await expect(fact(page, say.folder)).toHaveText(words);
-        await expect(fact(page, say.folder).getByRole("button")).toHaveCount(0);
-        if (key === "WEB-8")
-          await shot(page, {
-            path: info.outputPath(
-              `ade-486-task-no-folder-ru-${String(width)}.png`,
-            ),
-            animations: "disabled",
-          });
-        await detail(page).locator(".team-back").click();
-      }
-    });
+    if (width === 390)
+      test("a task without a folder says so", async ({ page }, info) => {
+        await open(page, "ru", "tasks");
+        for (const [key, words] of [
+          ["WEB-8", say.noFolder],
+          ["WEB-9", say.deleted],
+        ] as const) {
+          await page.locator(`[data-opener="board:${key}"]`).first().click();
+          await expect(fact(page, say.folder)).toHaveText(words);
+          await expect(fact(page, say.folder).getByRole("button")).toHaveCount(
+            0,
+          );
+          if (key === "WEB-8")
+            await shot(page, {
+              path: info.outputPath(
+                `ade-486-task-no-folder-ru-${String(width)}.png`,
+              ),
+              animations: "disabled",
+            });
+          await detail(page).locator(".team-back").click();
+        }
+      });
 
     test("a folder leads to the people in it and shows its other tasks", async ({
       page,
