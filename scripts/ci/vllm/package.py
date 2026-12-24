@@ -122,9 +122,11 @@ def download(source, directory, *, supplemental=False, release=False):
     if filename != source["filename"] or filename in ("", ".", ".."):
         raise ValueError("Artifact filename does not match its URL")
     dest = directory / filename
+    # curl waits 1, 2, 4 ... 128 seconds between tries, or as long as Retry-After asks.
     run("curl", "--disable", "--fail", "--silent", "--show-error", "--location",
         "--proto", "=https", "--proto-redir", "=https",
-        "--connect-timeout", "15", "--max-time", "1200", "--retry", "2",
+        "--connect-timeout", "15", "--max-time", "1200",
+        "--retry", "8", "--retry-max-time", "300",
         "--output", dest, source["url"])
     if "sha256" in source:
         verify(dest, source["sha256"])
