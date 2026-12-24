@@ -7,6 +7,7 @@ import {
   onSettled,
 } from "solid-js";
 import defaultPolicy from "../../../crates/ade-core/src/pick/default-policy.json";
+import { modelName } from "../clients/model-name";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, prepareOperation } from "../ipc/client";
 import type { Args } from "../ipc/wire";
@@ -14,6 +15,7 @@ import type { Pick_hold, Pick_revision } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { language, strings } from "../strings";
+import { documentPlace, type DocumentPlace } from "./document-place";
 import { ErrorMessage, createAction } from "./parts";
 import {
   PickRuleForm,
@@ -22,6 +24,7 @@ import {
   type Policy,
   type RuleIssue,
 } from "./PickRuleForm";
+import { policyLosses } from "./policy-losses";
 import { pickPolicySetting, settingText } from "./settings-registry";
 import "./pick-policy.css";
 
@@ -33,7 +36,11 @@ type PolicySnapshot = {
   revision: Pick_revision;
   policy: Policy;
   release_kinds?: Policy;
+  /** The file is damaged. `policy` has adehq's own rules then. */
   diagnostic?: CoreError;
+  /** Where the damaged file is and what it holds, as far as it can be shown. */
+  path?: string;
+  text?: string;
 };
 
 function requiredClient(client: OwnerConnection) {
@@ -80,6 +87,21 @@ function parsePolicy(draft: string): Policy {
     }
   }
   return policy;
+}
+
+function overlay(rules: Policy, own: Policy): Policy {
+  const fields = Object.entries(own).map(([key, value]) => {
+    const rule = rules[key];
+    const inside = isPolicyObject(rule) && isPolicyObject(value);
+    return [key, inside ? overlay(rule, value) : value] as const;
+  });
+  return { ...rules, ...Object.fromEntries(fields) };
+}
+
+/** A document of version 2 holds only changes: here to adehq's rules, or to the given ones. */
+function wholePolicy(policy: Policy, rules: Policy = defaultPolicy): Policy {
+  if (policy.version !== 2) return policy;
+  return overlay(rules, { ...policy, version: rules.version });
 }
 
 function mergePolicy(base: Policy, draft: Policy, latest: Policy) {
@@ -130,13 +152,27 @@ async function readPolicy(
     return await client.request("pick.policy.get", {});
   } catch (error) {
     if (error instanceof CoreError && error.code === "invalid_pick_policy") {
-      const revision = asRevision(error.payload.details.revision);
+      const { details } = error.payload;
+      const revision = asRevision(details.revision);
       if (revision)
-        return { revision, policy: defaultPolicy, diagnostic: error };
+        return {
+          revision,
+          policy: defaultPolicy,
+          diagnostic: error,
+          path: typeof details.path === "string" ? details.path : undefined,
+          // An editor counts a line break as one character.
+          text:
+            typeof details.text === "string"
+              ? details.text.replaceAll("\r\n", "\n")
+              : undefined,
+        };
     }
     throw error;
   }
 }
+
+const savedLine = (copy?: string) =>
+  copy === undefined ? text.saved : text.savedWithCopy(copy);
 
 function reasonLabel(reason: string) {
   return Object.hasOwn(text.reasons, reason)
@@ -163,6 +199,17 @@ function ruleIssue(error: unknown): RuleIssue | undefined {
   }
 }
 
+/** Why the file of the rules cannot be read, and where it is. */
+function unreadableFile(error: unknown) {
+  if (!(error instanceof CoreError) || error.code !== "os_error") return;
+  const { path, reason, system } = error.payload.details;
+  if (typeof path !== "string") return;
+  if (reason === "no_access" || reason === "is_folder")
+    return { path, why: text.unreadable[reason] };
+  if (reason === "system" && typeof system === "string")
+    return { path, why: text.unreadable.system(system) };
+}
+
 function PickError(props: { error: unknown }) {
   const error = props.error;
   if (error instanceof CoreError) {
@@ -170,10 +217,9 @@ function PickError(props: { error: unknown }) {
     if (typeof reason === "string") {
       return (
         <p class="core-error" role="alert">
-          {text.diagnostic(
-            typeof pointer === "string" && pointer ? pointer : "/",
-            reasonLabel(reason),
-          )}
+          {typeof pointer !== "string" || reason === "malformed_json"
+            ? reasonLabel(reason)
+            : text.diagnostic(pointer || "/", reasonLabel(reason))}
         </p>
       );
     }
@@ -183,6 +229,120 @@ function PickError(props: { error: unknown }) {
     <p class="core-error" role="alert">
       {error instanceof Error ? error.message : text.requestFailed}
     </p>
+  );
+}
+
+/**
+ * The width of texts in the field's font, in widths of a zero (`ch`). A tab takes more than one, and
+ * an accent written as a character of its own takes none.
+ */
+function textWidths(field: HTMLTextAreaElement, texts: string[]) {
+  const ruler = document.createElement("span");
+  Object.assign(ruler.style, {
+    position: "absolute",
+    visibility: "hidden",
+    whiteSpace: "pre",
+    font: getComputedStyle(field).font,
+  });
+  document.body.append(ruler);
+  const width = (text: string) => {
+    ruler.textContent = text;
+    return ruler.getBoundingClientRect().width;
+  };
+  // Browsers round the width of one character.
+  const zero = width("0".repeat(1000)) / 1000;
+  const widths = texts.map((text) => width(text) / zero);
+  ruler.remove();
+  return widths;
+}
+
+function PolicyDocument(props: {
+  id: string;
+  label: string;
+  value: string;
+  readonly: boolean;
+  /** Marked in the text, and brought into sight once. */
+  place?: DocumentPlace;
+  visible: boolean;
+  onInput?: (value: string) => void;
+}) {
+  let field: HTMLTextAreaElement | undefined;
+  let revealed: DocumentPlace | undefined;
+  const [measured, setMeasured] = createSignal<{
+    place: DocumentPlace;
+    column: number;
+    length: number;
+  }>();
+  const mark = () => {
+    const found = measured();
+    if (!found || found.place !== props.place) return;
+    return {
+      "--place-line": String(found.place.line - 1),
+      "--place-column": String(found.column),
+      "--place-length": String(found.length),
+    };
+  };
+  async function reveal(field: HTMLTextAreaElement, place: DocumentPlace) {
+    const { offset, length } = place;
+    field.setSelectionRange(offset, offset + length);
+    const { scrollLeft, scrollTop } = field;
+    // The browser loads the font for the first text in it. Until then the characters have the
+    // width of another font, and over a long line the place is thousands of pixels away.
+    await document.fonts.load(getComputedStyle(field).font).catch(() => []);
+    await document.fonts.ready;
+    if (props.place !== place) return;
+    const start = props.value.lastIndexOf("\n", offset - 1) + 1;
+    const [column = 0, end = 0] = textWidths(field, [
+      props.value.slice(start, offset),
+      props.value.slice(start, offset + length),
+    ]);
+    setMeasured({ place, column, length: end - column || 1 });
+    onSettled(() => {
+      // The person has moved the text meanwhile.
+      if (field.scrollLeft !== scrollLeft || field.scrollTop !== scrollTop)
+        return;
+      const [left = 0, top = 0] = getComputedStyle(field)
+        .backgroundPosition.split(" ")
+        .map(Number.parseFloat);
+      field.scrollTo(
+        left - field.clientWidth / 2,
+        top - field.clientHeight / 2,
+      );
+    });
+  }
+  createEffect(
+    () => (props.visible ? props.place : undefined),
+    (place) => {
+      if (!field || !place || place === revealed) return;
+      revealed = place;
+      void reveal(field, place);
+    },
+  );
+  return (
+    <div>
+      <label for={props.id}>{props.label}</label>
+      <textarea
+        id={props.id}
+        ref={(element) => (field = element)}
+        class="core-textarea pick-document"
+        rows={8}
+        wrap="off"
+        spellcheck={false}
+        autocomplete="off"
+        translate="no"
+        data-place={mark() ? "" : undefined}
+        style={mark()}
+        value={props.value}
+        readonly={props.readonly}
+        onInput={(event) => {
+          props.onInput?.(event.currentTarget.value);
+          // The same result as before changes no value, and the field still has what was typed.
+          onSettled(() => {
+            if (field && field.value !== props.value) field.value = props.value;
+          });
+        }}
+      />
+    </div>
   );
 }
 
@@ -197,7 +357,11 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   const [collision, setConflict] = createSignal<{ latest?: PolicySnapshot }>();
   const [overlaps, setReview] = createSignal<string[]>([]);
   const [discarding, setDiscarding] = createSignal(false);
-  const [savedNow, setSaved] = createSignal(false);
+  /** The names of the projects, while the person confirms adehq's rules. */
+  const [taking, setTaking] = createSignal<Map<string, string>>();
+  /** The editor holds a draft of its own and not the damaged file's text. */
+  const [ownDraft, setOwnDraft] = createSignal(false);
+  const [savedNow, setSaved] = createSignal<{ copy?: string }>();
   // The core's answers stand over the buttons.
   const loadError = hold(loadFailure);
   const conflict = hold(collision);
@@ -217,7 +381,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
     }
   });
   const issue = createMemo(() => ruleIssue(actionError()));
-  const locked = () => action.running() || discarding();
+  const locked = () => action.running() || discarding() || !!taking();
   const manualEditing = () => !!manualEditorId() || !!activeManualEditorId;
   const blocked = () => locked() || manualEditing();
   const manualEditor = {
@@ -237,20 +401,42 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   function edit(document: string) {
     // Apply releases the editor and updates the draft in the same turn.
     if (locked() || activeManualEditorId) return;
-    setSaved(false);
+    setSaved(undefined);
     action.clear();
     setDraft(document);
   }
-  const diagnostic = () =>
-    conflict() ? conflict()?.latest?.diagnostic : base()?.diagnostic;
+  const damaged = createMemo(() => {
+    const current = conflict() ? conflict()?.latest : base();
+    return current?.diagnostic ? current : undefined;
+  });
+  const diagnostic = () => damaged()?.diagnostic;
+  const place = createMemo(() => {
+    const file = damaged();
+    const details = file?.diagnostic?.payload.details;
+    if (file?.text === undefined || typeof details?.reason !== "string") return;
+    const pointer = typeof details.pointer === "string" ? details.pointer : "";
+    return documentPlace(file.text, details.reason, pointer);
+  });
+  /** The text of the damaged file that the editor was opened with. */
+  const fileText = () => (base()?.diagnostic ? base()?.text : undefined);
+  const repairing = () => !!base()?.diagnostic && !ownDraft();
+  /** A file that is no text or too large cannot be edited here. */
+  const editable = () => !repairing() || fileText() !== undefined;
+  // The form shows whole rules, and a file under repair may hold only changes.
+  const formPolicy = () => {
+    const policy = repairing() ? undefined : parsed();
+    return policy && wholePolicy(policy);
+  };
   const comparison = () => {
     const latest = conflict()?.latest ?? (review().length ? base() : undefined);
     if (!latest?.diagnostic) return latest;
   };
   const formatted = (policy: Policy) => JSON.stringify(policy, null, 2);
+  const original = (current: PolicySnapshot) =>
+    current.diagnostic ? (current.text ?? "") : formatted(current.policy);
   const changed = () => {
     const current = base();
-    return current !== undefined && draft() !== formatted(current.policy);
+    return current !== undefined && draft() !== original(current);
   };
   const unchanged = () => !!base() && !base()?.diagnostic && !changed();
 
@@ -273,12 +459,14 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   function load() {
     if (manualEditing() || action.running()) return;
     setDiscarding(false);
+    setTaking(undefined);
     return action.run(async () => {
       const current = await loadPolicy();
       if (!current) return;
       setBase(current);
-      setDraft(formatted(current.policy));
-      setSaved(false);
+      setDraft(original(current));
+      setOwnDraft(false);
+      setSaved(undefined);
       setConflict(undefined);
       setReview([]);
     });
@@ -296,6 +484,24 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
     });
   }
 
+  /**
+   * Changes written over a file in force are laid over its rules at once. What the text does not
+   * name stays, and the person sees the whole result before the save.
+   */
+  function write(document: string) {
+    const current = base();
+    let result = document;
+    if (current && !current.diagnostic)
+      try {
+        const policy = parsePolicy(document);
+        if (policy.version === 2)
+          result = formatted(wholePolicy(policy, current.policy));
+      } catch {
+        // The text is not finished.
+      }
+    edit(result);
+  }
+
   function rebase() {
     const initial = base();
     const latest = conflict()?.latest;
@@ -305,21 +511,52 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
       if (latest.diagnostic) {
         setReview([]);
       } else {
-        const merged = mergePolicy(initial.policy, policy, latest.policy);
-        setDraft(formatted(merged.policy));
+        const merged = mergePolicy(
+          initial.policy,
+          wholePolicy(policy),
+          latest.policy,
+        );
+        // Every rule that a text of changes names is the person's.
+        const named = policy.version === 2;
+        setDraft(
+          formatted(named ? wholePolicy(policy, latest.policy) : merged.policy),
+        );
         setReview(merged.overlaps);
       }
       setBase(latest);
+      setOwnDraft(!!latest.diagnostic);
       setConflict(undefined);
     });
   }
 
   function save(event: SubmitEvent) {
     event.preventDefault();
+    if (blocked() || !editable()) return;
+    replace(() => parsePolicy(draft()));
+  }
+
+  /** adehq's rules are a file without a change. */
+  function takeRelease() {
+    replace(() => ({ version: 2 }));
+  }
+
+  function confirmTaking() {
+    if (blocked()) return;
+    void action.run(async () => {
+      const client = requiredClient(props.core.terminalClient());
+      // Without the names the confirmation shows the ids.
+      const { projects } = await client
+        .request("project.list", {})
+        .catch(() => ({ projects: [] }));
+      setTaking(new Map(projects.map(({ id, name }) => [id, name])));
+    });
+  }
+
+  function replace(document: () => Policy) {
     const initial = base();
-    if (!initial || conflict() || blocked()) return;
+    if (!initial || conflict() || action.running() || manualEditing()) return;
     void action.run(async (track) => {
-      const policy = parsePolicy(draft());
+      const policy = document();
       const client = requiredClient(props.core.terminalClient());
       const operation = prepareOperation("pick.policy.replace", {
         policy,
@@ -327,29 +564,71 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
       });
       track(operation.opId);
       try {
-        const { revision } = await operation.attempt(client);
+        const { revision, damaged_copy } = await operation.attempt(client);
         const stored = await readPolicy(client).catch(() => undefined);
         const current =
           stored?.revision.policy === revision.policy &&
           stored.revision.engine === revision.engine &&
           !stored.diagnostic
             ? stored
-            : { revision, policy, release_kinds: initial.release_kinds };
+            : {
+                revision,
+                policy: wholePolicy(policy),
+                release_kinds: initial.release_kinds,
+              };
         setBase(current);
-        setDraft(formatted(current.policy));
+        setDraft(original(current));
+        setOwnDraft(false);
+        setTaking(undefined);
         setReview([]);
-        setSaved(true);
+        setSaved({ copy: damaged_copy });
       } catch (error) {
         if (!(error instanceof CoreError) || error.code !== "conflict")
           throw error;
         setConflict({});
-        setSaved(false);
+        setTaking(undefined);
+        setSaved(undefined);
         setReview([]);
         const latest = await loadPolicy(client);
         if (latest) setConflict({ latest });
       }
     });
   }
+
+  /** What goes with the file, or nothing when its text cannot be read. */
+  const losses = () => {
+    const names = taking();
+    if (!names) return;
+    let policy: Policy;
+    try {
+      policy = parsePolicy(ownDraft() ? (fileText() ?? "") : draft());
+    } catch {
+      return;
+    }
+    const lost = policyLosses(policy);
+    const accounts = props.core.accounts()?.list() ?? [];
+    const joined = (ids: string[], name: (id: string) => string) =>
+      [...new Set(ids.map(name))].join(", ");
+    const project = (id: string) => names.get(id) ?? id;
+    const account = (id: string) =>
+      accounts.find((item) => item.id === id)?.label ?? id;
+    const kind = (id: string) =>
+      Object.hasOwn(text.kinds, id)
+        ? text.kinds[id as keyof typeof text.kinds]
+        : id;
+    const { loss } = text;
+    return [
+      lost.pausedProjects.length &&
+        loss.pauses(joined(lost.pausedProjects, project)),
+      lost.models.length && loss.models(joined(lost.models, modelName)),
+      lost.limits && loss.limits,
+      lost.accounts.length && loss.accounts(joined(lost.accounts, account)),
+      lost.reserve && loss.reserve,
+      lost.fallback && loss.fallback,
+      lost.kinds.length && loss.kinds(joined(lost.kinds, kind)),
+      lost.projects.length && loss.projects(joined(lost.projects, project)),
+    ].filter((line) => typeof line === "string");
+  };
 
   const form = (
     <form
@@ -364,8 +643,11 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
         </p>
       </Show>
       <div hidden={advanced()}>
-        <Show when={base()}>
-          <Show when={parsed()} fallback={<p class="muted">{text.editJson}</p>}>
+        <Show when={base() && editable()}>
+          <Show
+            when={formPolicy()}
+            fallback={<p class="muted">{text.editJson}</p>}
+          >
             {(policy) => (
               <PickRuleForm
                 policy={policy()}
@@ -383,22 +665,60 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
       </div>
       <Show when={loadError()} keyed>
         {(problem) => (
-          <div>
+          <div class="pick-damaged">
             <p>{text.loadFailed}</p>
-            <PickError error={problem.cause} />
+            <Show
+              when={unreadableFile(problem.cause)}
+              fallback={<PickError error={problem.cause} />}
+            >
+              {(file) => (
+                <>
+                  <p class="core-error" role="alert">
+                    {file().why} {text.correctFile}
+                  </p>
+                  <p>{text.file(file().path)}</p>
+                  <p>{text.damagedStarts}</p>
+                </>
+              )}
+            </Show>
           </div>
         )}
       </Show>
       <Show when={diagnostic()} keyed>
         {(problem) => (
-          <div>
-            <p>{conflict() ? text.currentInvalid : text.repairHint}</p>
+          <div class="pick-damaged">
+            <p>
+              {conflict()
+                ? text.currentInvalid
+                : ownDraft()
+                  ? text.damagedDraft
+                  : editable()
+                    ? text.damaged
+                    : text.damagedHidden}
+            </p>
             <PickError error={problem} />
+            <Show when={damaged()?.path}>
+              {(path) => <p>{text.file(path())}</p>}
+            </Show>
+            <Show when={place()}>
+              {(found) => (
+                <p>
+                  {text.place(found().line, found().column)}{" "}
+                  <code translate="no">
+                    {found().before}
+                    <mark>{found().marked}</mark>
+                    {found().after}
+                  </code>
+                </p>
+              )}
+            </Show>
+            <p>{text.damagedStarts}</p>
           </div>
         )}
       </Show>
       <details
         class="pick-policy-advanced"
+        hidden={!editable() || (!!loadError() && !base())}
         open={advanced()}
         onToggle={(event) => {
           if (manualEditing()) {
@@ -417,44 +737,51 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
           {text.advanced}
         </summary>
         <div>
-          <Show when={base()}>
-            <p class="muted">{text.returnToForm}</p>
+          <Show when={base() && editable()}>
+            <Show when={!repairing()}>
+              <p class="muted">{text.returnToForm}</p>
+            </Show>
             <p class="muted">{text.jsonOnly}</p>
             <div
               class="pick-policy-documents"
-              data-comparing={comparison() ? "" : undefined}
+              data-comparing={
+                comparison() || (ownDraft() && fileText()) ? "" : undefined
+              }
             >
-              <div>
-                <label for="pick-policy-document">{text.document}</label>
-                <textarea
-                  id="pick-policy-document"
-                  class="core-textarea pick-document"
-                  rows={8}
-                  wrap="off"
-                  spellcheck={false}
-                  autocomplete="off"
-                  translate="no"
-                  value={draft()}
-                  readonly={blocked()}
-                  onInput={(event) => edit(event.currentTarget.value)}
-                />
-              </div>
+              <PolicyDocument
+                id="pick-policy-document"
+                label={text.document}
+                value={draft()}
+                readonly={blocked()}
+                place={
+                  !conflict() && repairing() && draft() === fileText()
+                    ? place()
+                    : undefined
+                }
+                visible={advanced()}
+                onInput={write}
+              />
+              <Show when={ownDraft() ? fileText() : undefined}>
+                {(file) => (
+                  <PolicyDocument
+                    id="pick-damaged-document"
+                    label={text.damagedText}
+                    value={file()}
+                    readonly
+                    place={place()}
+                    visible={advanced()}
+                  />
+                )}
+              </Show>
               <Show when={comparison()}>
                 {(latest) => (
-                  <div>
-                    <label for="pick-current-document">
-                      {text.currentPolicy}
-                    </label>
-                    <textarea
-                      id="pick-current-document"
-                      class="core-textarea pick-document"
-                      rows={8}
-                      wrap="off"
-                      translate="no"
-                      readonly
-                      value={formatted(latest().policy)}
-                    />
-                  </div>
+                  <PolicyDocument
+                    id="pick-current-document"
+                    label={text.currentPolicy}
+                    value={formatted(latest().policy)}
+                    readonly
+                    visible={advanced()}
+                  />
                 )}
               </Show>
             </div>
@@ -482,14 +809,14 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
           </ul>
         </div>
       </Show>
-      <Show when={advanced() || !parsed() || !issue()}>
+      <Show when={advanced() || !formPolicy() || !issue()}>
         <Show when={actionError()} keyed>
           {(error) => <PickError error={error} />}
         </Show>
       </Show>
       <Show when={working() || (saved() && !manualEditorId())}>
         <p class="muted" role="status" id="pick-policy-status">
-          {working() ? text.working : text.saved}
+          {working() ? text.working : savedLine(saved()?.copy)}
         </p>
       </Show>
       <Show when={unchanged() && !conflict() && !working() && !discarding()}>
@@ -497,11 +824,48 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
           {text.unchanged}
         </p>
       </Show>
+      <Show when={taking()}>
+        <div
+          class="core-confirm pick-losses"
+          role="group"
+          aria-label={text.takeRelease}
+        >
+          <Show when={losses()} fallback={<p>{text.lossesUnknown}</p>}>
+            {(lines) => (
+              <Show when={lines().length}>
+                <p>{text.losses}</p>
+                <ul>
+                  <For each={lines()}>{(line) => <li>{line}</li>}</For>
+                </ul>
+              </Show>
+            )}
+          </Show>
+          <button
+            class="danger"
+            type="button"
+            disabled={action.running()}
+            onClick={takeRelease}
+          >
+            {text.takeRelease}
+          </button>
+          <button
+            class="quiet"
+            type="button"
+            disabled={action.running()}
+            onClick={() => {
+              action.clear();
+              setTaking(undefined);
+            }}
+          >
+            {text.cancel}
+          </button>
+        </div>
+      </Show>
       <Show
-        when={discarding()}
+        when={discarding() || taking()}
         fallback={
           <div class="core-form-actions">
-            <Show when={base()}>
+            <Show when={base() && editable()}>
               <button
                 class="primary"
                 type="submit"
@@ -538,6 +902,15 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
                 </button>
               </Show>
             </Show>
+            <Show when={base()?.diagnostic && !conflict()}>
+              <button
+                type="button"
+                disabled={blocked()}
+                onClick={confirmTaking}
+              >
+                {text.takeRelease}
+              </button>
+            </Show>
             <button
               class="quiet"
               type="button"
@@ -553,19 +926,24 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
           </div>
         }
       >
-        <div class="core-confirm" role="group" aria-label={text.discard}>
-          <p>{text.discardPrompt}</p>
-          <button class="danger" type="button" onClick={() => void load()}>
-            {text.confirmDiscard}
-          </button>
-          <button
-            class="quiet"
-            type="button"
-            onClick={() => setDiscarding(false)}
-          >
-            {text.keepDraft}
-          </button>
-        </div>
+        <Show when={discarding()}>
+          <div class="core-confirm" role="group" aria-label={text.discard}>
+            <p>{text.discardPrompt}</p>
+            <button class="danger" type="button" onClick={() => void load()}>
+              {text.confirmDiscard}
+            </button>
+            <button
+              class="quiet"
+              type="button"
+              onClick={() => setDiscarding(false)}
+            >
+              {text.keepDraft}
+            </button>
+          </div>
+        </Show>
+      </Show>
+      <Show when={base()?.diagnostic && !conflict()}>
+        <p class="muted">{text.copyNote}</p>
       </Show>
     </form>
   );

@@ -34,7 +34,7 @@ impl Current {
                 let revision = policy.revision().clone();
                 (Some(policy), Some(revision))
             }
-            Ok(Err((_, revision))) => (None, Some(revision)),
+            Ok(Err(damaged)) => (None, Some(damaged.revision)),
             Err(_) => (None, None),
         };
         Self {
