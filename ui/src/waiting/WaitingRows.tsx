@@ -220,7 +220,9 @@ export function QuestionRow(props: {
       where={[
         props.project,
         asker(),
-        props.waiting.noAnswer(props.mail),
+        props.waiting.closedQuestion(props.mail.id)
+          ? strings.team.task.answer.closed
+          : props.waiting.noAnswer(props.mail),
         taskKey(),
       ]}
       at={waitsSince.questions(props.mail)}
@@ -233,7 +235,6 @@ export function QuestionRow(props: {
           }}
           questionId={props.mail.id}
           asker={asker()}
-          drafts={props.waiting.answers}
         />
         <Show when={taskKey()}>
           {(key) => (

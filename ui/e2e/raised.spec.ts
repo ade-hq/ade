@@ -22,8 +22,11 @@ import {
   bothSilent,
   leadEvents,
   leadSilent,
+  manyQuestions,
+  newestQuestion,
   nightRow,
   nobodyAnswers,
+  oldestQuestion,
   pmRole,
 } from "./support/raised-core";
 import { longProject } from "./support/waiting-core";
@@ -44,10 +47,13 @@ const words = {
     terminal: "Открыть терминал",
     task: "Открыть задачу",
     card: "Ждёт вас",
+    overview: "Обзор",
     questions: "Вопросы вам",
     answer: "Ответить",
     sent: "Ответ для Разработчик 2 отправлен.",
     noted: "На вопрос уже ответили. Ваш текст сохранён в задаче как заметка.",
+    closed: "На вопрос уже ответили. Ваш текст ещё не отправлен.",
+    keep: "Сохранить как заметку",
     thread: "Переписка агентов",
     askedYou: "вопрос вам",
   },
@@ -66,6 +72,8 @@ const words = {
     answer: "Answer",
     noted:
       "This question was already answered. Your text is kept in the task as a note.",
+    closed: "This question was already answered. Your text has not been sent.",
+    keep: "Save as a note",
   },
 } as const;
 const ru = words.ru;
@@ -325,6 +333,56 @@ for (const [width, language] of views) {
     await frame(page, info, "one");
   });
 
+  test(`what is typed stays when somebody else answers first, ${name}`, async ({
+    page,
+  }, info) => {
+    await open(page, { width, language });
+    const questions = page.locator('.waiting-kind[data-kind="questions"]');
+    const count = questions.locator("h3 .count");
+    const kept = row(page, bothSilent);
+    const field = kept.getByRole("textbox");
+    const note = kept.getByRole("button", { name: text.keep, exact: true });
+    await opener(page, bothSilent).click();
+    await field.fill("30 дней.");
+    await expect(count).toHaveText("2");
+
+    await waitingCore(page, "settle", bothSilent);
+    await expect(kept).toContainText(text.closed);
+    await expect(kept).not.toContainText(text.noAnswerOfBoth);
+    await expect(field).toHaveValue("30 дней.");
+    await expect(field).toBeFocused();
+    await expect(note).toBeVisible();
+    await expect(
+      kept.getByRole("button", { name: text.answer, exact: true }),
+    ).toHaveCount(0);
+    // It waits for nobody any more, so no number has it.
+    await expect(count).toHaveText("1");
+    expect(await damaged(page.locator(".waiting-page"))).toEqual([]);
+    await frame(page, info, "kept");
+
+    await opener(page, bothSilent).click();
+    await expect(field).toHaveCount(0);
+    await opener(page, bothSilent).click();
+    await expect(field).toHaveValue("30 дней.");
+    await note.click();
+    await expect(said(page)).toHaveText(text.noted);
+    await expect(kept).toHaveCount(0);
+    expect((await answers(page)).at(-1)).toMatchObject({
+      reply_to: bothSilent,
+      text: "30 дней.",
+    });
+
+    // Emptied, the row of a closed question goes.
+    await opener(page, leadSilent).click();
+    const last = row(page, leadSilent);
+    await last.getByRole("textbox").fill("Да.");
+    await waitingCore(page, "settle", leadSilent);
+    await expect(last).toContainText(text.closed);
+    await last.getByRole("textbox").fill("");
+    await expect(last).toHaveCount(0);
+    await expect(questions).toHaveCount(0);
+  });
+
   test(`the longest names stay whole, ${name}`, async ({ page }, info) => {
     const setup = nobodyAnswers();
     setup.roles = setup.roles.map((role) => ({
@@ -458,7 +516,77 @@ test("in the project an open question keeps what is typed, and an answer moves t
   });
 });
 
+test("in the project a newer question takes neither the text nor the focus, and the overview has the same text", async ({
+  page,
+}) => {
+  await open(page, { url: `/?project=${teamId}`, setup: manyQuestions() });
+  const list = waitingCard(page).getByRole("list", { name: ru.questions });
+  const asked = list.locator(`[data-question="${oldestQuestion}"]`);
+  const field = asked.getByRole("textbox");
+  await expect(list.getByRole("listitem")).toHaveCount(3);
+  await asked.getByRole("button").first().click();
+  await field.fill("Адрес в настройках.");
+
+  // Four now, and the preview has three: the one being answered is the last.
+  await waitingCore(page, "ask", newestQuestion);
+  await expect(
+    list.locator(`[data-question="${newestQuestion}"]`),
+  ).toBeVisible();
+  await expect(list.getByRole("listitem")).toHaveCount(4);
+  await expect(field).toHaveValue("Адрес в настройках.");
+  await expect(field).toBeFocused();
+
+  // Folded and closed by somebody else, it still has the text.
+  await asked.getByRole("button").first().click();
+  await expect(field).toHaveCount(0);
+  await waitingCore(page, "settle", oldestQuestion);
+  await expect(asked).toContainText(ru.closed);
+  await expect(waitingCard(page).locator(".ov-head .count")).toHaveText("5");
+
+  // The section of the window, not the project's own «Обзор».
+  await page.locator(".section-link", { hasText: ru.overview }).click();
+  await expect(row(page, oldestQuestion)).toContainText(ru.closed);
+  await opener(page, oldestQuestion).click();
+  await expect(row(page, oldestQuestion).getByRole("textbox")).toHaveValue(
+    "Адрес в настройках.",
+  );
+});
+
 for (const width of [390, 1440]) {
+  test(`on the task's page what is typed stays when somebody else answers first, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, { width });
+    await opener(page, leadSilent).click();
+    await row(page, leadSilent)
+      .getByRole("button", { name: `${ru.task} PAY-12` })
+      .click();
+    const message = page
+      .getByRole("list", { name: ru.thread })
+      .locator(`[data-message="${leadSilent}"]`);
+    const field = message.getByRole("textbox");
+    await field.fill("Да, проверяем.");
+    // The task is read again, with this question still open.
+    await waitingCore(page, "settle", bothSilent);
+    await expect(
+      page.locator(`[data-message="${bothSilent}"]`).getByRole("textbox"),
+    ).toHaveCount(0);
+    await expect(field).toHaveValue("Да, проверяем.");
+    await expect(field).toBeFocused();
+
+    await waitingCore(page, "settle", leadSilent);
+    await expect(message).toContainText(ru.closed);
+    await expect(field).toHaveValue("Да, проверяем.");
+    expect(await damaged(page.locator(".task-messages"))).toEqual([]);
+    await message.getByRole("button", { name: ru.keep, exact: true }).click();
+    await expect(said(page)).toHaveText(ru.noted);
+    await expect(field).toHaveCount(0);
+    expect((await answers(page)).at(-1)).toMatchObject({
+      reply_to: leadSilent,
+      text: "Да, проверяем.",
+    });
+  });
+
   test(`the task's page has the answer field while the question is open, ${String(width)}`, async ({
     page,
   }, info) => {

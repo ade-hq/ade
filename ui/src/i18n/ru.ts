@@ -3002,7 +3002,10 @@ export const ru: typeof en = {
         label: (asker: string) => `Ваш ответ для ${asker}`,
         send: "Ответить",
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
-        // Somebody else was first (tasks.md 3.6).
+        // While the text is still being written, and once it was sent
+        // (tasks.md 3.6).
+        closed: "На вопрос уже ответили. Ваш текст ещё не отправлен.",
+        keep: "Сохранить как заметку",
         noted:
           "На вопрос уже ответили. Ваш текст сохранён в задаче как заметка.",
       },

@@ -26,6 +26,7 @@ import { strings } from "../strings";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { TeamSession } from "../team/session";
 import { AnswerForm } from "../team/TaskParts";
+import { questionOf } from "../team/task-wire";
 import { moveBlockedText } from "../core/moves";
 import { agentWait, waitTitle } from "../waiting/agent-wait";
 import { noAnswer } from "../waiting/raised";
@@ -80,12 +81,17 @@ function QuestionRow(props: {
   session: TeamSession;
   question: OwnerQuestion;
   project: string;
+  open: boolean;
+  onToggle: () => void;
   onOpen: (taskId: string) => void;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const waiting = useWaiting();
+  const open = () => props.open;
   const panelId = createUniqueId();
   const asker = () => props.session.partyName(props.question.from);
   const silent = () => {
+    if (waiting?.closedQuestion(props.question.id))
+      return strings.team.task.answer.closed;
     const by = props.question.unansweredBy;
     if (!by) return undefined;
     const pm = by.pm && props.session.partyName(by.pm);
@@ -107,7 +113,7 @@ function QuestionRow(props: {
         aria-expanded={open() ? "true" : "false"}
         aria-controls={panelId}
         title={text.question(asker(), props.question.text)}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => props.onToggle()}
       >
         <QuestionIcon />
         <span class="ov-row-main">
@@ -177,6 +183,36 @@ export function WaitingCard(props: {
       .sort((a, b) => a.wait.since.localeCompare(b.wait.since));
   const questions = () => props.session?.team.questions ?? [];
   const waiting = useWaiting();
+  // With those that left the list with a draft, newest first as the others.
+  const questionRows = createMemo(() => {
+    const rows = [...questions()];
+    for (const mail of waiting?.answers.mails() ?? []) {
+      if (mail.project_id !== props.projectId) continue;
+      if (rows.some(({ id }) => id === mail.id)) continue;
+      const key = (id: string | null) =>
+        waiting?.taskKey(props.projectId, id) ?? null;
+      const older = rows.findIndex(({ id }) => id < mail.id);
+      rows.splice(
+        older < 0 ? rows.length : older,
+        0,
+        questionOf(mail, { key }),
+      );
+    }
+    return rows;
+  });
+  const [opened, setOpened] = createSignal<ReadonlySet<string>>(new Set());
+  const toggle = (id: string) =>
+    setOpened((known) => {
+      const next = new Set(known);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  /** A newer question never pushes out of the preview what is being answered. */
+  const previewed = (limit: number) =>
+    questionRows().filter(
+      ({ id }, index) =>
+        index < limit || opened().has(id) || waiting?.answers.has(id),
+    );
   const unread = () =>
     waiting?.unread().rows.filter((row) => row.projectId === props.projectId) ??
     [];
@@ -184,7 +220,7 @@ export function WaitingCard(props: {
   let card: Element | null | undefined;
   const noteFocus = keepFocus(
     () => (questionList?.isConnected ? questionList : undefined),
-    () => questions().map(({ id }) => id),
+    () => questionRows().map(({ id }) => id),
     () => card?.querySelector("h3"),
   );
   const blocked = () =>
@@ -241,7 +277,7 @@ export function WaitingCard(props: {
         }
       >
         <Show
-          when={count() > 0 || hasConsents()}
+          when={count() > 0 || questionRows().length > 0 || hasConsents()}
           fallback={<NoData title={text.empty} text={text.emptyText} />}
         >
           <Show when={blocked().length}>
@@ -300,9 +336,9 @@ export function WaitingCard(props: {
               </Show>
             )}
           </Show>
-          <Show when={questions().length > 0 ? props.session : null}>
+          <Show when={questionRows().length > 0 ? props.session : null}>
             {(session) => (
-              <ListPreview count={questions().length} initial={waitingShown}>
+              <ListPreview count={questionRows().length} initial={waitingShown}>
                 {(limit, id) => (
                   <ul
                     class="ov-rows"
@@ -317,7 +353,7 @@ export function WaitingCard(props: {
                     {/* By id: an open one keeps what is typed while the list
                         is read again. */}
                     <For
-                      each={questions().slice(0, limit())}
+                      each={previewed(limit())}
                       keyed={(question) => question.id}
                     >
                       {(question) => (
@@ -325,6 +361,8 @@ export function WaitingCard(props: {
                           session={session()}
                           question={question()}
                           project={props.projectName ?? ""}
+                          open={opened().has(question().id)}
+                          onToggle={() => toggle(question().id)}
                           onOpen={props.onOpen}
                         />
                       )}

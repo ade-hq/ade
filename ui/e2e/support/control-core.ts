@@ -527,6 +527,8 @@ export type WaitingFixture = {
    * keeps the owner's answer to them as a note. Without them every answer counts.
    */
   late?: readonly string[];
+  /** Questions the core has only once `waitingCore(page, "ask", id)` says so. */
+  later?: readonly Common_TaskMail[];
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
   tasks: Common_TaskDetail[];
@@ -554,7 +556,7 @@ export type WholeInput = {
 };
 
 /** What a test does in the page's core, as another window or the core would. */
-type WaitingAction = "answer" | "next" | "recover" | "settle";
+type WaitingAction = "answer" | "ask" | "next" | "recover" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
 
@@ -905,6 +907,7 @@ function controlBridge(setup: BridgeSetup) {
     ...setup.waiting,
     failing: new Set(setup.waiting.failing),
     answered: new Set<string>(),
+    late: new Set(setup.waiting.late),
   };
   /**
    * The core's rule for an open request (docs/contracts/waiting.md). Any other
@@ -966,7 +969,7 @@ function controlBridge(setup: BridgeSetup) {
       id: `${id.slice(0, -1)}f`,
       from: { kind: "owner" },
       to: question.from,
-      kind: waiting?.late?.includes(id) ? "note" : "answer",
+      kind: waiting?.late.has(id) ? "note" : "answer",
       text: words,
       reply_to: id,
       sent_at: new Date().toISOString(),
@@ -1151,6 +1154,12 @@ function controlBridge(setup: BridgeSetup) {
         ...next,
         agent: { ...terminal.agent, state: "waiting_approval" },
       });
+    } else if (action === "ask") {
+      const mail = waiting?.later?.find((item) => item.id === id);
+      if (!waiting || !mail) return;
+      // The core lists the newest first.
+      waiting.questions = [mail, ...waiting.questions];
+      publish("mail.updated", { message: mail });
     } else if (action === "settle") {
       // Another role answered or read what had gone up to the owner. The core
       // publishes that message, and nothing from or to the owner.
@@ -1160,6 +1169,7 @@ function controlBridge(setup: BridgeSetup) {
       ].find((item) => item.id === id);
       if (!waiting || !mail) return;
       waiting.answered.add(id);
+      waiting.late.add(id);
       publish("mail.updated", {
         message: { ...mail, delivery: { ...mail.delivery, state: "acked" } },
       });

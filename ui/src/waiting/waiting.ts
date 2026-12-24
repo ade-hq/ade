@@ -44,6 +44,7 @@ import {
   type ProjectReads,
 } from "./project-reads";
 import { agentWait } from "./agent-wait";
+import { createAnswerDrafts } from "./answer-drafts";
 import {
   noAnswer,
   raisedToOwner,
@@ -354,7 +355,52 @@ export function createWaiting(source: ProjectsSource) {
   // Answers being written outlive the row's page: the owner may look at a
   // project before deciding, and a verdict whose reply was lost is retried.
   const drafts = new Map<string, Draft>();
-  const answers = new Map<string, string>();
+  const answers = createAnswerDrafts((id) =>
+    kinds.questions().rows.find((mail) => mail.id === id),
+  );
+  /** Somebody else answered it, or its work ended, while the person was typing. */
+  const closedQuestion = (id: string): boolean => {
+    const mail = answers.mail(id);
+    const read = mail && feeds().get(mail.project_id)?.questions?.read();
+    // Only a list that was read says so, never one still on its way.
+    return read?.state === "ready" && !read.rows.some((row) => row.id === id);
+  };
+  /** The open questions, and those that left the list with a draft. */
+  const questionRows = createMemo((): readonly Common_TaskMail[] => {
+    const open = kinds.questions().rows;
+    const left = answers
+      .mails()
+      .filter(
+        (mail) =>
+          !open.some(({ id }) => id === mail.id) &&
+          projects().some(({ id }) => id === mail.project_id),
+      );
+    return left.length > 0
+      ? oldestFirst([...open, ...left], waitsSince.questions)
+      : open;
+  });
+  async function answer(
+    mail: Common_TaskMail,
+    text: string,
+  ): Promise<AnswerKept> {
+    const client = core?.terminalClient();
+    const { from } = mail;
+    if (!client || (from.kind !== "role" && from.kind !== "cli"))
+      throw new CoreNotReady("disconnected");
+    const kept = await prepareOperation("mail.send", {
+      project_id: mail.project_id,
+      to:
+        from.kind === "role"
+          ? { kind: "role", role_id: from.role_id }
+          : { kind: "cli", session: from.session },
+      kind: "answer",
+      text,
+      reply_to: mail.id,
+      ...(mail.task_id ? { task_id: mail.task_id } : {}),
+    }).attempt(client);
+    feeds().get(mail.project_id)?.questions?.refresh();
+    return answerKept(kept);
+  }
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first?.id);
   // What the last notice was about, told from the other open rows. The next
@@ -474,25 +520,14 @@ export function createWaiting(source: ProjectsSource) {
       );
       return tabs.find(({ state }) => state === "running") ?? tabs[0];
     },
+    questionRows,
+    closedQuestion,
     /** The owner's answer, as the task's own thread sends it (tasks.md 4.2). */
-    async answer(mail: Common_TaskMail, text: string): Promise<AnswerKept> {
-      const client = core?.terminalClient();
-      const { from } = mail;
-      if (!client || (from.kind !== "role" && from.kind !== "cli"))
-        throw new CoreNotReady("disconnected");
-      const kept = await prepareOperation("mail.send", {
-        project_id: mail.project_id,
-        to:
-          from.kind === "role"
-            ? { kind: "role", role_id: from.role_id }
-            : { kind: "cli", session: from.session },
-        kind: "answer",
-        text,
-        reply_to: mail.id,
-        ...(mail.task_id ? { task_id: mail.task_id } : {}),
-      }).attempt(client);
-      feeds().get(mail.project_id)?.questions?.refresh();
-      return answerKept(kept);
+    answer,
+    /** The draft of a question that its team no longer holds; null without one. */
+    async answerDraft(id: string, text: string): Promise<AnswerKept | null> {
+      const mail = answers.mail(id);
+      return mail ? answer(mail, text) : null;
     },
     /** Whether the row's own panel is open; it stays so over a reconnect. */
     isOpen: (id: string) => opened().has(id),

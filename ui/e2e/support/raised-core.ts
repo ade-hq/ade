@@ -15,6 +15,9 @@ export const pmRole = uuid(1);
 /** The lead was asked and no PM stood between, then the lead and the PM. */
 export const leadSilent = uuid(20);
 export const bothSilent = uuid(21);
+/** An older and a newer one than both, for a list longer than its preview. */
+export const oldestQuestion = uuid(19);
+export const newestQuestion = uuid(22);
 export const cardTask = uuid(30);
 export const storeTask = uuid(31);
 export const nightSession = "night-review";
@@ -107,6 +110,31 @@ const events = (
       raised,
     ),
   );
+
+const toLead = (id: string, text: string, sent: number, raised: number) =>
+  wentUp(
+    id,
+    {
+      project_id: teamId,
+      task_id: cardTask,
+      to: { kind: "role", role_id: leadRole },
+      text,
+    },
+    sent,
+    raised,
+  );
+
+/** Three questions of one project, and a newer one that comes later. */
+export const manyQuestions = () => {
+  const setup = nobodyAnswers();
+  setup.waiting.questions.push(
+    toLead(oldestQuestion, "Какой адрес у тестового шлюза?", 11 * 60, 10 * 60),
+  );
+  setup.waiting.later = [
+    toLead(newestQuestion, "Нужен ли второй способ оплаты?", 16, 1),
+  ];
+  return setup;
+};
 
 /** Both events of the lead, who has no tab. */
 export const leadEvents = [uuid(50), uuid(51)] as const;

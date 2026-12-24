@@ -23,6 +23,7 @@ import { isRendered } from "../format";
 import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
 import { PHONE_QUERY } from "../shell/phone";
+import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
 import { Badge, RichText, type Tone } from "./parts";
@@ -223,12 +224,13 @@ export function AnswerForm(props: {
   session: Pick<TeamSession, "answer">;
   questionId: string;
   asker: string;
-  /** Holds what is typed, by question, for a form that may leave the page. */
-  drafts?: Map<string, string>;
   /** Move focus into the field once shown. */
   focus?: boolean;
 }) {
   const notice = useNotice();
+  const waiting = useWaiting();
+  // What is typed can no longer be the answer, only a note.
+  const closed = () => waiting?.closedQuestion(props.questionId) ?? false;
   const fieldId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
@@ -242,11 +244,13 @@ export function AnswerForm(props: {
     setBusy(true);
     setError(null);
     try {
-      const kept = await props.session.answer(props.questionId, body);
+      const kept =
+        (await props.session.answer(props.questionId, body)) ??
+        (await waiting?.answerDraft(props.questionId, body));
       // Nothing was sent, so the text stays in its field.
       if (!kept) return;
       if (field) field.value = "";
-      props.drafts?.delete(props.questionId);
+      waiting?.answers.write(props.questionId, "");
       notice.say(
         kept === "noted"
           ? detail.answer.noted
@@ -261,6 +265,7 @@ export function AnswerForm(props: {
   return (
     <form
       class="composer answer-form"
+      data-closed={closed() ? "" : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         void send();
@@ -276,10 +281,10 @@ export function AnswerForm(props: {
           data-answer={props.questionId}
           ref={(element) => {
             field = element;
-            element.value = props.drafts?.get(props.questionId) ?? "";
+            element.value = waiting?.answers.text(props.questionId) ?? "";
           }}
           onInput={(event) =>
-            props.drafts?.set(props.questionId, event.currentTarget.value)
+            waiting?.answers.write(props.questionId, event.currentTarget.value)
           }
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -289,7 +294,7 @@ export function AnswerForm(props: {
           }}
         />
         <button type="submit" disabled={busy()}>
-          {detail.answer.send}
+          {closed() ? detail.answer.keep : detail.answer.send}
         </button>
       </div>
       <Show when={error()}>
@@ -305,9 +310,16 @@ function ThreadItem(props: {
   /** The message a search opened. */
   found: boolean;
 }) {
+  const waiting = useWaiting();
   const label = () => deliveryLabel(props.message);
-  const asks = () =>
-    waitsForOwner(props.session, props.message) && props.message.id;
+  const asks = () => {
+    const { id } = props.message;
+    if (!id) return undefined;
+    return waitsForOwner(props.session, props.message) ||
+      waiting?.answers.has(id)
+      ? id
+      : undefined;
+  };
   return (
     <li
       class="message"
@@ -364,11 +376,16 @@ function ThreadItem(props: {
       </Show>
       <Show when={asks()}>
         {(id) => (
-          <AnswerForm
-            session={props.session}
-            questionId={id()}
-            asker={props.session.partyName(props.message.from)}
-          />
+          <>
+            <Show when={waiting?.closedQuestion(id())}>
+              <p class="muted">{detail.answer.closed}</p>
+            </Show>
+            <AnswerForm
+              session={props.session}
+              questionId={id()}
+              asker={props.session.partyName(props.message.from)}
+            />
+          </>
         )}
       </Show>
     </li>
@@ -500,12 +517,17 @@ export function MessagesBody(props: {
           aria-label={detail.messages}
           ref={(element) => (thread = element)}
         >
-          <For each={props.task.messages}>
+          {/* By id: a field in it keeps its text and the focus while the
+              task is read again. */}
+          <For
+            each={props.task.messages}
+            keyed={(message) => message.id ?? message}
+          >
             {(message) => (
               <ThreadItem
                 session={props.session}
-                message={message}
-                found={props.found?.id === message.id}
+                message={message()}
+                found={props.found?.id === message().id}
               />
             )}
           </For>
