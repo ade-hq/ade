@@ -4357,7 +4357,7 @@ export const ru: typeof en = {
       disk: "На диске свободно",
       average: "Нагрузка за минуту",
       sampling: "Собираем показатели нагрузки.",
-      unsupported: "Нагрузка пока доступна только на Linux.",
+      unsupported: "Нагрузка пока доступна только на Linux и macOS.",
       unavailable: "Не удалось прочитать нагрузку на компьютере.",
       pendingCpu: "Измеряем",
       project: "(проект)",
