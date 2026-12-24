@@ -1,0 +1,328 @@
+diff --git a/ui/src/core/start-selection.ts b/ui/src/core/start-selection.ts
+index b5d73172e..7b0a16daf 100644
+--- a/ui/src/core/start-selection.ts
++++ b/ui/src/core/start-selection.ts
+@@ -49,6 +49,7 @@ export function createSingleStartSelection(
+     () => ({
+       actions: open() ? accounts() : null,
+       from: accounts()?.pageReads.from(),
++      project: projectId(),
+       client: startClient(),
+       chosen: picked(),
+       version: accounts()?.projectRevision(projectId()),
+diff --git a/ui/src/data/core-source.ts b/ui/src/data/core-source.ts
+index e006e4993..bd554585c 100644
+--- a/ui/src/data/core-source.ts
++++ b/ui/src/data/core-source.ts
+@@ -9,6 +9,7 @@ import {
+   CoreClient,
+   CoreError,
+   CoreSilent,
++  type EarlyReads,
+   prepareOperation,
+   RequestLost,
+ } from "../ipc/client";
+@@ -23,6 +24,7 @@ import type {
+   Session_status_result,
+   Session_CloseBehavior,
+   Session_RestoreEntry,
++  Wire,
+ } from "../ipc/wire.generated";
+ import {
+   buildRemedy,
+@@ -136,7 +138,8 @@ export function projectList(projects: readonly Common_Project[]): Project[] {
+ }
+ 
+ export interface CoreSourceOptions {
+-  connect: () => Promise<CoreClient>;
++  /** With `early`, a connection may ask for it right behind its hello. */
++  connect: (early?: EarlyReads) => Promise<CoreClient>;
+   listRepositories: (root: string) => Promise<readonly Repository[]>;
+   /** Waits between attempts; tests replace it. */
+   wait?: (ms: number, cancel: Promise<void>) => Promise<void>;
+@@ -357,16 +360,18 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+     setShown(() => connected);
+     setAsked(() => connected);
+   }
+-  /** The core of the last live connection. */
+-  let known: string | undefined;
++  /** The welcome of the last live connection. */
++  let known: Wire["welcome"] | undefined;
+   /**
+-   * What a return to that core asks right behind its status (ADE-661). It
+-   * counts only if the status says ready and the subscription is accepted;
+-   * otherwise everything goes on as if it had not been asked.
++   * What a return to that core asks at once, behind the hello where the
++   * connection can (ADE-661). It counts only if the same core answers, its
++   * status says ready and the subscription is accepted; otherwise everything
++   * goes on as if it had not been asked.
+    */
+   let ahead:
+     | {
+         client: CoreClient;
++        status: Promise<Session_status_result>;
+         subscription: ReturnType<typeof store.connect>;
+         /** Whether the subscription was accepted. */
+         accepted: Promise<boolean>;
+@@ -378,14 +383,36 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+     const accepted = new Promise<boolean>((resolve) => {
+       settle = resolve;
+     });
++    const status = connected.request("core.status", {});
++    // It is read once the connection stands, if it ever does.
++    status.catch(() => undefined);
+     ahead = {
+       client: connected,
++      status,
+       subscription: store.connect(connected),
+       accepted,
+       settle,
+     };
+     setAsked(() => connected);
+   }
++  /** The core this page was live on, as its welcome names it, and ready. */
++  const isKnown = ({ core }: Wire["welcome"]) =>
++    core.state === "ready" && core.instance_id === known?.core.instance_id;
++  /** What the hello of a return carries behind it. */
++  function early(): EarlyReads | undefined {
++    if (!known) return;
++    const after = known;
++    return {
++      after,
++      ask: askAhead,
++      welcomed(welcome) {
++        // The topics were chosen by the features of the session before.
++        const same =
++          isKnown(welcome) && welcome.features.join() === after.features.join();
++        if (!same) dropAhead();
++      },
++    };
++  }
+   function dropAhead() {
+     if (!ahead) return;
+     ahead.settle(false);
+@@ -396,12 +423,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+   async function pageRead<T>(
+     read: (connected: CoreClient) => Promise<T>,
+   ): Promise<T> {
+-    const early = ahead;
+-    if (!early) return read(live());
+-    const answer = read(early.client);
++    const first = ahead;
++    if (!first) return read(live());
++    const answer = read(first.client);
+     // Its refusal, too, waits for the subscription.
+     answer.catch(() => undefined);
+-    if (!(await early.accepted)) throw new CoreNotReady("disconnected");
++    if (!(await first.accepted)) throw new CoreNotReady("disconnected");
+     return answer;
+   }
+   let started = false;
+@@ -421,13 +448,15 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+     connected: CoreClient,
+   ): Promise<Session_status_result> {
+     const deadline = Date.now() + READY_BOUND_MS;
++    let asked = ahead?.status;
+     for (let pause = 100; ; pause = Math.min(pause * 2, 1_000)) {
+       requireCurrent(connected);
+       const status = await answered(
+         "core.status",
+         STATUS_BOUND_MS,
+-        connected.request("core.status", {}),
++        asked ?? connected.request("core.status", {}),
+       );
++      asked = undefined;
+       requireCurrent(connected);
+       if (status.core.state !== "ready") dropAhead();
+       setStartupStore(readStoreStartup(status));
+@@ -468,7 +497,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+       let ended: Error | undefined;
+       let liveSince: number | undefined;
+       try {
+-        connected = await options.connect();
++        connected = await options.connect(early());
+         if (stopped) {
+           connected.close();
+           return;
+@@ -494,10 +523,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+         const build = connected.welcome.core.build ?? null;
+         setCoreBuild(build);
+         setRoleControl(offersControl(connected));
+-        const startup = readStartup(connected);
+-        const { instance_id, state } = connected.welcome.core;
+-        if (instance_id === known && state === "ready") askAhead(connected);
+-        const status = await startup;
++        if (!ahead && isKnown(connected.welcome)) askAhead(connected);
++        const status = await readStartup(connected);
+         requireCurrent(connected);
+         // A degraded replacement can serve its startup status. Project topics
+         // and live actions have to wait for a ready core.
+@@ -520,7 +547,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+           setSnapshotKnown(true);
+           last = null;
+           liveSince = Date.now();
+-          known = instance_id;
++          known = connected.welcome;
+           show(connected);
+           setConnection({ state: "live" });
+           ahead?.settle(true);
+diff --git a/ui/src/data/projects-source.ts b/ui/src/data/projects-source.ts
+index b3a424d29..3e7abee46 100644
+--- a/ui/src/data/projects-source.ts
++++ b/ui/src/data/projects-source.ts
+@@ -661,8 +661,11 @@ export interface AccountActions {
+    * counts once that is accepted (ADE-661).
+    */
+   pageReads: Pick<AccountActions, "getPlan" | "previewPlan" | "resolve"> & {
+-    /** The connection they go to; the next one asks anew. */
+-    from(): CoreClient | undefined;
++    /**
++     * Another value for every connection they go to, so the next one asks anew.
++     * Nothing can be asked through it: its core may not have said a word yet.
++     */
++    from(): unknown;
+   };
+   projectRevision(projectId: string): number | undefined;
+   /** The role's move that ended last, as the core's events tell it, in whatever window it began. */
+diff --git a/ui/src/ipc/client.ts b/ui/src/ipc/client.ts
+index 688db356a..bfed7b2ad 100644
+--- a/ui/src/ipc/client.ts
++++ b/ui/src/ipc/client.ts
+@@ -58,6 +58,25 @@ export class RequestLost extends Error {
+   }
+ }
+ 
++/** What may go out before the `welcome`: reads, and nothing a press asks for. */
++const EARLY: ReadonlySet<Operation> = new Set<Operation>([
++  "core.status",
++  "events.subscribe",
++  "account.plan.get",
++  "account.plan.preview",
++  "account.resolve",
++]);
++
++/** A return to a core that is known: its first reads go out behind the hello. */
++export interface EarlyReads {
++  /** The welcome before this one; it stands until the new one is here. */
++  after: Wire["welcome"];
++  /** The hello is on its way. */
++  ask: (client: CoreClient) => void;
++  /** Called with the welcome, before any answer behind it is read. */
++  welcomed: (welcome: Wire["welcome"]) => void;
++}
++
+ /** How long the core may take from an open connection to its `welcome`. */
+ const WELCOME_BOUND_MS = 15_000;
+ 
+@@ -145,6 +164,7 @@ export class CoreClient {
+     reject: (error: Error) => void;
+   };
+   private negotiated?: Wire["welcome"];
++  private early?: EarlyReads;
+   private failure?: Error;
+   private sends = Promise.resolve();
+   private nextId = 0;
+@@ -170,8 +190,10 @@ export class CoreClient {
+   static async connect(
+     carrier: Carrier,
+     auth?: Wire["hello"]["auth"],
++    early?: EarlyReads,
+   ): Promise<CoreClient> {
+     const client = new CoreClient(carrier);
++    client.early = early;
+     const signal = deferred<Wire["welcome"]>();
+     client.handshake = signal;
+     const hello: Wire["hello"] = {
+@@ -217,7 +239,9 @@ export class CoreClient {
+           clearTimeout(timeout);
+           timeout = bound("Core welcome timed out", WELCOME_BOUND_MS);
+         }
+-        return client.send(hello, () => mark("sent hello"));
++        const sent = client.send(hello, () => mark("sent hello"));
++        if (!client.failure) early?.ask(client);
++        return sent;
+       })
+       .catch((error: unknown) => client.fail(asError(error)));
+     try {
+@@ -229,8 +253,9 @@ export class CoreClient {
+   }
+ 
+   get welcome(): Wire["welcome"] {
+-    if (!this.negotiated) throw new Error("Core has not negotiated a session");
+-    return this.negotiated;
++    const welcome = this.negotiated ?? this.early?.after;
++    if (!welcome) throw new Error("Core has not negotiated a session");
++    return welcome;
+   }
+ 
+   onEvent(listener: Listener<EventFrame>) {
+@@ -284,6 +309,10 @@ export class CoreClient {
+     accept?: Listener<Result<K>>,
+   ): Promise<Result<K>> {
+     if (this.failure) return Promise.reject(unanswered(this.failure, false));
++    if (!this.negotiated && (opId !== undefined || !EARLY.has(op)))
++      return Promise.reject(
++        new Error(`${op} has to wait for the core's welcome`),
++      );
+     if (this.pending.size >= this.welcome.limits.max_inflight)
+       return Promise.reject(new Error("Core request limit reached"));
+     const id = this.nextId;
+@@ -370,6 +399,7 @@ export class CoreClient {
+         this.carrier.setFrameLimit?.(frame.limits.max_frame_bytes);
+         this.negotiated = frame;
+         mark("answered hello");
++        this.early?.welcomed(frame);
+         this.handshake?.resolve(frame);
+         this.handshake = undefined;
+       } else if (frame.t === "res") {
+diff --git a/ui/src/phone/app.tsx b/ui/src/phone/app.tsx
+index 14f6cdd6a..67cecd406 100644
+--- a/ui/src/phone/app.tsx
++++ b/ui/src/phone/app.tsx
+@@ -6,7 +6,7 @@ import { createCoreUsageSource } from "../data/core-usage";
+ import { refusesToken } from "../data/lan";
+ import { ProjectsSourceContext } from "../data/projects-source";
+ import type { HandoffCarrier } from "../ipc/carriers";
+-import { ClosedHere, CoreClient } from "../ipc/client";
++import { ClosedHere, CoreClient, type EarlyReads } from "../ipc/client";
+ import { irohCarrier, type RemoteCore } from "../ipc/iroh";
+ import type { Wire } from "../ipc/wire.generated";
+ import { OverviewSourceContext } from "../overview/overview-source";
+@@ -46,10 +46,10 @@ export function mountPhoneApp(
+   // The page is going away: no reconnect may attach a terminal again.
+   let suspended = false;
+ 
+-  async function connect(): Promise<CoreClient> {
++  async function connect(early?: EarlyReads): Promise<CoreClient> {
+     if (suspended) throw new ClosedHere("ADE page is closing");
+     try {
+-      const client = await remoteSession(irohCarrier(core, key));
++      const client = await remoteSession(irohCarrier(core, key), early);
+       if (disposed || suspended) {
+         client.close();
+         throw new ClosedHere("ADE connection replaced");
+diff --git a/ui/src/phone/pairing.ts b/ui/src/phone/pairing.ts
+index fd37c79b1..2b140f92f 100644
+--- a/ui/src/phone/pairing.ts
++++ b/ui/src/phone/pairing.ts
+@@ -1,5 +1,5 @@
+ import type { Carrier } from "../ipc/carriers";
+-import { CoreClient } from "../ipc/client";
++import { CoreClient, type EarlyReads } from "../ipc/client";
+ import { irohCarrier, type RemoteCore } from "../ipc/iroh";
+ import { base64, fromBase64 } from "../ipc/wire";
+ 
+@@ -121,8 +121,11 @@ function phoneKey(): Uint8Array {
+   return key;
+ }
+ 
+-export function remoteSession(carrier: Carrier): Promise<CoreClient> {
+-  return CoreClient.connect(carrier, { scheme: "remote-session" });
++export function remoteSession(
++  carrier: Carrier,
++  early?: EarlyReads,
++): Promise<CoreClient> {
++  return CoreClient.connect(carrier, { scheme: "remote-session" }, early);
+ }
+ 
+ export async function pairPhone(
