@@ -691,32 +691,34 @@ for (const locale of ["ru", "en"] as const) {
 
   // What no language changes runs in one.
   if (ru)
-    test(`stored run output in ${locale} opens without a toast`, async ({
-      page,
-    }) => {
-      await addCoreBridge(page, bridge, {
-        project,
-        binding,
-        locale,
-        roles,
-        terminalIds,
-        initiallyFinished: true,
-      });
-      await page.goto(`/?project=${projectId}`);
-      const output = page
-        .locator(".run-control")
-        .getByRole("link", { name: outputName });
-      await expect(output).toHaveAttribute(
-        "href",
-        new RegExp(`terminal=${successTerminalId}$`),
-      );
-      await expect(page.locator(".run-summary")).toBeHidden();
-      await output.click();
-      await expect(
-        page.locator(`[role="tab"][data-terminal="${successTerminalId}"]`),
-      ).toHaveAttribute("aria-selected", "true");
-      await expect(page.locator(".run-summary")).toBeHidden();
-    });
+    test(
+      `stored run output in ${locale} opens without a toast`,
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await addCoreBridge(page, bridge, {
+          project,
+          binding,
+          locale,
+          roles,
+          terminalIds,
+          initiallyFinished: true,
+        });
+        await page.goto(`/?project=${projectId}`);
+        const output = page
+          .locator(".run-control")
+          .getByRole("link", { name: outputName });
+        await expect(output).toHaveAttribute(
+          "href",
+          new RegExp(`terminal=${successTerminalId}$`),
+        );
+        await expect(page.locator(".run-summary")).toBeHidden();
+        await output.click();
+        await expect(
+          page.locator(`[role="tab"][data-terminal="${successTerminalId}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+        await expect(page.locator(".run-summary")).toBeHidden();
+      },
+    );
 
   test.describe(`project Run touch in ${locale}`, () => {
     test.use({
