@@ -131,6 +131,23 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+      # The archive built above, installed by core's store and started by core's vLLM adapter
+      # with its own environment on the CPU (local-engines.md 5.1).
+      - name: Answer once on the CPU from the built package through the core adapter
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        run: |
+          python3 scripts/ci/vllm/cpu-smoke.py --package \
+            "$RUNNER_TEMP/ade-vllm-qualification" "$RUNNER_TEMP/ade-vllm-cpu-api/cpu-api.json"
+
+      - name: Upload the CPU answer evidence of the built package
+        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-vllm-cpu-api-${{ github.sha }}
+          path: ${{ runner.temp }}/ade-vllm-cpu-api/cpu-api.json
+          if-no-files-found: error
+          retention-days: 7
+
   cpu:
     name: vLLM upstream Linux CPU smoke
     needs: plan
