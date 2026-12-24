@@ -168,6 +168,8 @@ pub struct Successor {
     pub pairs: Vec<Tuple>,
     /// Whether the table follows. A failback returns with a pair of the agent or not at all.
     pub table: bool,
+    /// The client that a person chose for the agent.
+    pub client: Option<AccountClient>,
     /// Accounts that turned out not to take the session over: the work starts a new one there.
     pub fresh: BTreeSet<String>,
 }
@@ -197,8 +199,7 @@ pub struct Named {
 
 impl Named {
     fn asks_for(&self, client: AccountClient, model: &str) -> bool {
-        let own = client == self.client;
-        (self.model.as_deref()).map_or(own || !self.client_chosen, |named| own && model == named)
+        (self.model.as_deref()).is_none_or(|named| client == self.client && model == named)
     }
 }
 
@@ -262,12 +263,18 @@ impl Request {
             .chain(named)
     }
 
-    /// The client that somebody chose for the start. No other one is weighed.
+    /// The client that somebody chose for the start, or a person for the agent. No other one is
+    /// weighed.
     pub(crate) fn chosen_client(&self) -> Option<AccountClient> {
         match &self.intent {
             Intent::Named(named) if named.client_chosen => Some(named.client),
+            Intent::Successor(successor) => successor.client,
             _ => None,
         }
+    }
+
+    fn may_run_on(&self, client: AccountClient) -> bool {
+        self.chosen_client().is_none_or(|chosen| chosen == client)
     }
 
     /// A worker without a task or a session, which the plan can place anywhere.
@@ -1401,6 +1408,7 @@ impl Pick<'_> {
         }
         let table = |kind| -> Vec<Row> {
             let options = self.policy.options(&self.request.project_id, kind).iter();
+            let options = options.filter(|option| self.request.may_run_on(option.client));
             match intent {
                 Intent::Named(named) => self.named_rows(named, kind, options),
                 _ => options
@@ -1416,7 +1424,11 @@ impl Pick<'_> {
         }
         let (wanted, tier) = match intent {
             Intent::Successor(_) | Intent::Retry(_, Failure::Limit) => {
-                return Ok(self.own_first(rows));
+                let rows = self.own_first(rows);
+                if rows.is_empty() && self.request.chosen_client().is_some() {
+                    return Err(CLIENT_NOT_IN_TABLE);
+                }
+                return Ok(rows);
             }
             Intent::Retry(_, Failure::Model) if !usable(&rows) => return Err("no_stronger_option"),
             Intent::New { .. } | Intent::Retry(..) => return Ok(rows),
@@ -1505,7 +1517,8 @@ impl Pick<'_> {
     /// The agent's own pairs before the table, which does not offer them a second time.
     fn own_first(&self, mut table: Vec<Row>) -> Vec<Row> {
         let mut rows = Vec::new();
-        for tuple in self.request.pairs() {
+        let pairs = self.request.pairs().iter();
+        for tuple in pairs.filter(|pair| self.request.may_run_on(pair.client)) {
             let option = PickOption {
                 client: tuple.client,
                 model: tuple.model.clone(),

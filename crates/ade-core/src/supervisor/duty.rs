@@ -1483,6 +1483,16 @@ pub(crate) fn supersede(
     Ok(Some((episode, row)))
 }
 
+/// The role's waiting episode, due now: its person let it run on every client of the plan.
+pub(crate) fn look_again(store: &Store, role: &str, at: i64) -> Result<Option<Episode>> {
+    let episode = store.open_episode(role)?;
+    let waiting = episode.filter(|episode| episode.state == EpisodeState::Waiting);
+    Ok(waiting.map(|episode| Episode {
+        due_at: Some(at),
+        ..episode
+    }))
+}
+
 /// An explicit stop, removal or reap cancels the role's pending recovery
 /// before the process ends (recovery.md, qualifying stops).
 pub(crate) fn cancel_on_stop(

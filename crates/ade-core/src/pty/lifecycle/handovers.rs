@@ -1437,6 +1437,13 @@ impl Flow<'_> {
             None if launch.saves_account => managed_plan::route::Choice::Person,
             _ => managed_plan::route::Choice::Keep,
         };
+        // The form shows the client the agent runs on, so only another one is a choice.
+        if !self.unattended() && to.client != self.row.request.from.client {
+            let db = self.store.lock().expect("store poisoned");
+            if managed_plan::read(&db, &launch.role.project_id)?.is_some() {
+                launch.client_choice = managed_plan::route::Choice::Person;
+            }
+        }
         if let Some(pick) = &self.pick {
             let account = pick.recheck_admitted(
                 self.service,

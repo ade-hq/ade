@@ -308,6 +308,13 @@ pub struct SetProfileArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub permission: Option<RolePermission>,
+    /// Whether the client that a person chose holds. `false` gives it back to the plan.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_chosen: Option<bool>,
 }
 
 impl SetProfileArgs {

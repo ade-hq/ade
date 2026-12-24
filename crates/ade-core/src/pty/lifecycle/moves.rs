@@ -833,8 +833,9 @@ impl Manager {
         }));
     }
 
-    /// One more try for an agent whose accounts waited only for a model with capacity: at its
-    /// prompt, or already stopped at its limit by ADE.
+    /// One more try for an agent whose accounts waited only for a model with capacity, or whose
+    /// person gave its client back to the plan: at its prompt, or already stopped at its limit by
+    /// ADE.
     pub(super) fn move_after_overload(
         &self,
         service: &Arc<Service>,

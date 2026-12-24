@@ -73,6 +73,8 @@ pub(super) struct RoleLaunch {
     pub(super) saves_account: bool,
     /// What the launch does to the account the person chose (accounts.md 3.4).
     pub(super) choice: Choice,
+    /// What it does to the client the person chose. `Person`: they chose the one it starts on.
+    pub(super) client_choice: Choice,
     /// The person asked for it without a receipt here, so a paused project lets it through.
     pub(super) by_person: bool,
     /// A relaunch has stopped the running agent for it. The pause was checked right before that
@@ -517,10 +519,11 @@ impl Manager {
     }
 
     /// The owner's saved profile of a role. It works from the role's next launch
-    /// (control.md 4.1); `grants` has refused every other caller.
+    /// (control.md 4.1); `grants` has refused every other caller. The client goes back to the
+    /// plan at once: an agent that waits for an account looks at the whole plan.
     pub(crate) fn set_role_profile(
         &self,
-        service: &Service,
+        service: &Arc<Service>,
         store: &SharedStore,
         principal: &Principal,
         args: &SetProfileArgs,
@@ -528,7 +531,8 @@ impl Manager {
         let project = role_project(store, &args.role_id)?;
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
-        let mut store = store.lock().expect("store poisoned");
+        let shared = store;
+        let mut store = shared.lock().expect("store poisoned");
         let _pass = service
             .lan
             .fence
@@ -538,20 +542,57 @@ impl Manager {
         refuse_profile_client(Some(args.patch()), role.client)?;
         let saved = role.profile;
         let profile = role.patch_profile(Some(args.patch())).unwrap_or_default();
-        if role.profile == saved {
+        let client = args
+            .client_chosen
+            .map(|chosen| -> Result<_> {
+                let row = role_terminal(&store, &role)?;
+                let saved = store.chosen_client(&row.id).map_err(store_failure)?;
+                let client = chosen.then(|| saved.unwrap_or(role.client));
+                Ok((client != saved).then_some((row, client)))
+            })
+            .transpose()?
+            .flatten();
+        if role.profile == saved && client.is_none() {
             self.live_role_view(&store, &mut role);
             return Ok(RoleResult { role });
         }
         let at = now();
-        store
-            .apply(&[Change::SetRoleProfile(&role.id, profile, at)])
-            .map_err(store_failure)?;
-        role.updated_at = timestamp(at);
+        let back_to_plan = client.as_ref().filter(|(_, client)| client.is_none());
+        {
+            let episode = back_to_plan
+                .map(|_| crate::supervisor::duty::look_again(&store, &role.id, at))
+                .transpose()
+                .map_err(store_failure)?
+                .flatten();
+            let mut changes = Vec::new();
+            if role.profile != saved {
+                changes.push(Change::SetRoleProfile(&role.id, profile, at));
+            }
+            if let Some((row, client)) = &client {
+                changes.push(Change::SetChosenClient(&row.id, *client));
+            }
+            if let Some(episode) = &episode {
+                changes.push(Change::PutRecovery(crate::store::RecoveryWrite {
+                    policy: None,
+                    episode: Some(episode),
+                    history: &[],
+                    mail: None,
+                }));
+            }
+            store.apply(&changes).map_err(store_failure)?;
+        }
+        if role.profile != saved {
+            role.updated_at = timestamp(at);
+        }
         self.live_role_view(&store, &mut role);
         service.hub.publish(
             SubscriptionData::RoleUpdated { role: role.clone() },
             Some(project),
         );
+        drop(store);
+        if let Some((row, _)) = back_to_plan {
+            self.move_after_overload(service, shared, row);
+        }
         Ok(RoleResult { role })
     }
 
@@ -852,6 +893,7 @@ impl Manager {
         {
             return Err(invalid("/args/by_plan"));
         }
+        let mut held_client = None;
         let (managed_plan, chosen) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -870,6 +912,16 @@ impl Manager {
                     .map_err(store_failure)?
                     .into_iter()
                     .find(|role| role.key == args.role.key);
+                // A person's start says itself whether they choose a client. Every other one that
+                // names nothing stays on the client they chose before.
+                if let Some(role) = &role
+                    && plan.is_some()
+                    && !args.client_chosen
+                    && args.model.is_none()
+                    && !is_person(&receipt.request.principal)
+                {
+                    held_client = super::managed_plan::chosen_client(&store, role)?;
+                }
                 let chosen = match role {
                     Some(role) if plan.is_some() && !args.by_plan => {
                         store.role_choice(&role.id).map_err(store_failure)?
@@ -880,7 +932,9 @@ impl Manager {
                 // client waits for a start that can use it (accounts.md 3.4). So it does when the
                 // caller chose the client.
                 let bound = args.client_chosen || args.model.is_some();
-                let chosen = chosen.filter(|(client, _)| !bound || args.client == Some(*client));
+                let bound = held_client.or(args.client.filter(|_| bound));
+                let chosen =
+                    chosen.filter(|(client, _)| bound.is_none_or(|bound| bound == *client));
                 (plan.filter(|_| chosen.is_none()), chosen)
             } else {
                 (None, None)
@@ -903,6 +957,17 @@ impl Manager {
                 ));
             }
         }
+        let within_client;
+        let args = if let Some(client) = held_client {
+            within_client = StartArgs {
+                client: Some(client),
+                client_chosen: true,
+                ..args.clone()
+            };
+            &within_client
+        } else {
+            args
+        };
         // The account the person chose for the role goes before the plan, as if they named it now.
         let own_account;
         let args = if let Some((client, account)) = &chosen {
@@ -1463,6 +1528,10 @@ impl Manager {
             launch.account.as_ref().map(|row| row.account_id.as_str()),
         )?;
         launch.choice = choice;
+        if past.is_none() && !resumes_plain {
+            let principal = &receipt.request.principal;
+            launch.client_choice = Choice::of(principal, args.client_chosen, !args.client_chosen);
+        }
         launch.saves_account = chosen.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
         launch.past = past;
@@ -1693,6 +1762,12 @@ impl Manager {
             role.effort = None;
         }
         role.client = client;
+        // A replacement shows the client the agent runs on, so only another one is a choice.
+        let chose = named_client && switched && {
+            let store = store.lock().expect("store poisoned");
+            super::managed_plan::read(&store, &project)?.is_some()
+        };
+        let client_choice = Choice::of(&receipt.request.principal, chose, false);
         if let Some(model) = &args.model {
             role.model.clone_from(model);
         }
@@ -1754,6 +1829,7 @@ impl Manager {
             launch.account.as_ref().map(|row| row.account_id.as_str()),
         )?;
         launch.choice = choice;
+        launch.client_choice = client_choice;
         if let Some(route) = &route {
             launch.saves_account = false;
             launch.non_metered = route.non_metered;
@@ -2302,6 +2378,7 @@ impl Manager {
             new_profile,
             saves_account,
             choice,
+            client_choice,
             by_person,
             replaces_running,
             gated,
@@ -2460,6 +2537,15 @@ impl Manager {
             };
             save_sandbox = sandbox_override.and(preference);
             plan.recorded["sandbox"] = json!(mode);
+            // The newest generation still is the one that this launch follows.
+            let chosen_client = match client_choice {
+                Choice::Keep => store.chosen_client(&row.id).map_err(store_failure)?,
+                Choice::Person => Some(role.client),
+                Choice::Plan => None,
+            };
+            if let Some(client) = chosen_client {
+                plan.recorded["chosen_client"] = json!(client);
+            }
             if let Some(pick) = &account_pick {
                 plan.recorded["decision_id"] = json!(pick.decision_id());
             }
@@ -3324,6 +3410,7 @@ fn plan_start(
         approval: None,
         saves_account: true,
         choice: Choice::Keep,
+        client_choice: Choice::Keep,
         by_person: false,
         replaces_running: false,
         gated: options.gated,

@@ -804,6 +804,7 @@ impl Manager {
         let Ok(Some(row)) = store.terminal(id) else {
             return;
         };
+        control.chosen_client = store.chosen_client(id).ok().flatten();
         let process = self
             .get(id)
             .and_then(|session| session.running())

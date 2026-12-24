@@ -2313,14 +2313,15 @@
       "additionalProperties": false
     },
     "role_set_profile_args": {
-      "description": "The role and at least one member of RoleProfileInput.",
+      "description": "The role and at least one member of RoleProfileInput, or whether the client that a person chose holds: false gives it back to the plan.",
       "type": "object",
       "required": ["role_id"],
       "minProperties": 2,
       "properties": {
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "answer_language": { "oneOf": [{ "$ref": "#/$defs/AnswerLanguage" }, { "type": "null" }] },
-        "permission": { "$ref": "#/$defs/RolePermission" }
+        "permission": { "$ref": "#/$defs/RolePermission" },
+        "client_chosen": { "type": "boolean" }
       },
       "additionalProperties": false
     },
@@ -5461,7 +5462,7 @@
     "ControlStartedBy": {"oneOf":[{"type":"object","required":["kind"],"properties":{"kind":{"const":"owner"}},"additionalProperties":false},{"type":"object","required":["kind"],"properties":{"kind":{"const":"cli"}},"additionalProperties":false},{"type":"object","required":["kind","role_id"],"properties":{"kind":{"const":"role"},"role_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false}]},
     "ControlKeep": {"type":"object","required":["until"],"properties":{"until":{"oneOf":[{"$ref":"#/$defs/Timestamp"},{"type":"null"}]}},"additionalProperties":false},
     "ControlLaunch": {"type":"object","required":["generation","state","spawned_at","at"],"properties":{"generation":{"type":"integer","minimum":1,"maximum":9007199254740991},"state":{"enum":["spawned","brief_running","exited","unverified"]},"reason":{"enum":["no_report","no_source"]},"evidence":{"type":"string"},"spawned_at":{"$ref":"#/$defs/Timestamp"},"at":{"$ref":"#/$defs/Timestamp"}},"additionalProperties":false},
-    "ControlRole": {"type":"object","required":["set","started_by","keep","launch"],"properties":{"set":{"$ref":"#/$defs/ControlSet"},"started_by":{"$ref":"#/$defs/ControlStartedBy"},"keep":{"oneOf":[{"$ref":"#/$defs/ControlKeep"},{"type":"null"}]},"launch":{"oneOf":[{"$ref":"#/$defs/ControlLaunch"},{"type":"null"}]},"idle_compaction":{"type":"boolean"},"restart_path":{"type":"string","minLength":1},"corrections_path":{"type":"string","minLength":1},"compaction":{"$ref":"#/$defs/CompactionEvidence"}},"additionalProperties":false},
+    "ControlRole": {"type":"object","required":["set","started_by","keep","launch"],"properties":{"set":{"$ref":"#/$defs/ControlSet"},"started_by":{"$ref":"#/$defs/ControlStartedBy"},"keep":{"oneOf":[{"$ref":"#/$defs/ControlKeep"},{"type":"null"}]},"launch":{"oneOf":[{"$ref":"#/$defs/ControlLaunch"},{"type":"null"}]},"idle_compaction":{"type":"boolean"},"restart_path":{"type":"string","minLength":1},"corrections_path":{"type":"string","minLength":1},"compaction":{"$ref":"#/$defs/CompactionEvidence"},"chosen_client":{"description":"The client that a person chose for the role. Absent when the plan chooses it.","$ref":"#/$defs/AccountClient"}},"additionalProperties":false},
     "CompactionEvidence": {"type":"object","properties":{"context_used_percent":{"type":"integer","minimum":0,"maximum":100},"observed_at":{"$ref":"#/$defs/Timestamp"},"reread":{"enum":["prepared","partial","unavailable"]}},"additionalProperties":false},
     "ControlStart": {"type":"object","required":["set"],"properties":{"set":{"$ref":"#/$defs/ControlSet"}},"additionalProperties":false},
     "ControlOverage": {"enum":["possible","unknown"]},

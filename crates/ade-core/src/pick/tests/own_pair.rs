@@ -19,6 +19,7 @@ fn leaves(running: Tuple, own: Option<Tuple>, account: &str) -> Successor {
         prior: prior(running, 4, account),
         pairs: pairs.into_iter().flatten().collect(),
         table: true,
+        client: None,
         fresh: BTreeSet::new(),
     }
 }

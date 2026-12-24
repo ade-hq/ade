@@ -2325,6 +2325,7 @@ export type Common_role_set_profile_args = {
   role_id: Common_Uuid7;
   answer_language?: Common_AnswerLanguage | null;
   permission?: Common_RolePermission;
+  client_chosen?: boolean;
 };
 
 export type Common_role_apply_permission_default_args = {
@@ -6940,6 +6941,7 @@ export type Common_ControlRole = {
   restart_path?: string;
   corrections_path?: string;
   compaction?: Common_CompactionEvidence;
+  chosen_client?: Common_AccountClient;
 };
 
 export type Common_RoleStanding = {

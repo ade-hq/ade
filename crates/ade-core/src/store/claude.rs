@@ -118,6 +118,27 @@ impl Store {
             .unwrap_or_default())
     }
 
+    /// The client that a person chose for the role of this tab. Its newest launch keeps it, and the
+    /// next one takes it over. A generation that a hand-over never got to run has no launch.
+    pub(crate) fn chosen_client(
+        &self,
+        terminal: &str,
+    ) -> Result<Option<AccountClient>, StoreError> {
+        let client = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.chosen_client') FROM generations
+                 WHERE terminal_id = ?1 AND launch IS NOT NULL ORDER BY n DESC LIMIT 1",
+                [terminal],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(client
+            .map(|client| serde_json::from_value(serde_json::Value::from(client)))
+            .transpose()?)
+    }
+
     pub(crate) fn set_profile_paths(&mut self, paths: std::sync::Arc<dyn ade_platform::Paths>) {
         self.profile_paths = Some(paths);
     }
