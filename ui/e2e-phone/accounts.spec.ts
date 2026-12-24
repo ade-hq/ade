@@ -458,7 +458,7 @@ test("creates an account in a folder adehq makes for it", async ({
   const form = codex.locator("form");
   await form.getByLabel("Название", { exact: true }).fill("Codex рабочий");
   await form.getByRole("radio", { name: /^Проверено:/ }).check();
-  // 1.4: what the answer will allow, not a move adehq does today.
+  // 1.4: what the answer allows: adehq moves a session only to such an account.
   await expect(
     form.getByText(
       "Проверьте это в настройках аккаунта у поставщика. adehq переносит сессии только на аккаунты с ответом «Проверено».",

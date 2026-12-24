@@ -1192,7 +1192,7 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | gate `unknown` | «нет данных» |
 | relations | `allowed` «в списке проекта», `bound` «работает сейчас», `saved` «сохранён у роли», `used` «расход за 30 д» |
 | folded accounts | «Ещё {N} аккаунтов», «Ещё {N} аккаунтов проекта», «Другие аккаунты · {N}» |
-| window classes | «5 ч», «Неделя»; `quota` «Квота», `spend_limit` «Лимит расходов», `month` «Месяц»; any other known length in words («30 дней»), OpenCode's names as the core writes them, else «Другой лимит» |
+| window classes | «5 ч», «Неделя»; `quota` «Квота», `spend_limit` «Лимит расходов», `month` «Месяц»; any other known length in words («30 дней»), OpenCode's names as the core writes them, else «Другой лимит», numbered when an account has several: «Другой лимит 1» |
 | windows of one length | the model or the model group in brackets; else «(общий лимит)» for the client's main limit and «(отдельный лимит)» for another, numbered when there are several. The client's inner name of a window (`seven_day`) is never shown |
 | sources | «строка состояния Claude Code», «команда /usage Claude Code», «Codex», «agy usage», «ошибка квоты Qwen Code» |
 | counted tokens | «{N} токенов» and, in the detail, «Без чтения кэша: это повторное чтение уже отправленного контекста.» |

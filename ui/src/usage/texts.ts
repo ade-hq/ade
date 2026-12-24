@@ -130,12 +130,17 @@ export function windowName(
   if (models) return `${period} (${models})`;
   const alike = among.filter((other) => windowPeriod(other) === period);
   if (alike.length < 2) return period;
-  if (isMain(window.name)) return `${period} (${limits.mainLimit})`;
-  const separate = alike.filter(
-    ({ name, model }) => !model && !windowGroup(name) && !isMain(name),
+  const unnamed = alike.filter(
+    ({ name, model }) => !model && !windowGroup(name),
   );
-  const place = separate.findIndex(({ name }) => name === window.name) + 1;
-  return `${period} (${limits.separateLimit(separate.length > 1 ? place : null)})`;
+  const place = (list: readonly LimitWindow[]) =>
+    list.findIndex(({ name }) => name === window.name) + 1;
+  // Without a length the name itself says «лимит», so a number is enough.
+  if (period === limits.names.other)
+    return unnamed.length > 1 ? limits.otherLimit(place(unnamed)) : period;
+  if (isMain(window.name)) return `${period} (${limits.mainLimit})`;
+  const separate = unnamed.filter(({ name }) => !isMain(name));
+  return `${period} (${limits.separateLimit(separate.length > 1 ? place(separate) : null)})`;
 }
 
 /** The order of the core's headline: spent, then by percent, as listed. */

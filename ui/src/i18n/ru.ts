@@ -5377,6 +5377,8 @@ export const ru: typeof en = {
         month: "Месяц",
         other: "Другой лимит",
       },
+      /** In place of `names.other`, where several have no known length. */
+      otherLimit: (place: number) => `Другой лимит ${place}`,
       /** Beside the length, where another window is as long. */
       mainLimit: "общий лимит",
       separateLimit: (place: number | null) =>

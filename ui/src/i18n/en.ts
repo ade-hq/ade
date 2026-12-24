@@ -5325,6 +5325,8 @@ export const en = {
         month: "Month",
         other: "Other limit",
       },
+      /** In place of `names.other`, where several have no known length. */
+      otherLimit: (place: number) => `Other limit ${place}`,
       /** Beside the length, where another window is as long. */
       mainLimit: "main limit",
       separateLimit: (place: number | null) =>
@@ -7336,7 +7338,7 @@ export const en = {
       waiting: {
         limit: "for the limit to reset",
         reading: "for a fresh limit reading",
-        gate: "for the ceiling or the project's limit",
+        gate: "for room below the ceiling or the project's limit",
         repository: "for the repository",
         busy: "for the role to be free",
         settling: "for the old process to end",
