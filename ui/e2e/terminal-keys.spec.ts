@@ -1197,3 +1197,39 @@ test("a closed view gives its graphics context back", async ({
   await expect(screen).toHaveCount(0);
   await expect.poll(lost).toBe(true);
 });
+
+test("Ctrl with plus and 0 is the size of the text, not the program's", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    browserName !== "chromium",
+    "the keys themselves are in look.test.ts",
+  );
+  await open(page, role);
+  const screen = page.locator(".project-terminals .terminal-screen");
+  const columns = async () => Number(await screen.getAttribute("data-cols"));
+  await expect(screen).toHaveAttribute("data-attachment", "attached");
+  // The program has the size that the view shows: the first fit is over.
+  await expect
+    .poll(async () =>
+      (await recorded(page, "sizes")).at(-1)?.startsWith(`${await columns()}x`),
+    )
+    .toBe(true);
+  const usual = await columns();
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("Control+Equal");
+  await expect(page.locator(".terminal-size-note")).toHaveText(
+    "Текст 115\u00a0%",
+  );
+  // A column of nine pixels in place of eight, and the program is told.
+  await expect.poll(columns).toBeLessThan(usual * 0.92);
+  await expect.poll(columns).toBeGreaterThan(usual * 0.85);
+  const larger = await columns();
+  await page.reload();
+  await expect.poll(columns).toBe(larger);
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("Control+Digit0");
+  await expect.poll(columns).toBe(usual);
+  expect(await input(page)).toBe("");
+});

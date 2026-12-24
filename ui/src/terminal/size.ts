@@ -67,3 +67,33 @@ export function wantedAtBase(
     rows: bound(proposed.rows * ratio, 1, 500),
   };
 }
+
+/** The steps of the size in percent, each a column of one more whole pixel. */
+export const textSizes = [75, 90, 100, 115, 125, 140, 150] as const;
+export type TextSize = (typeof textSizes)[number];
+/** The column of the smallest step, in CSS pixels at 100 % screen scale. */
+const smallestColumn = 6;
+
+/**
+ * The font size of a step. xterm's WebGL renderer floors the column to whole
+ * device pixels: at 13 px it fitted JetBrains Mono's 7.8 px letters into 7 px
+ * columns, and at 13.34 px (8.004 on paper) WebKitGTK still measured under 8
+ * and gave 7 (ADE-280, hosted Tauri run: 812 px for 116 columns). So a step
+ * names its column, with a tenth of a pixel to spare: 100 % is 8.1 px, 13.5 px
+ * of JetBrains Mono, and floors to 8, 10, 12 and 16 device px at 100, 125, 150
+ * and 200 %. Another font gets the size that gives it the same column.
+ */
+export function fontSizeAt(size: TextSize, advance: number): number {
+  const column = smallestColumn + textSizes.indexOf(size) + 0.1;
+  return Math.round((column / advance) * 100) / 100;
+}
+
+/** What a key does to the size: Ctrl with plus, minus or 0. */
+export type SizeKey = "larger" | "smaller" | "usual";
+
+/** The step a key goes to; the first and the last one stay. */
+export function nextSize(size: TextSize, way: SizeKey): TextSize {
+  if (way === "usual") return 100;
+  const step = textSizes.indexOf(size) + (way === "larger" ? 1 : -1);
+  return textSizes[step] ?? size;
+}

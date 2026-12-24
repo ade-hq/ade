@@ -42,6 +42,10 @@ import {
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, strings } from "../strings";
+import {
+  TerminalFontSetting,
+  TerminalSizeSetting,
+} from "../terminal/LookSettings";
 import { optionAsMeta, screenReaderMode } from "../terminal/preferences";
 import { isMacOS } from "../terminal/word-keys";
 import { developerMode } from "./developer";
@@ -266,6 +270,8 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         />
       </div>
     ),
+    terminal_size: () => <TerminalSizeSetting />,
+    terminal_font: () => <TerminalFontSetting />,
     editor: () => <EditorSetting />,
     terminal_screen_reader: () => (
       <SettingsSwitch

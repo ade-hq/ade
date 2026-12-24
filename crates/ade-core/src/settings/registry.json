@@ -60,6 +60,52 @@
     }
   },
   {
+    "id": "terminal_size",
+    "section": "general",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Terminal text size",
+      "ru": "Размер текста в терминале"
+    },
+    "description": {
+      "en": "On this device only. The larger the text, the less of it fits on an agent's line.",
+      "ru": "Только на этом устройстве. Чем крупнее текст, тем меньше его помещается в строке у агента."
+    },
+    "effect": {
+      "en": "Updates open terminals on this device immediately.",
+      "ru": "Сразу меняет открытые терминалы на этом устройстве."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "managed_in": "Settings > General > Terminal text size"
+  },
+  {
+    "id": "terminal_font",
+    "section": "general",
+    "scope": "app",
+    "kind": "action",
+    "default": null,
+    "allowed": null,
+    "label": {
+      "en": "Terminal font",
+      "ru": "Шрифт терминала"
+    },
+    "description": {
+      "en": "On this device only.",
+      "ru": "Только на этом устройстве."
+    },
+    "effect": {
+      "en": "Updates open terminals on this device immediately.",
+      "ru": "Сразу меняет открытые терминалы на этом устройстве."
+    },
+    "restart_required": false,
+    "guard": "none",
+    "managed_in": "Settings > General > Terminal font"
+  },
+  {
     "id": "editor",
     "section": "general",
     "scope": "app",

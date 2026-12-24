@@ -2131,6 +2131,23 @@ export const en = {
     },
     inputError: "The terminal rejected input or a resize.",
     /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
+    /** ADE-463: the size and the font of terminals, chosen on each device. */
+    look: {
+      size: (percent: number) => `Text ${percent}%`,
+      percent: (percent: number, usual: boolean) =>
+        `${percent}%${usual ? " (normal)" : ""}`,
+      keys: (command: string, zero: string) =>
+        `In a terminal: ${command} and plus, ${command} and minus; ${zero} goes back to normal.`,
+      usual: (font: string) => `${font} (normal)`,
+      other: "Other…",
+      nameHint: (font: string) =>
+        `The name of an installed monospaced font. Empty: ${font}.`,
+      apply: "Apply",
+      unseen: (font: string) =>
+        `${appName} cannot see the font “${font}” on this device. Check the name.`,
+      uneven: (font: string) =>
+        `The letters of “${font}” differ in width, so terminal lines would not line up. Choose a monospaced font.`,
+    },
     programCopy: {
       offer: "The program in the terminal wants to copy text.",
       copied: "Copied",

@@ -3,6 +3,7 @@
 // that is not Latin, so in a Russian layout Ctrl+C sent nothing.
 import { keyLetter, type KeyLike } from "../actions/keys";
 import type { Platform } from "../actions/types";
+import type { SizeKey } from "./size";
 
 export type TerminalKey =
   /** Bytes for the program. */
@@ -59,4 +60,26 @@ export function terminalKey(
     kind: "send",
     data: `\x1b${event.shiftKey ? letter.toUpperCase() : letter}`,
   };
+}
+
+/**
+ * ADE-463: Ctrl (⌘ on a Mac) with plus, minus or 0 is the size of the text. xterm
+ * sends nothing for them. Ctrl+Shift+minus gives `_` and stays the program's:
+ * shells and editors undo with it.
+ */
+export function sizeKey(
+  event: KeyLike,
+  platform: Platform,
+): SizeKey | undefined {
+  const held = platform === "mac" ? event.metaKey : event.ctrlKey;
+  const other = platform === "mac" ? event.ctrlKey : event.metaKey;
+  if (!held || other || event.altKey || event.getModifierState?.("AltGraph"))
+    return undefined;
+  // Plus stands over `=` on most layouts, with Shift or without.
+  if (event.key === "+" || event.key === "=") return "larger";
+  if (event.key === "-") return "smaller";
+  // A French digit row gives 0 only with Shift.
+  return event.key === "0" || (event.code === "Digit0" && !event.shiftKey)
+    ? "usual"
+    : undefined;
 }
