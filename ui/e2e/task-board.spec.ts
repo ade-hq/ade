@@ -1380,74 +1380,76 @@ for (const width of [390, 1024, 1200, 1440]) {
   }
 }
 
-test("keeps a refused sprint draft and edits it in a solo project", async ({
-  page,
-}) => {
-  await open(page, singleProject, "en", tasks, {
-    sprints: [],
-    refuseSprintCreate: true,
-  });
-  await page.getByRole("button", { name: "New sprint", exact: true }).click();
-  const name = page.getByRole("textbox", { name: "Sprint name" });
-  await name.fill("Plan the next release");
-  const goal = page.getByRole("textbox", { name: "Goal", exact: true });
-  await goal.fill("Review the payment flow.");
-  const create = page.getByRole("button", { name: "Create sprint" });
-  await create.click();
-  await expect(page.getByRole("alert")).toHaveText(
-    "You don’t have permission to make this change.",
-  );
-  await expect(name).toHaveValue("Plan the next release");
-  await expect(goal).toHaveValue("Review the payment flow.");
-  await create.click();
-  await expect(
-    page.getByRole("heading", { name: "Plan the next release" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Edit sprint" }).click();
-  await goal.fill("Review billing and the payment flow.");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.locator(".sprint-goal")).toHaveText(
-    "Review billing and the payment flow.",
-  );
+test(
+  "keeps a refused sprint draft and edits it in a solo project",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, singleProject, "en", tasks, {
+      sprints: [],
+      refuseSprintCreate: true,
+    });
+    await page.getByRole("button", { name: "New sprint", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Sprint name" });
+    await name.fill("Plan the next release");
+    const goal = page.getByRole("textbox", { name: "Goal", exact: true });
+    await goal.fill("Review the payment flow.");
+    const create = page.getByRole("button", { name: "Create sprint" });
+    await create.click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "You don’t have permission to make this change.",
+    );
+    await expect(name).toHaveValue("Plan the next release");
+    await expect(goal).toHaveValue("Review the payment flow.");
+    await create.click();
+    await expect(
+      page.getByRole("heading", { name: "Plan the next release" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Edit sprint" }).click();
+    await goal.fill("Review billing and the payment flow.");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.locator(".sprint-goal")).toHaveText(
+      "Review billing and the payment flow.",
+    );
 
-  await page.getByRole("button", { name: "New task", exact: true }).click();
-  const sprint = page.getByRole("combobox", { name: "Sprint", exact: true });
-  await expect(sprint).toContainText("Plan the next release");
-  await page
-    .getByRole("textbox", { name: "Title", exact: true })
-    .fill("Verify the release notes");
-  const save = page.getByRole("button", { name: "Save", exact: true });
-  await save.click();
-  await expect(page.getByRole("alert")).toHaveText(
-    "You don’t have permission to make this change.",
-  );
-  await expect(sprint).toContainText("Plan the next release");
-  await save.click();
-  await expect(
-    page.getByRole("heading", { name: "Verify the release notes" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Edit task" }).click();
-  await chooseByKeyboard(page, "Sprint", -1);
-  await save.click();
-  await expect(page.getByRole("button", { name: "Edit task" })).toBeVisible();
-  await page.getByRole("button", { name: "All tasks", exact: true }).click();
-  const card = page
-    .locator(".sprint-backlog")
-    .locator('[data-board-card="SITE-1"]');
-  await expect(card).toBeVisible();
-  await card.getByRole("button", { name: "Move SITE-1" }).click();
-  await card
-    .getByRole("button", { name: "Add to Plan the next release" })
-    .click();
-  const member = page
-    .locator(".board-columns")
-    .locator('[data-board-card="SITE-1"]');
-  await expect(member).toBeVisible();
-  await member.getByRole("button", { name: "Move SITE-1" }).click();
-  await member.getByRole("button", { name: "Remove from sprint" }).click();
-  await expect(card).toBeVisible();
-  await expect(member).toHaveCount(0);
-});
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    const sprint = page.getByRole("combobox", { name: "Sprint", exact: true });
+    await expect(sprint).toContainText("Plan the next release");
+    await page
+      .getByRole("textbox", { name: "Title", exact: true })
+      .fill("Verify the release notes");
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await save.click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "You don’t have permission to make this change.",
+    );
+    await expect(sprint).toContainText("Plan the next release");
+    await save.click();
+    await expect(
+      page.getByRole("heading", { name: "Verify the release notes" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Edit task" }).click();
+    await chooseByKeyboard(page, "Sprint", -1);
+    await save.click();
+    await expect(page.getByRole("button", { name: "Edit task" })).toBeVisible();
+    await page.getByRole("button", { name: "All tasks", exact: true }).click();
+    const card = page
+      .locator(".sprint-backlog")
+      .locator('[data-board-card="SITE-1"]');
+    await expect(card).toBeVisible();
+    await card.getByRole("button", { name: "Move SITE-1" }).click();
+    await card
+      .getByRole("button", { name: "Add to Plan the next release" })
+      .click();
+    const member = page
+      .locator(".board-columns")
+      .locator('[data-board-card="SITE-1"]');
+    await expect(member).toBeVisible();
+    await member.getByRole("button", { name: "Move SITE-1" }).click();
+    await member.getByRole("button", { name: "Remove from sprint" }).click();
+    await expect(card).toBeVisible();
+    await expect(member).toHaveCount(0);
+  },
+);
 
 test("keeps the People card menu and focus on its copy after a feed update", async ({
   page,
@@ -1564,75 +1566,79 @@ test("completes a sprint once when Complete is pressed again in flight", async (
   expect(completions).toBe(1);
 });
 
-test("replays a lost completion reply without completing the sprint again", async ({
-  page,
-}) => {
-  await openActiveSprint(page, { loseCompletionReply: true });
-  const form = await openCompletion(page);
-  const finish = form.getByRole("button", {
-    name: sprintCopy.en.complete,
-    exact: true,
-  });
-  await finish.click();
-  await expect(form.getByRole("alert")).toHaveText(
-    "Connection lost. Try again when connected.",
-  );
-  const first = await boardFixture(page);
-  expect(first.requests).toHaveLength(1);
-  expect(first.completions).toBe(1);
-  await expect(finish).toBeEnabled();
-  await finish.click();
-  await expect(
-    page.getByRole("heading", { name: sprintCopy.en.outcome }),
-  ).toBeVisible();
-  const { requests, completions } = await boardFixture(page);
-  expect(requests).toEqual([first.requests[0], first.requests[0]]);
-  expect(completions).toBe(1);
-
-  await page.getByRole("combobox", { name: "Sprint", exact: true }).click();
-  await page.getByRole("option", { name: "All tasks", exact: true }).click();
-  const done = page.locator('[data-board-card="PAY-74"]');
-  const move = done.getByRole("button", { name: "Move PAY-74" });
-  await move.click();
-  await expect(move).toHaveAttribute("aria-expanded", "true");
-  await expect(
-    done.getByRole("button", { name: "Remove from sprint" }),
-  ).toHaveCount(0);
-  await expect(done.getByRole("button", { name: /^Add to / })).toHaveCount(0);
-  await done.getByRole("button", { name: /^PAY-74 / }).click();
-  await page.getByRole("button", { name: "Edit task" }).click();
-  const sprint = page.getByRole("textbox", { name: "Sprint", exact: true });
-  await expect(sprint).toHaveValue(sprintCopy.en.inProgress);
-  await expect(sprint).toHaveJSProperty("readOnly", true);
-});
-
-for (const action of ["Edit sprint", "Complete sprint"]) {
-  test(`shows the saved outcome when a sprint completes elsewhere during ${action}`, async ({
-    page,
-  }) => {
-    const sprint = await openActiveSprint(page);
-    const button = page.getByRole("button", { name: action, exact: true });
-    if (action === "Edit sprint") await button.click();
-    await page.evaluate(
-      (id) =>
-        (
-          window as unknown as { boardFixture: BoardFixture }
-        ).boardFixture.completeElsewhere(id),
-      sprint.id,
+test(
+  "replays a lost completion reply without completing the sprint again",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openActiveSprint(page, { loseCompletionReply: true });
+    const form = await openCompletion(page);
+    const finish = form.getByRole("button", {
+      name: sprintCopy.en.complete,
+      exact: true,
+    });
+    await finish.click();
+    await expect(form.getByRole("alert")).toHaveText(
+      "Connection lost. Try again when connected.",
     );
-    if (action === "Edit sprint")
-      await page.getByRole("button", { name: "Save", exact: true }).click();
-    else await button.click();
+    const first = await boardFixture(page);
+    expect(first.requests).toHaveLength(1);
+    expect(first.completions).toBe(1);
+    await expect(finish).toBeEnabled();
+    await finish.click();
     await expect(
       page.getByRole("heading", { name: sprintCopy.en.outcome }),
     ).toBeVisible();
+    const { requests, completions } = await boardFixture(page);
+    expect(requests).toEqual([first.requests[0], first.requests[0]]);
+    expect(completions).toBe(1);
+
+    await page.getByRole("combobox", { name: "Sprint", exact: true }).click();
+    await page.getByRole("option", { name: "All tasks", exact: true }).click();
+    const done = page.locator('[data-board-card="PAY-74"]');
+    const move = done.getByRole("button", { name: "Move PAY-74" });
+    await move.click();
+    await expect(move).toHaveAttribute("aria-expanded", "true");
     await expect(
-      page.getByText(
-        "This sprint was completed elsewhere. Its saved outcome is shown below.",
-      ),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("region", { name: action, exact: true }),
+      done.getByRole("button", { name: "Remove from sprint" }),
     ).toHaveCount(0);
-  });
+    await expect(done.getByRole("button", { name: /^Add to / })).toHaveCount(0);
+    await done.getByRole("button", { name: /^PAY-74 / }).click();
+    await page.getByRole("button", { name: "Edit task" }).click();
+    const sprint = page.getByRole("textbox", { name: "Sprint", exact: true });
+    await expect(sprint).toHaveValue(sprintCopy.en.inProgress);
+    await expect(sprint).toHaveJSProperty("readOnly", true);
+  },
+);
+
+for (const action of ["Edit sprint", "Complete sprint"]) {
+  test(
+    `shows the saved outcome when a sprint completes elsewhere during ${action}`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const sprint = await openActiveSprint(page);
+      const button = page.getByRole("button", { name: action, exact: true });
+      if (action === "Edit sprint") await button.click();
+      await page.evaluate(
+        (id) =>
+          (
+            window as unknown as { boardFixture: BoardFixture }
+          ).boardFixture.completeElsewhere(id),
+        sprint.id,
+      );
+      if (action === "Edit sprint")
+        await page.getByRole("button", { name: "Save", exact: true }).click();
+      else await button.click();
+      await expect(
+        page.getByRole("heading", { name: sprintCopy.en.outcome }),
+      ).toBeVisible();
+      await expect(
+        page.getByText(
+          "This sprint was completed elsewhere. Its saved outcome is shown below.",
+        ),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("region", { name: action, exact: true }),
+      ).toHaveCount(0);
+    },
+  );
 }
