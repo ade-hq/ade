@@ -20,7 +20,13 @@ export function placeUnder(
   {
     fixedWhileOpen = false,
     expanded,
-  }: { fixedWhileOpen?: boolean; expanded?: () => boolean } = {},
+    fromStart = false,
+  }: {
+    fixedWhileOpen?: boolean;
+    expanded?: () => boolean;
+    /** The left edges are in line, not the right ones. */
+    fromStart?: boolean;
+  } = {},
 ) {
   createEffect(
     () => (open() ? { expanded: expanded?.() } : undefined),
@@ -46,7 +52,7 @@ export function placeUnder(
           box.clientHeight +
           innerOverflow;
         const left = Math.min(
-          Math.max(margin, at.right - width),
+          Math.max(margin, fromStart ? at.left : at.right - width),
           window.innerWidth - margin - width,
         );
         const below = Math.max(margin, at.bottom + 4);
