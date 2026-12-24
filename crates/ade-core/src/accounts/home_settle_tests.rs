@@ -3,11 +3,14 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ade_platform::fake::{Event, FakeConfig, ProcCtx, platform};
+use ade_platform::fake::{Event, FakeConfig, FakeHandle, ProcCtx, platform};
 use tempfile::TempDir;
 
 use super::*;
-use crate::wire::accounts::{AccountLimitReading, SignInSource};
+use crate::{
+    supervisor::dispatch_tests::FixtureShells,
+    wire::accounts::{AccountLimitReading, SignInSource},
+};
 
 const PERSON: &str = "person@example.invalid";
 
@@ -21,6 +24,7 @@ enum Codex {
 
 struct World {
     service: Service,
+    fake: FakeHandle,
     answer: Arc<Mutex<Codex>>,
     runs: Arc<AtomicUsize>,
     temp: TempDir,
@@ -29,14 +33,22 @@ struct World {
 impl World {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let (platform, fake) = platform(FakeConfig::new(temp.path())).unwrap();
+        let (mut platform, fake) = platform(FakeConfig::new(temp.path())).unwrap();
+        // On the PATH of this world alone: the vendor's folder is another one on Windows.
+        let bin = temp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let program = bin.join("codex");
+        fs::write(&program, "fixture").unwrap();
+        let mut env = platform.shells.base_environment(false).unwrap().env;
+        env.set("PATH", &bin);
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells,
+            git: Some((bin.join("git"), env)),
+            refresh_pause: None,
+        });
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
         let root = platform.paths.canonicalize(temp.path()).unwrap();
-        let program = platform.paths.home().join(".local/bin/codex");
-        fs::create_dir_all(program.parent().unwrap()).unwrap();
-        fs::write(&program, "fixture").unwrap();
-        ade_platform::set_permission_bits(&program, 0o755).unwrap();
         let answer = Arc::new(Mutex::new(Codex::Holds(PERSON)));
         let runs = Arc::new(AtomicUsize::new(0));
         let (answering, counted) = (answer.clone(), runs.clone());
@@ -62,6 +74,7 @@ impl World {
         *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
         Self {
             service,
+            fake,
             answer,
             runs,
             temp,
@@ -282,6 +295,14 @@ fn another_person_in_the_folder_is_named_until_the_press_or_a_new_folder() {
     let home = PathBuf::from(&row.account.home.path);
     fs::rename(&home, home.with_extension("former")).unwrap();
     fs::create_dir(&home).unwrap();
+    // On Windows the fake numbers a folder by its path, so this one would have the former number.
+    let new = (
+        row.canonical.as_path().to_owned(),
+        number("disk:new-folder"),
+    );
+    world
+        .fake
+        .set_faults(|faults| faults.paths.file_id_override = Some(new));
     *world.answer.lock().unwrap() = Codex::Fails;
     let shown = world.shown(&row);
     assert!(shown.home.changed);
