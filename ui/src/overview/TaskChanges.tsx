@@ -23,8 +23,8 @@ import {
   compare,
   complete,
   fitsMail,
-  inWork,
   issueOf,
+  sameTask,
   sendComment,
   stillAnchored,
   type Anchor,
@@ -126,21 +126,16 @@ export function TaskChanges(props: {
     update?: Common_task_updated_data,
   ) {
     const wentOn = issue() === "wentOn";
-    // An agent at work changes its status often, and the words stay true.
-    if (
-      wentOn &&
-      update &&
-      inWork(update.task) &&
-      update.task.head === chosen()?.head
-    )
+    const commit = update?.event?.kind === "head_changed";
+    const seen = chosen();
+    // The status and the CI of a task change often and are no part of what is
+    // shown or read here. The words for an agent at work outlast its commits.
+    if (update && seen && sameTask(seen, update.task) && (wentOn || !commit))
       return;
-    // The hand-in that the words promise, or the end of the work. And the core
-    // tells of a new commit that it first saw while it answered this read.
-    if (
-      update &&
-      (wentOn || (loading() && update.event?.kind === "head_changed"))
-    )
-      return void load(selected());
+    // The hand-in that the words promise is read by itself, and a read starts
+    // again. It does not go round: the core tells of each new commit once, also
+    // when it first sees it for this very read.
+    if (update && (wentOn || loading())) return void load(selected());
     invalidate(reason);
   }
 
