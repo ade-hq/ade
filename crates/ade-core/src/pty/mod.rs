@@ -1434,8 +1434,41 @@ impl Manager {
         {
             return Err(crate::agents::managed::conflict("managed_dialogue"));
         }
+        // Probe only: refused input claims the size too, in three ways.
+        if ["claims-size", "claims-unsized", "claims-silent"]
+            .into_iter()
+            .any(crate::probe)
+        {
+            let _terminal = process.resize.lock().expect("PTY resize poisoned");
+            let moved = {
+                let _pass = enter(fence, principal)?;
+                let mut streams = session.lock_streams();
+                if crate::probe("claims-silent") {
+                    streams.probe_claim(key)
+                } else {
+                    streams.touch(&service.hub, key)
+                }
+            };
+            if crate::probe("claims-size")
+                && let (true, Some(store)) = (moved, service.store_handle())
+            {
+                let _ = self.apply_owner(service, &store, &session, &process);
+            }
+        }
         // Only input the queue admits claims the size: capacity is reserved first.
-        let reserved = process.writer.reserve_input(data.len())?;
+        let reserved = process.writer.reserve_input(data.len()).inspect_err(|_| {
+            // Probe only: the last refusal is late, and other events come all the while.
+            static REFUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            if crate::probe("withholds")
+                && REFUSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 23
+            {
+                for _ in 0..8 {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let event = crate::wire::events::StreamData::SizeOwner { owner: true };
+                    service.hub.stream_event(connection, args.stream, event);
+                }
+            }
+        })?;
         {
             // Typing claims the size, so the device in use wins; a failed resize
             // does not stop the input.

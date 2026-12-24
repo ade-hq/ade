@@ -47,6 +47,24 @@ mod notifications;
 
 pub use accounts::{codex, scan};
 pub use agents::claude;
+
+/// Probe only: whether this run asks for this change (`ADE_PROBE`, parted by commas).
+pub(crate) fn probe(name: &str) -> bool {
+    std::env::var("ADE_PROBE").is_ok_and(|all| all.split(',').any(|one| one == name))
+}
+
+/// Probe only: one line into the file that the loop reads after each run.
+#[cfg(test)]
+pub(crate) fn probe_out(line: &str) {
+    use std::io::Write as _;
+    if let Some(path) = std::env::var_os("ADE_PROBE_FILE") {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path);
+        let _ = file.and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
+    }
+}
 pub use agents::hook_main;
 pub use agents::mcp;
 pub use notifications::Language;

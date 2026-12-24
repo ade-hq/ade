@@ -594,6 +594,9 @@ impl Manager {
                 self.stop_role_process(service, store, session, None, None)?;
                 drop(_fence);
                 drop(_order);
+                if crate::probe("told-before-move") {
+                    let _ = self.told_down(service, store, &session.id, false);
+                }
                 let mut none_free = false;
                 if switching {
                     match self.move_at_boundary(

@@ -212,7 +212,14 @@ impl Manager {
         }
         if read {
             // Without the lock: a vendor may take seconds, and the tab reads this state.
+            // A look at a limit that is just seconds old has decided to ask, and is slow about it.
+            if crate::probe("late-ask") && now() - role.since < 60_000 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             let _ = service.read_limits_beside_session(&role.account);
+            if crate::probe("asks-twice") {
+                let _ = service.read_limits_beside_session(&role.account);
+            }
             let interval = service.accounts.limits.min_interval_ms;
             self.with_standing(role, |one| one.asked(now(), interval));
         }

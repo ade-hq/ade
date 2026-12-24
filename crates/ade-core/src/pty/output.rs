@@ -324,6 +324,12 @@ impl Streams {
         Some((attachment.wanted?, attachment.principal.clone()))
     }
 
+    /// Probe only: the owner changes, and nobody is told.
+    pub fn probe_claim(&mut self, key: Key) -> bool {
+        self.put_owner(Some(key));
+        true
+    }
+
     fn put_owner(&mut self, owner: Option<Key>) {
         self.owner = owner;
         self.owner_epoch += 1;

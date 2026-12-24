@@ -984,3 +984,94 @@ async fn a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running() {
     assert_held(&press.await.unwrap(), &pair.first, &held);
     untouched(&core, &mut owner, &pair, &role, &wait).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_main_case() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let watched = Role::limited(&core, &mut owner, &pair, "watched").await;
+    let plain = Role::limited(&core, &mut owner, &pair, "plain").await;
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id": watched.id, "on_reboot": false, "on_reset": true,
+                   "on_crash": false, "authority": "ade", "expect_revision": 0}),
+        )
+        .await);
+    vendor.says(2, now() + 300 * MINUTE);
+    // Late enough that the core has seen both roles at their limit.
+    two_hours_ago(&core, &pair, &[&watched, &plain], now() + 3000);
+    let before = stored(&core, &pair.first);
+    if !has_a_probe() {
+        two_looks(&core).await;
+        two_looks(&core).await;
+        assert_eq!((vendor.asked(), traced(&core, PROVED)), (0, 0));
+        assert_eq!(stored(&core, &pair.first), before);
+        return;
+    }
+    wait("the proof for both roles", || {
+        (traced(&core, PROVED) == 2).then_some(())
+    })
+    .await;
+    assert_eq!(vendor.asked(), 1, "one reading serves the account");
+    assert_eq!(stored(&core, &pair.first)["verdict"], "room");
+    for role in [&watched, &plain] {
+        assert_eq!(role.state(&core), "at_limit");
+    }
+    // The agents still have their minute, and nothing was started for them.
+    assert_eq!(traced(&core, STANDS), 0);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_634_case() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let watched = Role::limited(&core, &mut owner, &pair, "watched").await;
+    let plain = Role::limited(&core, &mut owner, &pair, "plain").await;
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id": watched.id, "on_reboot": false, "on_reset": true,
+                   "on_crash": false, "authority": "ade", "expect_revision": 0}),
+        )
+        .await);
+    // Without an answer the roles leave the vendor alone for a minute: no later look asks again.
+    two_hours_ago(&core, &pair, &[&watched, &plain], now() - 30 * MINUTE);
+    two_looks(&core).await;
+    let asked = vendor.asked();
+    assert_eq!(asked > 0, has_a_probe());
+    two_looks(&core).await;
+    assert_eq!(vendor.asked(), asked, "asked again at the next look");
+
+    // Late enough that the core has seen both roles at their limit.
+    let reset = now() + 3000;
+    two_hours_ago(&core, &pair, &[&watched, &plain], reset);
+    // The vendor answers only once the core awaits this reset with both roles.
+    for role in [&watched, &plain] {
+        wait("the limit to be seen", || {
+            (awaited(&core, role) == Some((reset, false))).then_some(())
+        })
+        .await;
+    }
+    let asked = vendor.asked();
+    vendor.says(2, now() + 300 * MINUTE);
+    let before = stored(&core, &pair.first);
+    if !has_a_probe() {
+        two_looks(&core).await;
+        two_looks(&core).await;
+        assert_eq!((vendor.asked(), traced(&core, PROVED)), (0, 0));
+        assert_eq!(stored(&core, &pair.first), before);
+        return;
+    }
+    wait("the proof for both roles", || {
+        (traced(&core, PROVED) == 2).then_some(())
+    })
+    .await;
+    assert_eq!(vendor.asked(), asked + 1, "one reading serves the account");
+    assert_eq!(stored(&core, &pair.first)["verdict"], "room");
+    for role in [&watched, &plain] {
+        assert_eq!(role.state(&core), "at_limit");
+    }
+    // The agents still have their minute, and nothing was started for them.
+    assert_eq!(traced(&core, STANDS), 0);
+    assert_no_launch(&core);
+}

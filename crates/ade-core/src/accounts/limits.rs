@@ -293,6 +293,13 @@ impl Service {
         let mut reset_grants = None;
         self.require_account_home(&row)?;
         let (source, windows, failure, block_version) = if idle_claude {
+            static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+            let first = FIRST.swap(false, std::sync::atomic::Ordering::SeqCst);
+            if (crate::probe("reads-twice") || (first && crate::probe("reads-twice-first")))
+                && let Ok(extra) = claude_usage::prepare(&self.platform, &row, timeout)
+            {
+                let _ = extra.read(&self.platform, &row);
+            }
             let (outcome, version) = match claude_usage::prepare(&self.platform, &row, timeout) {
                 Ok(probe) => {
                     let version = probe.version.clone();
