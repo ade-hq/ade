@@ -616,131 +616,144 @@ for (const width of [390, 1024, 1200, 1440]) {
   });
 }
 
-test("stands between the two other groups and shows files as data", async ({
-  page,
-}) => {
-  const { first, second } = await open(page, "en", {
-    changes: { [main]: [changes(main)] },
-    commits: { [main]: [commits(main, { files: [cartFile, keyFile] })] },
-  });
-  await expect(second.locator(".tc-file h5")).toHaveText([
-    "Modified · src/cart.ts",
-    "Added · .env.local",
-  ]);
-  const order = await page
-    .locator(".project-panel-code section.tc")
-    .evaluateAll((groups) => groups.map((group) => group.classList[0]));
-  expect(order).toEqual(["folder-changes", "folder-commits", "task-changes"]);
-  await expect(first.locator(".tc-file")).toHaveCount(0);
-  const key = second.locator(".tc-file").nth(1);
-  await expect(key.locator("p")).toHaveText(
-    "Content hidden: files with this name may hold passwords or keys.",
-  );
-  await expect(key.locator(".tc-lines")).toHaveCount(0);
-  // The text of a file is data, and its lines take no comments.
-  await expect(second.locator(".tc-lines")).toContainText("<b>discount</b>");
-  await expect(second.locator(".tc-lines b")).toHaveCount(0);
-  await expect(second.locator(".tc-row button")).toHaveCount(0);
-});
-
-test("is asked for after the first answer, and alone by its own button", async ({
-  page,
-}) => {
-  const { first, second } = await open(
-    page,
-    "en",
-    {
+test(
+  "stands between the two other groups and shows files as data",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { first, second } = await open(page, "en", {
       changes: { [main]: [changes(main)] },
-      commits: { [main]: [commits(main)] },
-    },
-    { hold: "changes" },
-  );
-  await expect(first).toHaveAttribute("aria-busy", "true");
-  await expect(second.getByRole("status")).toHaveText("Reading commits…");
-  await drawn(page);
-  expect((await reads(page)).asked).toEqual([`changes ${main}`]);
-  await call(page, "ADE_LATE");
-  await expect(second).toContainText("src/cart.ts");
-  const both = [`changes ${main}`, `commits ${main}`];
-  expect((await reads(page)).asked).toEqual(both);
+      commits: { [main]: [commits(main, { files: [cartFile, keyFile] })] },
+    });
+    await expect(second.locator(".tc-file h5")).toHaveText([
+      "Modified · src/cart.ts",
+      "Added · .env.local",
+    ]);
+    const order = await page
+      .locator(".project-panel-code section.tc")
+      .evaluateAll((groups) => groups.map((group) => group.classList[0]));
+    expect(order).toEqual(["folder-changes", "folder-commits", "task-changes"]);
+    await expect(first.locator(".tc-file")).toHaveCount(0);
+    const key = second.locator(".tc-file").nth(1);
+    await expect(key.locator("p")).toHaveText(
+      "Content hidden: files with this name may hold passwords or keys.",
+    );
+    await expect(key.locator(".tc-lines")).toHaveCount(0);
+    // The text of a file is data, and its lines take no comments.
+    await expect(second.locator(".tc-lines")).toContainText("<b>discount</b>");
+    await expect(second.locator(".tc-lines b")).toHaveCount(0);
+    await expect(second.locator(".tc-row button")).toHaveCount(0);
+  },
+);
 
-  await second.getByRole("button", { name: "Refresh" }).click();
-  await expect
-    .poll(async () => (await reads(page)).asked)
-    .toEqual([...both, `commits ${main}`]);
-
-  await expect(second).not.toHaveAttribute("aria-busy", "true");
-
-  // The first button while the commits are read: that read ends before.
-  await call(page, "ADE_HOLD", "commits");
-  await second.getByRole("button", { name: "Refresh" }).click();
-  await expect(second).toHaveAttribute("aria-busy", "true");
-  await first.getByRole("button", { name: "Refresh" }).click();
-  await expect(first).toHaveAttribute("aria-busy", "true");
-  await drawn(page);
-  const waiting = [...both, `commits ${main}`, `commits ${main}`];
-  expect((await reads(page)).asked).toEqual(waiting);
-  await call(page, "ADE_LATE");
-  await expect(second).not.toHaveAttribute("aria-busy", "true");
-  await expect(first).not.toHaveAttribute("aria-busy", "true");
-  expect(await reads(page)).toEqual({ asked: [...waiting, ...both], most: 1 });
-});
-
-test("a commit between the two reads repeats the older one once", async ({
-  page,
-}) => {
-  const { first, second } = await open(page, "en", {
-    changes: {
-      [main]: [
-        changes(main, named("moved.txt")),
-        // One more commit came meanwhile; the person can refresh for it.
-        changes(main, { head: commit("e") }),
-      ],
-    },
-    commits: { [main]: [commits(main, { head: commit("d") })] },
-  });
-  await expect(first).toContainText(`last commit ${"e".repeat(10)}`);
-  await expect(first).not.toContainText("moved.txt");
-  await expect(second).toContainText("src/cart.ts");
-  await expect(first).not.toHaveAttribute("aria-busy", "true");
-  await expect(second).not.toHaveAttribute("aria-busy", "true");
-  await drawn(page);
-  expect(await reads(page)).toEqual({
-    asked: [`changes ${main}`, `commits ${main}`, `changes ${main}`],
-    most: 1,
-  });
-});
-
-test("a late answer about the folder before leaves the chosen one as it is", async ({
-  page,
-}) => {
-  const { second } = await open(
-    page,
-    "en",
-    {
-      changes: { [main]: [changes(main)], [cart]: [changes(cart)] },
-      commits: {
-        [main]: [commits(main, named("late.txt"))],
-        [cart]: [commits(cart, named("in-cart.txt"))],
+test(
+  "is asked for after the first answer, and alone by its own button",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { first, second } = await open(
+      page,
+      "en",
+      {
+        changes: { [main]: [changes(main)] },
+        commits: { [main]: [commits(main)] },
       },
-    },
-    { hold: "commits" },
-  );
-  await expect
-    .poll(async () => (await reads(page)).asked)
-    .toEqual([`changes ${main}`, `commits ${main}`]);
-  await choose(page, "cart-fix");
-  await expect(second.locator(".tc-file h5")).toHaveText("Added · in-cart.txt");
-  await expect(second.getByRole("heading", { level: 4 })).toHaveText(
-    "New commits · cart-fix",
-  );
-  await expect(second).not.toHaveAttribute("aria-busy", "true");
-  const before = await second.innerText();
-  await call(page, "ADE_LATE");
-  await drawn(page);
-  expect(await second.innerText()).toBe(before);
-  expect((await reads(page)).asked).toHaveLength(4);
-});
+      { hold: "changes" },
+    );
+    await expect(first).toHaveAttribute("aria-busy", "true");
+    await expect(second.getByRole("status")).toHaveText("Reading commits…");
+    await drawn(page);
+    expect((await reads(page)).asked).toEqual([`changes ${main}`]);
+    await call(page, "ADE_LATE");
+    await expect(second).toContainText("src/cart.ts");
+    const both = [`changes ${main}`, `commits ${main}`];
+    expect((await reads(page)).asked).toEqual(both);
+
+    await second.getByRole("button", { name: "Refresh" }).click();
+    await expect
+      .poll(async () => (await reads(page)).asked)
+      .toEqual([...both, `commits ${main}`]);
+
+    await expect(second).not.toHaveAttribute("aria-busy", "true");
+
+    // The first button while the commits are read: that read ends before.
+    await call(page, "ADE_HOLD", "commits");
+    await second.getByRole("button", { name: "Refresh" }).click();
+    await expect(second).toHaveAttribute("aria-busy", "true");
+    await first.getByRole("button", { name: "Refresh" }).click();
+    await expect(first).toHaveAttribute("aria-busy", "true");
+    await drawn(page);
+    const waiting = [...both, `commits ${main}`, `commits ${main}`];
+    expect((await reads(page)).asked).toEqual(waiting);
+    await call(page, "ADE_LATE");
+    await expect(second).not.toHaveAttribute("aria-busy", "true");
+    await expect(first).not.toHaveAttribute("aria-busy", "true");
+    expect(await reads(page)).toEqual({
+      asked: [...waiting, ...both],
+      most: 1,
+    });
+  },
+);
+
+test(
+  "a commit between the two reads repeats the older one once",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { first, second } = await open(page, "en", {
+      changes: {
+        [main]: [
+          changes(main, named("moved.txt")),
+          // One more commit came meanwhile; the person can refresh for it.
+          changes(main, { head: commit("e") }),
+        ],
+      },
+      commits: { [main]: [commits(main, { head: commit("d") })] },
+    });
+    await expect(first).toContainText(`last commit ${"e".repeat(10)}`);
+    await expect(first).not.toContainText("moved.txt");
+    await expect(second).toContainText("src/cart.ts");
+    await expect(first).not.toHaveAttribute("aria-busy", "true");
+    await expect(second).not.toHaveAttribute("aria-busy", "true");
+    await drawn(page);
+    expect(await reads(page)).toEqual({
+      asked: [`changes ${main}`, `commits ${main}`, `changes ${main}`],
+      most: 1,
+    });
+  },
+);
+
+test(
+  "a late answer about the folder before leaves the chosen one as it is",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { second } = await open(
+      page,
+      "en",
+      {
+        changes: { [main]: [changes(main)], [cart]: [changes(cart)] },
+        commits: {
+          [main]: [commits(main, named("late.txt"))],
+          [cart]: [commits(cart, named("in-cart.txt"))],
+        },
+      },
+      { hold: "commits" },
+    );
+    await expect
+      .poll(async () => (await reads(page)).asked)
+      .toEqual([`changes ${main}`, `commits ${main}`]);
+    await choose(page, "cart-fix");
+    await expect(second.locator(".tc-file h5")).toHaveText(
+      "Added · in-cart.txt",
+    );
+    await expect(second.getByRole("heading", { level: 4 })).toHaveText(
+      "New commits · cart-fix",
+    );
+    await expect(second).not.toHaveAttribute("aria-busy", "true");
+    const before = await second.innerText();
+    await call(page, "ADE_LATE");
+    await drawn(page);
+    expect(await second.innerText()).toBe(before);
+    expect((await reads(page)).asked).toHaveLength(4);
+  },
+);
 
 const refusal = (
   code: string,
@@ -748,86 +761,96 @@ const refusal = (
 ): Refusal => ({ code, details });
 const changed = refusal("conflict", { reason: "changed" });
 
-test("a reason for both groups stands once, any other hides nothing", async ({
-  page,
-}) => {
-  const rounds: { answers: Refusal[]; hides: boolean }[] = [
-    ...["missing", "creating", "removing", "failed"].map((state) => ({
-      answers: [refusal("conflict", { state })],
-      hides: true,
-    })),
-    { answers: [refusal("permission_denied")], hides: true },
-    { answers: [refusal("timeout", { what: "repo_queue" })], hides: false },
-    { answers: [refusal("timeout", { what: "git" })], hides: false },
-    { answers: [refusal("too_many_requests")], hides: false },
-    // The core is asked once more by itself, then the person is told.
-    { answers: [changed, changed], hides: false },
-    { answers: [refusal("git_failed")], hides: false },
-  ];
-  const { first, second } = await open(page, "en", {
-    changes: { [main]: rounds.flatMap(({ answers }) => answers) },
-    commits: { [main]: [commits(main)] },
-  });
-  const asked: string[] = [];
-  for (const [at, { answers, hides }] of rounds.entries()) {
-    if (at) await first.getByRole("button", { name: "Refresh" }).click();
-    asked.push(...answers.map(() => `changes ${main}`));
-    if (!hides) asked.push(`commits ${main}`);
-    await expect
-      .poll(async () => (await reads(page)).asked, `round ${at}`)
-      .toEqual(asked);
-    await expect(first).not.toHaveAttribute("aria-busy", "true");
+test(
+  "a reason for both groups stands once, any other hides nothing",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const rounds: { answers: Refusal[]; hides: boolean }[] = [
+      ...["missing", "creating", "removing", "failed"].map((state) => ({
+        answers: [refusal("conflict", { state })],
+        hides: true,
+      })),
+      { answers: [refusal("permission_denied")], hides: true },
+      { answers: [refusal("timeout", { what: "repo_queue" })], hides: false },
+      { answers: [refusal("timeout", { what: "git" })], hides: false },
+      { answers: [refusal("too_many_requests")], hides: false },
+      // The core is asked once more by itself, then the person is told.
+      { answers: [changed, changed], hides: false },
+      { answers: [refusal("git_failed")], hides: false },
+    ];
+    const { first, second } = await open(page, "en", {
+      changes: { [main]: rounds.flatMap(({ answers }) => answers) },
+      commits: { [main]: [commits(main)] },
+    });
+    const asked: string[] = [];
+    for (const [at, { answers, hides }] of rounds.entries()) {
+      if (at) await first.getByRole("button", { name: "Refresh" }).click();
+      asked.push(...answers.map(() => `changes ${main}`));
+      if (!hides) asked.push(`commits ${main}`);
+      await expect
+        .poll(async () => (await reads(page)).asked, `round ${at}`)
+        .toEqual(asked);
+      await expect(first).not.toHaveAttribute("aria-busy", "true");
+      await expect(first.getByRole("alert")).toHaveCount(1);
+      if (hides) await expect(second).toHaveCount(0);
+      else await expect(second).toContainText("src/cart.ts");
+    }
+    await call(page, "ADE_DROP");
+    await expect(first.getByRole("alert")).toHaveText(
+      "Disconnected. Reconnect to read changes.",
+    );
+    await expect(second).toHaveCount(0);
+  },
+);
+
+test(
+  "says why the commits were not read in ru",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const say = words.ru;
+    const { first, second } = await open(page, "ru", {
+      changes: {
+        [main]: [changes(main), refusal("conflict", { state: "missing" })],
+      },
+      commits: {
+        [main]: [
+          refusal("timeout", { what: "git", after_ms: 10_000 }),
+          refusal("timeout", { what: "repo_queue", after_ms: 5000 }),
+          refusal("too_many_requests"),
+          refusal("git_failed"),
+          // The folder went away between the two reads.
+          refusal("conflict", { state: "missing" }),
+        ],
+      },
+    });
+    for (const text of say.refusals) {
+      await expect(second.getByRole("alert")).toHaveText(text);
+      await expect(first).toContainText(say.clean);
+      await second.getByRole("button", { name: say.refresh }).click();
+    }
     await expect(first.getByRole("alert")).toHaveCount(1);
-    if (hides) await expect(second).toHaveCount(0);
-    else await expect(second).toContainText("src/cart.ts");
-  }
-  await call(page, "ADE_DROP");
-  await expect(first.getByRole("alert")).toHaveText(
-    "Disconnected. Reconnect to read changes.",
-  );
-  await expect(second).toHaveCount(0);
-});
+    await expect(first).not.toContainText(say.clean);
+    await expect(second).toHaveCount(0);
+  },
+);
 
-test("says why the commits were not read in ru", async ({ page }) => {
-  const say = words.ru;
-  const { first, second } = await open(page, "ru", {
-    changes: {
-      [main]: [changes(main), refusal("conflict", { state: "missing" })],
-    },
-    commits: {
-      [main]: [
-        refusal("timeout", { what: "git", after_ms: 10_000 }),
-        refusal("timeout", { what: "repo_queue", after_ms: 5000 }),
-        refusal("too_many_requests"),
-        refusal("git_failed"),
-        // The folder went away between the two reads.
-        refusal("conflict", { state: "missing" }),
-      ],
-    },
-  });
-  for (const text of say.refusals) {
-    await expect(second.getByRole("alert")).toHaveText(text);
-    await expect(first).toContainText(say.clean);
-    await second.getByRole("button", { name: say.refresh }).click();
-  }
-  await expect(first.getByRole("alert")).toHaveCount(1);
-  await expect(first).not.toContainText(say.clean);
-  await expect(second).toHaveCount(0);
-});
-
-test("an older core leaves the tab as it was", async ({ page }) => {
-  const { first, second } = await open(
-    page,
-    "en",
-    {
-      changes: { [main]: [changes(main, named("in-main.txt"))] },
-      commits: {},
-    },
-    { older: true },
-  );
-  await expect(first).toContainText("in-main.txt");
-  await expect(first).not.toHaveAttribute("aria-busy", "true");
-  await drawn(page);
-  await expect(second).toHaveCount(0);
-  expect((await reads(page)).asked).toEqual([`changes ${main}`]);
-});
+test(
+  "an older core leaves the tab as it was",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { first, second } = await open(
+      page,
+      "en",
+      {
+        changes: { [main]: [changes(main, named("in-main.txt"))] },
+        commits: {},
+      },
+      { older: true },
+    );
+    await expect(first).toContainText("in-main.txt");
+    await expect(first).not.toHaveAttribute("aria-busy", "true");
+    await drawn(page);
+    await expect(second).toHaveCount(0);
+    expect((await reads(page)).asked).toEqual([`changes ${main}`]);
+  },
+);
