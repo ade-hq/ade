@@ -6,6 +6,20 @@ const USAGE: &[u8] = include_bytes!(concat!(
     "/tests/fixtures/antigravity/usage/recorded.json"
 ));
 
+/// The recorded answer, with 60% of each limit used and an hour until its reset. The core can ask
+/// for it again before a check, so nothing else may stand in its place.
+fn usage() -> Vec<u8> {
+    let mut usage: Value = serde_json::from_slice(USAGE).unwrap();
+    let groups = usage["command"]["data"]["groups"].as_array_mut().unwrap();
+    for group in groups {
+        for bucket in group["buckets"].as_array_mut().unwrap() {
+            bucket["remaining_fraction"] = json!(0.4);
+            bucket["reset_time"] = json!(timestamp(now() + 60 * MINUTE));
+        }
+    }
+    usage.to_string().into_bytes()
+}
+
 /// An agent on a Google subscription, in its first turn.
 struct Agy {
     project: String,
@@ -24,7 +38,7 @@ impl Agy {
                 if args == ["--version"] {
                     ctx.write_out(b"1.5.32\n").unwrap();
                 } else if args == ["usage", "--json"] {
-                    ctx.write_out(USAGE).unwrap();
+                    ctx.write_out(&usage()).unwrap();
                 } else {
                     while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
                         ctx.next_event(true, BOUND)
@@ -97,7 +111,6 @@ impl Agy {
 
     fn over_its_ceiling(&self, core: &Core) {
         ceiling(core, &self.account, 50);
-        self.account.reading(core, 60, now() + 60 * MINUTE);
     }
 
     /// A check finds the bound reached and lets the agent run.
@@ -198,6 +211,23 @@ async fn a_message_holds_the_stop_of_an_antigravity_agent_and_an_answer_does_not
     tokio::time::sleep(Duration::from_millis(5)).await;
     agent.ends(&core, true);
     check_gates(&core, &agent.project);
+    stopped(&core, &agent.terminal).await;
+}
+
+/// Event: the agent asks the person something, and they answer with a digit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_question_holds_no_stop_of_an_antigravity_agent() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let agent = Agy::start(&core, &mut owner).await;
+    agent.over_its_ceiling(&core);
+    let question = json!({"toolCall": {"name": "ask_question"}});
+    agent.reports(&core, "PreToolUse", question.clone());
+    agent.shows(&core, "tool_use");
+    agent.types(&core, b"2");
+    agent.is_not_cut(&core, "an answered question").await;
+    agent.reports(&core, "PostToolUse", question);
+    agent.ends(&core, true);
     stopped(&core, &agent.terminal).await;
 }
 

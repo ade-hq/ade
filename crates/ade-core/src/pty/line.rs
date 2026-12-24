@@ -130,12 +130,22 @@ impl Line {
 
     /// A report of the generation's own session. A cut one keeps only its name.
     pub fn report(&mut self, report: &ReportArgs) {
-        let tool = report.payload.get("tool_name");
-        let question = tool.is_some_and(|tool| tool == QUESTION_TOOL);
+        let own_dialogs = report.source == AdapterReportSource::AntigravityHook;
+        let question = if own_dialogs {
+            antigravity::asks_person(&report.payload)
+        } else {
+            let tool = report.payload.get("tool_name");
+            tool.is_some_and(|tool| tool == QUESTION_TOOL)
+        };
         match report.event.as_deref() {
-            Some("statusline") if report.source == AdapterReportSource::AntigravityHook => {
+            Some("statusline") if own_dialogs => {
                 self.dialog = antigravity::dialog_open(&report.payload);
+                // No question outlives a turn that was cut, and only this line shows the cut.
+                let state = report.payload.get("agent_state");
+                self.question &= state.is_none_or(|state| state != "idle");
             }
+            // Antigravity asks for no permission to ask.
+            Some("PreToolUse") if own_dialogs && question => self.question = true,
             Some("PermissionRequest") if question => self.question = true,
             Some("PermissionRequest") => self.requests += 1,
             // A cut report does not say whose tool ended.
@@ -357,21 +367,28 @@ mod tests {
         }
     }
 
-    /// Antigravity's own status line, with its permission dialog open or not.
-    fn status(line: &mut Line, open: bool) {
-        let state = if open { "tool_use" } else { "working" };
+    fn antigravity(line: &mut Line, event: &str, payload: serde_json::Value) {
         line.report(&ReportArgs {
             terminal_id: "fixture".into(),
             generation: 1,
             source: AdapterReportSource::AntigravityHook,
-            event: Some("statusline".into()),
-            payload: crate::ipc::object(
-                json!({"agent_state": state, "tool_confirmation_pending": open}),
-            ),
+            event: Some(event.into()),
+            payload: crate::ipc::object(payload),
             truncated: false,
             payload_bytes: 0,
             host: None,
         });
+    }
+
+    /// Antigravity's own status line, with its permission dialog open or not.
+    fn status(line: &mut Line, open: bool) {
+        let state = if open { "tool_use" } else { "working" };
+        let shown = json!({"agent_state": state, "tool_confirmation_pending": open});
+        antigravity(line, "statusline", shown);
+    }
+
+    fn tool(line: &mut Line, event: &str, name: &str) {
+        antigravity(line, event, json!({"toolCall": {"name": name}}));
     }
 
     #[test]
@@ -404,6 +421,54 @@ mod tests {
         line.typed(b"1");
         status(&mut line, false);
         assert!(line.stands(), "the line was begun before the dialog");
+    }
+
+    #[test]
+    fn an_answer_to_antigravitys_question_leaves_no_line() {
+        for answer in [&b"2"[..], b"\x1b[B\r", b"3In my own words\r"] {
+            let mut line = Line::default();
+            tool(&mut line, "PreToolUse", "ask_question");
+            // The status line shows no dialog under a question.
+            status(&mut line, false);
+            line.typed(answer);
+            assert!(!line.stands(), "{answer:?}");
+            tool(&mut line, "PostToolUse", "ask_question");
+            assert!(!line.stands(), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn text_around_antigravitys_question_is_a_line() {
+        let mut line = typed(&[b"And the "]);
+        tool(&mut line, "PreToolUse", "ask_question");
+        line.typed(b"2");
+        tool(&mut line, "PostToolUse", "ask_question");
+        assert!(line.stands(), "the line was begun before the question");
+
+        for (event, name, keys) in [
+            ("PostToolUse", "ask_question", &b"And the "[..]),
+            ("PostToolUse", "read_file", b"\x1bAnd the "),
+            ("Stop", "", b"And the "),
+        ] {
+            let mut line = Line::default();
+            tool(&mut line, "PreToolUse", "ask_question");
+            tool(&mut line, event, name);
+            for key in keys {
+                line.typed(&[*key]);
+            }
+            assert!(line.stands(), "{event} {name}");
+        }
+
+        let mut line = Line::default();
+        tool(&mut line, "PreToolUse", "ask_question");
+        antigravity(&mut line, "statusline", json!({"agent_state": "idle"}));
+        line.typed(b"And the ");
+        assert!(line.stands(), "the turn was cut");
+
+        let mut line = Line::default();
+        tool(&mut line, "PreToolUse", "read_file");
+        line.typed(b"2");
+        assert!(line.stands(), "another tool asks nothing");
     }
 
     #[test]
