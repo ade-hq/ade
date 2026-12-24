@@ -325,6 +325,19 @@ fn session_unknown(failure: &Failure) -> bool {
         && failure.error.details.get("reason").and_then(Value::as_str) == Some("session_unknown")
 }
 
+/// Whether the core has said that the session is closed or that its time is over. An open command
+/// of a session that is closed ends with `capability_revoked`, which has other causes too, so the
+/// core is asked once more.
+pub(super) async fn session_over(platform: &Platform, auth: Auth, failure: &Failure) -> bool {
+    let over =
+        |failure: &Failure| session_unknown(failure) || failure.error.code == "session_expired";
+    if failure.error.code != "capability_revoked" {
+        return over(failure);
+    }
+    let again = Client::connect(platform, auth).await;
+    again.err().is_some_and(|failure| over(&failure))
+}
+
 fn settled(answer: &Result<Value, Failure>) -> bool {
     answer.as_ref().err().is_none_or(|err| {
         !matches!(
@@ -694,6 +707,58 @@ mod tests {
             .unwrap_or_else(|failure| panic!("{}", failure.error.message));
         assert_eq!(result, json!({"role":null}));
         server.await.unwrap();
+    }
+
+    /// Event: a person closes a session while its command waits for mail.
+    #[tokio::test]
+    async fn only_a_core_with_an_open_store_says_that_a_session_is_over() {
+        let bye = |code: &str, details: Value| {
+            json!({"t":"bye","code":code,"message":"test","reconnect_after_ms":null,
+                "details":details})
+        };
+        let unknown = bye("unauthenticated", json!({"reason":"session_unknown"}));
+        let expired = bye("session_expired", json!({"name":"desk"}));
+        let revoked = bye("capability_revoked", json!({}));
+        let starting = bye("not_ready", json!({"retry_after_ms":100}));
+        let stopping = bye("shutting_down", json!({}));
+        let held = bye("store_unavailable", json!({"state":"locked"}));
+        let stranger = bye("unauthenticated", json!({"reason":"peer_gone"}));
+        for (answer, again, over) in [
+            (&unknown, None, true),
+            (&expired, None, true),
+            (&starting, None, false),
+            (&stopping, None, false),
+            (&held, None, false),
+            (&stranger, None, false),
+            (&revoked, Some(&unknown), true),
+            (&revoked, Some(&expired), true),
+            (&revoked, Some(&starting), false),
+            (&revoked, Some(&held), false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
+            let server = tokio::spawn({
+                let again = again.map(Value::to_string);
+                async move {
+                    let mut wire = Local::new(listener.accept().await.unwrap().stream);
+                    receive(&mut wire, HELLO_BYTES).await.unwrap();
+                    let again = again.expect("the core is asked only after a revoked connection");
+                    wire.send(&again).await.unwrap();
+                }
+            });
+            let failure = bye_error(answer.clone(), true).unwrap();
+            assert_eq!(
+                session_over(&platform, session(), &failure).await,
+                over,
+                "{answer} {again:?}"
+            );
+            if again.is_some() {
+                server.await.unwrap();
+            } else {
+                assert!(!server.is_finished());
+                server.abort();
+            }
+        }
     }
 
     /// What a core answers an operation with, and from which second on. Until then, and to every

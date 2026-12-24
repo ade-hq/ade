@@ -143,6 +143,7 @@ fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
         )
     })?;
     let auth = identity.auth(&platform.paths.dirs().state)?;
+    let session = args.session.clone();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -155,9 +156,23 @@ fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
             )
         })?;
     runtime.block_on(async {
-        let mut client = Client::open(&platform, auth).await?;
-        client.approval_timeout = args.approval_timeout;
-        commands::execute(&mut client, args).await
+        let command = async {
+            let mut client = Client::open(&platform, auth.clone()).await?;
+            client.approval_timeout = args.approval_timeout;
+            commands::execute(&mut client, args).await
+        };
+        let done: Result<ExitCode, Failure> = command.await;
+        let over = match (&done, &session) {
+            (Err(failure), Some(_)) => wire::session_over(&platform, auth, failure).await,
+            _ => false,
+        };
+        done.map_err(|failure| match session {
+            Some(name) if over => failure.reopen(
+                &name,
+                &format!("The session {name} is closed or has run out, open it again"),
+            ),
+            _ => failure,
+        })
     })
 }
 
@@ -197,10 +212,18 @@ impl<'a> Identity<'a> {
     fn auth(self, state: &Path) -> Result<Auth, Failure> {
         let (scheme, proof) = match self {
             Self::Role(proof) => (AuthScheme::RoleCapability, Some(proof)),
-            Self::Session(name) => (
-                AuthScheme::CliApproval,
-                Some(read_proof(&state.join("cli").join(name), "CLI session")?),
-            ),
+            Self::Session(name) => {
+                let file = state.join("cli").join(name);
+                let proof = read_proof(&file, "CLI session").map_err(|failure| {
+                    if matches!(file.try_exists(), Ok(false)) {
+                        let what = format!("There is no session {name} here, open it");
+                        failure.reopen(name, &what)
+                    } else {
+                        failure
+                    }
+                })?;
+                (AuthScheme::CliApproval, Some(proof))
+            }
             Self::Outside => (AuthScheme::CliApproval, None),
         };
         Ok(Auth { scheme, proof })
@@ -264,6 +287,15 @@ impl Failure {
             message,
             "Check the key or id and the selected project.",
         )
+    }
+
+    /// The core knows only that a proof is none of its own. The caller named the session, and its
+    /// proof lies here only after `ade session open`, so `ade` can say more (control.md 3.4).
+    fn reopen(mut self, name: &str, what: &str) -> Self {
+        self.error.message =
+            format!("{what} with: ade session open {name} --project KEY --set SET");
+        self.hint = "KEY and SET (pm, lead or duty) as before. The owner approves it in adehq.";
+        self
     }
 
     fn wire(error: Error) -> Self {
