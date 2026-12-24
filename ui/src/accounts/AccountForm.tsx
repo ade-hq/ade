@@ -98,11 +98,8 @@ export const keyNoteFor = (
   client: Common_AccountClient,
   mode: AccountFormMode,
 ): string =>
-  mode.kind === "register" && mode.keySet
-    ? form.keySetNote
-    : client === "open_code2"
-      ? form.openCodeKeyNote
-      : form.keyNote;
+  // The old way: the folder was not asked about.
+  client === "open_code2" && mode.kind ? form.openCodeKeyNote : form.keyNote;
 
 /** The core keeps a restored account's id and history but saves these answers. */
 export const restoredNotice = (account: Common_Account) =>

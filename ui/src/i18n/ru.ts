@@ -6582,7 +6582,7 @@ export const ru: typeof en = {
       openCodeKeyNote:
         "adehq не хранит ключи. После добавления нажмите «Войти» и введите ключ в терминале: его сохранит сам OpenCode.",
       /** A folder whose client says that it is signed in with a key. */
-      keySetNote: "adehq не хранит ключи. Ключ уже настроен в этой папке.",
+      keySetNote: "",
       pickTitle: "Папка клиента",
       alreadySignedIn:
         "В этой папке вход уже выполнен: входить заново не нужно.",

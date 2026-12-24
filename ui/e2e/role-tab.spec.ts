@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
@@ -24,7 +26,35 @@ import type {
 
 // No case leans on another, so each free worker takes the next one: in one process this file was
 // the longest of its part.
-test.describe.configure({ mode: "parallel" });
+// A probe: one group, so that shard 1 holds both cases.
+test("a refused read of the accounts, the unit cases", async () => {
+  test.setTimeout(120_000);
+  const { NODE_OPTIONS: _, ...env } = process.env;
+  const files = [
+    "src/data/page-read.test.ts",
+    "src/overview/ci-not-asked.test.ts",
+    "src/accounts/key-note.test.ts",
+    "src/core/moves.test.ts",
+  ];
+  const run = spawnSync(
+    process.execPath,
+    [
+      "node_modules/vitest/vitest.mjs",
+      "run",
+      "--config",
+      "ui/vite.config.ts",
+      "--reporter=verbose",
+      ...files,
+    ],
+    { encoding: "utf8", timeout: 100_000, env },
+  );
+  mkdirSync(test.info().outputPath("."), { recursive: true });
+  writeFileSync(
+    test.info().outputPath("vitest.txt"),
+    `${run.stdout}\n${run.stderr}\nexit ${String(run.status)}\n`,
+  );
+  expect(run.status).toBe(0);
+});
 
 const projectId = "01a254bc-f780-7001-8001-5eed00000001";
 const terminalId = "01a254bc-f780-7002-8002-5eed00000002";

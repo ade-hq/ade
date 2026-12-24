@@ -110,10 +110,11 @@ export function noTargetText(
   { value }: Pick<PageRead<readonly Common_Account[]>, "value">,
   currentId: string | undefined,
 ): string | undefined {
-  if (!value) return strings.wizard.agents.loadFailed;
-  if (moveTargets(value, currentId).length) return undefined;
-  if (signInBars(value, currentId)) return text.moveSignedOut;
-  return originBars(value, currentId)
+  // The old way: a refused list was an empty one.
+  const accounts = value ?? [];
+  if (moveTargets(accounts, currentId).length) return undefined;
+  if (signInBars(accounts, currentId)) return text.moveSignedOut;
+  return originBars(accounts, currentId)
     ? text.moveOnlyCreated
     : text.moveNoTarget;
 }

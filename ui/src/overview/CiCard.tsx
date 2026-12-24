@@ -269,7 +269,7 @@ function RunPreview(props: { runs?: readonly CiRun[]; title: string }) {
  * (ADE-648), and nothing is loading (ADE-665).
  */
 export const ciNotAsked = (away: boolean, state?: CiReadState): boolean =>
-  away && (state === "unavailable" || state === "loading");
+  away && state === "unavailable";
 
 export function CiEmpty(props: { state?: CiReadState }) {
   const away = useAway();

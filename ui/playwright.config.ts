@@ -12,6 +12,9 @@ const port = 14720;
 
 export default defineConfig({
   testDir: "./e2e",
+  // A probe: the new case alone.
+  testMatch: "role-tab.spec.ts",
+  grep: /a refused read of the accounts/,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [

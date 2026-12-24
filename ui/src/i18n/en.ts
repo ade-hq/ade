@@ -6540,8 +6540,7 @@ export const en = {
       openCodeKeyNote:
         "adehq keeps no keys. After adding, press Sign in and type the key in the terminal: OpenCode itself keeps it.",
       /** A folder whose client says that it is signed in with a key. */
-      keySetNote:
-        "adehq keeps no keys. The key is already set up in this folder.",
+      keySetNote: "",
       pickTitle: "Client folder",
       alreadySignedIn:
         "A sign-in is already there in this folder: there is no need to sign in again.",
