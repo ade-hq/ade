@@ -52,13 +52,16 @@ export function ReplyLink(props: {
   createEffect(shown, (open) => {
     if (!open) return;
     address?.showPopover?.();
-    // The page's key and not the link's: the mouse alone gives no focus. It is
-    // taken only while the address is open, which then waits for the mouse or
-    // the focus to come back.
+    // Heard on the page, as the mouse alone gives the link no focus. The key is
+    // taken only from a link with the focus: under the mouse it goes on, since
+    // it can be meant to stop the agent in the terminal. The address then waits
+    // for the mouse or the focus to come back.
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
+      if (focused()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       setHovered(false);
       setFocused(false);
     };

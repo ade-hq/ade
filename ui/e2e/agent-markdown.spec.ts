@@ -1355,7 +1355,7 @@ const shortReply = {
 
 // Chromium: the mouse decides. 1024, the width that has no other frame.
 test(
-  "Esc closes an address that the mouse alone opened, and no other Esc is lost (ADE-726)",
+  "Esc closes an address and is taken only from a link with the focus (ADE-726)",
   { tag: "@chromium" },
   async ({ page }, info) => {
     const dialogue = await openDialogue(page, "ru", 1024, [
@@ -1385,19 +1385,27 @@ test(
 
     await page.keyboard.press("Escape");
     await expect(address).toBeHidden();
-    expect(await heard()).toEqual([]);
-    // It stays closed under the mouse, and the next key is the page's again.
+    // Under the mouse alone the key goes on to whoever has the focus.
+    expect(await heard()).toEqual(["Escape"]);
+    // It stays closed under the mouse.
     const box = (await link.boundingBox())!;
     await page.mouse.move(box.x + 6, box.y + box.height / 2, { steps: 4 });
-    await page.keyboard.press("Escape");
     await expect(address).toBeHidden();
-    expect(await heard()).toEqual(["Escape"]);
 
     await page.mouse.move(0, 0);
     await link.hover();
     await expect(address).toBeVisible();
     await page.mouse.move(0, 0);
     await expect(address).toBeHidden();
+
+    await link.focus();
+    await expect(address).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(address).toBeHidden();
+    expect(await heard()).toEqual(["Escape"]);
+    // With no address open it is the page's again.
+    await page.keyboard.press("Escape");
+    expect(await heard()).toEqual(["Escape", "Escape"]);
   },
 );
 
