@@ -2,13 +2,10 @@ import { For, Show, createSignal, createUniqueId } from "solid-js";
 import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
-import type {
-  Common_Account,
-  Common_AccountProjectionState,
-} from "../ipc/wire.generated";
+import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { accountErrorText } from "./errors";
-import { handoverSaved } from "./handover-state";
+import { createHandoverLine } from "./handover-state";
 
 const text = strings.accounts.generator;
 
@@ -35,10 +32,7 @@ export function GeneratorChoices(props: {
   const [confirmed, setConfirmed] = createSignal(false);
   const [layerResult, setLayerResult] =
     createSignal<Result<"account.generator.layer">>();
-  /** The answer to the handover, with the state that it names. */
-  const [saved, setSaved] = createSignal<{
-    state?: Common_AccountProjectionState;
-  }>();
+  const saved = createHandoverLine(() => props.account.projection_state);
   const source = () => options()?.layer?.folder;
 
   function clearReview() {
@@ -133,7 +127,7 @@ export function GeneratorChoices(props: {
           confirm_sole_writer: true,
           handover: { review: review.review, targets: selected() },
         });
-        setSaved({ state: projection_state });
+        saved.answered(projection_state);
       })
     ) {
       clearReview();
@@ -174,15 +168,8 @@ export function GeneratorChoices(props: {
           </p>
         </Show>
         {refusal()}
-        <Show when={saved()}>
-          {(answered) => (
-            <p role="status">
-              {/* What waited can be written by now. */}
-              {handoverSaved(
-                props.account.projection_state ?? answered().state,
-              )}
-            </p>
-          )}
+        <Show when={saved.line()}>
+          {(line) => <p role="status">{line()}</p>}
         </Show>
         <Show when={options()}>
           {(found) => (
