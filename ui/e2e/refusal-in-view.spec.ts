@@ -63,6 +63,23 @@ const text = {
 const session = "0898aad5-7913-4fc5-b400-808fd31bff1b";
 const held = { held: ahead(60 * 20), account: nightAccount };
 const worker = terminals.find((item) => item.id === workerTerminal)!;
+const workerRole = roles.find((role) => role.id === worker.agent!.role_id)!;
+/** The worker as the core has it once its tab ended: the launch ended with it. */
+const endedRole: Common_AdapterRole = {
+  ...workerRole,
+  control: {
+    ...workerRole.control!,
+    launch: {
+      generation: worker.generation,
+      state: "exited",
+      spawned_at: ago(20),
+      at: ago(3),
+    },
+  },
+};
+const endedRoles = roles.map((role) =>
+  role.id === endedRole.id ? endedRole : role,
+);
 
 async function open(page: Page, path: string, setup: Partial<ControlSetup>) {
   await page.addInitScript(() =>
@@ -308,6 +325,7 @@ test("the general list says that a stopped role's package was refused", async ({
         },
       },
     ],
+    roles: endedRoles,
     launches: ["package_unavailable"],
   });
   const resume = page
@@ -343,7 +361,7 @@ test("a stopped role's refused start stands under its button only", async ({
   await open(
     page,
     `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
-    { terminals: [stopped], launches: [held] },
+    { terminals: [stopped], roles: endedRoles, launches: [held] },
   );
   const card = page.locator(".stopped-role");
   const start = card.getByRole("button", { name: text.start, exact: true });
@@ -419,10 +437,7 @@ test("of two stopped roles the pressed one says why it did not start", async ({
         agent: { ...lost.agent!, role_id: other.id },
       },
     ],
-    roles: [
-      ...roles,
-      { ...roles.find((role) => role.id === agent.role_id)!, ...other },
-    ],
+    roles: [...endedRoles, { ...endedRole, ...other }],
     launches: [held],
   });
   const row = (title: string) =>
