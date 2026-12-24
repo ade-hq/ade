@@ -160,3 +160,9 @@ test("past-sessions: a session that stays on its account", () => {
     "This session can continue only on Home, where its history is.",
   );
 });
+
+test("setup-checks: an empty scan where a project can be created", () => {
+  expect(en.core.firstRun.noneWizard("/projects")).toBe(
+    "No Git repositories found in /projects. Create a project or enter a folder with New project.",
+  );
+});
