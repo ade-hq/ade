@@ -13,6 +13,7 @@ import type { CoreActions, Worktree } from "../data/projects-source";
 import { folderName, lastSegment } from "../format";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Worktrees_CleanupLogEntry } from "../ipc/wire.generated";
+import { ChevronDown } from "../shell/icons";
 import { language, strings } from "../strings";
 import { terminalName } from "../terminal/agents";
 import { formatDecimalSize } from "../usage/local-model-size";
@@ -42,6 +43,9 @@ const text = words.cleanup;
 
 /** The most that `worktree.cleanup.log` answers at once. */
 const LOG_LIMIT = 100;
+
+/** ADE-610: with more folders than this the list of those that stay is folded. */
+const SHOWN_WHOLE = 10;
 
 const live = (core: CoreActions) => core.terminalClient() !== undefined;
 
@@ -359,6 +363,12 @@ function createCleanup(props: CleanupProps) {
         ]),
       ];
     },
+    /**
+     * Its removal did not succeed: the last one from this page, or one that
+     * was cut off, of which the page may have had no answer.
+     */
+    unfinished: ({ worktree: { id }, folder }: Row) =>
+      [refused().has(id), folder.partly_removed].length === 0,
     remove,
     removing,
     outcome,
@@ -453,8 +463,19 @@ function FolderGroup(props: {
   note?: string;
   group: CleanupGroup;
   still: boolean;
+  /** A long list starts folded, with the number in its heading. */
+  folds?: boolean;
 }) {
   const titleId = createUniqueId();
+  const panelId = createUniqueId();
+  // The person's own choice: no new reading of the folders touches it.
+  const [open, setOpen] = createSignal(false);
+  createEffect(
+    () => props.cleanup.plan(),
+    () => {
+      setOpen(false);
+    },
+  );
   const rows = createMemo(() =>
     props.cleanup.rows().filter((row) => groupOf(row.folder) === props.group),
   );
@@ -469,6 +490,11 @@ function FolderGroup(props: {
   const others = createMemo(() =>
     rows().filter((row) => !noted().includes(row)),
   );
+  const long = () => props.folds === true && rows().length > SHOWN_WHOLE;
+  // What a removal left stands above the fold, open or not.
+  const foldable = (row: Row) => long() && !props.cleanup.unfinished(row);
+  const shown = createMemo(() => others().filter((row) => !foldable(row)));
+  const folded = createMemo(() => others().filter(foldable));
   return (
     <Show when={rows().length > 0}>
       <section
@@ -476,13 +502,40 @@ function FolderGroup(props: {
         aria-labelledby={titleId}
         data-group={props.group}
       >
-        <h5 id={titleId}>{props.title}</h5>
-        <Show when={others().length > 0}>
+        <Show when={long()} fallback={<h5 id={titleId}>{props.title}</h5>}>
+          <h5 id={titleId} class="row-heading">
+            <button
+              type="button"
+              class="row-toggle"
+              aria-expanded={open() ? "true" : "false"}
+              aria-controls={panelId}
+              onClick={() => setOpen(!open())}
+            >
+              <span>{props.title}</span>{" "}
+              <span class="count">{strings.number(rows().length)}</span>
+              <span class="chevron" aria-hidden="true">
+                <ChevronDown />
+              </span>
+            </button>
+          </h5>
+        </Show>
+        <Show when={shown().length > 0}>
           <FolderRows
             cleanup={props.cleanup}
-            rows={others()}
+            rows={shown()}
             still={props.still}
           />
+        </Show>
+        <Show when={long()}>
+          <div id={panelId} hidden={!open()}>
+            <Show when={open()}>
+              <FolderRows
+                cleanup={props.cleanup}
+                rows={folded()}
+                still={props.still}
+              />
+            </Show>
+          </div>
         </Show>
         <Show when={noted().length > 0}>
           <p class="wt-cleanup-note">{props.note}</p>
@@ -763,6 +816,7 @@ function CleanupBlock(props: CleanupProps) {
             title={text.stays}
             group="stays"
             still={still()}
+            folds
           />
         </Show>
       </Show>
