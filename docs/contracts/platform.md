@@ -1447,7 +1447,7 @@ The engine differences that touch this contract or every screen:
 
 ## 9. Checks per OS without GitHub-hosted runners
 
-Superseded for CI: checks now run in `ade-hq/ade` on GitHub-hosted runners only. Ubuntu 24.04 runs the whole gate, including LX-win and LX-mac below; Windows Server 2025 and macOS 15 run Clippy, the types, the web build and the unit tests natively (`.github/workflows/gate.yml`). The machine plan below is the earlier self-hosted one and stays as the record of what each OS needs; the installer and its check are built (9.4) and have no job there yet; W4's ten-pane smoke has not been built.
+Superseded for CI: checks now run in `ade-hq/ade` on GitHub-hosted runners only. Ubuntu 24.04 runs the whole gate, including LX-win and LX-mac below; Windows Server 2025 and macOS 15 run the types, the web build and the unit tests natively, Windows also Clippy and macOS Clippy for the loopback build alone (`.github/workflows/gate.yml`). The machine plan below is the earlier self-hosted one and stays as the record of what each OS needs; the installer and its check are built (9.4) and have no job there yet; W4's ten-pane smoke has not been built.
 
 ### 9.1 Machines
 

@@ -110,7 +110,7 @@ jobs:
       # The same fixtures as in gate.yml's plan; scripts/check-policy.mjs keeps the two equal.
       - name: Prove the gate path map and required job results
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
 
   unit:
     name: ${{ matrix.name }}
