@@ -318,7 +318,7 @@
 }
 
 .terminal-answer-choices > button {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }

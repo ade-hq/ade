@@ -920,6 +920,7 @@ test.describe("the keys under a question on a phone", () => {
       await asks({ ...long, tool: "shell", text: command });
       await expect(strip).toContainText("Отказ закроет и другие запросы: 2");
       await expect(button("Показать целиком")).toBeVisible();
+      await expect(keys).toBeInViewport({ ratio: 1 });
       await frame("long-command");
       await press("Разрешить один раз");
       await expect(strip.getByRole("alert")).toHaveText(

@@ -87,14 +87,22 @@ function QuestionCard(props: {
   const leavesOut = () => asked.scrollHeight > asked.clientHeight + 1;
 
   onSettled(() => {
-    const observer = new ResizeObserver(() => setCut(leavesOut()));
+    const measure = () => setCut(leavesOut());
+    const observer = new ResizeObserver(measure);
     observer.observe(asked);
-    // The strip takes the place of the row of keys and moves it down.
-    const view = window.visualViewport;
-    const end = view ? view.offsetTop + view.height : window.innerHeight;
-    if (card.getBoundingClientRect().top < end)
-      revealQuietly(card, { block: "nearest" });
-    return () => observer.disconnect();
+    measure();
+    // The strip takes the place of the row of keys and moves it down. By the
+    // next frame it has the button that opens a long text, too.
+    const frame = requestAnimationFrame(() => {
+      const view = window.visualViewport;
+      const end = view ? view.offsetTop + view.height : window.innerHeight;
+      if (card.getBoundingClientRect().top < end)
+        revealQuietly(card, { block: "nearest" });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   });
 
   async function press(choice: string, at: number) {
