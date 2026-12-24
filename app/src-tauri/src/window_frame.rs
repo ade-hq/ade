@@ -12,8 +12,8 @@
 //! chose, and the frame takes it (ADE-608).
 
 use ade_platform::{
-    EDITOR_SUPPORTED, OWN_WINDOW_FRAME, SchemeUnread, SystemScheme, TRAFFIC_LIGHTS,
-    interface_locale, system_scheme,
+    EDITOR_SUPPORTED, HeaderDoubleClick, OWN_WINDOW_FRAME, SchemeUnread, SystemScheme,
+    TRAFFIC_LIGHTS, interface_locale, system_scheme,
 };
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -307,10 +307,16 @@ pub fn window_action(window: tauri::Window, action: WindowAction) -> Result<(), 
     };
     match action {
         WindowAction::Minimize => called(window.minimize()),
-        WindowAction::ToggleMaximize => match window.is_maximized() {
-            Ok(true) => called(window.unmaximize()),
-            Ok(false) => called(window.maximize()),
-            Err(error) => Err(error),
+        // On macOS only the header's double-click asks for this, and the person's choice in the
+        // system decides what it does; elsewhere it always zooms.
+        WindowAction::ToggleMaximize => match HeaderDoubleClick::chosen() {
+            HeaderDoubleClick::Nothing => Ok(()),
+            HeaderDoubleClick::Minimize => called(window.minimize()),
+            HeaderDoubleClick::Zoom => match window.is_maximized() {
+                Ok(true) => called(window.unmaximize()),
+                Ok(false) => called(window.maximize()),
+                Err(error) => Err(error),
+            },
         },
         // Emits CloseRequested first, as the system frame's close button does.
         WindowAction::Close => called(window.close()),

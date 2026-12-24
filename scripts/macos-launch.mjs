@@ -157,6 +157,8 @@ const SWITCH_BOUND = 5_000;
 const SWITCHER_TIME = 600;
 /** The window rests after a move, a zoom or the way in or out of full screen. */
 const MOVE_BOUND = 15_000;
+/** The window covers the screen a moment before macOS gives a picture of it. */
+const FULL_PICTURE_BOUND = 5_000;
 /** A zoom or a way into the Dock begins well within this time. */
 const NOTHING_MOVES = 1_500;
 /**
@@ -1739,50 +1741,58 @@ try {
     // From where the mouse left the window: after full screen it loses bounds
     // that a program gave it, with the system's title bar as well (ADE-653).
     window = await settled(pid, "the window does not rest", () => true);
+    const covers = (now) => boundsOf(now) === boundsOf(screen);
+    // PROBE ADE-633, not for main: the bar in quick pictures while the window
+    // goes into full screen and back, and then what comes over the page when
+    // the mouse is at the upper edge, with the room for the lights and without.
+    const strip = async (name) => {
+      const end = Date.now() + 3_000;
+      const times = [];
+      while (Date.now() < end) {
+        const at = Date.now();
+        const file = `strip-${name}-${String(times.length).padStart(2, "0")}.png`;
+        await run("/usr/sbin/screencapture", [
+          "-x",
+          "-R0,0,420,240",
+          join(output, file),
+        ]);
+        times.push(`${at}+${Date.now() - at}`);
+      }
+      say(`  strip ${name}: ${times.join(" ")}`);
+    };
+    const hover = (...way) =>
+      automation(`
+        ObjC.import("CoreGraphics");
+        for (const { x, y } of ${JSON.stringify(way)}) {
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(
+            $(), $.kCGEventMouseMoved, { x, y }, $.kCGMouseButtonLeft));
+          delay(0.03);
+        }
+        "true";`);
+    const line = (from, to) =>
+      Array.from({ length: 12 }, (_, i) => ({
+        x: from.x + ((to.x - from.x) * (i + 1)) / 12,
+        y: from.y + ((to.y - from.y) * (i + 1)) / 12,
+      }));
+    const above = async (name) => {
+      const list = await automation(`
+        ObjC.import("CoreGraphics");
+        JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject(
+          $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
+          .filter(({ kCGWindowBounds: { Y, Height } }) => Y < 60 && Y + Height > 0)
+          .map((each) => {
+            const { X, Y, Width, Height } = each.kCGWindowBounds;
+            return each.kCGWindowOwnerName + " layer " + each.kCGWindowLayer +
+              " " + Width + " by " + Height + " at " + X + ", " + Y;
+          }));`);
+      say(`  ${name}: windows at the upper edge: ${list.join("; ")}`);
+    };
+    const middle = { x: 512, y: 420 };
+    const edge = { x: 512, y: 0 };
+    const corner = { x: 34, y: 0 };
+    const lights = { x: 34, y: 40 };
     await tried(async () => {
-      await toggleFullScreen(pid);
-      await settled(
-        pid,
-        "in full screen the window does not cover the screen",
-        (now) => boundsOf(now) === boundsOf(screen),
-      );
-      // The room for the traffic lights stays empty there; that is known.
-      const full = await barIn(pid, "header-full.png");
-      say(`in full screen the bar is ${JSON.stringify(full)}`);
-
-      // PROBE ADE-633, not for main: what comes over the page when the mouse
-      // is at the upper edge, with the room for the lights and without it.
-      const hover = (...way) =>
-        automation(`
-          ObjC.import("CoreGraphics");
-          for (const { x, y } of ${JSON.stringify(way)}) {
-            $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(
-              $(), $.kCGEventMouseMoved, { x, y }, $.kCGMouseButtonLeft));
-            delay(0.03);
-          }
-          "true";`);
-      const line = (from, to) =>
-        Array.from({ length: 12 }, (_, i) => ({
-          x: from.x + ((to.x - from.x) * (i + 1)) / 12,
-          y: from.y + ((to.y - from.y) * (i + 1)) / 12,
-        }));
-      const above = async (name) => {
-        const list = await automation(`
-          ObjC.import("CoreGraphics");
-          JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject(
-            $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
-            .filter(({ kCGWindowBounds: { Y, Height } }) => Y < 60 && Y + Height > 0)
-            .map((each) => {
-              const { X, Y, Width, Height } = each.kCGWindowBounds;
-              return each.kCGWindowOwnerName + " layer " + each.kCGWindowLayer +
-                " " + Width + " by " + Height + " at " + X + ", " + Y;
-            }));`);
-        say(`  ${name}: windows at the upper edge: ${list.join("; ")}`);
-      };
-      const middle = { x: 512, y: 420 };
-      const edge = { x: 512, y: 0 };
-      const corner = { x: 34, y: 0 };
-      const lights = { x: 34, y: 40 };
+      await Promise.all([strip("enter"), toggleFullScreen(pid)]);
       for (const room of ["room", "no-room"]) {
         await hover(...line(edge, middle));
         await sleep(1_500);
@@ -1805,7 +1815,27 @@ try {
         await type(pid, "key code 101");
       }
       await hover(...line(edge, middle));
-      await toggleFullScreen(pid);
+    });
+    await tried(async () => {
+      if (!covers(await settled(pid, "the window does not rest", () => true)))
+        await toggleFullScreen(pid);
+      await settled(
+        pid,
+        "in full screen the window does not cover the screen",
+        covers,
+      );
+      // The room for the traffic lights stays empty there; that is known.
+      const full = await until(
+        "in full screen there was no picture of the window",
+        FULL_PICTURE_BOUND,
+        () => barIn(pid, "header-full.png"),
+      );
+      say(`in full screen the bar is ${JSON.stringify(full)}`);
+    });
+    // After a miss too: what follows needs the window as it was.
+    await tried(async () => {
+      if (covers(await settled(pid, "the window does not rest", () => true)))
+        await Promise.all([strip("leave"), toggleFullScreen(pid)]);
       await settled(
         pid,
         "after full screen the window is not where it was",
