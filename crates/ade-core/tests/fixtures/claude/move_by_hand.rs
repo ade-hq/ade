@@ -31,6 +31,8 @@ enum Usage {
     Refused,
     /// The service gives none, and the client has its own copy of 80 seconds ago.
     Copy,
+    /// The client answers from its copy of 30 seconds ago and renews the sign-in for a second more.
+    Renewing,
 }
 
 struct Launch {
@@ -76,6 +78,9 @@ struct Claude {
     probes: Mutex<HashMap<PathBuf, usize>>,
     statuses: Mutex<HashMap<PathBuf, usize>>,
     hold: Mutex<Option<Arc<Hold>>>,
+    renewing: AtomicBool,
+    /// `claude auth status` ran beside a renewal.
+    beside: AtomicBool,
 }
 
 impl Claude {
@@ -200,6 +205,9 @@ fn moving_with_resolve_hook(
                     let mut statuses = shared.statuses.lock().unwrap();
                     *statuses.entry(home.clone()).or_default() += 1;
                     drop(statuses);
+                    if shared.renewing.load(Atomic::SeqCst) {
+                        shared.beside.store(true, Atomic::SeqCst);
+                    }
                     let method = shared
                         .method
                         .lock()
@@ -230,7 +238,7 @@ fn moving_with_resolve_hook(
                         .copied()
                         .unwrap_or(Usage::Room);
                     let used = match usage {
-                        Usage::Room | Usage::Copy => 25,
+                        Usage::Room | Usage::Copy | Usage::Renewing => 25,
                         Usage::Full => 100,
                         Usage::Unreadable => {
                             process.write_out(b"not json\n").unwrap();
@@ -241,7 +249,11 @@ fn moving_with_resolve_hook(
                             return;
                         }
                     };
-                    let age = if matches!(usage, Usage::Copy) { 80 } else { 0 };
+                    let age = match usage {
+                        Usage::Copy => 80,
+                        Usage::Renewing => 30,
+                        _ => 0,
+                    };
                     // Whole seconds would make the second answer within one no newer than the first.
                     let given = chrono::Utc::now().timestamp_millis() - age * 1_000;
                     let reset = given + 3_600_000;
@@ -250,7 +262,13 @@ fn moving_with_resolve_hook(
                         five_hour: (used, reset),
                         seven_day: Some((used, reset + 24 * 3_600_000)),
                     };
+                    let renews = matches!(usage, Usage::Renewing);
+                    shared.renewing.store(renews, Atomic::SeqCst);
                     claude_answers::answer_with(&process, limits);
+                    if renews {
+                        let _ = process.sleep(Duration::from_secs(1));
+                        shared.renewing.store(false, Atomic::SeqCst);
+                    }
                 }
                 _ => {
                     shared.launches.lock().unwrap().push(Launch {
@@ -1186,6 +1204,19 @@ fn a_copy_that_is_newer_than_the_stored_reading_counts_for_a_move() {
     setup.claude.says(&setup.target_home, Usage::Copy);
     setup.fixture.mv_reading(&setup.target, 10, 8 * 60);
     assert_eq!(setup.start_move()["state"], "waiting_turn_end");
+}
+
+/// The client that answered from its copy can still be renewing the sign-in, and ends soon.
+#[test]
+fn a_move_by_hand_waits_for_a_client_that_can_be_renewing_the_sign_in() {
+    let Some(mut setup) = at_limit() else { return };
+    let home = setup.target_home.clone();
+    let ran = setup.claude.statuses(&home);
+    setup.claude.says(&home, Usage::Renewing);
+    setup.fixture.mv_reading(&setup.target, 10, 8 * 60);
+    assert_eq!(setup.start_move()["state"], "waiting_turn_end");
+    assert!(setup.claude.statuses(&home) > ran);
+    assert!(!setup.claude.beside.load(Atomic::SeqCst));
 }
 
 #[test]

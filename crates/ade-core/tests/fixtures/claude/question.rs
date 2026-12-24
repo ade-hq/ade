@@ -208,6 +208,8 @@ pub fn script() -> String {
     format!(
         r#"if [ "$1" = --safe-mode ]; then
   read -r request
+  # The time has whole seconds here, and must not be before the question.
+  sleep 1
   file="${{CLAUDE_CONFIG_DIR:-$HOME}}/.claude.json"
   given="$(date +%s)000"
   if grep -q '"{GIVEN}"' "$file" 2>/dev/null; then

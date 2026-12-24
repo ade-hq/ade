@@ -6,7 +6,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use ade_platform::Stage;
@@ -15,7 +15,7 @@ use super::{
     Result,
     claude_usage::{self, Answer, Outcome, PROOF_MS, Said},
     get, store_error,
-    whole_run::{self, Run, Turn},
+    whole_run::{self, CanRenew, HELD, Run, Turn},
 };
 use crate::{
     ipc::internal,
@@ -44,8 +44,9 @@ pub(super) enum Ask {
 pub(super) enum Asked {
     /// This folder or this version is never asked.
     Unable(UsageNoneWhy, Turn),
-    /// The client has ended. Without `Said` its answer tells nothing of the sign-in.
-    Said(Option<Said>, Turn),
+    /// The client has answered. Without `Said` that tells nothing of the sign-in. Without a turn
+    /// the client is held, since it can be renewing the sign-in, and keeps the folder.
+    Said(Option<Said>, Option<Turn>),
     /// The client goes on without us, or could not even be asked for its version.
     NoAnswer,
 }
@@ -123,6 +124,11 @@ impl Service {
     pub(super) fn claude_turn(&self, row: &AccountRecord) -> Option<Turn> {
         let until = Instant::now() + self.accounts.vendor_timeout;
         self.accounts.folders.enter(row.canonical.as_path(), until)
+    }
+
+    fn holds_claude(&self, row: &AccountRecord, bound: Duration) -> bool {
+        let folder = row.canonical.as_path();
+        self.accounts.folders.holds(folder, bound)
     }
 
     /// The reading of a Claude Code account from its client (accounts.md 4.1).
@@ -225,6 +231,11 @@ impl Service {
         }
         self.require_account_home(row)?;
         let state = self.claude_state_file(row);
+        let asked = now();
+        let can_renew: CanRenew = {
+            let state = state.clone();
+            Box::new(move |output| claude_usage::can_renew(output, &state, asked))
+        };
         let late = {
             let service = self.self_weak.get().cloned();
             let (row, state) = (row.clone(), state.clone());
@@ -233,7 +244,7 @@ impl Service {
                 let Some(service) = service.and_then(|service| service.upgrade()) else {
                     return;
                 };
-                let answer = claude_usage::answer(Some(output), &state, now());
+                let answer = claude_usage::answer(Some(output), &state, asked);
                 service.trace("account.claude_usage_late");
                 if service
                     .store_claude_answer(&row, answer, Some(&version), ask)
@@ -246,27 +257,27 @@ impl Service {
         let run = whole_run::run(
             &self.platform,
             &question.spec,
-            Some(claude_usage::CONTROL_REQUEST),
+            Some((claude_usage::CONTROL_REQUEST, can_renew)),
             claude_usage::OUTPUT_BYTES,
             turn,
             until,
             late,
         );
-        match run {
+        let (output, turn) = match run {
             Run::GoesOn => {
                 self.no_claude_answer(row, ask)?;
-                Ok(Asked::NoAnswer)
+                return Ok(Asked::NoAnswer);
             }
-            Run::Ended(output, turn) => {
-                let answer = claude_usage::answer(output, &state, now());
-                let said = answer.said;
-                let gone = matches!(said, Some(Said::Nobody | Said::Refused));
-                if ask != Ask::Check || !gone {
-                    self.store_claude_answer(row, answer, Some(&question.version), ask)?;
-                }
-                Ok(Asked::Said(said, turn))
-            }
+            Run::Ended(output, turn) => (output, Some(turn)),
+            Run::Held(output) => (Some(output), None),
+        };
+        let answer = claude_usage::answer(output, &state, asked);
+        let said = answer.said;
+        let gone = matches!(said, Some(Said::Nobody | Said::Refused));
+        if ask != Ask::Check || !gone {
+            self.store_claude_answer(row, answer, Some(&question.version), ask)?;
         }
+        Ok(Asked::Said(said, turn))
     }
 
     /// The file in which the client keeps its own state: in the account's folder, but beside the
@@ -406,11 +417,18 @@ impl Service {
         if start != Start::ByHand && claude_usage::unaskable(row).is_some() {
             return Ok(stored());
         }
-        let Some(turn) = self.claude_turn(row) else {
+        let next_turn = || {
+            self.claude_turn(row).or_else(|| {
+                // A move is not refused for a client that ends soon. A role that goes on asks again.
+                let gone = start != Start::Again && !self.holds_claude(row, HELD);
+                gone.then(|| self.claude_turn(row))?
+            })
+        };
+        let Some(turn) = next_turn() else {
             return Ok(Live::NoAnswer);
         };
         let asked = if proved(row) {
-            Asked::Said(Some(Said::Fresh), turn)
+            Asked::Said(Some(Said::Fresh), Some(turn))
         } else {
             self.ask_claude(row, turn, Ask::Beside)?
         };
@@ -426,13 +444,13 @@ impl Service {
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
             Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,
-            Asked::Unable(_, turn) | Asked::Said(Some(Said::Organisation), turn)
-                if start == Start::ByHand =>
-            {
-                turn
-            }
+            Asked::Unable(_, turn) if start == Start::ByHand => Some(turn),
+            Asked::Said(Some(Said::Organisation), turn) if start == Start::ByHand => turn,
             Asked::Unable(..) | Asked::Said(Some(Said::Organisation), _) => return Ok(stored()),
             Asked::Said(..) | Asked::NoAnswer => return Ok(Live::NoAnswer),
+        };
+        let Some(turn) = turn.or_else(next_turn) else {
+            return Ok(Live::NoAnswer);
         };
         Ok(self
             .claude_status(row, false, Some(cwd), turn)
@@ -458,23 +476,24 @@ impl Service {
     ) -> Result<Option<AccountSignIn>> {
         let at = now();
         let Some(turn) = self.claude_turn(row) else {
-            return Ok(None);
+            // A client that is held has just named its plan, which is enough for a check.
+            let named = self.holds_claude(row, Duration::ZERO);
+            return Ok(named.then(|| by_answer(at)));
         };
         let turn = if signed_in {
             turn
         } else {
             match self.ask_claude(row, turn, Ask::Check)? {
                 // A person has asked, and a folder that is never asked has no other answer.
-                Asked::Unable(_, turn) | Asked::Said(Some(Said::Fresh | Said::Nobody), turn) => {
-                    turn
-                }
+                Asked::Unable(_, turn)
+                | Asked::Said(Some(Said::Fresh | Said::Nobody), Some(turn)) => turn,
                 Asked::Said(Some(Said::Refused), _) => {
                     return Ok(Some(ended(&row.account.sign_in, true, at)));
                 }
                 Asked::Said(Some(Said::Named | Said::Organisation), _) => {
                     return Ok(Some(by_answer(at)));
                 }
-                Asked::Said(None, _) | Asked::NoAnswer => return Ok(None),
+                Asked::Said(..) | Asked::NoAnswer => return Ok(None),
             }
         };
         Ok(self.claude_status(row, show_who, None, turn))
