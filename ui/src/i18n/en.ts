@@ -6436,8 +6436,6 @@ export const en = {
     },
     generators: { rulesync: "Rulesync", unknown: "another program" },
     addHome: "Add a folder",
-    /** ADE-664: under it in the wizard. */
-    addHomeHint: "If the client is already set up in another folder.",
     newAccount: "New account",
     form: {
       registerTitle: (client: string) => `Add ${withArticle(client)} folder`,

@@ -6477,8 +6477,6 @@ export const ru: typeof en = {
     },
     generators: { rulesync: "Rulesync", unknown: "другая программа" },
     addHome: "Добавить папку",
-    /** ADE-664: under it in the wizard. */
-    addHomeHint: "Если клиент уже настроен в другой папке.",
     newAccount: "Новый аккаунт",
     form: {
       registerTitle: (client: string) => `Добавить папку ${client}`,

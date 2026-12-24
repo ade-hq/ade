@@ -294,7 +294,6 @@ export function ClientAccounts(props: {
             {(account) => (
               <AccountItem
                 inPlace={props.inPlace}
-                installed={props.info?.installed === true}
                 core={props.core}
                 actions={props.actions}
                 account={account}
@@ -307,9 +306,8 @@ export function ClientAccounts(props: {
         </ul>
       </Show>
 
-      <Show when={!held() && props.inPlace} fallback={add.body()}>
-        {add.inPlace()}
-      </Show>
+      <Show when={!held() && props.inPlace}>{add.buttons()}</Show>
+      {add.body()}
 
       <Show when={single}>
         <Show
@@ -345,7 +343,6 @@ function signInText(account: Common_Account): string {
 
 function AccountItem(props: {
   inPlace?: boolean;
-  installed: boolean;
   core: CoreActions;
   actions: AccountActions;
   account: Accessor<Common_Account>;
@@ -426,15 +423,13 @@ function AccountItem(props: {
     canSignIn() &&
     account().sign_in.state === "signed_out";
   // A new OpenCode folder has one step left, so the row says it in the open;
-  // in the wizard any account that nobody has signed in to does, once its
-  // client is installed.
+  // in the wizard any account that nobody has signed in to does.
   const signInLeft = () =>
     canSignIn() &&
     terminalState() !== "running" &&
     ((account().client === "open_code2" &&
       account().sign_in.state === "unknown") ||
       (props.inPlace === true &&
-        props.installed &&
         account().sign_in.state !== "signed_in" &&
         account().sign_in.state !== "configured"));
 
