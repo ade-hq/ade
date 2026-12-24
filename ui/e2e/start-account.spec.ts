@@ -4702,6 +4702,7 @@ for (const width of [390, 1440])
       page: Page,
       scene: Omit<Parameters<typeof open>[3], "previews"> &
         Partial<Pick<Setup, "previews">>,
+      running = false,
     ) => {
       const view = await open(
         page,
@@ -4709,7 +4710,7 @@ for (const width of [390, 1440])
         width,
         { previews: byPlan, resolves: true, ...scene },
         "terminals",
-        false,
+        running,
       );
       await view.openMenu();
       await view.menu
@@ -4765,6 +4766,7 @@ for (const width of [390, 1440])
       await picture(info, "plan-list");
       await claude.click();
       await expect(account).toContainText(view.words.byPlan(second.label));
+      await expect(submit).toBeEnabled();
       await picture(info, "plan-form");
       await submit.click();
       const args = await sent(view);
@@ -4779,12 +4781,15 @@ for (const width of [390, 1440])
     test("A client whose accounts are all used up can be picked, and the plan says it", async ({
       page,
     }, info) => {
+      await page.clock.setFixedTime(today.now);
       const spent = cannotStart(free, "vendor_limit_reached");
       const { view, form, client, account, claude, submit, picture } =
         await replace(page, {
           accounts: [own, planned, free],
           unusable: { claude_code: spent, [free.id]: spent },
-          byClient: { claude_code: preview(null, "start") },
+          byClient: {
+            claude_code: { ...preview(null, "start"), retry_at: today.next },
+          },
         });
       await client.click();
       await claude.click();
@@ -4792,7 +4797,9 @@ for (const width of [390, 1440])
       await submit.click();
       const why = form.locator(".handover-actions").getByRole("status");
       await expect(why).toBeInViewport();
-      await expect(why).toContainText("Claude Code");
+      await expect(why).toHaveText(
+        view.words.chosenClient.noRoom("Claude Code") + tryAgain.ru(today),
+      );
       await picture(info, "plan-spent");
       expect(await view.changed()).toEqual([]);
     });
@@ -4879,15 +4886,31 @@ for (const width of [390, 1440])
     test("A refused replacement says why inside its form", async ({
       page,
     }, info) => {
-      const { view, form, submit, picture } = await replace(page, {
-        previews: byChoice,
-        refusals: [refusedChoice, refusedChoice],
-      });
+      const { view, form, submit, picture } = await replace(
+        page,
+        { previews: byChoice, refusals: [refusedChoice, refusedChoice] },
+        true,
+      );
+      const press = async () => {
+        await submit.click();
+        await page
+          .getByRole("button", {
+            name: view.role.confirmYes(view.handover.submit),
+            exact: true,
+          })
+          .click();
+      };
       const said = page.getByRole("alert");
       const inForm = form.getByRole("alert");
-      await submit.click();
+      await press();
       await expect(inForm).toBeInViewport({ ratio: 1 });
-      await expect(inForm).toContainText(chosen.label);
+      // The core refused before it stopped anything: the agent works on, and the form says so.
+      await expect(inForm).toContainText(
+        view.words.refusedRunning(
+          chosen.label,
+          view.words.reasons.limitUntil(until),
+        ),
+      );
       await expect(said).toHaveCount(1);
       const [refusal, button] = [
         (await inForm.boundingBox())!,
@@ -4904,7 +4927,7 @@ for (const width of [390, 1440])
       await expect(form).toBeVisible();
 
       // Once the form is closed the page says it.
-      await submit.click();
+      await press();
       await expect(inForm).toBeInViewport({ ratio: 1 });
       await form
         .getByRole("button", { name: view.role.cancel, exact: true })
