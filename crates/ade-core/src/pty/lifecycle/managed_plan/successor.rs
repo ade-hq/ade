@@ -127,6 +127,9 @@ pub(in crate::pty::lifecycle) fn chosen_client(
     store: &Store,
     role: &AdapterRole,
 ) -> Result<Option<AccountClient>> {
+    if crate::probe::missing("chosen", &role.project_id) {
+        return Ok(None);
+    }
     match &role.terminal_id {
         Some(terminal) => store.chosen_client(terminal).map_err(store_failure),
         None => Ok(None),

@@ -214,14 +214,34 @@ async fn a_wait_is_over_only_when_no_other_account_is_on_hold() {
 /// plan, while the other account keeps its reserve for two hours. The window reads the reason of
 /// the stop and the time from the tab.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn whoever_gave_out_the_work_hears_that_the_core_tries_again_when_a_reserve_ends() {
-    for (stop, recovers_after) in [
-        ("vendor_limit", false),
-        ("vendor_limit", true),
-        ("ceiling", false),
-        ("removed", false),
-    ] {
+async fn whoever_gave_out_the_work_hears_of_a_reserve_at_the_limit() {
+    hears_of_a_reserve("vendor_limit", false, "work").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_gave_out_the_work_hears_of_a_reserve_with_a_recovery() {
+    hears_of_a_reserve("vendor_limit", true, "work").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_gave_out_the_work_hears_of_a_reserve_at_a_ceiling() {
+    hears_of_a_reserve("ceiling", false, "work").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_gave_out_the_work_hears_of_a_reserve_after_its_account_left() {
+    hears_of_a_reserve("removed", false, "work").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_gave_out_the_work_hears_that_nothing_is_promised_any_more() {
+    hears_of_a_reserve("vendor_limit", false, "shown").await;
+}
+
+async fn hears_of_a_reserve(stop: &str, recovers_after: bool, part: &str) {
+    for (stop, recovers_after) in [(stop, recovers_after)] {
         let (core, mut owner, pair, worker) = team().await;
+        crate::probe::remove(part, &pair.project);
         recovers(&core, &mut owner, &worker, recovers_after).await;
         let free = now() + 2 * HOUR;
         let reset = now() + 3 * HOUR;

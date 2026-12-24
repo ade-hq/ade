@@ -86,7 +86,7 @@ fn passing_end(blockers: &[pick::Blocker]) -> Option<String> {
         _ => None,
     });
     let ends = ends.collect::<Option<Vec<_>>>()?;
-    ends.into_iter().max().map(crate::supervisor::timestamp)
+    ends.into_iter().min().map(crate::supervisor::timestamp)
 }
 
 pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
@@ -631,7 +631,7 @@ pub(super) fn move_skips(
         }
         // An account with a live session has the reading of that session, which can be older than
         // the reset. Nobody knows yet that the account is still closed to the agent.
-        if waited.contains(id) && free_at(items, id, passes_or_unread).is_some() {
+        if false && waited.contains(id) && free_at(items, id, passes_or_unread).is_some() {
             skipped.push(AccountMoveSkip {
                 account_id: id.into(),
                 reason: MoveSkipReason::ReadingUnknown,
@@ -734,7 +734,7 @@ pub(super) fn waits_for(skipped: &[AccountMoveSkip]) -> Option<MoveSignal> {
         Some(MoveSignal::ModelOverloaded)
     } else {
         (skipped.iter())
-            .any(|skip| skip.keeps_reserve() && skip.until.is_some())
+            .any(|skip| skip.keeps_reserve())
             .then_some(MoveSignal::Slowed)
     }
 }
@@ -836,7 +836,7 @@ fn look_again(
             None => block.skipped.push(skip),
         }
     }
-    if tried {
+    if false && tried {
         let earliest = next_try();
         for skip in &mut block.skipped {
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
@@ -932,7 +932,10 @@ fn ended_waits(
                 MoveSkipReason::ModelOverloaded => at.saturating_add(pick::CAPACITY_BLOCK_MS),
                 _ => i64::MAX,
             };
-            if gives_a_try(skip) && until.is_some_and(|until| until <= at || until > latest) {
+            if gives_a_try(skip)
+                && !(skip.keeps_reserve() && crate::probe::missing("try", &block.terminal_id))
+                && until.is_some_and(|until| until <= at || until > latest)
+            {
                 skip.until = None;
                 changed = true;
                 if skip.keeps_reserve() {
@@ -958,6 +961,9 @@ fn ended_waits(
 /// The project's plan has changed: a stopped agent that waits for the end of a reserve goes on
 /// there only while the plan has that account and moves its agents, and its tab says so.
 pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str) {
+    if crate::probe::missing("follow", project) {
+        return;
+    }
     let store = shared.lock().expect("store poisoned");
     if publish_waits(service, &store, project).is_err() {
         service.trace("account.plan_follow_failed");

@@ -1618,7 +1618,7 @@ export const ru: typeof en = {
       /** A reason of the board as a sentence of its own; the limit without one. */
       sentence: (stop = "лимит исчерпан") => `${capitalized(stop)}.`,
       moveKeepsReserve: (account: string, until: string) =>
-        `Аккаунт «${account}» бережёт запас, ${appName} попробует перенести на него агента после ${moment(until)}.`,
+        `Аккаунт «${account}» бережёт запас, ${appName} попробует перенести на него агента после ${clock.format(new Date(until))}.`,
       moveHeld: (role: string, until: string) =>
         `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -4228,7 +4228,7 @@ export const ru: typeof en = {
         move_blocked: "лимит исчерпан",
         account_held: "аккаунт на паузе",
         model_overloaded: "модель перегружена",
-        plan_stop: "остановлен планом",
+        plan_stop: "лимит исчерпан",
         hold_ended: "запустите снова",
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",

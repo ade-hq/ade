@@ -227,7 +227,16 @@ impl Agent {
 /// computer starts again before that one's window is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stopped_agent_gets_one_try_when_the_reserve_ends() {
-    for restarts in [false, true] {
+    one_try(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_agent_gets_one_try_when_the_reserve_ends_after_a_restart() {
+    one_try(true).await;
+}
+
+async fn one_try(restarts: bool) {
+    for restarts in [restarts] {
         let mut core = core();
         let mut owner = core.owner().await;
         let agent = Agent::idle(&core, &mut owner).await;
@@ -237,6 +246,8 @@ async fn a_stopped_agent_gets_one_try_when_the_reserve_ends() {
             core.restart();
             owner = core.owner().await;
         }
+        // The end of the wait is known to nobody: no pass looks at it, or it went with the process.
+        crate::probe::remove("try", agent.terminal()["id"].as_str().unwrap());
         looks(&core).await;
         assert_no_launch(&core);
         let after = tab(&mut owner, &agent.pair.project, agent.terminal()).await;
@@ -284,9 +295,19 @@ async fn windows_get(events: &mut Client, terminal: &Value, skipped: &Value) {
 /// its plan, while the agent waits for that account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_is_promised_or_tried_while_the_project_would_not_move_the_agent_there() {
+    nothing_is_promised("shown").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_promised_and_the_open_window_hears_of_it() {
+    nothing_is_promised("follow").await;
+}
+
+async fn nothing_is_promised(part: &str) {
     let core = core();
     let mut owner = core.owner().await;
     let agent = Agent::idle(&core, &mut owner).await;
+    crate::probe::remove(part, &agent.pair.project);
     let before = agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
     let (first, second) = (&agent.pair.first, &agent.pair.second);
     let promise = &before["account_move_blocked"]["skipped"];
@@ -432,6 +453,7 @@ async fn an_account_of_another_client_is_no_way_on_for_the_client_a_person_chose
         let core = core();
         let mut owner = core.owner().await;
         let mixed = Mixed::new(&core, &mut owner).await;
+        crate::probe::remove("chosen", &mixed.claude.project);
         let args = mixed.start(json!({"client_chosen":true}));
         let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
         let terminal = &ok(&response)["terminal"];

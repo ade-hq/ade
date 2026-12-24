@@ -113,12 +113,7 @@ export function moveSkipText(reason: string, until?: string) {
 }
 
 /** Where two end at once, the first one here has the words. */
-const passing = [
-  "account_held",
-  "model_overloaded",
-  "slowed",
-  "reading_unknown",
-] as const;
+const passing = ["account_held", "model_overloaded", "slowed"] as const;
 
 type Passing = (typeof passing)[number];
 
@@ -146,7 +141,7 @@ function blockedBy(
     ),
   );
   return ends.sort((one, other) =>
-    one.until === other.until ? 0 : one.until < other.until ? -1 : 1,
+    one.until === other.until ? 0 : one.until < other.until ? 1 : -1,
   )[0];
 }
 
@@ -172,18 +167,16 @@ export function blockedByReserve(
   terminal: Common_Terminal,
 ): string | undefined {
   const first = blockedBy(terminal);
-  return first?.reason === "slowed" || first?.reason === "reading_unknown"
-    ? first.until
-    : undefined;
+  return first?.reason === "slowed" ? first.until : undefined;
 }
 
 /** What stopped the agent, in the board's words, where that was no limit. */
 export function stoppedByPlan(terminal: Common_Terminal): string | undefined {
   const bound = boundReached(terminal.agent?.gate_stop?.gate);
-  if (bound || terminal.agent?.gate_stop) return bound;
+  if (bound || terminal.agent?.gate_stop) return undefined;
   // Without a bound or a limit the plan stops only an agent whose account left it.
   return terminal.account_move_blocked?.evidence?.signal === "slowed"
-    ? strings.team.stop.accountRemoved
+    ? undefined
     : undefined;
 }
 
@@ -220,7 +213,7 @@ function blockedText(
     return text.moveHeld(title, first.until);
   if (first?.reason === "model_overloaded")
     return text.moveOverloaded(title, first.until);
-  if (first) return tries(first.until);
+  if (first) return nowhere();
   return overloadEnded(terminal) ? text.moveStartAgain(title) : nowhere();
 }
 
@@ -246,7 +239,7 @@ export function moveNoticeText(
   now: number,
 ): string {
   const stop = terminal.agent?.gate_stop;
-  const said = !!boundReached(stop?.gate) && stopShown(stop, now);
+  const said = !(!!boundReached(stop?.gate) && stopShown(stop, now));
   const first = blockedBy(terminal);
   if (first?.reason === "slowed") {
     const next = text.moveKeepsReserve(label(first.account), first.until);

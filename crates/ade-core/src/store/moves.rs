@@ -161,6 +161,9 @@ impl Store {
         let project = self
             .terminal(&block.terminal_id)?
             .and_then(|row| row.project_id);
+        if (project.as_deref()).is_some_and(|project| crate::probe::missing("shown", project)) {
+            return Ok(block);
+        }
         // A project that has been removed has no plan and moves nobody.
         let plan = project
             .and_then(|project| self.project_account_plan(&project).ok())

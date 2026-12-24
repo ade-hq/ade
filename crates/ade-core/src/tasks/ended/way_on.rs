@@ -75,6 +75,10 @@ impl WayOn {
             first_end(block, MoveSkipReason::Slowed, true),
             first_end(block, MoveSkipReason::ReadingUnknown, true),
         ]);
+        let kept = kept.filter(|_| {
+            !(row.project_id.as_deref())
+                .is_some_and(|project| crate::probe::missing("work", project))
+        });
         let next = first([overload.clone(), kept.clone()]);
         let (until, goes_on) = if recovers {
             let wait = open

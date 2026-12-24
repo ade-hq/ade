@@ -1621,7 +1621,7 @@ export const en = {
       /** A reason of the board as a sentence of its own; the limit without one. */
       sentence: (stop = "limit reached") => `${capitalized(stop)}.`,
       moveKeepsReserve: (account: string, until: string) =>
-        `Account “${account}” is keeping its reserve; ${appName} will try to move the agent there after ${moment(until)}.`,
+        `Account “${account}” is keeping its reserve; ${appName} will try to move the agent there after ${clock.format(new Date(until))}.`,
       moveHeld: (role: string, until: string) =>
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -4187,7 +4187,7 @@ export const en = {
         move_blocked: "limit reached",
         account_held: "account on hold",
         model_overloaded: "model overloaded",
-        plan_stop: "stopped by the plan",
+        plan_stop: "limit reached",
         hold_ended: "start again",
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",

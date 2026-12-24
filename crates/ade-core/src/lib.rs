@@ -19,6 +19,7 @@ mod local_models;
 pub mod log;
 mod meetings;
 pub mod pick;
+mod probe;
 pub mod project_run;
 pub mod projects;
 pub mod pty;
