@@ -560,9 +560,6 @@ function ImportRules(props: {
             );
           }}
         </For>
-        <Show when={props.rules.creates_file}>
-          <p>{words.createsFile}</p>
-        </Show>
       </Show>
     </>
   );

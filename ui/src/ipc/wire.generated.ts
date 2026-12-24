@@ -3658,6 +3658,7 @@ export type Meetings_segment = {
 export type Pick_policy_get_result = {
   policy: Pick_policy_policy;
   revision: Pick_revision;
+  release_kinds?: Pick_policy_tables;
 };
 
 export type Pick_revision = {
@@ -6206,6 +6207,18 @@ export type Pick_policy_policy = {
   projects?: Record<string, never>;
 };
 
+export type Pick_policy_tables = {
+  standing?: Pick_policy_options;
+  client?: Pick_policy_options;
+  helper?: Pick_policy_options;
+  routine?: Pick_policy_options;
+  research?: Pick_policy_options;
+  implementation?: Pick_policy_options;
+  review?: Pick_policy_options;
+  critical?: Pick_policy_options;
+  design?: Pick_policy_options;
+};
+
 export type Pick_hold = {
   hold_id: Common_Uuid7;
   account_id: Common_Uuid7;
@@ -8141,18 +8154,6 @@ export type Common_TaskMergeMember = {
   close?: Common_TaskClose;
 };
 
-export type Pick_policy_tables = {
-  standing?: Pick_policy_options;
-  client?: Pick_policy_options;
-  helper?: Pick_policy_options;
-  routine?: Pick_policy_options;
-  research?: Pick_policy_options;
-  implementation?: Pick_policy_options;
-  review?: Pick_policy_options;
-  critical?: Pick_policy_options;
-  design?: Pick_policy_options;
-};
-
 export type Pick_policy_paused_models = {
   client: Pick_policy_client;
   model: Pick_policy_model;
@@ -8161,6 +8162,8 @@ export type Pick_policy_paused_models = {
 }[];
 
 export type Pick_policy_percent = number;
+
+export type Pick_policy_options = Pick_policy_option[];
 
 export type Pick_slowed_from = {
   account_id: Common_Uuid7;
@@ -8713,7 +8716,14 @@ export type Common_TaskCiRequirement = {
   };
 };
 
-export type Pick_policy_options = Pick_policy_option[];
+export type Pick_policy_option = {
+  client: Pick_policy_client;
+  model: Pick_policy_model;
+  tier: number;
+  effort: Pick_policy_effort | null;
+  risk?: Pick_policy_risk[];
+  while_lasts?: boolean;
+};
 
 export type Events_terminal_load = {
   terminal_id: Common_Uuid7;
@@ -8807,15 +8817,6 @@ export type Common_SprintTaskOutcome =
       kind: "moved";
       destination_id: Common_Uuid7 | null;
     };
-
-export type Pick_policy_option = {
-  client: Pick_policy_client;
-  model: Pick_policy_model;
-  tier: number;
-  effort: Pick_policy_effort | null;
-  risk?: Pick_policy_risk[];
-  while_lasts?: boolean;
-};
 
 export type Common_OpName =
   | "core.status"

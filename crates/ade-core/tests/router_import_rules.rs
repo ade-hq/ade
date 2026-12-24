@@ -1034,6 +1034,22 @@ fn a_policy_file_that_cannot_be_written_stops_the_whole_import() {
     assert_eq!(fixture.written(), (1, 1, vec!["pick-policy.json".into()]));
 }
 
+/// The release's tables are not stored with a rule, so the models of the next one arrive.
+#[test]
+fn the_policy_file_holds_only_the_taken_rules() {
+    let mut fixture = Fixture::new();
+    let project = fixture.project_id.clone();
+    let pause = format!("project_pause:{project}");
+    let answers = take(&["fable", &pause]);
+    let shown = fixture.rules(&router_rules(), &json!({}), &answers);
+    assert_eq!(fixture.confirm(&shown)["rules"]["state"], "saved");
+    let file: Value = serde_json::from_slice(&fs::read(&fixture.policy).unwrap()).unwrap();
+    assert_eq!(
+        file,
+        json!({"version":2, "owner":{"allow_fable":true}, "projects":{project:{"paused":true}}})
+    );
+}
+
 /// The one gap between the two writes: the store has committed and the file is not in place.
 #[test]
 fn the_same_confirmation_writes_the_rules_that_were_left_out() {

@@ -1,4 +1,5 @@
-//! The versioned policy file: strict parsing, validation, references and revision.
+//! The versioned policy file: strict parsing, validation, references and revision. The file holds
+//! what the owner changed, and the rest comes from the running release at every read.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +19,7 @@ use crate::{
     accounts::import::parse_any,
     store::{Store, StoreError, hash_arguments},
     supervisor::timestamp,
-    wire::{agents::AccountClient, decoder},
+    wire::{JsonObject, agents::AccountClient, decoder},
 };
 
 pub const POLICY_FILE: &str = "pick-policy.json";
@@ -26,7 +27,14 @@ pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// Raise it when the same policy and snapshot can give another pick.
 pub const ENGINE_VERSION: u32 = 3;
 
+/// The version of the owner's file, which holds only what they changed. A whole policy is
+/// version 1.
+const CHANGES: u32 = 2;
+
 const DEFAULT: &str = include_str!("default-policy.json");
+/// The tables of every release that stored the policy whole. Later ones store the changes, so
+/// this copy stays as it is when the release's tables change.
+const WHOLE_FILE_TABLES: &str = include_str!("version-1-tables.json");
 const SCHEMA: &str = include_str!("../../../../contracts/core-ipc/pick-policy.schema.json");
 const SCHEMA_ID: &str = "https://ade.invalid/core-ipc/v1/pick-policy.schema.json";
 
@@ -85,12 +93,14 @@ impl Effort {
     }
 }
 
+type Tables = BTreeMap<Kind, Vec<PickOption>>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub version: u32,
     pub owner: OwnerPolicy,
-    pub kinds: BTreeMap<Kind, Vec<PickOption>>,
+    pub kinds: Tables,
     #[serde(default = "critical")]
     pub fallback_kind: Kind,
     #[serde(default)]
@@ -193,7 +203,7 @@ impl Default for ClaudeReserve {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectRule {
-    pub kinds: BTreeMap<Kind, Vec<PickOption>>,
+    pub kinds: Tables,
     pub paused_models: Vec<PausedModel>,
     pub paused: bool,
     /// Absent: the project plan's own overflow list and maxima.
@@ -263,10 +273,12 @@ pub struct Revision {
     pub engine: u32,
 }
 
-/// A validated policy and its revision.
+/// A validated policy: the rules in force, the part of them that is the owner's, and the
+/// revision of the rules in force.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivePolicy {
     policy: Policy,
+    own: JsonObject,
     revision: Revision,
 }
 
@@ -281,36 +293,115 @@ impl std::ops::Deref for ActivePolicy {
 impl ActivePolicy {
     /// The release's embedded policy, used while the owner has no file.
     pub fn release() -> Self {
-        Self::parse(DEFAULT.as_bytes()).expect("the embedded pick policy is valid")
+        Self::new(RELEASE.clone(), JsonObject::new()).expect("the embedded pick policy is valid")
     }
 
-    /// Validate a complete document. References to accounts, projects and overflow entries need
-    /// the store: see [`Self::resolve`].
+    /// Validate a document: a whole policy, or the owner's changes to the release's. References
+    /// to accounts, projects and overflow entries need the store: see [`Self::resolve`].
     pub fn parse(bytes: &[u8]) -> Result<Self, PolicyError> {
+        Self::over(&RELEASE, bytes)
+    }
+
+    /// `parse` over the rules of the given release.
+    pub(super) fn over(release: &Policy, bytes: &[u8]) -> Result<Self, PolicyError> {
+        Self::laid(release, bytes, &STORED_WHOLE)
+    }
+
+    /// Lay a document over the release's rules. In a whole one, a table equal to that of
+    /// `untouched` is the release's.
+    fn laid(release: &Policy, bytes: &[u8], untouched: &Tables) -> Result<Self, PolicyError> {
         if bytes.len() > MAX_POLICY_BYTES {
             return Err(PolicyError::new("", "too_large"));
         }
         let document =
             parse_any(bytes).map_err(|(pointer, reason)| PolicyError::new(pointer, reason))?;
-        let (schemas, index) = &*COMPILED;
-        schemas
-            .validate(&document, *index)
-            .map_err(|error| diagnostic(&error))?;
-        let mut policy: Policy =
-            serde_json::from_value(document).map_err(|_| PolicyError::new("", "invalid_value"))?;
-        policy.normalize()?;
-        let Ok(Value::Object(canonical)) = serde_json::to_value(&policy) else {
-            return Err(PolicyError::new("", "invalid_value"));
+        let changes = holds_changes(&document);
+        let (schemas, whole_schema, changes_schema) = &*COMPILED;
+        let schema = if changes {
+            changes_schema
+        } else {
+            whole_schema
         };
+        schemas
+            .validate(&document, *schema)
+            .map_err(|error| diagnostic(&error))?;
+        let mut own = object(&document)?;
+        own.remove("version");
+        if !changes {
+            // Nothing in a whole file says which values the owner set. Its tables can be told
+            // apart, and the rest stays theirs: a limit equal to the default may be a ban.
+            drop_tables(&mut own, untouched)?;
+        }
+        let mut rules = object(release)?;
+        lay(&mut rules, &own);
+        let policy = serde_json::from_value(Value::Object(rules))
+            .map_err(|_| PolicyError::new("", "invalid_value"))?;
+        Self::new(policy, own)
+    }
+
+    fn new(mut policy: Policy, own: JsonObject) -> Result<Self, PolicyError> {
+        policy.normalize()?;
         let digest =
-            hash_arguments(&canonical).map_err(|_| PolicyError::new("", "invalid_value"))?;
+            hash_arguments(&object(&policy)?).map_err(|_| PolicyError::new("", "invalid_value"))?;
         Ok(Self {
             policy,
+            own,
             revision: Revision {
                 policy: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
                 engine: ENGINE_VERSION,
             },
         })
+    }
+
+    /// The policy that replaces the owner's file. A whole document was made from the rules in
+    /// force, `current`: what was the owner's stays theirs, and so does each value that differs.
+    /// The owner's changes are taken as written. Without `current` the file is damaged.
+    pub(crate) fn replacement(
+        document: &Value,
+        current: Option<&Self>,
+    ) -> Result<Self, PolicyError> {
+        Self::replacement_over(&RELEASE, document, current)
+    }
+
+    pub(super) fn replacement_over(
+        release: &Policy,
+        document: &Value,
+        current: Option<&Self>,
+    ) -> Result<Self, PolicyError> {
+        let invalid = |_| PolicyError::new("", "invalid_value");
+        // The page sends the tables in force, so one of an earlier release is a choice there. In a
+        // repaired file it is what that release stored.
+        let untouched = match current {
+            Some(_) => &release.kinds,
+            None => &*STORED_WHOLE,
+        };
+        let bytes = serde_json::to_vec(document).map_err(invalid)?;
+        let mut next = Self::laid(release, &bytes, untouched)?;
+        if let Some(current) = current.filter(|_| !holds_changes(document)) {
+            let mut before = current.policy.clone();
+            // An entry that is new differs from the defaults, not from nothing.
+            for id in next.policy.account_rules.keys() {
+                before.account_rules.entry(id.clone()).or_default();
+            }
+            for id in next.policy.projects.keys() {
+                before.projects.entry(id.clone()).or_default();
+            }
+            next.own = changed(object(&next.policy)?, &object(&before)?, &current.own);
+        }
+        // A table that is the release's again follows it from now on.
+        drop_tables(&mut next.own, &release.kinds)?;
+        let file = serde_json::to_vec_pretty(&next.document()).map_err(invalid)?;
+        if file.len() > MAX_POLICY_BYTES {
+            return Err(PolicyError::new("", "too_large"));
+        }
+        Ok(next)
+    }
+
+    /// The owner's file: what they changed, without the release's own rules.
+    pub(crate) fn document(&self) -> Value {
+        let mut document = self.own.clone();
+        document.insert("version".into(), CHANGES.into());
+        Value::Object(document)
     }
 
     pub fn revision(&self) -> &Revision {
@@ -454,7 +545,7 @@ impl Policy {
     }
 }
 
-fn unique_options(root: &str, kinds: &BTreeMap<Kind, Vec<PickOption>>) -> Result<(), PolicyError> {
+fn unique_options(root: &str, kinds: &Tables) -> Result<(), PolicyError> {
     for (kind, options) in kinds {
         let mut seen = BTreeSet::new();
         for (index, option) in options.iter().enumerate() {
@@ -483,12 +574,80 @@ fn normalize_pauses(root: &str, pauses: &mut [PausedModel]) -> Result<(), Policy
     Ok(())
 }
 
-static COMPILED: LazyLock<(Schemas, SchemaIndex)> = LazyLock::new(|| {
+/// A number may be written as a decimal.
+fn holds_changes(document: &Value) -> bool {
+    document["version"].as_f64() == Some(f64::from(CHANGES))
+}
+
+fn object(value: &impl Serialize) -> Result<JsonObject, PolicyError> {
+    match serde_json::to_value(value) {
+        Ok(Value::Object(object)) => Ok(object),
+        _ => Err(PolicyError::new("", "invalid_value")),
+    }
+}
+
+/// Lay the owner's part over the release's rules: objects field by field, the rest whole.
+fn lay(rules: &mut JsonObject, own: &JsonObject) {
+    for (key, value) in own {
+        if let (Some(Value::Object(rules)), Value::Object(own)) = (rules.get_mut(key), value) {
+            lay(rules, own);
+            continue;
+        }
+        rules.insert(key.clone(), value.clone());
+    }
+}
+
+/// What of `after` is the owner's: the fields they had, and those that differ from `before`.
+fn changed(after: JsonObject, before: &JsonObject, own: &JsonObject) -> JsonObject {
+    let mut kept = JsonObject::new();
+    for (key, value) in after {
+        let (before, own) = (before.get(&key), own.get(&key));
+        if let (Value::Object(after), Some(Value::Object(before))) = (&value, before) {
+            let none = JsonObject::new();
+            let own = own.and_then(Value::as_object).unwrap_or(&none);
+            let fields = changed(after.clone(), before, own);
+            if !fields.is_empty() {
+                kept.insert(key, Value::Object(fields));
+            }
+        } else if own.is_some() || before != Some(&value) {
+            kept.insert(key, value);
+        }
+    }
+    kept
+}
+
+/// Take the tables equal to `tables` out of the owner's part.
+fn drop_tables(own: &mut JsonObject, tables: &Tables) -> Result<(), PolicyError> {
+    let Some(kinds) = own.remove("kinds") else {
+        return Ok(());
+    };
+    let mut kinds: Tables =
+        serde_json::from_value(kinds).map_err(|_| PolicyError::new("/kinds", "invalid_value"))?;
+    kinds.retain(|kind, options| tables.get(kind) != Some(&*options));
+    if !kinds.is_empty() {
+        own.insert("kinds".into(), Value::Object(object(&kinds)?));
+    }
+    Ok(())
+}
+
+static RELEASE: LazyLock<Policy> =
+    LazyLock::new(|| serde_json::from_str(DEFAULT).expect("the embedded pick policy is valid"));
+
+static STORED_WHOLE: LazyLock<Tables> = LazyLock::new(|| {
+    serde_json::from_str(WHOLE_FILE_TABLES).expect("the tables of version 1 are valid")
+});
+
+/// The schemas of a whole policy and of the owner's changes.
+static COMPILED: LazyLock<(Schemas, SchemaIndex, SchemaIndex)> = LazyLock::new(|| {
     let mut schemas = Schemas::new();
-    let index = decoder::compiler(&[SCHEMA])
-        .and_then(|mut compiler| Ok(compiler.compile(SCHEMA_ID, &mut schemas)?))
-        .expect("the policy schema compiles");
-    (schemas, index)
+    let mut compiler = decoder::compiler(&[SCHEMA]).expect("the policy schema loads");
+    let mut compile = |part: &str| {
+        compiler
+            .compile(&format!("{SCHEMA_ID}#/$defs/{part}"), &mut schemas)
+            .expect("the policy schema compiles")
+    };
+    let (whole, changes) = (compile("policy"), compile("changes"));
+    (schemas, whole, changes)
 });
 
 /// The first failed rule as a field and a reason.
@@ -576,7 +735,7 @@ pub(crate) struct StagedPolicy(PathBuf);
 
 pub(crate) fn stage(
     paths: &dyn ade_platform::Paths,
-    policy: &Policy,
+    policy: &ActivePolicy,
 ) -> Result<StagedPolicy, PublishError> {
     let dir = &paths.dirs().config;
     paths
@@ -586,7 +745,7 @@ pub(crate) fn stage(
     let mut file = paths
         .create_private_file(&staged.0)
         .map_err(|_| PublishError::Io)?;
-    serde_json::to_writer(&mut file, policy).map_err(|_| PublishError::Io)?;
+    serde_json::to_writer_pretty(&mut file, &policy.document()).map_err(|_| PublishError::Io)?;
     paths.sync_file(&file).map_err(|_| PublishError::Io)?;
     Ok(staged)
 }

@@ -18,6 +18,7 @@ import { ErrorMessage, createAction } from "./parts";
 import {
   PickRuleForm,
   isPolicyObject,
+  sameValue,
   type Policy,
   type RuleIssue,
 } from "./PickRuleForm";
@@ -31,6 +32,7 @@ type HoldArgs = Args<"pick.hold.set">;
 type PolicySnapshot = {
   revision: Pick_revision;
   policy: Policy;
+  release_kinds?: Policy;
   diagnostic?: CoreError;
 };
 
@@ -78,23 +80,6 @@ function parsePolicy(draft: string): Policy {
     }
   }
   return policy;
-}
-
-function sameValue(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (Array.isArray(left) && Array.isArray(right))
-    return (
-      left.length === right.length &&
-      left.every((value: unknown, index) => sameValue(value, right[index]))
-    );
-  if (!isPolicyObject(left) || !isPolicyObject(right)) return false;
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every(
-      (key) => Object.hasOwn(right, key) && sameValue(left[key], right[key]),
-    )
-  );
 }
 
 function mergePolicy(base: Policy, draft: Policy, latest: Policy) {
@@ -349,7 +334,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
           stored.revision.engine === revision.engine &&
           !stored.diagnostic
             ? stored
-            : { revision, policy };
+            : { revision, policy, release_kinds: initial.release_kinds };
         setBase(current);
         setDraft(formatted(current.policy));
         setReview([]);
@@ -384,6 +369,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
             {(policy) => (
               <PickRuleForm
                 policy={policy()}
+                release={base()?.release_kinds}
                 accounts={props.core.accounts}
                 disabled={locked()}
                 manualEditor={manualEditor}

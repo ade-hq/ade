@@ -13,17 +13,38 @@ The core uses a versioned JSON file `pick-policy.json` in ADE's per-user configu
 The owner edits it through the operations below. The core validates a complete replacement
 before publishing it atomically. At startup, a file that exists but is invalid disables routed
 picks and non-owner launch admission with `invalid_pick_policy`. A failed owner update keeps
-the current revision. A missing table, unknown version, unknown or duplicate field, unknown enum,
-invalid range or unresolvable
-reference is a validation error. The core reports the field and reason code. A branch, worktree,
+the current revision. A whole policy without one of its tables, an unknown version, unknown or
+duplicate field, unknown enum, invalid range or unresolvable reference is a validation error. The core reports the field and reason code. A branch, worktree,
 role, worker or environment variable cannot replace the file. Any project-specific change uses
 the owner-controlled `projects` table keyed by ADE project UUID.
 
-| Field | Version 1 |
+**The file holds only what the owner changed.** A document has one of two versions. Version 1 is the
+whole policy: `pick.policy.get` returns it and the page sends it back. Version 2 is the owner's
+changes, and the core writes the file in this version only. In it every field but `version` is
+optional, with the same names and rules as below. The core lays the changes over the running
+release's rules at every read, so what the file leaves out follows the release: new models arrive
+with a new release while a pause or a ban stays. Objects are laid field by field. A list, and so the
+table of one kind, is one value: with one changed row the whole table is the owner's and gets no new
+models, and the other tables still follow the release.
+
+- **What a save keeps.** From a whole policy the core keeps what was already the owner's and what
+  differs from the rules in force. A field that the owner set stays theirs when they set it back to
+  the default. A version 2 document, which a command can send, is taken as written.
+- **A table equal to the running release's is never stored**, whichever version was sent. That is how
+  a table is given back to the release. It also means that today's table cannot be pinned by sending
+  it unchanged: it goes on following the release.
+- **A default is not a choice.** A ban or a limit that comes from the release and that the owner never
+  set is not in the file, so a release that changes this default changes it for them.
+- **A file of an earlier release** is a whole policy and does not say which values the owner set. A
+  table equal to the one that those releases shipped (`pick/version-1-tables.json`) is the release's.
+  Everything else, a limit equal to the default included, stays the owner's. Reading does not rewrite
+  the file. The next save writes version 2.
+
+| Field | Meaning |
 | --- | --- |
-| `version` | Required integer, `1`. |
+| `version` | Required integer: `1` for the whole policy, `2` for the owner's changes. |
 | `owner` | `allow_fable` (default false), `effort_ceiling` (default `xhigh`), and optional `effort_by_client` map. Fable also has an independent `fable_effort_ceiling` (default `high`). The stricter ceiling applies. |
-| `kinds` | Every built-in kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Optional Boolean `while_lasts` (default false) applies the weekly pace preference in step 6. Order is preference, tier is strength. |
+| `kinds` | In a whole policy every built-in kind is present. A kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Optional Boolean `while_lasts` (default false) applies the weekly pace preference in step 6. Order is preference, tier is strength. |
 | `fallback_kind` | Optional, defaults to `critical`. A kind can consult its fallback at most once, only when its table has no option after the static filters for risk or retry strength. Review exclusions and the requested kind still apply. |
 | `paused_models` | Optional list of exact `{client, model, since, reason_code}` records. A global pause applies to every project. A Claude name without a version (`opus`, `sonnet`, `haiku` or `fable`, also with a suffix such as `[1m]`) counts as paused while a pause that applies to the project names a model of that family, because Claude Code chooses the version itself. |
 | `account_rules` | Optional map keyed by ADE account UUID. Each entry may set `reserve_pct`, `new_worker_room_pct` (both whole percentages 0–100, default 0) and `burst_max` (positive integer, default 8 new sessions per rolling 20 minutes). Whether the account slows down near its limits is kept outside this file, see [The pace of an account](#the-pace-of-an-account). |
@@ -36,7 +57,7 @@ the adapter can pin a supported effort within policy and risk bounds. Reject dup
 client/model/effort tuples within a kind. Validate time as RFC 3339 with an offset and normalize
 to UTC. Model pause reason codes are `operator_hold` or `model_unstable`.
 Limit the file to 256 KiB and use unsigned 32-bit integers for tiers, burst caps and sample hours.
-A policy revision is the SHA-256 of canonical validated JSON (sorted object keys, arrays in
+A policy revision is the SHA-256 of the rules in force as canonical validated JSON (sorted object keys, arrays in
 declared order, defaults materialized), paired with the engine version. Free text, executable
 commands, paths, vendor credentials and pricing configuration have no fields in this format.
 
@@ -141,10 +162,9 @@ why. Setting `full` again while it is in force keeps the stored end.
 - the person sets `slowed`.
 
 **Where it is kept.** `account-pace.json` lies beside the policy file and maps an ADE account UUID to
-`{pace, window, until, set_at}`. It is not a field of `pick-policy.json` for two reasons. Publishing
-that file writes the whole policy, so one press of the switch would freeze the release's model table
-for good. And an unknown value there disables routed picks, while here it has to mean `slowed`. The
-core writes the file atomically and reads a regular file of at most 256 KiB. An absent or unreadable
+`{pace, window, until, set_at}`. It is not a field of `pick-policy.json`, because an unknown value
+there disables routed picks, while here it has to mean `slowed`. The core writes the file atomically
+and reads a regular file of at most 256 KiB. An absent or unreadable
 file, an unknown `pace`, a missing or invalid `until` and an account ADE does not know all mean
 `slowed`, and none of them blocks a start. The next write keeps the entries that are valid and in
 force and drops the rest.
@@ -476,8 +496,8 @@ an identical resend. A replacement sends a revision object with the policy diges
 
 | Operation | Arguments and result | PM grant |
 | --- | --- | --- |
-| `pick.policy.get` | Read the current validated document and revision. An invalid file returns its field diagnostic and the current file digest as the repair revision. | None. |
-| `pick.policy.replace` | `{policy, expected_revision}`. Validate the whole document, compare the revision from `get`, then publish atomically and return the new revision. A stale revision returns `conflict` with the current revision. | None. |
+| `pick.policy.get` | Read the rules in force as a whole policy and their revision. `release_kinds` has the running release's own tables: a table of the policy that differs is the owner's. An older core does not send it. An invalid file returns its field diagnostic and the current file digest as the repair revision. | None. |
+| `pick.policy.replace` | `{policy, expected_revision}`. `policy` is a whole policy or the owner's changes ([Policy file](#policy-file-r4)). Validate it, compare the revision from `get`, then publish atomically and return the new revision. A stale revision returns `conflict` with the current revision. | None. |
 | `pick.hold.list` | Optional `project_id` for the owner, required for a PM. Return active holds with ID, account, reason and expiry. The project filter covers primary and approved overflow accounts. | P. |
 | `pick.hold.set` | `{project_id, account_id, until, why, confirm_impact?}`. Store one active account-wide hold with issuer, reason, expiry and a new hold ID. Require a future expiry at most 30 days from admission. | P, for an account in the effective plan or its approved overflow. |
 | `pick.hold.lift` | `{project_id, account_id, hold_id}`. Lift that hold and record who lifted it and when. A stale ID conflicts if another hold replaced it. Repeating a lift of the same expired or lifted hold has no further effect. | P, for an account in the effective plan or its approved overflow. |
@@ -903,7 +923,7 @@ Sizes are estimates in changed lines, including the acceptance cases in the name
 
 | Card | Files and behavior | Size and dependencies | Acceptance |
 | --- | --- | --- | --- |
-| R4 policy and selection | New `crates/ade-core/src/pick/{mod,policy,evaluate}.rs`, `pick/default-policy.json`, `pick/tests.rs` and `contracts/core-ipc/pick-policy.schema.json`. Reuse `accounts/gate.rs`, adapter capability checks and `tasks/independence.rs`. Wire effective plan reads through `store/accounts.rs`. | L, 900–1,300. Accounts §§3–4 and provisional ADE-272 plan/C1 mapping. | Native table-driven policy validation and snapshot evaluation. Cover kind order, account ties, paused models, vision, overflow, both quota gates, holds, default burst and reserve. Verify weekly pace demotion only when every eligible account projects past its stop before reset, with missing evidence retaining table order. Include a mixed OpenAI and Anthropic author task where only a Google reviewer qualifies, and continuation/retry cases. |
+| R4 policy and selection | New `crates/ade-core/src/pick/{mod,policy,evaluate}.rs`, `pick/default-policy.json`, `pick/version-1-tables.json`, `pick/tests.rs` and `contracts/core-ipc/pick-policy.schema.json`. Reuse `accounts/gate.rs`, adapter capability checks and `tasks/independence.rs`. Wire effective plan reads through `store/accounts.rs`. | L, 900–1,300. Accounts §§3–4 and provisional ADE-272 plan/C1 mapping. | Native table-driven policy validation and snapshot evaluation. Cover kind order, account ties, paused models, vision, overflow, both quota gates, holds, default burst and reserve. Verify weekly pace demotion only when every eligible account projects past its stop before reset, with missing evidence retaining table order. Include a mixed OpenAI and Anthropic author task where only a Google reviewer qualifies, and continuation/retry cases. |
 | R5a store, wire and history | New `crates/ade-core/src/{store,wire,cli}/pick.rs`, next schema migration, `crates/ade-core/src/ipc/dispatch/pick_calls.rs`, Control grants, and `contracts/core-ipc/pick.schema.json` with named conformance fixtures. Implement policy, hold, exception and history operations. Move the five planned hold, exception and history entries from Control §4.5 into the §4.3 matrix with the Rust grants, handlers and scoped request examples. | M, 500–800. R4 schema and task/role references. | Reject stale policy replacement, scope PM hold management and owner-word recording, check the 30-day and last-room boundaries, and prove history, restart and idempotency on native runners. |
 | R5b launch integration | `crates/ade-core/src/wire/agents.rs`, `ipc/dispatch.rs`, `cli/roles.rs`, `pty/lifecycle/roles.rs`, task dispatch and R3/R6 call sites. Add `crates/ade-core/src/pick/admission_tests.rs`. | M, 600–800. R4 and R5a, task/launch receipts, provisional ADE-272/R3/R6 interfaces, W1–W3 for Windows launch. | One receipt across resends/restart. Audit explicit starts and check all non-owner launch paths. Prove no process after a failed audit write or stale gate, an independent reviewer, shared successor ranking, fresh cross-client handover, same-session continue, and named no-room reasons. With Fable disabled, a dated exception admits Fable high in research for the named start despite the absent row and a lower effort ceiling. A different start still refuses it. |
 | R5c owner editor | New `ui/src/core/PickPolicySettings.tsx`, registered by `ui/src/core/settings-registry.ts`, with the policy and hold bindings and named hosted screenshot spec under `ui/e2e/`. | M, 350–650. R5a. | Edit, validate, repair and save with revision conflicts visible. Show active holds and last-room confirmation. Capture the rendered Settings screen in Russian and English at 390, 1024, 1200 and 1440 px with the rail open on desktop. Models history presentation has its own screen change. |

@@ -5,6 +5,7 @@ mod named;
 mod only_when_asked;
 mod overloaded;
 mod own_pair;
+mod own_rules;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -676,7 +677,7 @@ fn the_policy_file_replaces_the_release_only_when_it_is_valid_and_resolves() {
     assert_eq!(release, ActivePolicy::release());
 
     assert_eq!(
-        load(&|policy| policy["version"] = json!(2)),
+        load(&|policy| policy["version"] = json!(3)),
         Err(("/version".into(), "unknown_version"))
     );
     let rule = |policy: &mut Value| policy["account_rules"][CODEX_1] = json!({"reserve_pct": 5});

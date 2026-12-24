@@ -176,8 +176,8 @@ word (ADE-552).
   in the router and has no value in the policy: `router` is null and the rule cannot be taken.
 - **Account reserve.** `reservePct` becomes `reserve_pct` of the account, for subscriptions only.
 - **Paused project.** `paused` becomes `projects.<id>.paused`.
-- The first rule taken creates the policy file, and that file holds the whole policy, the release's
-  table of models included. The preview says so.
+- The first rule taken creates the policy file. The file holds only the rules taken, so the tables
+  of models still follow the release ([Pick](pick.md#policy-file-r4)).
 - A damaged policy file takes no rule: the preview has `damaged` and no rows, and the file stays as
   it is.
 
