@@ -1422,11 +1422,16 @@ impl Pick<'_> {
             Intent::New { .. } | Intent::Retry(..) => return Ok(rows),
             Intent::Named(named) => {
                 if let Some(model) = named.model.as_ref().filter(|_| rows.is_empty()) {
-                    rows.push(self.unlisted(&Tuple {
+                    let mut tuple = Tuple {
                         client: named.client,
                         model: model.clone(),
                         effort: named.effort,
-                    }));
+                    };
+                    // An effort that somebody named stays as it is.
+                    if tuple.effort.is_none() {
+                        tuple.effort = self.own_effort(&tuple);
+                    }
+                    rows.push(self.unlisted(&tuple));
                 }
                 // Nobody named a model, and the table has none of the chosen client.
                 if rows.is_empty() && named.client_chosen {
@@ -1526,7 +1531,8 @@ impl Pick<'_> {
     }
 
     /// The effort an agent's own pair runs at: its own, down to the owner's ceiling, at the
-    /// nearest level the model has. The one of an unknown effort is pinned as for the table.
+    /// nearest level the model has. The one of an unknown effort is pinned as for the table. A
+    /// start that names a model alone gets the same when no option of the table has that model.
     fn own_effort(&self, tuple: &Tuple) -> Option<Effort> {
         if encoded(tuple.client, &tuple.model).1.is_some() {
             return tuple.effort;

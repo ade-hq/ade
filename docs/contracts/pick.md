@@ -246,7 +246,9 @@ runs on another model.
   Claude models does not limit it.
 - What is not named goes by the kind table. A model without an effort runs at the effort saved with
   the role for the same client, then at the table's effort for that model, then at the one that step 2
-  pins. An effort without a model applies to the table's options, and an option that cannot run at it
+  pins. When no table has the model and the model does not offer the pinned effort, it runs at the
+  nearest one it has: the next lower, else the lowest above, never above the owner's ceiling. An
+  effort without a model applies to the table's options, and an option that cannot run at it
   is passed over.
 - An effort above the order of efforts (`ultracode`, `ultra`) counts as `max`. One that ADE does not
   know is refused with `invalid_argument`.

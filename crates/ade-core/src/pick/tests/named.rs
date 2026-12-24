@@ -65,6 +65,38 @@ fn the_table_gives_what_a_start_does_not_name() {
     assert_eq!(runs, effort);
 }
 
+/// Event: a lead names a model that no table has, and the account offers it without the level that
+/// the core pins.
+#[test]
+fn a_named_model_without_the_pinned_effort_takes_the_nearest_it_has() {
+    use Effort::{High, Low, Medium, Xhigh};
+    let refused = || (REFUSED.to_owned(), None);
+    let runs = |effort| ("qwen4-max qwen-1".to_owned(), Some(effort));
+    let on = |kind, levels: &[Effort], named, ceiling: Option<&str>| {
+        let qwen = AccountClient::QwenCode;
+        let mut setup = setup(kind, qwen, Some("qwen4-max"), named);
+        let account = account(QWEN_1, qwen, Pool::Primary);
+        setup.snapshot.accounts.push(account);
+        setup
+            .profiles(qwen)
+            .for_each(|item| item.efforts = levels.to_vec());
+        if let Some(ceiling) = ceiling {
+            setup.policy["owner"]["effort_ceiling"] = json!(ceiling);
+        }
+        went(&setup)
+    };
+    let work = Kind::Implementation;
+    // Medium is pinned: the next lower one, else the lowest above it.
+    assert_eq!(on(work, &[Low, High], None, None), runs(Low));
+    assert_eq!(on(work, &[High, Xhigh], None, None), runs(High));
+    // Not above the owner's ceiling.
+    assert_eq!(on(work, &[High], None, Some("medium")), refused());
+    // High-risk work needs high, and the model has less.
+    assert_eq!(on(Kind::Critical, &[Low, Medium], None, None), refused());
+    // A named effort is refused, not changed.
+    assert_eq!(on(work, &[High], Some(Medium), None), refused());
+}
+
 #[test]
 fn only_the_named_model_is_weighed_in_both_pools() {
     // Other models have room in the primary pool.

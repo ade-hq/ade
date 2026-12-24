@@ -248,13 +248,24 @@ async fn a_chosen_client_that_the_plan_cannot_run_is_the_reason_of_the_refusal()
     let words = "The project's plan has no model for Codex. Choose a model or an account.";
     assert_eq!(response["error"]["message"], words);
 
-    // A named model needs no row of the table.
+    // Both ways out that the refusal names end in a start. The account offers the model at high
+    // alone, and nobody names an effort.
+    let by_account = json!({"client":"codex", "client_chosen":true, "account_id":mixed.codex.id,
+        "role":{"key":"second", "title":"second"}});
     codex["model"] = json!(SOL);
-    let response = owner
-        .mutation("agent.start", mixed.start(codex), Uuid::now_v7())
-        .await;
-    assert_account(ok(&response), &mixed.codex);
-    assert_model(&mixed.launches.recv_timeout(BOUND).unwrap(), SOL);
+    for advised in [codex, by_account] {
+        let named = advised.get("model").is_some();
+        let response = owner
+            .mutation("agent.start", mixed.start(advised), Uuid::now_v7())
+            .await;
+        assert_account(ok(&response), &mixed.codex);
+        let launch = mixed.launches.recv_timeout(BOUND).unwrap();
+        if named {
+            assert_model(&launch, SOL);
+            let high = |arg: &String| arg == "model_reasoning_effort=\"high\"";
+            assert!(launch.args.iter().any(high), "{:?}", launch.args);
+        }
+    }
 }
 
 /// Event: the person saved a Codex account for the role once, and then picks Claude Code for its
