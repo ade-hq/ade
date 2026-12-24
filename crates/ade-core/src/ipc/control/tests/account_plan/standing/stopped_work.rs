@@ -3,6 +3,8 @@
 use super::*;
 use crate::ipc::control::tests::stop_reasons::{Lead, Mortal, Work, millis};
 
+mod own_stops;
+
 /// The lead has its own account, so that the worker's limit is not its own.
 async fn lead(core: &Core, owner: &mut Client, pair: &Pair, seat: &str) -> Lead {
     let (started, launch) = core

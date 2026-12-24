@@ -656,3 +656,21 @@ async fn a_recovery_that_waits_for_the_model_ends_at_its_deadline() {
     assert_eq!(last["reason"], "deadline", "{last}");
     assert_no_launch(&core);
 }
+
+/// Event: the person takes the agent's account out of the plan while no model has capacity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_account_left_the_plan_gets_its_try_at_the_end_too() {
+    let core = core();
+    let mut owner = core.owner().await;
+    let agent = Agent::idle(&core, &mut owner).await;
+    let at = now() - 5 * MINUTE;
+    note(&core, agent.terminal(), &both(at));
+    let project = &agent.pair.project;
+    plan(&core, project, &[(&agent.pair.second, None)], &[], true);
+    check_gates(&core, project);
+    agent.waits_until(&mut owner, Some(at + BLOCK)).await;
+    assert_no_launch(&core);
+
+    block_ends(&core, agent.terminal(), now() - 1, &[]);
+    agent.goes_on(&core, SONNET).await;
+}
