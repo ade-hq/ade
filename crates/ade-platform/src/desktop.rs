@@ -70,7 +70,7 @@ macro_rules! system_window_frame {
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(20.0, 21.0))
-            .accept_first_mouse(true)
+            .accept_first_mouse(false)
     };
 }
 
