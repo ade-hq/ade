@@ -227,7 +227,6 @@ async fn an_agent_that_comes_back_is_told_once_as_one_that_goes_on() {
         let prompt = json!({"hook_event_name": "UserPromptSubmit", "prompt": "Go on",
             "session_id": launch.session});
         hook(&mut peer, &terminal, "UserPromptSubmit", prompt).await;
-        peers.push(peer);
         let watched = format!(
             "recovery_episodes WHERE state = 'watching' AND target_generation = {generation}"
         );
@@ -235,11 +234,32 @@ async fn an_agent_that_comes_back_is_told_once_as_one_that_goes_on() {
             (count(&team.core, &watched) == 1).then_some(())
         })
         .await;
+        // Its turn is over before the next stop. With an open one it would stand after that, which
+        // is a stop of its own (`resumed_idle`).
+        wait("a moment after the prompt", || {
+            let prompted = adapter(&team.core, &terminal)?["last_prompt_submit"].as_i64()?;
+            (now() > prompted).then_some(())
+        })
+        .await;
+        let over = json!({"hook_event_name": "Stop", "session_id": launch.session,
+            "background_tasks": []});
+        hook(&mut peer, &terminal, "Stop", over).await;
+        wait("the end of the turn", || {
+            (!adapter(&team.core, &terminal)?["last_stop"].is_null()).then_some(())
+        })
+        .await;
+        peers.push(peer);
         assert_eq!(work.ended(&team.core), Value::Null);
         assert_eq!(count(&team.core, "recovery_episodes"), 1);
     }
     told_that_it_goes_on(&team.core, &work, "worker");
     assert_no_launch(&team.core);
+}
+
+/// Who brings the one role of this core back.
+fn brought_back_by(core: &Core, authority: &str) {
+    let writer = "UPDATE role_recovery SET authority = ?1";
+    assert_eq!(core.db().execute(writer, [authority]).unwrap(), 1);
 }
 
 /// An integrated duty asks for the start itself. After any other exit its recovery counts too.
@@ -248,8 +268,7 @@ async fn an_agent_that_a_duty_brings_back_is_told_once_as_one_that_goes_on() {
     let mut team = Team::of(WATCHES).await;
     let (role, work) = team.works("worker").await;
     allow(&mut team.owner, &role, "ade", &["reboot"], 0).await;
-    let duty = "UPDATE role_recovery SET authority = 'duty'";
-    assert_eq!(team.core.db().execute(duty, []).unwrap(), 1);
+    brought_back_by(&team.core, "duty");
     for _ in 0..2 {
         team.restarts().await;
         two_looks(&team.core).await;
@@ -267,16 +286,11 @@ async fn a_start_that_is_cut_after_the_telling_tells_and_starts_nothing_twice() 
     let mut team = Team::of(WATCHES).await;
     let (role, work) = team.works("worker").await;
     allow(&mut team.owner, &role, "ade", &["reboot"], 0).await;
-    // Until the hold is lifted the agent stays down, so that only one start can follow.
-    hold(&team.core, &team.pair.project, &team.pair.second).await;
-    let held = hold(&team.core, &team.pair.project, &team.pair.first).await;
+    // The duty does not ask yet, so the agent stays down. Without an account the recovery would
+    // tell a stop of its own (`no_account`).
+    brought_back_by(&team.core, "duty");
     team.restarts().await;
     told_that_it_goes_on(&team.core, &work, "worker");
-    wait("the recovery to wait for the hold", || {
-        let waits = "recovery_episodes WHERE cause = 'reboot' AND wait_reason = 'account_held'";
-        (count(&team.core, waits) == 1).then_some(())
-    })
-    .await;
     let terminal = role.terminal["id"].as_str().unwrap();
     team.restarts_after(|saved| {
         let intent = "INSERT INTO recovery_drains (terminal_id, generation, recorded_at, at_limit)
@@ -285,11 +299,12 @@ async fn a_start_that_is_cut_after_the_telling_tells_and_starts_nothing_twice() 
     })
     .await;
     told_that_it_goes_on(&team.core, &work, "worker");
+    assert_eq!(work.rows(&team.core), [work.ended(&team.core)]);
     assert_eq!(count(&team.core, "recovery_drains"), 0);
     assert_eq!(count(&team.core, "recovery_episodes"), 1);
     assert_no_launch(&team.core);
 
-    lift(&team.core, &team.pair.project, &held).await;
+    brought_back_by(&team.core, "ade");
     let launch = last_launch(&team.core);
     assert_resume(&launch, &team.pair.first, &role.launch);
     let next = json!({"id": role.terminal["id"], "generation": 2});
