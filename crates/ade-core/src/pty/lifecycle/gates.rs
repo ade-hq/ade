@@ -11,6 +11,7 @@ use crate::{
     accounts::gate,
     notifications::Stopped,
     pty::same_codex_binding,
+    tasks::ended::{AfterStop, after_stop},
     wire::agents::{AccountClient, AdapterSession},
 };
 
@@ -590,6 +591,7 @@ impl Manager {
                 self.stop_role_process(service, store, session, None, None)?;
                 drop(_fence);
                 drop(_order);
+                let mut none_free = false;
                 if switching {
                     match self.move_at_boundary(
                         service,
@@ -602,16 +604,19 @@ impl Manager {
                     ) {
                         Ok(true) => return Ok(()),
                         Ok(false) => service.trace("account.managed_successor_unavailable"),
-                        Err(_) => service.trace("account.managed_successor_failed"),
+                        Err(cause) => {
+                            none_free = cause.code == ErrorCode::NoAccount;
+                            service.trace("account.managed_successor_failed");
+                        }
                     }
                 }
-                let goes_on = self.stays_down(service, store, &session.id);
+                let after = self.told_down(service, store, &session.id, none_free);
                 if let Some(agent) = &process.agent {
                     let label = label.as_deref();
                     let why = check.map_or(Stopped::Removed(label), |check| {
                         Stopped::Gate(check.kind, check.limit, label.unwrap_or_default())
                     });
-                    agent.gate_stopped(service, &why, goes_on);
+                    agent.gate_stopped(service, &why, &after);
                 }
             }
         }
@@ -825,23 +830,29 @@ impl Manager {
     }
 
     /// The core has done what it does about its own stop of this tab. Unless the agent runs again,
-    /// whoever gave out its work hears of the stop now (tasks.md 2.4). Returns whether the core
-    /// goes on with the agent by itself.
-    pub(super) fn stays_down(
+    /// whoever gave out its work hears of the stop now (tasks.md 2.4).
+    pub(super) fn stays_down(&self, service: &Service, store: &SharedStore, terminal: &str) {
+        self.told_down(service, store, terminal, false);
+    }
+
+    /// `stays_down` for a stop that the person hears of too: returns what follows it. `none_free`:
+    /// the core has looked for another account and found none.
+    pub(super) fn told_down(
         &self,
         service: &Service,
         store: &SharedStore,
         terminal: &str,
-    ) -> bool {
+        none_free: bool,
+    ) -> AfterStop {
         // The next start-up tells a stop that the core's own end cuts short.
         if self.check_stopping().is_err() {
-            return false;
+            return AfterStop::default();
         }
         let mut store = store.lock().expect("store poisoned");
         if crate::tasks::ended::own_stop(service, &mut store, terminal, true).is_err() {
             service.trace("tasks.own_stop_failed");
         }
-        crate::tasks::ended::goes_on(&store, terminal).unwrap_or(false)
+        after_stop(service, &store, terminal, none_free).unwrap_or_default()
     }
 }
 

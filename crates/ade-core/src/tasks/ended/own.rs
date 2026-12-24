@@ -159,15 +159,49 @@ pub(crate) fn own_stop(
     Ok(())
 }
 
-/// Whether the core goes on by itself with the agent of this tab that it has stopped.
-pub(crate) fn goes_on(store: &Store, terminal: &str) -> Result<bool, StoreError> {
+/// What follows a stop of the core's own, from the same sources as the record of that stop. An agent
+/// without open work has no record, and the person hears of its stop all the same.
+#[derive(Default)]
+pub(crate) struct AfterStop {
+    /// No account can take the agent (`no_account`): the core only tries again, and a time without
+    /// that is the end of a hold.
+    pub(crate) no_account: bool,
+    pub(crate) goes_on: bool,
+    pub(crate) until: Option<Timestamp>,
+}
+
+/// `none_free`: the core has looked for another account and found none.
+pub(crate) fn after_stop(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    none_free: bool,
+) -> Result<AfterStop, StoreError> {
     let (Some(role), Some(row)) = (store.role_id(terminal)?, store.terminal(terminal)?) else {
-        return Ok(false);
+        return Ok(AfterStop::default());
     };
-    match store.generation(terminal, row.generation)? {
-        Some(ended) => duty::brings_back(store, &role, &ended),
-        None => Ok(false),
+    let own = OwnStop::of(service, store, terminal, true)?;
+    let block = store.active_move_block(terminal)?;
+    let full = own
+        .as_ref()
+        .is_some_and(|own| own.reason == TaskWorkerEndedReason::AtLimit);
+    if block.is_some() || (none_free && full) {
+        let way = WayOn::of(store, &role, terminal, block.as_ref())?;
+        return Ok(AfterStop {
+            no_account: true,
+            goes_on: way.goes_on,
+            until: way.until,
+        });
     }
+    let goes_on = match store.generation(terminal, row.generation)? {
+        Some(ended) => duty::brings_back(store, &role, &ended)?,
+        None => false,
+    };
+    Ok(AfterStop {
+        no_account: false,
+        goes_on,
+        until: own.and_then(|own| own.until),
+    })
 }
 
 /// Start-up: the previous core can have ended between such a stop and its notice, while it still

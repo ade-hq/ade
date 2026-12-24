@@ -103,6 +103,11 @@ async fn a_recovery_that_waits_for_a_hold_names_its_end_and_no_old_one() {
     waits_for(&core, "limit").await;
     two_looks(&core).await;
     assert!(says_now(&core, &worker.work, Some(free), true));
+    person_hears_the_same(
+        &core,
+        &worker.started["terminal"],
+        &worker.work.ended(&core),
+    );
 
     lift(&core, &pair.project, &held).await;
     says(&core, &worker.work, "after the hold", Some(reset), true).await;
@@ -125,6 +130,11 @@ async fn a_recovery_that_waits_for_its_own_reset_leaves_nothing_behind_at_its_en
         waits_for(&core, "limit").await;
         two_looks(&core).await;
         assert!(says_now(&core, &worker.work, Some(reset), true));
+        person_hears_the_same(
+            &core,
+            &worker.started["terminal"],
+            &worker.work.ended(&core),
+        );
 
         if gives_up {
             deadline_passes(&core);
@@ -148,6 +158,11 @@ async fn without_a_recovery_the_work_names_a_hold_only_while_it_stands() {
     pair.first.reading(&core, 100, now() + 3 * HOUR);
     check_gates(&core, &pair.project);
     says(&core, &worker.work, "at the stop", Some(free), false).await;
+    person_hears_the_same(
+        &core,
+        &worker.started["terminal"],
+        &worker.work.ended(&core),
+    );
     lift(&core, &pair.project, &held).await;
     says_that_the_wait_is_over(&core, &worker.work).await;
 

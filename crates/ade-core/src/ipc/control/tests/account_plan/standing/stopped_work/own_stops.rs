@@ -102,6 +102,7 @@ async fn told_once_for_good(
     }
     let notice = work.notice("worker", what, at, until, at);
     work.told_once(core, &record, &notice);
+    person_hears_the_same(core, terminal, &record);
     core.restart();
     two_looks(core).await;
     work.told_once(core, &record, &notice);

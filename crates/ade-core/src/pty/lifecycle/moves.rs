@@ -1467,11 +1467,11 @@ impl Manager {
                             Some(block.evidence),
                             block.skipped,
                         );
-                        let goes_on = self.stays_down(service, shared_store, &row.id);
+                        let after = self.told_down(service, shared_store, &row.id, true);
                         if let Some(agent) =
                             process.as_ref().and_then(|running| running.agent.as_ref())
                         {
-                            agent.gate_stopped(service, &Stopped::NoSuccessor, goes_on);
+                            agent.gate_stopped(service, &Stopped::NoSuccessor, &after);
                         }
                         waits?;
                     }

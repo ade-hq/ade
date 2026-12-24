@@ -28,7 +28,7 @@ use crate::{
 
 mod own;
 mod way_on;
-pub(crate) use own::{goes_on, own_stop, untold};
+pub(crate) use own::{AfterStop, after_stop, own_stop, untold};
 use way_on::WayOn;
 pub(crate) use way_on::account_follows;
 

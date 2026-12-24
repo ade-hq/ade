@@ -1,7 +1,11 @@
 //! What the person reads when the core itself stops an agent (accounts.md 4.4).
 
+use std::fmt::Display;
+
+use chrono::{DateTime, Datelike, TimeZone};
+
 use super::Language;
-use crate::wire::accounts::LimitGateKind;
+use crate::{tasks::ended::AfterStop, wire::accounts::LimitGateKind};
 
 /// Why the core stopped an agent.
 pub(crate) enum Stopped<'a> {
@@ -14,28 +18,52 @@ pub(crate) enum Stopped<'a> {
 }
 
 impl Stopped<'_> {
-    pub(crate) fn text(&self, goes_on: bool, language: Language) -> String {
-        let why = match language {
-            Language::English => self.english(),
-            Language::Russian => self.russian(),
+    /// `now` has the time zone that the person reads the time in.
+    pub(crate) fn text<Tz: TimeZone>(
+        &self,
+        after: &AfterStop,
+        now: &DateTime<Tz>,
+        language: Language,
+    ) -> String
+    where
+        Tz::Offset: Display,
+    {
+        let at = after
+            .until
+            .as_deref()
+            .and_then(|until| clock(until, now, language));
+        let (english, russian): (String, String) = match at {
+            // An overloaded model gives one more try, also after the account left the plan.
+            Some(at) if after.no_account && after.goes_on => (
+                format!("adehq will try again after {at}."),
+                format!("adehq попробует снова после {at}."),
+            ),
+            _ if matches!(self, Self::Removed(_)) => (
+                "It does not go on by itself: start it on another account.".into(),
+                "Сам не продолжит: запустите его на другом аккаунте.".into(),
+            ),
+            Some(at) if after.goes_on => (
+                format!("adehq goes on by itself after {at}."),
+                format!("adehq продолжит сам после {at}."),
+            ),
+            // The end of a hold is not a reset.
+            Some(at) if !after.no_account => (
+                format!("It does not go on by itself: start it again after the reset at {at}."),
+                format!("Сам не продолжит: запустите его снова после сброса в {at}."),
+            ),
+            _ if after.goes_on => (
+                "adehq goes on by itself when there is room.".into(),
+                "adehq продолжит сам, когда появится место.".into(),
+            ),
+            _ => (
+                "It does not go on by itself: start it again when there is room.".into(),
+                "Сам не продолжит: запустите его снова, когда появится место.".into(),
+            ),
         };
-        let next = match (self, goes_on, language) {
-            (Self::Removed(_), _, Language::English) => {
-                "It does not go on by itself: start it on another account."
-            }
-            (Self::Removed(_), _, Language::Russian) => {
-                "Сам не продолжит: запустите его на другом аккаунте."
-            }
-            (_, true, Language::English) => "adehq goes on by itself when there is room.",
-            (_, true, Language::Russian) => "adehq продолжит сам, когда появится место.",
-            (_, false, Language::English) => {
-                "It does not go on by itself: start it again when there is room."
-            }
-            (_, false, Language::Russian) => {
-                "Сам не продолжит: запустите его снова, когда появится место."
-            }
-        };
-        format!("{why}. {next}")
+        match language {
+            Language::English => format!("{}. {english}", self.english()),
+            Language::Russian => format!("{}. {russian}", self.russian()),
+        }
     }
 
     fn english(&self) -> String {
@@ -85,4 +113,37 @@ impl Stopped<'_> {
         };
         format!("Остановлен в конце хода: {why}")
     }
+}
+
+/// "04:30" today and "Dec 28, 04:30" on another day, as the window writes a time.
+fn clock<Tz: TimeZone>(until: &str, now: &DateTime<Tz>, language: Language) -> Option<String>
+where
+    Tz::Offset: Display,
+{
+    const MONTHS: [&str; 12] = [
+        "янв.",
+        "февр.",
+        "мар.",
+        "апр.",
+        "мая",
+        "июн.",
+        "июл.",
+        "авг.",
+        "сент.",
+        "окт.",
+        "нояб.",
+        "дек.",
+    ];
+    let at = DateTime::parse_from_rfc3339(until)
+        .ok()?
+        .with_timezone(&now.timezone());
+    let time = at.format("%H:%M");
+    Some(if at.date_naive() == now.date_naive() {
+        time.to_string()
+    } else {
+        match language {
+            Language::English => at.format("%b %-d, %H:%M").to_string(),
+            Language::Russian => format!("{} {}, {time}", at.day(), MONTHS[at.month0() as usize]),
+        }
+    })
 }
