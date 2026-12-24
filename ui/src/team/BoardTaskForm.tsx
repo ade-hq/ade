@@ -1,11 +1,13 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
   onCleanup,
   onSettled,
+  untrack,
 } from "solid-js";
 import { newOpId } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
@@ -25,21 +27,12 @@ import {
 } from "./board";
 import { TeamBack } from "./parts";
 import { createAnswerView } from "../core/parts";
+import { keepNewTask, keptNewTask, type Unsaved } from "./kept-task";
 import type { TeamSession } from "./session";
 import { completedSprintForDoneTask, sprintOptions } from "./sprints";
 import { isClosed, type Task } from "./team-source";
 
 const text = strings.team.board;
-
-/** What was typed in a form its page took away. */
-interface Unsaved {
-  initial: BoardDraft;
-  draft: BoardDraft;
-  /** A person's name not added yet. */
-  person: string;
-  /** Whether the owner chose the sprint, or it came with the form. */
-  sprintChosen: boolean;
-}
 
 /** By task id, "" for a new one. The session outlives the page. */
 const unsaved = new WeakMap<TeamSession, Map<string, Unsaved>>();
@@ -53,6 +46,8 @@ function unsavedOf(session: TeamSession) {
 export function BoardTaskForm(props: {
   session: TeamSession;
   task?: Task;
+  /** The project of a new task, whose text also outlives a page loaded again. */
+  newIn?: string;
   sprintId?: string;
   onCancel: () => void;
   onSaved: (key: string) => void;
@@ -60,7 +55,13 @@ export function BoardTaskForm(props: {
   const original = props.task;
   const forms = unsavedOf(props.session);
   const formKey = original?.id ?? "";
-  const left = forms.get(formKey);
+  const newIn = untrack(() => props.newIn);
+  const keep = (now: Unsaved | undefined, open: boolean) => {
+    if (newIn !== undefined) keepNewTask(newIn, now, open);
+  };
+  const left =
+    forms.get(formKey) ??
+    (newIn === undefined ? undefined : keptNewTask(newIn));
   // An edit goes on from the task it began with, so it sends its own changes.
   const initial = left?.initial ?? boardDraft(original);
   const start = left?.draft ?? {
@@ -92,9 +93,9 @@ export function BoardTaskForm(props: {
   const finish = () => {
     finished = true;
     forms.delete(formKey);
+    keep(undefined, false);
   };
-  onCleanup(() => {
-    if (finished) return;
+  const typed = (): Unsaved | undefined => {
     const draft: BoardDraft = {
       title: title(),
       body: body(),
@@ -105,14 +106,20 @@ export function BoardTaskForm(props: {
       sprint: sprint(),
       assignees: assignees(),
     };
-    const typed =
-      person().trim() ||
+    return person().trim() ||
       (["title", "body", "labels", "pullRequest"] as const).some(
         (field) => draft[field] !== initial[field],
-      );
-    if (typed)
-      forms.set(formKey, { initial, draft, person: person(), sprintChosen });
+      )
+      ? { initial, draft, person: person(), sprintChosen }
+      : undefined;
+  };
+  createEffect(typed, (now) => keep(now, true));
+  onCleanup(() => {
+    if (finished) return;
+    const now = untrack(typed);
+    if (now) forms.set(formKey, now);
     else forms.delete(formKey);
+    keep(now, false);
   });
   const ids = {
     title: createUniqueId(),
@@ -469,6 +476,7 @@ export function BoardTaskForm(props: {
 
 export function NewBoardTask(props: {
   session: TeamSession;
+  projectId: string;
   sprintId?: string;
   backLabel: string;
   onBack: () => void;
@@ -484,6 +492,7 @@ export function NewBoardTask(props: {
       </header>
       <BoardTaskForm
         session={props.session}
+        newIn={props.projectId}
         sprintId={props.sprintId}
         onCancel={props.onBack}
         onSaved={props.onCreated}

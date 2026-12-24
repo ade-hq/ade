@@ -1,5 +1,6 @@
 // ADE-696: what was typed and not sent yet is there when the page is loaded
 // again, for the thing it belongs to only, and gone once it is sent or cancelled.
+import { createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { noAnswer, type AnswerDraft } from "../dialogue/agent-question";
 import {
@@ -7,6 +8,9 @@ import {
   keepAnswers,
   keptAnswers,
 } from "../dialogue/kept-answers";
+import { boardDraft } from "../team/board";
+import { keepNewTask, keptNewTask, newTaskWasOpen } from "../team/kept-task";
+import { createReplaceDraft } from "./start-draft";
 
 /** As the browser's: the stored keys are the object's own. */
 class Stored {
@@ -72,4 +76,122 @@ test.each([
 ])("a question starts without answers on %s", (_, saved) => {
   stored.setItem("ade.answers.v1.one.tab.first", saved);
   expect(keptAnswers({ id: "tab", project_id: "one" }, "first")).toEqual([]);
+});
+
+test("a new task comes back to its own board until it is saved or cancelled", () => {
+  const initial = boardDraft();
+  const unsaved = {
+    initial,
+    draft: { ...initial, title: "Check the receipt", body: "The date" },
+    person: "Accountant",
+    sprintChosen: true,
+  };
+  keepNewTask("one", unsaved, true);
+  expect(keptNewTask("one")).toEqual(unsaved);
+  expect(newTaskWasOpen("one")).toBe(true);
+  expect(keptNewTask("two")).toBeUndefined();
+  expect(newTaskWasOpen("two")).toBe(false);
+
+  // Left with «Назад»: the board is shown, and the text waits for its form.
+  keepNewTask("one", unsaved, false);
+  expect(newTaskWasOpen("one")).toBe(false);
+  expect(keptNewTask("one")).toEqual(unsaved);
+
+  keepNewTask("one", undefined, false);
+  expect(Object.keys(stored)).toEqual([]);
+});
+
+/** One load of the project's page; its header shows the form that is open there. */
+function load(form: string, session: string | null, projectId = "one") {
+  const page = createRoot((leave) => {
+    const draft = createReplaceDraft(projectId);
+    const show = () => {
+      const fields = draft.fields(() => ({
+        client: "claude_code" as const,
+        account: "a",
+        model: "",
+        effort: "",
+      }));
+      draft.keep(() => ({
+        generation: Number(form.slice(form.lastIndexOf(":") + 1)),
+        session,
+      }));
+      return fields;
+    };
+    const fields = draft.isOpen(form, session) ? show() : undefined;
+    return { draft, fields, leave, show };
+  });
+  flush();
+  return page;
+}
+
+/** The person opens the form there. */
+function openForm(form: string, session: string) {
+  const { draft, show } = load(form, session);
+  draft.open(form);
+  const page = createRoot((leave) => ({ draft, leave, fields: show() }));
+  flush();
+  return page;
+}
+
+/** A page that went with a note in the open form of the first generation. */
+function leaveNote(note: string, place = "terminals") {
+  const { draft, fields, leave } = openForm(`${place}:role:1`, "s");
+  fields.ownerNote[1](note);
+  fields.context[1]("new");
+  fields.confirm[1](false);
+  draft.profile.language[1]("en");
+  flush();
+  leave();
+}
+
+test("the note of a handover comes back with its form, for its role and project", () => {
+  leaveNote("Look at the export");
+  expect(load("terminals:role:1", "s", "two").fields).toBeUndefined();
+  expect(load("terminals:other:1", "s").fields).toBeUndefined();
+  expect(load("overview:role:1", "s").fields).toBeUndefined();
+
+  const { draft, fields } = load("terminals:role:1", "s");
+  expect(fields?.ownerNote[0]()).toBe("Look at the export");
+  expect(fields?.context[0]()).toBe("new");
+  expect(fields?.confirm[0]()).toBe(false);
+  expect(fields?.account[0]()).toBe("a");
+  expect(draft.profile.language[0]()).toBe("en");
+
+  // Sent or closed.
+  draft.close("terminals:role:1");
+  expect(Object.keys(stored)).toEqual([]);
+  expect(load("terminals:role:1", "s").fields).toBeUndefined();
+});
+
+test("the note stays with an agent that an update resumed, not with another one", () => {
+  leaveNote("Look at the export");
+  const resumed = load("terminals:role:2", "s");
+  expect(resumed.fields?.ownerNote[0]()).toBe("Look at the export");
+  resumed.leave();
+  leaveNote("Look at the export");
+  expect(load("terminals:role:2", "new").fields).toBeUndefined();
+  expect(Object.keys(stored)).toEqual([]);
+});
+
+test("the tab whose form has come back keeps it, another tab closes it", () => {
+  leaveNote("Look at the export");
+  const { draft, fields } = load("terminals:role:1", "s");
+  expect(fields).toBeDefined();
+  // The page showed another tab first, and the person chose this one.
+  draft.leaveTab("role");
+  expect(draft.isOpen("terminals:role:1")).toBe(true);
+  draft.leaveTab("other");
+  expect(draft.isOpen("terminals:role:1")).toBe(false);
+  expect(Object.keys(stored)).toEqual([]);
+});
+
+test("a form opened anew starts empty and takes the place of the kept one", () => {
+  leaveNote("Look at the export", "overview");
+  const { draft, fields } = openForm("terminals:other:1", "t");
+  expect(fields.ownerNote[0]()).toBe("");
+  expect(draft.profile.language[0]()).toBeUndefined();
+  expect(Object.keys(stored)).toEqual([
+    "ade.replaceForm.v1.one.terminals:other",
+  ]);
 });

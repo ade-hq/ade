@@ -1,8 +1,10 @@
 // What a person has chosen in a form that starts an agent (ADE-670). The page
 // keeps it outside the form, which leaves the page without a connection and on
 // another tab. A start or closing the form ends it. `kept-forms.ts` stores the
-// start form and «Добавить роль» for a page that is loaded again.
-import { createSignal, untrack, type Signal } from "solid-js";
+// start form and «Добавить роль» for a page that is loaded again, and «Заменить
+// агента» is stored here.
+import { createEffect, createSignal, untrack, type Signal } from "solid-js";
+import { keepEntry, keptKeys, readKept, record } from "./kept-entry";
 import type { ClientPick, ModelNames } from "./launch-account";
 import type { RoleLaunchDefaults } from "./CoreRoleForm";
 import type {
@@ -140,32 +142,112 @@ type ReplaceValues = {
   ownerNote: string;
 };
 
+type ReplaceProfile = Pick<StartValues, "sandbox" | "language" | "permission">;
+
+/** The agent that a replacement form is for: a resumed one goes on with its session. */
+type ReplacedAgent = { generation: number; session: string | null };
+
+const valuesOf = <Values extends object>(draft: Draft<Values>) =>
+  Object.fromEntries(
+    Object.entries(draft).flatMap(([name, field]) =>
+      typeof field === "function"
+        ? []
+        : [[name, (field as Signal<unknown>)[0]()]],
+    ),
+  );
+
+// A page loaded again can be a newer version: fields of another shape need a new number.
+const replaceKeys = (projectId: string) => `ade.replaceForm.v1.${projectId}.`;
+
+/** The place of a header and its role, without the generation. */
+const placeOf = (form: string) => form.slice(0, form.lastIndexOf(":"));
+
 /**
  * What stands in the open «Заменить агента». The header that shows the form
  * leaves the page without a connection; the form is open again with it, until
  * the person closes it, chooses another tab or the agent is replaced (ADE-673).
+ * With a project the form is also there when the page is loaded again (ADE-696).
  */
-export function createReplaceDraft() {
+export function createReplaceDraft(projectId?: string) {
+  const keys = projectId === undefined ? undefined : replaceKeys(projectId);
   let open: string | undefined;
   let fields: Draft<ReplaceValues> | undefined;
-  const profile = createDraft<
-    Pick<StartValues, "sandbox" | "language" | "permission">
-  >({ sandbox: undefined, language: undefined, permission: undefined });
+  /** The form of the page before this one, until its header asks for it. */
+  let left = keys === undefined ? undefined : readLeft(keys);
+  let saved: Partial<ReplaceValues> = {};
+  const profile = createDraft<ReplaceProfile>(
+    { sandbox: undefined, language: undefined, permission: undefined },
+    left?.profile,
+  );
+  const drop = (form: string) => {
+    if (keys !== undefined) keepEntry(keys + placeOf(form), undefined);
+  };
   return {
     profile,
-    /** `form` is the place of the header, its role and the generation. */
-    isOpen: (form: string) => open === form,
+    /**
+     * `form` is the place of the header, its role and the generation. An update
+     * of adehq ends the agent and resumes it as the next generation, so a page
+     * loaded again also knows the agent by its session.
+     */
+    isOpen(form: string, session: string | null = null) {
+      if (open === form) return true;
+      if (!left || placeOf(form) !== left.place) return false;
+      const { agent, fields: values } = left;
+      left = undefined;
+      if (
+        form !== `${placeOf(form)}:${agent.generation}` &&
+        (session === null || session !== agent.session)
+      ) {
+        drop(form);
+        return false;
+      }
+      open = form;
+      saved = values;
+      return true;
+    },
     open(form: string) {
+      // One form is open at a time, so this one takes the place of any other.
+      if (keys !== undefined)
+        for (const key of keptKeys(keys)) keepEntry(key, undefined);
+      left = undefined;
+      saved = {};
       open = form;
       fields = undefined;
       profile.clear();
     },
     close(form: string) {
-      if (open === form) open = undefined;
+      drop(form);
+      if (open !== undefined && placeOf(open) === placeOf(form))
+        open = undefined;
     },
-    /** Another tab of «Терминалы» is chosen: the form goes with its header. */
-    leaveTab() {
-      if (open?.startsWith("terminals:")) open = undefined;
+    /**
+     * Another tab of «Терминалы» is chosen: the form goes with its header. The
+     * one of role `to` has just come back there after the page was loaded.
+     */
+    leaveTab(to?: string) {
+      if (
+        !open?.startsWith("terminals:") ||
+        placeOf(open) === `terminals:${to}`
+      )
+        return;
+      drop(open);
+      open = undefined;
+    },
+    /** Stores the open form as it changes, for a page that is loaded again. */
+    keep(agent: () => ReplacedAgent) {
+      if (keys === undefined) return;
+      createEffect(
+        () =>
+          fields &&
+          JSON.stringify({
+            agent: agent(),
+            fields: valuesOf(fields),
+            profile: valuesOf(profile),
+          }),
+        (now) => {
+          if (open !== undefined) keepEntry(keys + placeOf(open), now);
+        },
+      );
     },
     /** `start` is what the form opens with. */
     fields(
@@ -174,16 +256,33 @@ export function createReplaceDraft() {
         "client" | "account" | "model" | "effort"
       >,
     ) {
-      return (fields ??= createDraft<ReplaceValues>({
-        picked: undefined,
-        context: undefined,
-        when: undefined,
-        note: undefined,
-        confirm: undefined,
-        ownerNote: "",
-        ...start(),
-      }));
+      return (fields ??= createDraft<ReplaceValues>(
+        {
+          picked: undefined,
+          context: undefined,
+          when: undefined,
+          note: undefined,
+          confirm: undefined,
+          ownerNote: "",
+          ...start(),
+        },
+        saved,
+      ));
     },
+  };
+}
+
+function readLeft(keys: string) {
+  const [key] = keptKeys(keys);
+  const form = key === undefined ? undefined : readKept(key);
+  if (key === undefined || !form || !record(form.agent)) return undefined;
+  return {
+    place: key.slice(keys.length),
+    agent: form.agent as ReplacedAgent,
+    fields: (record(form.fields) ? form.fields : {}) as Partial<ReplaceValues>,
+    profile: (record(form.profile)
+      ? form.profile
+      : {}) as Partial<ReplaceProfile>,
   };
 }
 

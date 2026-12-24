@@ -34,7 +34,7 @@ import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
 import { createKeptForms } from "../core/kept-forms";
 import { closeWhenStarted } from "../core/sent-role";
-import { createHandDraft } from "../core/start-draft";
+import { createHandDraft, createReplaceDraft } from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { createSingleStartSelection } from "../core/start-selection";
@@ -146,7 +146,13 @@ export function ProjectPage(props: {
   // The team panels hand over how to open a task or an agent in them.
   let openTeam: ((target: TeamTarget) => void) | undefined;
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
-  const terminals = core && createProjectTerminals(core, () => projectId);
+  const terminals =
+    core &&
+    createProjectTerminals(
+      core,
+      () => projectId,
+      createReplaceDraft(projectId),
+    );
   /** What stands in the forms that start an agent. */
   const keptForms = createKeptForms(projectId);
   const [chosenSingleClient, setSingleClient] = createClientPick(

@@ -179,6 +179,10 @@ export function HandoverPanel(props: {
       effort: chosen().effort ?? "",
     })),
   );
+  props.draft.keep(() => ({
+    generation: props.terminal.generation,
+    session: agent().session.id,
+  }));
   const [client, setClient] = fields.client;
   const sameClient = () => client() === current();
   /** The account chosen; empty leaves the choice to the role and the order. */
