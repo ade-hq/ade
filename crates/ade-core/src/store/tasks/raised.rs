@@ -130,7 +130,7 @@ fn stuck(row: &Row<'_>) -> Result<Stuck, StoreError> {
         asker: row.get("asker")?,
         assignment_id: row.get("assignment")?,
         sent_at,
-        since: again_at.unwrap_or(sent_at),
+        since: sent_at,
         again_at,
         pm_at: pm.as_ref().map(|step| step.at),
         pm: pm.and_then(|step| step.pm),
@@ -163,7 +163,7 @@ const UNREAD_EVENTS: &str = concat!(
          json_extract(m.notice, '$.again_at') AS again_at, NULL AS asker,
          json_extract(m.notice, '$.assignment_id') AS assignment, ",
     raised_steps!(),
-    " FROM messages m INDEXED BY messages_inbox JOIN projects ON projects.id = m.project_id
+    " FROM messages m JOIN projects ON projects.id = m.project_id
      WHERE m.state IN ('queued', 'delivered') AND ",
     unread_event!(),
     "    AND projects.agent_mode != 'single' AND projects.removed_at IS NULL

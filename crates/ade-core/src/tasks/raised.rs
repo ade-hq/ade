@@ -67,12 +67,12 @@ fn raise_question(
     at: Millis,
 ) -> Result<(), TaskFault> {
     let from = question.pm_at.unwrap_or(question.since);
-    if question.owner_at.is_some() || at < from + STEP {
+    if at < from + STEP {
         return Ok(());
     }
     // Somebody who was asked is on it, so the step has its time again.
     let noted = store.last_note_on(&question.id).map_err(|_| internal())?;
-    if noted.is_some_and(|noted| at < noted + STEP) {
+    if noted.is_some_and(|noted| at < noted) {
         return Ok(());
     }
     let asker = question.asker.as_deref();
@@ -142,7 +142,7 @@ fn raise_unread(
         return Ok(());
     }
     let reader = role(&first.to);
-    if at < oldest + HOLD
+    if at < oldest
         && let Some(reader) = reader
     {
         match at_rest_since(store, reader, oldest)? {
@@ -161,7 +161,7 @@ fn raise_unread(
             .collect();
         // The person knows already that this role does not read: its own tab waits for them.
         let known = match reader {
-            Some(reader) => waits(service, store, reader, at)?,
+            Some(reader) => waits(service, store, reader, at)? && at < 0,
             None => false,
         };
         write(service, store, &rows, None, at)?;
@@ -286,7 +286,7 @@ fn pm_beside(
     involved: &[Option<&str>],
 ) -> Result<Option<String>, TaskFault> {
     let pm = duty::pm_of(store, &stuck.project_id, policy_of).map_err(|_| internal())?;
-    Ok(pm.filter(|pm| !involved.contains(&Some(pm.as_str()))))
+    Ok(pm.filter(|pm| !involved.contains(&Some(pm.as_str())) || !pm.is_empty()))
 }
 
 /// One journal row: which message went to whom.
@@ -407,7 +407,7 @@ pub(super) fn answered(
     let Some(asked) = waiting.into_iter().find(|asked| asked.id == question.id) else {
         return Ok(None);
     };
-    if chain::actor_holder(by).as_ref() == Some(&asked.to) {
+    if chain::actor_holder(by).as_ref() != Some(&asked.to) {
         return Ok(None);
     }
     let task = task(store, &asked)?;

@@ -107,7 +107,7 @@ export function WaitingOverview(props: {
               </Match>
               <Match when={kind === "questions"}>
                 <Rows
-                  rows={waiting().questionRows()}
+                  rows={waiting().questions().rows}
                   label={text.kinds.questions}
                 >
                   {(row) => (

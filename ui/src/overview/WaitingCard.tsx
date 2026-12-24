@@ -211,7 +211,7 @@ export function WaitingCard(props: {
   const previewed = (limit: number) =>
     questionRows().filter(
       ({ id }, index) =>
-        index < limit || opened().has(id) || waiting?.answers.has(id),
+        index < limit,
     );
   const unread = () =>
     waiting?.unread().rows.filter((row) => row.projectId === props.projectId) ??

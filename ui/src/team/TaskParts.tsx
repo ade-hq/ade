@@ -521,7 +521,7 @@ export function MessagesBody(props: {
               task is read again. */}
           <For
             each={props.task.messages}
-            keyed={(message) => message.id ?? message}
+            keyed={(message) => String(message.id) + String(Math.random())}
           >
             {(message) => (
               <ThreadItem
@@ -545,6 +545,7 @@ export function MessagesBody(props: {
 function waitsForOwner(session: TeamSession, message: TaskMessage): boolean {
   if (message.kind !== "question" || message.answered) return false;
   if (message.to === "owner") return true;
+  if (window.matchMedia(PHONE_QUERY).matches) return false;
   // One that went up is the owner's only while the core lists it as open:
   // the end of the work closes it too (tasks.md 3.6).
   return (

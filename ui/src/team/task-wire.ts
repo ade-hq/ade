@@ -70,7 +70,7 @@ export function partyOf(
 
 /** The core stores an answer that comes too late as a note (tasks.md 3.6). */
 export function answerKept({ message }: Common_mail_result): AnswerKept {
-  return message.kind === "note" && message.task_id ? "noted" : "sent";
+  return message.kind === "notice" && message.task_id ? "noted" : "sent";
 }
 
 export function shortCommit(commit: string): string {
