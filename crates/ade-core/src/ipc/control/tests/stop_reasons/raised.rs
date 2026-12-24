@@ -203,3 +203,32 @@ async fn a_notice_read_yesterday_has_the_time_of_the_fresh_session_and_an_unread
     assert_eq!(steps(&core, &notice), [pm(at + STEP)]);
     assert_eq!(told_pm(&core), 2);
 }
+
+/// Probe: the case as it was before the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_the_same_case_without_the_wait() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    team.starts(&core, "planner", "pm").await;
+
+    let agent = team.starts(&core, "read", "lead").await;
+    let (notice, _) = unread(&core, &mut team, &agent, "read", 0).await;
+    let read = agent.leads(&core, &team).await.inbox().await;
+    assert_eq!(ids(&read), slice::from_ref(&notice));
+    let state = || -> (String, Option<i64>) {
+        let read = "SELECT state, json_extract(notice, '$.again_at') FROM messages WHERE id = ?1";
+        core.db()
+            .query_row(read, [&notice], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+    };
+    sent(&core, &notice, now() - 10 * HOLD);
+    let before = now();
+    let agent = agent.comes_back(&core, &mut team, "new").await;
+    let (queued, again) = state();
+    let again = again.expect("the time it came once more");
+    assert_eq!(queued, "queued");
+    assert!((before..=now()).contains(&again));
+    tick(&core, now());
+    assert!(steps(&core, &notice).is_empty(), "nothing at once");
+    drop(agent);
+}
