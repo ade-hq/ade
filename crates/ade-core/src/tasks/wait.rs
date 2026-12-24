@@ -107,7 +107,8 @@ pub(crate) struct WorkWaits {
 /// Whether a wait is for the caller's mail alone. A role keeps such a wait open at all times
 /// (tasks.md 3.3), so it says nothing about the agent: neither that it works nor that it lives.
 pub(crate) fn listens(args: &EventWaitArgs) -> bool {
-    args.r#for
+    !args
+        .r#for
         .iter()
         .all(|target| matches!(target, TaskWaitFor::Mail))
 }

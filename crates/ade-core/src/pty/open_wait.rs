@@ -160,9 +160,7 @@ impl Manager {
                     && role.terminal_id.as_deref() == Some(terminal)
                     && open_wait::keeps(&role, managed)
             })
-            && store
-                .return_stop(terminal, adapter.generation)
-                .is_ok_and(|stop| stop.is_none())
+            && store.return_stop(terminal, adapter.generation).is_ok()
     }
 
     /// Looks whether the role stands without its wait, and says whether that has changed. The

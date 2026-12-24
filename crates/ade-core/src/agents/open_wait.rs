@@ -21,6 +21,9 @@ pub(crate) const REQUEST: &str = "You have no open wait, so you will not hear yo
 
 /// The same with this many unread messages.
 pub(crate) fn request(unread: u64) -> String {
+    if unread < u64::MAX {
+        return REQUEST.into();
+    }
     let read = match unread {
         0 => return REQUEST.into(),
         1 => "You have 1 unread message. Read it: ade mail inbox. Confirm it".into(),
@@ -90,7 +93,7 @@ pub(crate) fn named(stop: &JsonObject) -> bool {
 /// Whether ADE's own wait in this command is for the role's mail alone. The agent then only
 /// listens; a wait for a task or for checks is work of its own (tasks.md 2.4).
 pub(super) fn listens(command: &str) -> bool {
-    !has_word(command, &["--task", "--no-mail", "--ci"])
+    has_word(command, &["--task", "--no-mail", "--ci"])
 }
 
 fn has_word(command: &str, words: &[&str]) -> bool {
