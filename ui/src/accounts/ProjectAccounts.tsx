@@ -296,10 +296,8 @@ export function ProjectAccounts(props: {
     event.preventDefault();
     const current = draft();
     if (!current || !ready()) return;
-    const edited = editedAmount();
-    const field = document.activeElement;
     leaveAmount();
-    const done = await action.run(async () => {
+    await action.run(async () => {
       const settings = await props.actions.setProject({
         project_id: props.projectId,
         auto_move: saved()?.auto_move ?? false,
@@ -313,15 +311,6 @@ export function ProjectAccounts(props: {
       setSaved(settings);
       setDraft(undefined);
     });
-    // A refused save leaves the form open. A field that kept the focus gets no
-    // event of its own, so it goes back to the digits alone here.
-    if (
-      !done &&
-      edited !== undefined &&
-      field instanceof HTMLInputElement &&
-      field === document.activeElement
-    )
-      editAmount(edited, field);
   }
 
   const registered = (id: string) =>
@@ -670,6 +659,14 @@ export function ProjectAccounts(props: {
                                   onFocus={(event) =>
                                     editAmount(id, event.currentTarget)
                                   }
+                                  // After Enter the field keeps the focus.
+                                  onClick={(event) =>
+                                    editAmount(id, event.currentTarget)
+                                  }
+                                  onKeyDown={(event) => {
+                                    if (event.key !== "Enter")
+                                      editAmount(id, event.currentTarget);
+                                  }}
                                   onBlur={leaveAmount}
                                   onInput={(event) => {
                                     const amount = event.currentTarget.value;

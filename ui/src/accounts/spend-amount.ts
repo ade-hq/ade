@@ -35,10 +35,10 @@ const thousandsSpace = /[ \u00a0\u202f]/g;
 /** At least three digits after each space: «12 50» may be meant as «12,50». */
 const spacedAmount = /^\d+(?:[ \u00a0\u202f]\d{3,})+(?:[.,]\d*)?$/;
 
-/** The typed amount without the spaces around it and between its thousands. */
+/** The typed amount without the spaces between its thousands. */
 export function plainAmount(typed: string): string {
   const value = typed.trim();
-  return spacedAmount.test(value) ? value.replace(thousandsSpace, "") : value;
+  return spacedAmount.test(value) ? value.replace(thousandsSpace, "") : typed;
 }
 
 /**
@@ -48,15 +48,15 @@ export function plainAmount(typed: string): string {
 export function groupedAmount(typed: string, language: Language): string {
   const plain = plainAmount(typed);
   if (language !== "ru") return plain;
-  const [, whole, rest = ""] = /^(\d+)([.,]\d*)?$/.exec(plain) ?? [];
+  const [, whole, rest = ""] = /^(\d+)([.,]\d*)?$/.exec(plain.trim()) ?? [];
   return whole === undefined
-    ? plain
+    ? typed
     : `${whole.replace(/\B(?=(?:\d{3})+$)/g, "\u00a0")}${rest}`;
 }
 
 /** The typed amount in smallest units, or why it cannot be stored exactly. */
 export function readAmount(typed: string, currency: string): AmountReading {
-  const value = plainAmount(typed);
+  const value = plainAmount(typed).trim();
   if (value === "") return { problem: null };
   const [, whole, fraction = ""] = /^(\d+)(?:[.,](\d*))?$/.exec(value) ?? [];
   if (whole === undefined) return { problem: "format" };
