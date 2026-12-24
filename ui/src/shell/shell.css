@@ -577,7 +577,7 @@ button.primary .icon {
   display: grid;
   gap: var(--space-1);
   padding: var(--space-6) var(--space-4);
-  border: 1px dashed var(--border);
+  border: 1px dashed var(--glass-edge);
   border-radius: var(--radius);
   text-align: center;
 }
@@ -1018,7 +1018,7 @@ article.project-page > .back {
   display: grid;
   gap: var(--space-1);
   padding: var(--space-6) var(--space-4);
-  border: 1px dashed var(--border);
+  border: 1px dashed var(--glass-edge);
   border-radius: var(--radius);
   color: var(--text-muted);
   text-align: center;
@@ -1224,7 +1224,7 @@ article.project-page > .back {
 }
 
 .settings-group > * + * {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .settings-row-text,

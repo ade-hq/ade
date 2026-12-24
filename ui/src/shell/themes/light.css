@@ -89,7 +89,8 @@
 
   /* Glass: the top bar, quiet buttons and the edge between glass and what
      is under it. On a light page the glass is milky and its edge a faint
-     dark line. */
+     dark line. The lines between rows and the frames of cards are that edge
+     too; `--border` is for fields and buttons (ADE-608). */
   --glass-bar: rgb(255 255 255 / 0.7);
   --glass-button: rgb(22 26 40 / 0.05);
   --glass-button-hover: rgb(22 26 40 / 0.09);

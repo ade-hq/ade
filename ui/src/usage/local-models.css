@@ -58,7 +58,7 @@
 .local-models-list li {
   min-inline-size: 0;
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .local-models-list > p,
@@ -158,7 +158,7 @@
 .local-models-managed {
   margin-block: var(--space-2);
   padding-block: var(--space-2);
-  border-block: 1px solid var(--border);
+  border-block: 1px solid var(--glass-edge);
 }
 
 .local-models-managed h4 {

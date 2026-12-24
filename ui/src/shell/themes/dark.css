@@ -99,7 +99,8 @@
   --shadow-card: 0 1px 0 rgb(255 255 255 / 0.04) inset;
 
   /* Glass: the top bar, quiet buttons and the edge between glass and what
-     is under it. */
+     is under it. The lines between rows and the frames of cards are that
+     edge too; `--border` is for fields and buttons (ADE-608). */
   --glass-bar: rgb(22 22 30 / 0.55);
   --glass-button: rgb(255 255 255 / 0.08);
   --glass-button-hover: rgb(255 255 255 / 0.14);

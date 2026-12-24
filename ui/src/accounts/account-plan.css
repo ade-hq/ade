@@ -28,7 +28,7 @@
 
 .account-plan-row {
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
 }
 

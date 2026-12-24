@@ -747,7 +747,7 @@
 .ov-ci-run {
   flex-shrink: 0;
   padding-inline: var(--space-2);
-  border-inline: 1px solid var(--border);
+  border-inline: 1px solid var(--glass-edge);
   color: var(--text);
   font-family: var(--font-terminal);
   font-size: var(--text-xs);
@@ -1737,7 +1737,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-1) var(--space-4);
   padding-block: 0.625rem;
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1821,7 +1821,7 @@
   align-items: center;
   gap: var(--space-3);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1843,7 +1843,7 @@
   align-items: center;
   gap: var(--space-3);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1873,7 +1873,7 @@
   margin: 0;
   padding: var(--space-3) 0 0;
   border: 0;
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .settings-hint {
@@ -2007,7 +2007,7 @@
 .project-settings
   :is(.settings-row, .settings-switch)
   + :is(.settings-row, .settings-switch) {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .project-settings .settings-row {

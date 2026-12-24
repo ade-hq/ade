@@ -24,7 +24,7 @@
     / minmax(0, 1fr) auto;
   column-gap: var(--space-3);
   padding-block: var(--space-1);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .project-now-name,
@@ -169,7 +169,7 @@
 /* The projects without agents */
 
 .project-now-without {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .project-now-fold {

@@ -163,7 +163,7 @@
 /* The box holds the padding, so a clamped text shows no part of a fifth line. */
 .approval-text-box {
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.5rem;
   background: var(--surface);
 }
@@ -450,7 +450,7 @@
 }
 
 .control-item + .control-item {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .control-item-text {
