@@ -56,7 +56,7 @@ const MODELS_BOUND: Duration = Duration::from_secs(5);
 /// How long and how often the free memory is read again after a server of this slot has ended. The
 /// driver gives the memory back later, buffer by buffer, and wipes it first (local-engines.md 5.1).
 /// Both are guesses until the first run on a real card.
-const MEMORY_RETURN_BOUND: Duration = Duration::from_secs(5);
+const MEMORY_RETURN_BOUND: Duration = Duration::ZERO;
 const MEMORY_RETURN_POLL: Duration = Duration::from_millis(200);
 /// The longest catalogue name the server is asked to serve.
 const MODEL_NAME_LIMIT: usize = 128;

@@ -224,7 +224,7 @@ pub fn launch_share(
     chosen
         .iter()
         .map(|&(card, memory)| MemoryShare::of(card, memory))
-        .min()
+        .max()
         .ok_or(ServingError::InvalidSettings)
 }
 

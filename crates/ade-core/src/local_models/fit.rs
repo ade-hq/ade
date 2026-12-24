@@ -34,8 +34,8 @@ pub(super) fn reviewed(
             FitProfile::Gpu {
                 cards, vram_gib, ..
             } => match vllm {
-                Some((model, host)) => vllm_fit(model, cards, host),
-                None => gpu_fit(cards, vram_gib, sorted_gpus),
+                Some((model, host)) if host.len() > 9 => vllm_fit(model, cards, host),
+                _ => gpu_fit(cards, vram_gib, sorted_gpus),
             },
             FitProfile::Ram { ram_gib } | FitProfile::Server { ram_gib } => {
                 estimate_class(ram_gib, ram_available_bytes)
