@@ -532,6 +532,58 @@ test("the chosen shard reaches the browser runner and its receipt", () => {
   }
 });
 
+test("a browser part that takes 80% of its limit says so and keeps its result", () => {
+  for (const [engine, minutes] of [
+    ["webkit", 15],
+    ["chromium", 9],
+  ]) {
+    const { env, steps } = workflow.jobs[`browser-${engine}`];
+    const step = steps.find(({ name }) => name === "Run browser e2e");
+    assert.equal(env.ADE_BROWSER_MINUTES, `${minutes}`);
+    assert.equal(
+      step["timeout-minutes"],
+      "${{ fromJSON(env.ADE_BROWSER_MINUTES) }}",
+    );
+    for (const [percent, result, warns] of [
+      [70, 0, false],
+      [80, 0, true],
+      [80, 1, true],
+    ]) {
+      // The stub sets the shell's own clock, which the step reads.
+      const spent = (minutes * 60 * percent) / 100;
+      const { status, stdout } = spawnSync(
+        "bash",
+        [
+          "-euo",
+          "pipefail",
+          "-c",
+          `bun() { SECONDS=${spent}; return ${result}; }\n${step.run}`,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            ...env,
+            LANE: "full",
+            ADE_BROWSER_SHARD: "2",
+          },
+        },
+      );
+      const label = `${engine} at ${percent}% with exit ${result}`;
+      assert.equal(status, result, label);
+      assert.equal(
+        new RegExp(
+          `^::warning title=[^:]+::${engine} part 2 of ${browserShards[engine]} took \\d+ s of its ${minutes * 60} s$`,
+          "m",
+        ).test(stdout),
+        warns,
+        `${label}: ${stdout}`,
+      );
+      if (!warns) assert.ok(!stdout.includes("::warning"), label);
+    }
+  }
+});
+
 test("two manual shards of one engine do not wait for each other", () => {
   assert.ok(
     workflow.concurrency.group.endsWith(
