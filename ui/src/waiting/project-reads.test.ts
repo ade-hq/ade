@@ -256,6 +256,76 @@ test("a change during a read is read after it", async () => {
   reads.close();
 });
 
+test("what a return left out is listed past the merge, until the person has seen it", async () => {
+  const at = "2026-12-24T06:00:00.000Z";
+  const items = ["Export: no access to the storage"];
+  const task = (more: object) => ({
+    id: taskId,
+    project_id: projectId,
+    state: "open",
+    title: "Search",
+    ...more,
+  });
+  let listed: object[] = [];
+  const core = fakeCore({
+    "mail.list": () => ({ messages: [], next: null }),
+    "task.list": (args) => ({
+      tasks: args.not_done && args.state === "all" ? listed : [],
+      next: null,
+    }),
+  });
+  const reads = openProjectReads(
+    core.client,
+    projectId,
+    { proposals: false, tasks: true, notDone: true },
+    queues(),
+  );
+  const shown = () => {
+    const { state, rows } = reads.notDone!.latest();
+    return [state, ...rows.map((row) => [row.state, row.not_done?.items])];
+  };
+  const publish = (changed: object) =>
+    core.publish("task.updated", { task: changed, event: null });
+  await expect.poll(shown).toEqual(["ready"]);
+
+  const returned = task({ not_done: { items, at } });
+  listed = [returned];
+  publish(returned);
+  await expect.poll(shown).toEqual(["ready", ["open", items]]);
+
+  // Another change of the task asks for nothing, the merge neither.
+  const asked = () => core.asked.filter((op) => op === "task.list").length;
+  const before = asked();
+  const merged = task({ state: "closed", not_done: { items, at } });
+  publish({ ...returned, status: "waiting" });
+  expect(asked()).toBe(before);
+  publish(merged);
+  expect(shown()).toEqual(["ready", ["open", items]]);
+
+  listed = [];
+  publish({ ...merged, not_done: { items, at, seen_at: at } });
+  await expect.poll(shown).toEqual(["ready"]);
+  reads.close();
+});
+
+test("a core without «not done» is not asked for it", async () => {
+  const core = fakeCore({
+    "mail.list": () => ({ messages: [], next: null }),
+    "task.list": (args) =>
+      args.not_done ? undefined : { tasks: [], next: null },
+  });
+  const reads = openProjectReads(
+    core.client,
+    projectId,
+    { proposals: false, tasks: true, notDone: false },
+    queues(),
+  );
+  await expect.poll(() => reads.tasks?.latest().state).toBe("ready");
+  expect(reads.notDone).toBeNull();
+  expect(core.asked.filter((op) => op === "task.list")).toHaveLength(1);
+  reads.close();
+});
+
 /** A project with one task at the step `merge`, as `now` says it stands. */
 function mergeCore(now: { ready: boolean; ci: string }) {
   const task = () => ({

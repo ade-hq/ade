@@ -542,6 +542,8 @@ export type WaitingFixture = {
    */
   threadAnswers?: boolean;
   tasks: Common_TaskDetail[];
+  /** The core knows what returns left out (strictness.md 6). */
+  notDone?: boolean;
   /** `task.events` by task id; a task without them has none. */
   events?: Record<string, Common_TaskEvent[]>;
   /** `merge.check` by task id. */
@@ -983,6 +985,7 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.available ? ["control"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
+    ...(waiting?.notDone ? ["not_done"] : []),
     ...(setup.createProject ? ["create_project"] : []),
     ...(setup.usageLimits ? ["usage"] : []),
     ...(setup.planPreviews ? ["account_plan"] : []),
@@ -1171,8 +1174,33 @@ function controlBridge(setup: BridgeSetup) {
             input_part,
           });
       }
-      case "task.list":
-        return () => reply(id, { tasks: ofProject(waiting.tasks), next: null });
+      case "task.list": {
+        const tasks = ofProject(waiting.tasks).filter(
+          ({ not_done }) =>
+            !args.not_done || (not_done?.items?.length && !not_done.seen_at),
+        );
+        return () => reply(id, { tasks, next: null });
+      }
+      case "task.not_done.seen": {
+        requests.push({ op, args });
+        const task = waiting.tasks.find((item) => item.id === args.task_id);
+        if (!task?.not_done) return () => refuse(id, "not_found");
+        const at = new Date().toISOString();
+        task.not_done.seen_at = at;
+        publish("task.updated", {
+          task,
+          event: {
+            n: 1,
+            task_id: task.id,
+            project_id: task.project_id,
+            kind: "updated",
+            by: { kind: "owner" },
+            at,
+            data: { fields: ["not_done.seen_at"] },
+          },
+        });
+        return () => reply(id, { task });
+      }
       case "task.get": {
         const { task_id } = args.task as { task_id: string };
         const task = waiting.tasks.find((item) => item.id === task_id);

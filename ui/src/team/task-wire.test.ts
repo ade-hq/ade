@@ -201,6 +201,20 @@ describe("checksOf", () => {
     expect(summaryTask(summary, keys).ciStanding).toBeNull();
   });
 
+  test("what the returns left out stays on the row of the task", () => {
+    const keys = { key: () => null };
+    const summary = detail("passed", []);
+    const not_done = {
+      items: ["Export: no access to the storage"],
+      assignment_id: "01a254bc-f780-7006-8006-5eed00000009",
+      at,
+    };
+    expect(summaryTask({ ...summary, not_done }, keys).notDone).toEqual(
+      not_done,
+    );
+    expect(summaryTask(summary, keys).notDone).toBeUndefined();
+  });
+
   test("a project that needs no checks has no checks part", () => {
     expect(checksOf(detail("none", [receipt("gate", 1)]), rules("gate"))).toBe(
       null,

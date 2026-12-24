@@ -1980,6 +1980,34 @@ mod tests {
     }
 
     #[test]
+    fn a_filled_v34_store_gets_only_the_empty_column_for_what_a_return_left_out() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let old = {
+            let connection = populated_profile_store(paths, 34);
+            connection
+                .execute_batch(
+                    "INSERT INTO tasks (id,project_id,key,title,kind,body,words,state,last_step,
+                         created_by,created_at,opened_at,updated_at)
+                     VALUES ('k','p','SHOP-1','Search','implementation','Body',
+                         '[{\"text\":\"With an export\"}]','open','worker','{\"kind\":\"core\"}',1,1,1);",
+                )
+                .unwrap();
+            table_rows(&connection)
+        };
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_table_rows(&store.connection, 35, &old);
+        assert_eq!(
+            profile_rows(&store.connection, "SELECT not_done FROM tasks"),
+            vec![vec![rusqlite::types::Value::Null]]
+        );
+        let backups = assert_migration_backups(&store, &[(34, 35)]);
+        assert_stored_rows(&backups[0], 34, &old);
+    }
+
+    #[test]
     fn profile_history_preserves_v27_bindings_and_restores_the_verified_backup() {
         check_profile_history_upgrade(27);
     }

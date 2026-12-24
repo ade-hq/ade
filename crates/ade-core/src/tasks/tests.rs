@@ -33,6 +33,7 @@ use crate::{
 mod board;
 mod cleanup;
 mod mail;
+mod not_done;
 mod sprints;
 
 const BOUND: Duration = Duration::from_secs(8);
