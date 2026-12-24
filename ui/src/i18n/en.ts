@@ -1064,6 +1064,8 @@ export const en = {
       core_unreachable: "The adehq core could not start or is not responding",
       connection_closed: "Lost connection to the adehq core",
       not_connected: "No connection to the adehq core",
+      request_cut:
+        "The connection was lost. It is not known whether adehq did this: check before you repeat it.",
       unsupported: "The core does not support this action yet",
       not_ready: "The core is still starting",
       store_unavailable: "The core store is unavailable",

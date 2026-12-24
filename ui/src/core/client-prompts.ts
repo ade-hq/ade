@@ -2,6 +2,7 @@
 // 2.1.3). The core reads them again at every question and tells nothing when they change, so an
 // open form asks when what it would start changes and when the person comes back to the window.
 import { createEffect, createSignal, onCleanup } from "solid-js";
+import { notConnected } from "../data/start-reason";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { strings } from "../strings";
@@ -73,7 +74,10 @@ export function createClientPrompts(input: {
       };
       core.request("agent.client_prompts", JSON.parse(key) as Asked).then(
         ({ prompts }) => told(prompts),
-        (error: unknown) => told(promptsAfterRefusal(error)),
+        (error: unknown) => {
+          // Without a core there is no answer; the next connection asks again.
+          if (!notConnected(error)) told(promptsAfterRefusal(error));
+        },
       );
       return () => {
         active = false;

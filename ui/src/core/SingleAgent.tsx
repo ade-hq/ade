@@ -50,6 +50,7 @@ import type {
   Common_RolePermission,
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
+import { neverSent, notConnected } from "../data/start-reason";
 import { LimitRing } from "../overview/LimitRing";
 import type { Ring } from "../overview/limit-rings";
 import { Card, NoData } from "../overview/parts";
@@ -162,6 +163,11 @@ export function SingleAgent(props: {
   };
   const waiting = () => roleTab()?.waits ?? null;
   const away = useAway();
+  /** The card's own «нет данных» says already that there is no connection. */
+  const refusal = () => {
+    const error = props.controls.pageError();
+    return !client() && neverSent(error) ? null : error;
+  };
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
   const owner = () => {
@@ -277,7 +283,7 @@ export function SingleAgent(props: {
               what={strings.terminal[props.controls.activity()]}
             />
           </Show>
-          <Show when={props.controls.pageError()}>
+          <Show when={refusal()}>
             {(error) => (
               <div class="press-answer" ref={answer.place}>
                 <StartError
@@ -865,7 +871,8 @@ export function createSingleStartSelection(
       asked: asked(),
     }),
     ({ actions, client, chosen }) => {
-      // Account and plan events refresh the selection without clearing the rings.
+      // Account and plan events refresh the selection without clearing the
+      // rings, and so does the next connection to the same core (ADE-658).
       if (
         actions !== previousActions ||
         client !== previousClient ||
@@ -910,7 +917,8 @@ export function createSingleStartSelection(
           const { account } = await actions.resolve({ project_id, client });
           if (active) setSelection({ again, id: account.id });
         } catch (error) {
-          if (!active) return;
+          // Without a core there is no answer; the next connection asks again.
+          if (!active || notConnected(error)) return;
           if (error instanceof CoreError) {
             if (error.code === "no_account") {
               setSelection({

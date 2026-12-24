@@ -1,5 +1,5 @@
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../ipc/carriers";
 import { CoreClient, CoreError } from "../ipc/client";
 import { CoreHarness, type Request } from "../ipc/fake/harness";
@@ -16,6 +16,8 @@ import {
   toProject,
 } from "./core-source";
 import { createDemoSource } from "./demo-source";
+import { describeError } from "../core/errors";
+import { strings } from "../strings";
 
 const epoch = fixtureWelcome.core.instance_id;
 const at = "2026-12-09T00:00:00.000Z";
@@ -847,5 +849,114 @@ describe("core restart (ADE-10r)", () => {
       reason: "timeout",
     });
     silent.source.stop();
+  });
+});
+
+describe("what was read last, once this side closes the connection (ADE-658)", () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** A live window; `next` is what its next connection comes to. */
+  async function closing(next: () => Promise<CoreClient>) {
+    vi.useFakeTimers();
+    const core = new CoreHarness();
+    serve(core);
+    let connect = () => core.connect(welcomeOf(undefined));
+    const source = createCoreSource({
+      connect: () => connect(),
+      listRepositories: async () => [],
+    });
+    source.start();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    const before = source.core.terminalClient();
+    if (!before) throw new Error("The window is not live");
+    connect = next;
+    return { source, core, before };
+  }
+  const passed = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    flush();
+  };
+  const never = () => new Promise<CoreClient>(() => {});
+
+  it("stays for four seconds, and what is asked meanwhile is refused at once in words", async () => {
+    const { source, before } = await closing(never);
+    try {
+      before.close();
+      await passed(0);
+      expect(source.core.connection().state).toBe("connecting");
+      expect(source.core.terminalClient()).toBe(before);
+      const pressed: Promise<unknown>[] = [
+        source.core.registerProject("/x"),
+        before.request("core.status", {}),
+      ];
+      for (const asked of pressed) {
+        const refusal: unknown = await asked.catch((error: unknown) => error);
+        expect(describeError(refusal, true).text).toBe(
+          strings.core.errors.not_connected,
+        );
+      }
+      await passed(3_999);
+      expect(source.core.terminalClient()).toBe(before);
+      await passed(1);
+      expect(source.core.terminalClient()).toBeUndefined();
+      expect(source.core.connection().state).toBe("connecting");
+    } finally {
+      source.stop();
+    }
+  });
+
+  it("goes at once with a cause, of this connection or of the next one", async () => {
+    const cut = await closing(never);
+    try {
+      cut.core.disconnect();
+      await passed(0);
+      expect(cut.source.core.terminalClient()).toBeUndefined();
+    } finally {
+      cut.source.stop();
+    }
+    const refused = await closing(() =>
+      Promise.reject(new BridgeError("core_unreachable", "no endpoint")),
+    );
+    try {
+      refused.before.close();
+      await passed(900);
+      expect(refused.source.core.terminalClient()).toBe(refused.before);
+      await passed(100);
+      expect(refused.source.core.connection().state).toBe("failed");
+      expect(refused.source.core.terminalClient()).toBeUndefined();
+    } finally {
+      refused.source.stop();
+    }
+  });
+
+  it("stays until the same core has answered, and not past another one's welcome", async () => {
+    for (const same of [true, false]) {
+      // Its status is not answered yet.
+      const next = new CoreHarness();
+      const welcome = welcomeOf(undefined);
+      if (!same)
+        welcome.core.instance_id = "01a254bc-f780-7000-8000-00000000000b";
+      const { source, before } = await closing(() => next.connect(welcome));
+      try {
+        before.close();
+        await passed(1_000);
+        expect(next.requests.map(({ op }) => op)).toEqual(["core.status"]);
+        expect(source.core.terminalClient()).toBe(same ? before : undefined);
+        if (!same) continue;
+        serve(next);
+        next.onRequest?.(next.requests[0]!);
+        await passed(0);
+        expect(source.core.connection()).toEqual({ state: "live" });
+        const after = source.core.terminalClient();
+        expect(after).toBeDefined();
+        expect(after).not.toBe(before);
+        // The bound of the closed connection does not end the live one.
+        await passed(4_000);
+        expect(source.core.terminalClient()).toBe(after);
+      } finally {
+        source.stop();
+      }
+    }
   });
 });

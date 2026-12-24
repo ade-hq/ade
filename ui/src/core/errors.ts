@@ -3,6 +3,7 @@
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
 import { CoreBye, CoreError } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
+import { cutShort, neverSent } from "../data/start-reason";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
 import {
@@ -219,6 +220,9 @@ export function describeError(
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));
 
+  // The core said nothing, so there are no words of its own to add.
+  if (cutShort(error)) return { text: byCode("request_cut"), detail: null };
+  if (neverSent(error)) return { text: byCode("not_connected"), detail: null };
   if (plain) {
     const code =
       typeof error === "object" && error !== null && "code" in error
@@ -271,11 +275,7 @@ export function describeError(
   if (error instanceof CoreNotReady)
     return {
       text: byCode(
-        error.state === "degraded"
-          ? "store_unavailable"
-          : error.state === "disconnected"
-            ? "not_connected"
-            : "not_ready",
+        error.state === "degraded" ? "store_unavailable" : "not_ready",
       ),
       detail: error.message,
     };

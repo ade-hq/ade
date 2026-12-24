@@ -232,6 +232,7 @@ export function HandoverPanel(props: {
     () => !props.sandbox,
   );
   const targetOf = createReplaceTargets({
+    connection: props.controls.client,
     actions: () => (props.sandbox ? null : props.controls.accounts()),
     projectId: props.controls.projectId,
     roleId: () => agent().role_id,

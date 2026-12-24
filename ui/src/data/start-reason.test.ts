@@ -177,6 +177,35 @@ describe("why there is no core", () => {
     }
   });
 
+  it("keeps the cause of a connection that ends while the start waits for an answer", async () => {
+    const { source, tries, reasons } = controlled();
+    const ended = new BridgeEnded("eof", null);
+    let handlers: Parameters<Carrier["open"]>[0] | undefined;
+    const client = await CoreClient.connect({
+      open: async (own) => {
+        handlers = own;
+      },
+      send: async (text) => {
+        if (text.includes('"hello"'))
+          handlers?.frame(JSON.stringify(fixtureWelcome));
+        else handlers?.closed(ended);
+      },
+      close: () => {},
+    });
+    source.start();
+    try {
+      tries[0]?.resolve(client);
+      await vi.waitFor(() => {
+        flush();
+        expect(source.core.connection().state).toBe("failed");
+      });
+      expect(shown(source)?.error).toBe(ended);
+      expect(reasons).toEqual(["lost: Core connection ended (eof)"]);
+    } finally {
+      source.stop();
+    }
+  });
+
   it("says so when a connected core does not answer for 30 seconds", async () => {
     vi.useFakeTimers();
     const core = new CoreHarness();

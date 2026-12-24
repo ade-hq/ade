@@ -78,6 +78,8 @@ type Again = {
   close: () => void;
   /** Its next connection may open. */
   open: () => void;
+  /** When it closed the last one, by the page's clock. */
+  closed: number;
 };
 
 /**
@@ -124,10 +126,12 @@ function connectsAnew() {
       callback(raw);
     });
   bridge.invoke = async (command, args) => {
+    if (command === "core_close") again.closed = Date.now();
     if (command === "core_open" && opens++ > 0) await opened;
     return invoke(command, args);
   };
   const again: Again = {
+    closed: 0,
     close: () => {
       held = false;
     },
@@ -136,7 +140,7 @@ function connectsAnew() {
   Object.assign(window, { ADE_AGAIN: again });
 }
 
-const again = (page: Page, step: keyof Again) =>
+const again = (page: Page, step: "close" | "open") =>
   page.evaluate(
     (name) => (window as unknown as { ADE_AGAIN: Again }).ADE_AGAIN[name](),
     step,
@@ -408,6 +412,7 @@ for (const [language, width] of [
     test("a page that connects anew does not blame the account", async ({
       page,
     }, info) => {
+      await page.clock.install();
       await page.addInitScript(listenFor, text.away);
       await open(page, `/?project=${singleId}`, {}, connectsAnew);
       const badge = page
@@ -438,6 +443,8 @@ for (const [language, width] of [
       await expect(page.locator('[data-core="connecting"]')).toBeVisible({
         timeout: 10_000,
       });
+      // ADE-658: until then what was read last stands.
+      await page.clock.fastForward(4_000);
       await expect
         .soft(said)
         .toHaveText([text.unknown, text.singleUnknown, text.unknown]);
@@ -461,9 +468,92 @@ for (const [language, width] of [
       await expect(badge).not.toHaveText(text.away);
     });
 
+    // The bound is the same at every width and in every language and engine.
+    if (language === "ru" && width === 390)
+      test("a page that connects anew keeps what it read last for four seconds", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the bound");
+        await page.clock.install();
+        await open(page, `/?project=${singleId}`, {}, connectsAnew);
+        const card = page.locator(".single-agent-card");
+        const badge = page
+          .locator(".project-head .state-badge")
+          .filter({ visible: true });
+        // The agent's card, the line under it and «Лимиты агента».
+        const said = page.locator(
+          [
+            ".single-agent-card > :is(.single-agent-idle, .ov-empty)",
+            ".single-agent-waiting-none",
+            '[data-block="agent-limits"] :is(.ov-empty, .no-account)',
+          ].join(", "),
+        );
+        const known = ["", text.singleNothing, text.noAccount];
+        await card
+          .getByRole("button", { name: "Запустить агента", exact: true })
+          .click();
+        const start = card.getByRole("button", {
+          name: "Запустить Claude Code",
+          exact: true,
+        });
+        await expect(start).toBeEnabled();
+        await expect(said).toContainText(known);
+
+        // From here on only the case moves the page's clock.
+        await page.clock.pauseAt(
+          await page.evaluate(() => Date.now() + 10_000),
+        );
+        await again(page, "close");
+        await page.clock.runFor(2_000);
+        const strip = page.locator('[data-core="connecting"]');
+        await expect(strip).toBeVisible();
+        const passed = await page.evaluate(
+          () =>
+            Date.now() -
+            (window as unknown as { ADE_AGAIN: Again }).ADE_AGAIN.closed,
+        );
+        await page.clock.runFor(3_900 - passed);
+        await expect.soft(said).toContainText(known);
+        await expect.soft(badge).not.toHaveText(text.away);
+        // The open form did not ask the closed connection either.
+        await expect
+          .soft(card.getByText("Не удалось загрузить недавние сессии"))
+          .toHaveCount(0);
+        await frame(page, info.outputPath("ade-658-held-ru-390.png"));
+        // A press is answered at once, and its button stays.
+        await start.click({ timeout: 5_000 });
+        // The words are the whole answer, without the error's own line.
+        const answer = card.getByRole("alert");
+        await expect(answer).toHaveText("Нет связи с ядром adehq");
+        await expect(start).toBeEnabled();
+        await expect(said).toContainText(known);
+        await answer.scrollIntoViewIfNeeded();
+        await frame(page, info.outputPath("ade-658-pressed-ru-390.png"));
+
+        await page.clock.runFor(200);
+        await expect(said).toHaveText([
+          text.unknown,
+          text.singleUnknown,
+          text.unknown,
+        ]);
+        await expect(badge).toHaveText(text.away);
+        // «нет данных» says it in the same card now.
+        await expect(answer).toHaveCount(0);
+        await frame(page, info.outputPath("ade-658-after-4s-ru-390.png"));
+        await expect(strip).toBeVisible();
+
+        await page.clock.resume();
+        await again(page, "open");
+        await expect(said).toContainText(known);
+        await expect(badge).not.toHaveText(text.away);
+        await expect(answer).toHaveCount(0);
+      });
+
     test("a page that connects anew keeps the rows of the list", async ({
       page,
     }, info) => {
+      await page.clock.install();
       await open(page, "/", {}, connectsAnew);
       const list = page.locator(".rail .project-list");
       const rows = list.getByRole("listitem");
@@ -481,6 +571,8 @@ for (const [language, width] of [
       await expect(page.locator('[data-core="connecting"]')).toBeVisible({
         timeout: 10_000,
       });
+      // ADE-658: until then what was read last stands.
+      await page.clock.fastForward(4_000);
       await expect
         .soft(card.locator(".project-item-line"))
         .toHaveText(text.line);

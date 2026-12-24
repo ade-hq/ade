@@ -10,6 +10,7 @@ import {
   createUniqueId,
   onCleanup,
 } from "solid-js";
+import { notConnected } from "../data/start-reason";
 import type { CoreClient } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
@@ -438,8 +439,8 @@ export function ManagedRequest(props: {
             setApproval(status.approval);
             setFailed((shown) => (shown === "read" ? null : shown));
           }
-        } catch {
-          if (current()) setFailed("read");
+        } catch (error) {
+          if (current() && !notConnected(error)) setFailed("read");
         } finally {
           if (!disposed) timer = setTimeout(() => void read(), 1000);
         }

@@ -1,11 +1,22 @@
 // ADE-643 (docs/contracts/handover.md 5.1): a client is grey in a replacement only when none of its
 // accounts can start, and an account that can cost money is never picked by the form.
-import { expect, test, vi } from "vitest";
+import { createRoot, createSignal, flush } from "solid-js";
+import { afterEach, expect, test, vi } from "vitest";
+import { keptStartsOf, readStarts } from "../accounts/StartAccounts";
+import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
+import { CoreHarness } from "../ipc/fake/harness";
 import type { Args, Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { askTarget, clientReason, soleAccount } from "./replace-target";
+import {
+  askTarget,
+  clientReason,
+  createReplaceTargets,
+  soleAccount,
+} from "./replace-target";
+
+afterEach(() => vi.unstubAllGlobals());
 
 const words = strings.handover.clientReasons;
 const args = {
@@ -173,4 +184,64 @@ test("only an account that is known to cost nothing more is picked by itself", (
     expect(soleAccount([free], [paid])).toBeUndefined();
   }
   expect(soleAccount([free], [])).toBeUndefined();
+});
+
+test("a dropped socket leaves the last answers, and the next connection asks again (ADE-658)", async () => {
+  vi.stubGlobal("window", new EventTarget());
+  const [a, b] = [account("a"), account("b")];
+  const first = new CoreHarness();
+  const next = new CoreHarness();
+  const [client, setClient] = createSignal(await first.connect());
+  const listed = [a, b];
+  const actions = {
+    list: () => listed,
+    projectRevision: () => 0,
+    resolve: (asked: Args<"account.resolve">) =>
+      client().request("account.resolve", asked),
+  } as unknown as AccountActions;
+  const answer = (core: CoreHarness, given: Common_Account) => {
+    core.onRequest = (request) =>
+      core.reply(request, {
+        account: given,
+        binding: { resolved_by: "default" },
+      });
+  };
+  answer(first, a);
+  const { targetOf, dispose } = createRoot((dispose) => ({
+    dispose,
+    targetOf: createReplaceTargets({
+      actions: () => actions,
+      connection: client,
+      projectId: () => "project",
+      roleId: () => "role",
+      clients: () => ["codex"],
+    }),
+  }));
+  const target = () => {
+    flush();
+    return targetOf("codex");
+  };
+  await vi.waitFor(() => expect(target()).toEqual({ account: a }));
+  const known = await readStarts(actions, "project", ["codex"]);
+  expect(known).toMatchObject([{ start: { kind: "account", label: "A" } }]);
+
+  // Both ask again, and the socket ends before an answer.
+  first.onRequest = undefined;
+  const before = first.requests.length;
+  window.dispatchEvent(new Event("focus"));
+  flush();
+  await vi.waitFor(() => expect(first.requests).toHaveLength(before + 1));
+  const lost = readStarts(actions, "project", ["codex"]);
+  first.disconnect();
+  await lost;
+  // The panel's own question has ended by then too.
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(target()).toEqual({ account: a });
+  expect(keptStartsOf(actions, "project")).toBe(known);
+
+  answer(next, b);
+  const again = await next.connect();
+  setClient(() => again);
+  await vi.waitFor(() => expect(target()).toEqual({ account: b }));
+  dispose();
 });

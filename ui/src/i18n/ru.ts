@@ -1063,6 +1063,8 @@ export const ru: typeof en = {
       core_unreachable: "Ядро adehq не запустилось или не отвечает",
       connection_closed: "Связь с ядром adehq прервалась",
       not_connected: "Нет связи с ядром adehq",
+      request_cut:
+        "Связь прервалась. Неизвестно, успела ли adehq это выполнить: проверьте, прежде чем повторять.",
       unsupported: "Ядро пока не умеет это делать",
       not_ready: "Ядро ещё запускается",
       store_unavailable: "Хранилище ядра недоступно",

@@ -1,4 +1,5 @@
 import { Show, createEffect, createSignal, createUniqueId } from "solid-js";
+import { notConnected } from "../data/start-reason";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
@@ -76,11 +77,16 @@ export function ManagedComposer(props: {
     });
   }
 
+  let read: number | undefined;
   createEffect(
     () => [props.client(), props.terminal.generation] as const,
     ([connected, generation]) => {
-      setView(undefined);
-      setChecked(undefined);
+      // The next connection to the same core corrects what the last one said.
+      if (!connected || generation !== read) {
+        setView(undefined);
+        setChecked(undefined);
+      }
+      read = generation;
       if (!connected) return;
       let disposed = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -99,8 +105,13 @@ export function ManagedComposer(props: {
           );
           if (!disposed && requested === serial && !sending())
             observe(result, readScope, pending?.id);
-        } catch {
-          if (!disposed && requested === serial && !sending()) {
+        } catch (error) {
+          if (
+            !disposed &&
+            requested === serial &&
+            !sending() &&
+            !notConnected(error)
+          ) {
             setView(undefined);
             setChecked(undefined);
           }
