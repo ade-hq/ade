@@ -898,7 +898,12 @@ export function CorePlanStep(props: {
   const planError = props.hold(planFailure);
   const changes = props.hold(difference);
   const sendError = props.hold(sendFailure);
-  const answer = createAnswerView(sendError, () => sending() || cancelling());
+  const [leaving, setLeaving] = createSignal(false);
+  const answer = createAnswerView(
+    sendError,
+    () => sending() || cancelling() || leaving(),
+    { error: sendFailure },
+  );
   const accounts = () => props.accounts?.list() ?? [];
   const bound = () => draft().creation;
   const current = props.hold(() => {
@@ -1182,17 +1187,24 @@ export function CorePlanStep(props: {
     }
   }
 
+  /** Lets go of the creation in the core; false when that was refused, which is said. */
+  async function leave(work: () => Promise<unknown>) {
+    setLeaving(true);
+    setSendError(null);
+    try {
+      await work();
+      return true;
+    } catch (error) {
+      setSendError(error);
+      return false;
+    } finally {
+      setLeaving(false);
+    }
+  }
+
   async function dismiss() {
     const id = bound();
-    if (id) {
-      try {
-        await props.creation.dismiss(id);
-      } catch (error) {
-        answer.pressed();
-        setSendError(error);
-        return;
-      }
-    }
+    if (id && !(await leave(() => props.creation.dismiss(id)))) return;
     clearDraft();
     props.onClose();
   }
@@ -1200,16 +1212,13 @@ export function CorePlanStep(props: {
   /** Leaves a creation that stopped at its folder for a new answer. */
   async function abandon(change: () => void) {
     const id = bound();
-    if (id) {
-      try {
+    const left =
+      !id ||
+      (await leave(async () => {
         await props.creation.cancel(id);
         await props.creation.dismiss(id);
-      } catch (error) {
-        answer.pressed();
-        setSendError(error);
-        return;
-      }
-    }
+      }));
+    if (!left) return;
     changeDraft({ creation: null, approval: null });
     setRecord(null);
     change();
