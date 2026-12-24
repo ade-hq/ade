@@ -501,7 +501,10 @@ pub(crate) fn observe(
             left,
         };
         let stop = look.stop(store).map_err(|_| internal())?;
-        let previous = assignment.worker_ended.as_ref();
+        let previous = assignment
+            .worker_ended
+            .as_ref()
+            .filter(|_| !crate::probe("told-again"));
         let stands = previous.is_some_and(|previous| look.stands(previous));
         let of = (&task, assignments.as_slice(), assignment);
         if warn::observe(service, store, of, &look, stop.is_some() || stands, at)? {

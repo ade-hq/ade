@@ -179,6 +179,8 @@ pub(crate) fn tick(service: &Arc<Service>) {
         let due = match episode.state {
             EpisodeState::Waiting if duty_roles.contains(&episode.role_id) => {
                 at >= episode.deadline_at
+                    || crate::probe("writer-launches")
+                    || crate::probe("writer-moves-check")
             }
             EpisodeState::Waiting => {
                 episode.due_at.is_none_or(|due| due <= at)
@@ -629,7 +631,14 @@ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) 
         .expect("store poisoned")
         .recovery_policy(&episode.role_id)?
         .map(|policy| policy.authority);
-    if authority == Some(RecoveryAuthority::Duty) {
+    if crate::probe("writer-moves-check") {
+        let mut guard = store.lock().expect("store poisoned");
+        if let Some(mut current) = guard.open_episode(&episode.role_id)? {
+            current.due_at = Some(current.deadline_at);
+            write(&mut guard, &current, Vec::new())?;
+        }
+    }
+    if authority == Some(RecoveryAuthority::Duty) && !crate::probe("writer-launches") {
         if now() >= episode.deadline_at {
             return fail(service, store, &episode.id, "deadline");
         }

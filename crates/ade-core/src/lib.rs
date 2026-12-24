@@ -50,3 +50,8 @@ pub use agents::claude;
 pub use agents::hook_main;
 pub use agents::mcp;
 pub use notifications::Language;
+
+/// Probe only: the mistake that this run puts in.
+pub(crate) fn probe(name: &str) -> bool {
+    std::env::var("ADE_PROBE").is_ok_and(|chosen| chosen == name)
+}

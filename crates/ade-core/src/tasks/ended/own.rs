@@ -47,13 +47,14 @@ impl OwnStop {
         else {
             return Ok(None);
         };
-        if store.running_move(&role)?.is_some()
+        if (store.running_move(&role)?.is_some() && !crate::probe("orders-told"))
             || store.unfinished_handover(&role)?.is_some()
             || store.return_stop(terminal, row.generation)?.is_some()
-            || store
+            || (store
                 .recovery_mark(terminal, row.generation)?
                 .stop
                 .is_some()
+                && !crate::probe("orders-told"))
             || service.pty.restarts(terminal)
         {
             return Ok(None);
@@ -92,6 +93,7 @@ impl OwnStop {
                 with_core = true;
                 (Reason::Exited, ProcessExit, None, None)
             }
+            None if crate::probe("orders-told") => (Reason::Exited, ProcessExit, None, None),
             None => return Ok(None),
         };
         Ok(Some(Self {
@@ -172,7 +174,11 @@ pub(crate) fn own_stop(
                 .worker_ended
                 .as_ref()
                 .is_some_and(|previous| previous.goes_on == Some(true));
-        match &assignment.worker_ended {
+        match assignment
+            .worker_ended
+            .as_ref()
+            .filter(|_| !crate::probe("told-again"))
+        {
             Some(previous) if previous.reason == Reason::Exited => {}
             // Its turn had ended before the core did.
             Some(previous)

@@ -223,7 +223,10 @@ fn untyped(role: &Role) {
 fn looks_often(config: &str) -> Core {
     Core::start_fixture(
         FakeContainment::Cgroup,
-        &format!("recovery_tick_ms = 50\n{config}"),
+        &format!(
+            "recovery_tick_ms = {}\n{config}",
+            std::env::var("ADE_PROBE_TICK").unwrap_or_else(|_| "50".into())
+        ),
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     )
 }

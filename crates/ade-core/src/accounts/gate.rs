@@ -475,6 +475,9 @@ pub(crate) fn start_refusal(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    if crate::probe("recovery-early") {
+        return Ok(None);
+    }
     Ok(checks(store, row, project, at, fresh_ms)?
         .into_iter()
         .find_map(|check| check.refusal(&row.account.id)))
