@@ -20,10 +20,19 @@ import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
-import { languageName, type RoleLanguage } from "./answer-language";
+import {
+  languageName,
+  takesLanguage,
+  type RoleLanguage,
+} from "./answer-language";
 import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
 import { sandboxReason } from "./errors";
-import { fullAccessLines, permissionName } from "./role-permission";
+import {
+  fullAccessLines,
+  openCodeNote,
+  permissionName,
+  takesPermission,
+} from "./role-permission";
 import { ErrorMessage } from "./parts";
 import "./control.css";
 
@@ -87,20 +96,40 @@ export function WorktreeSandboxField(props: {
   );
 }
 
-/** The language the role answers in. */
+/**
+ * The language the role answers in. For OpenCode the field still opens on the
+ * saved value, and only «Как у клиента» can be chosen: it clears the value.
+ */
 export function AnswerLanguageField(props: {
+  client: Common_AccountClient;
   value: RoleLanguage;
   busy?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
   anchored?: boolean;
   /** What the saved value does on this role, where the caller knows it. */
   note?: string;
+  /** The note on what OpenCode leaves out, where it is not about the language alone. */
+  openCodeNote?: string;
   change: (value: RoleLanguage) => void;
 }) {
   const words = strings.answerLanguage;
   const id = createUniqueId();
+  const taken = () => takesLanguage(props.client);
+  const note = () =>
+    taken()
+      ? props.note
+      : props.value
+        ? (props.openCodeNote ?? words.openCode)
+        : undefined;
+  const describedBy = () =>
+    [taken() ? undefined : `${id}-why`, note() ? `${id}-note` : undefined]
+      .filter(Boolean)
+      .join(" ") || undefined;
   return (
-    <div class="single-agent-field answer-language-field">
+    <div
+      class="single-agent-field answer-language-field"
+      data-unavailable={taken() ? undefined : ""}
+    >
       <label for={id}>{words.label}</label>
       <Dropdown
         id={id}
@@ -108,19 +137,25 @@ export function AnswerLanguageField(props: {
         anchored={props.anchored}
         value={props.value ?? "client"}
         busy={props.busy}
-        describedBy={props.note ? `${id}-note` : undefined}
+        describedBy={describedBy()}
         options={[
           { value: "client", label: languageName(null) },
           ...(["ru", "en"] as const).map((value) => ({
             value,
             label: languageName(value),
+            disabled: !taken(),
           })),
         ]}
         onChange={(value) => props.change(value === "client" ? null : value)}
       />
-      <Show when={props.note}>
+      <Show when={!taken()}>
+        <span id={`${id}-why`} class="worktree-sandbox-hint">
+          {words.unavailable}
+        </span>
+      </Show>
+      <Show when={note()}>
         <span id={`${id}-note`} class="worktree-sandbox-hint">
-          {props.note}
+          {note()}
         </span>
       </Show>
     </div>
@@ -134,7 +169,10 @@ const accessWarnings = (
   folderTrustOff: boolean,
   clientPrompts: ClientPrompts | undefined,
 ) => {
-  if (value === "full") return fullAccessLines(client, folderTrustOff);
+  if (value === "full")
+    return takesPermission(client)
+      ? fullAccessLines(client, folderTrustOff)
+      : [];
   return clientPrompts === "does_not_ask"
     ? [strings.rolePermission.clientDoesNotAsk]
     : [];
@@ -170,7 +208,8 @@ export function PermissionWarning(props: {
 /**
  * Whether the client asks before it acts. Under full access the field says what
  * that reaches, and under «Как у клиента» what the client's own settings make of
- * it, unless the client asks (ADE-550).
+ * it, unless the client asks (ADE-550). For OpenCode it opens as the language
+ * does: a saved full access stays in view, and only «Как у клиента» can be chosen.
  */
 export function PermissionField(props: {
   client: Common_AccountClient;
@@ -203,10 +242,19 @@ export function PermissionField(props: {
       ? clientPromptsLine(props.clientPrompts)
       : undefined;
   const hints = () => [
-    ...new Set([props.note, clientLine()].filter((line) => line !== undefined)),
+    ...new Set(
+      [
+        takesPermission(props.client) ? undefined : words.unavailable,
+        props.note,
+        clientLine(),
+      ].filter((line) => line !== undefined),
+    ),
   ];
   return (
-    <div class="single-agent-field role-permission-field">
+    <div
+      class="single-agent-field role-permission-field"
+      data-unavailable={takesPermission(props.client) ? undefined : ""}
+    >
       <label for={id}>{words.label}</label>
       <Dropdown
         id={id}
@@ -223,6 +271,7 @@ export function PermissionField(props: {
         options={(["default", "full"] as const).map((value) => ({
           value,
           label: permissionName(value),
+          disabled: value === "full" && !takesPermission(props.client),
         }))}
         onChange={props.change}
       />
@@ -260,12 +309,16 @@ export function RoleProfileFields(props: {
   changeLanguage: (value: RoleLanguage) => void;
   changePermission: (value: Common_RolePermission) => void;
 }) {
+  const full = () => props.permission === "full";
   return (
     <>
       <AnswerLanguageField
+        client={props.client}
         value={props.language}
         busy={props.busy}
         anchored={props.anchored}
+        // One note for both values stands under the permission.
+        openCodeNote={full() ? "" : undefined}
         change={props.changeLanguage}
       />
       <PermissionField
@@ -273,6 +326,11 @@ export function RoleProfileFields(props: {
         value={props.permission}
         busy={props.busy}
         anchored={props.anchored}
+        note={
+          full() && !takesPermission(props.client)
+            ? openCodeNote(props)
+            : undefined
+        }
         folderTrustOff={props.folderTrustOff}
         clientPrompts={props.clientPrompts}
         warningId={props.warningId}

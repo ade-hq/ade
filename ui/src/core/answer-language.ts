@@ -13,17 +13,26 @@ export type RoleLanguage = Common_AnswerLanguage | null;
 
 const text = strings.answerLanguage;
 
+/** OpenCode does not take a language yet; a saved one can only be cleared. */
+export function takesLanguage(client: Common_AccountClient): boolean {
+  return client !== "open_code2";
+}
+
 export function languageName(language: RoleLanguage): string {
   return language ? text.names[language] : text.asClient;
 }
 
-/** What the row shows for `client`: the person's own choice, else the saved value. */
+/**
+ * What the row shows for `client`: the person's own choice, else the saved
+ * value. A language picked before the client became OpenCode falls away there.
+ */
 export function shownLanguage(
   client: Common_AccountClient,
   saved: RoleLanguage,
   picked: RoleLanguage | undefined,
 ): RoleLanguage {
-  return picked === undefined ? saved : picked;
+  if (picked === undefined || (picked && !takesLanguage(client))) return saved;
+  return picked;
 }
 
 /** The request's `profile`, only when the row shows another value than saved. */
@@ -41,6 +50,8 @@ export function savedLanguageNote(
   agent: Pick<Common_AdapterBinding, "client" | "profile" | "notes">,
   saved: RoleLanguage,
 ): string | undefined {
+  if (!takesLanguage(agent.client))
+    return saved ? text.openCode : text.unavailable;
   if ((agent.profile?.answer_language ?? null) !== saved) return text.nextStart;
   return saved && agent.notes.includes("language_not_applied")
     ? text.notApplied
@@ -55,6 +66,7 @@ export function launchLanguageLine(
 ): string | undefined {
   const language =
     patch?.answer_language === undefined ? saved : patch.answer_language;
+  if (!takesLanguage(client)) return language ? text.openCode : undefined;
   return language || patch?.answer_language === null
     ? text.willBe(languageName(language))
     : undefined;

@@ -526,7 +526,12 @@
 }
 
 /* Unavailable: muted, but still a field that opens and offers «Выключено». */
-.worktree-sandbox-field[data-unavailable] .dropdown-button {
+:is(
+    .worktree-sandbox-field,
+    .answer-language-field,
+    .role-permission-field
+  )[data-unavailable]
+  .dropdown-button {
   background: transparent;
   color: var(--text-muted);
 }

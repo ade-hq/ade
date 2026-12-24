@@ -105,9 +105,11 @@ import {
   languageName,
   savedLanguageNote,
   shownLanguage,
+  takesLanguage,
   type RoleLanguage,
 } from "./answer-language";
 import {
+  openCodeNote,
   permissionName,
   profilePatch,
   savedPermissionNote,
@@ -1145,6 +1147,13 @@ export function RoleTabHeader(props: {
     ]
       .filter(Boolean)
       .join(". ");
+  /** OpenCode leaves both out: the permission's row names them in one note. */
+  const languageHint = () =>
+    saved().language &&
+    saved().permission === "full" &&
+    !takesLanguage(agent().client)
+      ? undefined
+      : languageNote();
   const [replacementLanguage, setReplacementLanguage] =
     createSignal<RoleLanguage>();
   const [replacementPermission, setReplacementPermission] =
@@ -1952,7 +1961,7 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={strings.answerLanguage.label}
                     icon={<ChatIcon />}
-                    hint={[languageName(saved().language), languageNote()]
+                    hint={[languageName(saved().language), languageHint()]
                       .filter(Boolean)
                       .join(". ")}
                     run={closeThen(() => toggleOptions("language"))}
@@ -2120,9 +2129,11 @@ export function RoleTabHeader(props: {
             <Match when={panel() === "language"}>
               <AnswerLanguageField
                 anchored
+                client={agent().client}
                 value={saved().language}
                 busy={props.controls.busy()}
                 note={languageNote()}
+                openCodeNote={openCodeNote(saved())}
                 change={(language) =>
                   props.controls.setProfile(agent().role_id, {
                     answer_language: language,

@@ -193,7 +193,7 @@ function ClientAccounts(props: {
   const single = props.client === "antigravity";
   const openCode = props.client === "open_code2";
   // This build does not start the client yet, so it sets up no account.
-  const held = () => props.info?.launch_available === false;
+  const held = () => props.info?.launch_available === undefined;
   const accounts = createMemo(() =>
     clientAccounts(props.actions.list(), props.client),
   );
@@ -418,7 +418,7 @@ function AccountItem(props: {
     account().sign_in.state === "signed_out";
   // A new OpenCode folder has one step left, so the row says it in the open.
   const signInLeft = () =>
-    account().client === "open_code2" &&
+    account().client === "codex" &&
     canSignIn() &&
     account().sign_in.state === "unknown" &&
     terminalState() !== "running";

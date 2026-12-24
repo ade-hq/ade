@@ -75,7 +75,12 @@ export function NewRolesPermission(props: { core: CoreActions }) {
   const said = () => {
     const counts = done();
     if (!counts) return undefined;
-    return counts.changed ? text.changed(counts.changed) : text.none;
+    return [
+      counts.changed ? text.changed(counts.changed) : text.none,
+      counts.unsupported ? text.skipped(counts.unsupported) : undefined,
+    ]
+      .filter((line) => line !== undefined)
+      .join(" ");
   };
   /** The window and the paired phone are the owner; the demo has no core. */
   const canChange = () => {
