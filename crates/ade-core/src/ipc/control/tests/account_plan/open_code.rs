@@ -62,3 +62,49 @@ async fn the_preview_calls_no_opencode_session_missing() {
         assert_eq!(resume["via"], via, "{response}");
     }
 }
+
+/// Event: the person closes the sign-in with Ctrl+C, tries again and signs in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_counts_once_its_command_has_stored_one() {
+    use ade_platform::ExitStatus;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let changed = core.db().execute(
+        "UPDATE accounts SET client = 'open_code2', sign_in = json_object('state', 'unknown',
+           'source', 'none', 'method', NULL, 'identity', NULL, 'plan', NULL, 'expires_at', NULL,
+           'checked_at', NULL) WHERE id = ?1",
+        [&pair.first.id],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    for (status, state, source) in [
+        (Some(ExitStatus::UnixCode { code: 130 }), "unknown", "none"),
+        (Some(ExitStatus::UnixCode { code: 1 }), "unknown", "none"),
+        (None, "unknown", "none"),
+        (
+            Some(ExitStatus::UnixCode { code: 0 }),
+            "configured",
+            "credential_present",
+        ),
+        // Signed in once, a later attempt that is left does not undo it.
+        (
+            Some(ExitStatus::UnixCode { code: 130 }),
+            "configured",
+            "credential_present",
+        ),
+    ] {
+        core.service()
+            .sign_in_tab_exited(&pair.first.id, status.as_ref());
+        let listed = owner.req("account.list", json!({})).await;
+        let account = ok(&listed)["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|account| account["id"] == pair.first.id.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(account["sign_in"]["state"], state, "{status:?} {account}");
+        assert_eq!(account["sign_in"]["source"], source, "{status:?}");
+    }
+}

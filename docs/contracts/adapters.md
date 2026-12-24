@@ -795,6 +795,8 @@ No refusal sends any text. One of step 1 starts nothing and leaves a running age
 
 `OPENCODE_CONFIG_CONTENT` is above every settings file of the person, the project's included, and only an organization's managed settings are above it. When the person's environment already has it, ADE keeps its text and adds the lines above after it. An empty one counts as none, in OpenCode too. When ADE cannot read the text, the launch is refused before any server starts: in every other place a project's file could turn the switches on again. ADE takes the variable from the login environment, which it reads once on Linux and macOS, so a corrected value counts after a restart of the core.
 
+The account's sign-in tab (accounts.md 1.8) gets the same `OPENCODE_CONFIG_CONTENT`, without a model: its command starts a server on the account, and OpenCode's automations are on unless a setting turns them off. No text goes to a model there, so a text of the person's that ADE cannot read is left out and does not stop the sign-in.
+
 **The first message.** It is sent once. When OpenCode does not confirm it within 18 s, the role has the error "OpenCode did not confirm the first message", and ADE does not send it again, since OpenCode may have taken it.
 
 **The model that disappears while the client runs is accepted.** When a provider goes away or the person signs out inside the client, OpenCode can move the session to another model, and ADE does not prevent it. It shows it: the header and the roster name the model the session has now, from `session.model.selected` and from the session itself, and not the one the launch named. The role's own choice does not change, so the next launch names that one again, and the form that replaces the agent offers it.

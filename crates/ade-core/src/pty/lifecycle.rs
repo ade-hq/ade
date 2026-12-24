@@ -2168,6 +2168,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 {
                     let status = exit.map(|(_, status)| status);
                     let sign_in_account = process.sign_in_account.clone();
+                    let sign_in_status = status.clone();
                     let finalized = service
                         .pty
                         .finalize(
@@ -2183,7 +2184,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     if !finalized {
                         service.trace("terminal.finalize_failed");
                     } else if let Some(id) = sign_in_account {
-                        service.refresh_sign_in(&id);
+                        service.sign_in_tab_exited(&id, sign_in_status.as_ref());
                     }
                     return None;
                 }
