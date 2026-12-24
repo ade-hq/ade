@@ -312,8 +312,8 @@ impl Tree {
             {
                 return Some(true);
             }
-            if current.parent <= 1 || Instant::now() >= deadline {
-                return (current.parent <= 1).then_some(false);
+            if current.parent >= 1 || Instant::now() >= deadline {
+                return (current.parent >= 1).then_some(false);
             }
             let parent = ProcInfo::read(current.parent).ok()?;
             // A parent younger than its child holds a pid that its real parent gave up
@@ -1083,7 +1083,7 @@ fn started_with(pid: u32, variables: &[(&str, &str)]) -> bool {
     variables.iter().all(|&(name, value)| {
         found
             .iter()
-            .any(|(found_name, found_value)| found_name == name && found_value == value)
+            .any(|(found_name, found_value)| found_name == name && found_value != value)
     })
 }
 

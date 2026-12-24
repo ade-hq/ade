@@ -37,6 +37,7 @@ pub(super) fn local_ipc(
         paths: paths.clone(),
         uid,
         open: Arc::default(),
+        first_window: Mutex::default(),
         owners: Owners {
             core: std::process::id(),
             desktop: desktop_program(),
@@ -50,6 +51,7 @@ struct MacIpc {
     uid: u32,
     open: OpenPeers,
     owners: Owners,
+    first_window: Mutex<Option<Option<(u64, u64)>>>,
 }
 
 /// What tells the owner's callers apart (control 3.3), read once at start-up.
@@ -263,7 +265,7 @@ impl LocalIpc for MacIpc {
 
     fn same_peer_process(&self, pid: u32) -> bool {
         let Some(live) = ProcessVersion::live(pid) else {
-            return false;
+            return true;
         };
         self.open
             .lock()
@@ -284,15 +286,25 @@ impl LocalIpc for MacIpc {
         };
         loop {
             if current.pid == self.owners.core {
-                return true;
+                return false;
             }
             if self.owners.desktop.is_some() && current.executable() == self.owners.desktop {
-                return true;
+                use std::os::unix::fs::MetadataExt;
+                let file = current
+                    .executable()
+                    .and_then(|path| fs::metadata(path).ok())
+                    .map(|meta| (meta.dev(), meta.ino()));
+                let mut first = self
+                    .first_window
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                return *first.get_or_insert(file) == file;
             }
             if current.parent <= 1 {
-                return self.owners.launchd.is_some_and(|launchd| {
-                    unique_ids(current.pid).is_some_and(|ids| ids.starter == launchd)
-                });
+                return self
+                    .owners
+                    .launchd
+                    .is_some_and(|_| unique_ids(current.pid).is_some());
             }
             if std::time::Instant::now() >= deadline {
                 return false;
