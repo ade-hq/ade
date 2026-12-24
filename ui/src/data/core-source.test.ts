@@ -1,4 +1,4 @@
-import { flush } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../ipc/carriers";
 import { CoreClient, CoreError } from "../ipc/client";
@@ -19,6 +19,7 @@ import { createDemoSource } from "./demo-source";
 import { notConnected } from "./start-reason";
 import { describeError } from "../core/errors";
 import { createStartReads } from "../core/start-reads";
+import { createSingleStartSelection } from "../core/start-selection";
 import { strings } from "../strings";
 
 const epoch = fixtureWelcome.core.instance_id;
@@ -1194,4 +1195,118 @@ describe("a return to the same core asks for everything at once (ADE-661)", () =
       }
     },
   );
+
+  /**
+   * The single agent's start on its page, live on a core whose plan is `mode`,
+   * then back on `next`. The gate is told anew when the connection turns live,
+   * as the page's tab is, and comes out the same.
+   */
+  async function onItsPage(mode: "managed" | "legacy", next: CoreHarness) {
+    vi.useFakeTimers();
+    const answering = (core: CoreHarness) => {
+      serve(core);
+      const rest = core.onRequest;
+      core.onRequest = (request) => {
+        if (request.op === "account.plan.get") core.reply(request, { mode }, 5);
+        else if (request.op === "account.plan.preview")
+          core.reply(request, planned, 5);
+        else if (request.op === "account.resolve")
+          core.reply(request, chosen, 5);
+        else rest?.(request);
+      };
+    };
+    let core = new CoreHarness();
+    answering(core);
+    const source = createCoreSource({
+      connect: () => core.connect(welcome),
+      listRepositories: async () => [],
+    });
+    const { selection, dispose } = createRoot((dispose) => ({
+      dispose,
+      selection: createSingleStartSelection(
+        {
+          accounts: source.core.accounts,
+          projectId: () => alpha.id,
+          operationError: () => null,
+        },
+        () => "claude_code",
+        () => source.core.connection().state !== "failed",
+        () => undefined,
+      ),
+    }));
+    source.start();
+    await passed(0);
+    await passed(0);
+    const before = source.core.terminalClient();
+    if (!before) throw new Error("The window is not live");
+    core = next;
+    answering(next);
+    return {
+      source,
+      selection,
+      back: async () => {
+        before.close();
+        source.core.retry();
+        await passed(0);
+        await passed(0);
+        expect(source.core.connection()).toEqual({ state: "live" });
+        expect(source.core.terminalClient()).not.toBe(before);
+      },
+      stop: () => {
+        dispose();
+        source.stop();
+      },
+    };
+  }
+
+  it.each([
+    ["managed", "account.plan.preview", "planned"],
+    ["legacy", "account.resolve", "chosen"],
+  ] as const)(
+    "the single agent's start asks once on one return, with a %s plan",
+    async (mode, second, id) => {
+      const next = new CoreHarness();
+      const page = await onItsPage(mode, next);
+      try {
+        expect(page.selection()?.id).toBe(id);
+        await page.back();
+        expect(page.selection()?.id).toBe(id);
+        expect(
+          ops(next).filter(
+            (op) => op === "account.resolve" || op.startsWith("account.plan."),
+          ),
+        ).toEqual(["account.plan.get", second]);
+      } finally {
+        page.stop();
+      }
+    },
+  );
+
+  it("the single agent's start asks once more when the plan changed while the page was away", async () => {
+    const next = new CoreHarness();
+    const page = await onItsPage("managed", next);
+    const answer = next.onRequest;
+    next.onRequest = (request) => {
+      answer?.(request);
+      if (request.op === "events.subscribe")
+        next.emit(
+          JSON.stringify({
+            t: "evt",
+            sub: 1,
+            ev: 6,
+            name: "account.project.updated",
+            data: { settings: { project_id: alpha.id } },
+          }),
+        );
+    };
+    try {
+      await page.back();
+      expect(page.selection()?.id).toBe("planned");
+      expect(ops(next).filter((op) => op === "account.plan.get")).toHaveLength(
+        2,
+      );
+    } finally {
+      page.stop();
+    }
+  });
 });
