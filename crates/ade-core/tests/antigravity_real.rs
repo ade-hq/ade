@@ -648,13 +648,22 @@ mod turns {
         let sent = request["contents"].to_string();
         let (id, folder, notes) = {
             let models = MODELS.lock().unwrap();
-            let model = models.iter().find(|model| sent.contains(&model.id))?;
+            // A subagent's request may name the scene only by its workspace.
+            let whole = request.to_string();
+            let model = models.iter().find(|model| {
+                let workspace = model.folder.parent().unwrap().to_str().unwrap();
+                sent.contains(&model.id) || whole.contains(workspace)
+            })?;
             (model.id.clone(), model.folder.clone(), model.notes.clone())
         };
+        let last = json!(request["contents"].as_array().and_then(|all| all.last()));
+        let last: String = last.to_string().chars().take(700).collect();
         // A subagent does not get the conversation of its parent.
         let Some((_, after)) = sent.rsplit_once(&order(&id, "")) else {
-            notes.add("model: a request of the subagent");
-            held(&folder, "child");
+            notes.add(format!("model: a request of the subagent: {last}"));
+            if id == "probesubagent" {
+                held(&folder, "child");
+            }
             notes.add("model: the subagent gets its answer");
             return Some(json!({"text": "the subagent's answer"}));
         };
@@ -674,6 +683,9 @@ mod turns {
         }
         notes.asked.lock().unwrap().push(word.clone());
         notes.add(format!("model: request {} of \"{word}\"", before + 1));
+        if word == "subagent" && before > 0 {
+            notes.add(format!("model: it ends with {last}"));
+        }
         let run = |command: String| {
             json!({"functionCall": {"name": "run_command", "args": {
                 "CommandLine": command, "WaitMsBeforeAsync": 2000, "toolSummary": "Probe a turn"}}})
@@ -685,8 +697,8 @@ mod turns {
                 path("command")
             )),
             ("subagent", 0) => json!({"functionCall": {"name": "invoke_subagent", "args": {
-                "Subagents": [{"TypeName": "self", "Role": "Reader",
-                    "Prompt": format!("ade-child {id}: answer in one line")}]}}}),
+                "TypeName": "self", "Role": "Probe Reader",
+                "Prompt": format!("ade-child {id}: answer in one line")}}}),
             ("ask", 0) => json!({"functionCall": {"name": "ask_question", "args": {
                 "questions": [{"question": QUESTION, "options": ["Left", "Right"],
                     "is_multi_select": false}]}}}),
@@ -1036,9 +1048,10 @@ mod turns {
         let mut scene = Scene::start("probecommand", "full", "command");
         scene.stopped(1);
         scene.watch("the turn is over and its command runs", 30);
+        scene.drafts("draft");
         scene.releases("command");
         scene.stopped(2);
-        scene.watch("nothing runs", 10);
+        scene.watch("nothing runs, the draft stands", 5);
     }
 
     pub(super) fn subagent() {
@@ -1103,8 +1116,9 @@ mod turns {
         scene.show("after Escape");
         scene.releases("hold1");
 
-        // The next message soon after Escape: can the `idle` of the cut turn come late?
-        for (round, gap) in [0, 150, 400].into_iter().enumerate() {
+        // The next message soon after Escape: can the `idle` of the cut turn come late? Text written
+        // in the same moment as Escape loses its first letter: both arrive as one key with Alt.
+        for (round, gap) in [100, 250, 600].into_iter().enumerate() {
             let (cut, next) = (format!("hold2{round}"), format!("hold3{round}"));
             scene.sends(&cut);
             scene.asked(&cut, 1);
@@ -1112,10 +1126,11 @@ mod turns {
             scene.types("Escape", "\x1b");
             thread::sleep(Duration::from_millis(gap));
             scene.sends(&next);
+            scene.watch("just after Enter", 1);
+            scene.releases(&cut);
             scene.asked(&next, 1);
             scene.watch("the turn after Escape runs", 3);
             let before = scene.stops();
-            scene.releases(&cut);
             scene.releases(&next);
             scene.stopped(before + 1);
             scene.watch("it is over", 1);
@@ -1160,5 +1175,18 @@ mod turns {
             .notes
             .add(format!("core: the same session: {}", resumed == session));
         assert_eq!(resumed, session);
+
+        // Escape and Enter over a line that stands already: only seen, nothing depends on it.
+        scene.sends("hold6");
+        scene.asked("hold6", 1);
+        scene.drafts("hold7");
+        scene.types("Escape", "\x1b");
+        thread::sleep(Duration::from_millis(60));
+        scene.types("Enter", "\r");
+        scene.watch("Enter 60 ms after Escape", 4);
+        scene.show("Enter 60 ms after Escape");
+        scene.releases("hold6");
+        scene.releases("hold7");
+        scene.watch("both let go", 2);
     }
 }
