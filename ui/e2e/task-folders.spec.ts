@@ -1,7 +1,7 @@
 // ADE-486: a task leads to its roles' terminals and to its folder; a folder
 // in «Worktree» leads to who is in it now or was there last, and to its
-// tasks. The shell and its IPC adapter are the built ones; the core is a
-// bridge in the page.
+// tasks. ADE-539: an agent's «⋯» says where it works and leads there. The shell
+// and its IPC adapter are the built ones; the core is a bridge in the page.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixtureWelcome } from "../src/ipc/fake/core";
 import type { ClientFrame } from "../src/ipc/wire";
@@ -40,6 +40,7 @@ const role = {
   gone: id(21, 3),
   stopped: id(21, 4),
   long: id(21, 5),
+  lead: id(21, 6),
 };
 const tab = {
   worker: id(22, 1),
@@ -48,6 +49,7 @@ const tab = {
   stopped: id(22, 4),
   long: id(22, 5),
   quick: id(22, 6),
+  lead: id(22, 7),
 };
 
 const words = {
@@ -84,6 +86,13 @@ const words = {
     limitReset: "Лимит сброшен",
     limitUsed: "Лимит исчерпан",
     open: (name: string) => `Открыть терминал «${name}»`,
+    lead: "Лид разработки",
+    branch: "Ветка",
+    task: "Задача",
+    projectFolder: "Папка проекта",
+    moreTasks: "и ещё 3",
+    changes: "Посмотреть изменения",
+    editor: "Открыть в IDE",
   },
   en: {
     worker: "Developer 2",
@@ -118,6 +127,13 @@ const words = {
     limitReset: "Limit reset",
     limitUsed: "Limit reached",
     open: (name: string) => `Open terminal “${name}”`,
+    lead: "Development lead",
+    branch: "Branch",
+    task: "Task",
+    projectFolder: "Project folder",
+    moreTasks: "and 3 more",
+    changes: "View changes",
+    editor: "Open in IDE",
   },
 } satisfies Record<Language, object>;
 
@@ -280,6 +296,8 @@ type Setup = FixtureBuild & {
   tasks: ReturnType<typeof task>[];
   /** Refused operations; "closed" is `terminal.list` with closed tabs. */
   refuse: string[];
+  /** The page is in ADE's window, where a folder opens in an editor. */
+  editor: boolean;
   epoch: string;
 };
 
@@ -424,6 +442,7 @@ function fixture(language: Language) {
       task(9, say.noFolderTask, null, { branch: "feature/gone" }),
     ],
     refuse: [] as string[],
+    editor: false,
     epoch,
   };
 }
@@ -434,9 +453,12 @@ function bridge(setup: Setup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let sub = 0;
+  let ev = 1;
   let down = false;
   /** How often the page asked for the folders. */
   let listed = 0;
+  /** The folders the page opened in an editor. */
+  const opened: string[] = [];
   const { limits } = setup.welcome;
   const core = { ...setup.welcome.core, boot: "fixture", build: setup.build };
   const status = {
@@ -537,8 +559,21 @@ function bridge(setup: Setup) {
     }
   }
 
+  if (setup.editor) {
+    localStorage.setItem("ade.desktop.editor.v1", '{"id":"code"}');
+    Object.assign(window, {
+      __ADE_DESKTOP__: { locale: null, ownFrame: true, editorSupported: true },
+    });
+  }
   Object.assign(window, {
     isTauri: true,
+    ADE_OPENED: opened,
+    /** The core tells every subscription of a change. */
+    ADE_TELL: (name: string, data: object) => {
+      ev++;
+      for (let each = 1; each <= sub; each++)
+        send({ t: "evt", sub: each, ev, name, data });
+    },
     /** The connection ends, and the core stays out of reach. */
     ADE_DROP: () => {
       down = true;
@@ -564,6 +599,8 @@ function bridge(setup: Setup) {
       ) {
         if (command === "desktop_build") return setup.desktop;
         if (command === "list_repositories") return [];
+        if (command === "open_editor")
+          opened.push(String(Reflect.get(args, "folder")));
         if (command === "core_open" && "channel" in args) {
           if (down) throw new Error("the core is not reachable");
           channel = callbacks.get(args.channel.id);
@@ -593,7 +630,7 @@ function bridge(setup: Setup) {
 async function open(
   page: Page,
   language: Language,
-  where: "worktree" | "tasks",
+  where: "worktree" | "tasks" | "terminals",
   change: (setup: ReturnType<typeof fixture>) => void = () => undefined,
 ) {
   const setup = fixture(language);
@@ -964,4 +1001,284 @@ test("a folder does not guess what the core did not say", async ({ page }) => {
   await expect(batch).toContainText(say.elsewhere);
   await expect(batch).toContainText(say.unconfirmed);
   await expect(batch).not.toContainText(say.nobody);
+});
+
+/** A lead in the project's own folder, with a task that has no folder. */
+function withLead(setup: ReturnType<typeof fixture>) {
+  const title = words[setup.language].lead;
+  setup.roles.push(roleOf(role.lead, "lead-1", title, tab.lead));
+  setup.terminals.push(
+    terminal(tab.lead, role.lead, title, folder.main, "running", 4),
+  );
+  const held = setup.tasks.find((item) => item.key === "WEB-8")!;
+  const work = assignment(8, held.id, "work", role.lead, true);
+  Object.assign(held, {
+    status: "working",
+    holder: {
+      holder: work.holder,
+      assignment_id: work.id,
+      purpose: "work",
+    },
+    assignments: [work],
+  });
+}
+
+const tell = (page: Page, name: string, data: object) =>
+  page.evaluate(
+    ([name, data]) =>
+      (
+        window as unknown as { ADE_TELL: (name: string, data: object) => void }
+      ).ADE_TELL(name, data),
+    [name, data] as const,
+  );
+
+/** The agent's «⋯» on «Терминалы»: the lines about its folder. */
+async function openPlace(page: Page, terminalId: string) {
+  const chosen = terminalTab(page, terminalId);
+  await chosen.click();
+  await expect(chosen).toHaveAttribute("aria-selected", "true");
+  const header = page.locator(".project-terminals .role-tab-header");
+  await header.locator(".role-tab-more").click();
+  await expect(header.locator(".role-tab-menu")).toBeVisible();
+  return header.locator(".role-place");
+}
+
+async function closePlace(page: Page) {
+  const header = page.locator(".project-terminals .role-tab-header");
+  await header.locator(".role-tab-more").press("Escape");
+  await expect(header.locator(".role-tab-menu")).toBeHidden();
+}
+
+const placeLine = (place: Locator, label: string) =>
+  place
+    .locator("dl > div")
+    .filter({
+      has: place.page().locator("dt", { hasText: new RegExp(`^${label}$`) }),
+    })
+    .locator("dd");
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test.describe(`Where an agent works at ${String(width)}px`, () => {
+    test.use({
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      isMobile: width === 390,
+      hasTouch: width === 390,
+    });
+
+    for (const language of ["ru", "en"] as const) {
+      test(`an agent's menu names its folder, branch and task in ${language}`, async ({
+        page,
+      }, info) => {
+        const say = words[language];
+        // A phone has the page in a browser, a wide screen in ADE's window.
+        const editor = width !== 390;
+        await open(page, language, "terminals", (setup) => {
+          setup.editor = editor;
+          withLead(setup);
+          const stopped = setup.terminals.find(
+            (item) => item.id === tab.stopped,
+          )!;
+          stopped.state = "exited";
+          stopped.exit = setup.closed[0]!.exit;
+        });
+        const frame = async (name: string, place: Locator) => {
+          await insideWindow(page, place);
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(
+              `ade-539-${name}-${language}-${String(width)}.png`,
+            ),
+            animations: "disabled",
+          });
+        };
+        const buttons = (place: Locator) => ({
+          changes: place.getByRole("button", {
+            name: say.changes,
+            exact: true,
+          }),
+          editor: place.getByRole("button", { name: say.editor, exact: true }),
+        });
+        const worker = await openPlace(page, tab.worker);
+        await expect(placeLine(worker, say.folder)).toHaveText("card-form");
+        await expect(placeLine(worker, say.branch)).toHaveText(
+          "feature/card-form",
+        );
+        await expect(placeLine(worker, say.task)).toHaveText(
+          `WEB-1 ${say.form}`,
+        );
+        await expect(buttons(worker).changes).toBeVisible();
+        await expect(buttons(worker).editor).toHaveCount(editor ? 1 : 0);
+        await frame("worker", worker);
+        await closePlace(page);
+
+        // The project's own folder is for no task: the one it holds stands.
+        const lead = await openPlace(page, tab.lead);
+        await expect(placeLine(lead, say.folder)).toHaveText(say.projectFolder);
+        await expect(placeLine(lead, say.branch)).toHaveText("main");
+        await expect(placeLine(lead, say.task)).toHaveText(
+          `WEB-8 ${say.noFolderTask}`,
+        );
+        await frame("project-folder", lead);
+        await closePlace(page);
+
+        const long = await openPlace(page, tab.long);
+        await expect(placeLine(long, say.folder)).toHaveText(longFolder);
+        await expect(placeLine(long, say.branch)).toHaveText(longBranch);
+        await expect(placeLine(long, say.task)).toHaveText(
+          `WEB-7 ${say.longTask}`,
+        );
+        await frame("long-names", long);
+        await closePlace(page);
+
+        // The folder goes while the menu is open.
+        const stopped = await openPlace(page, tab.stopped);
+        await expect(placeLine(stopped, say.folder)).toHaveText("try-sandbox");
+        await expect(stopped).toContainText(say.noTask);
+        await tell(page, "worktree.removed", {
+          worktree_id: folder.stopped,
+          project_id: teamId,
+        });
+        await expect(placeLine(stopped, say.folder)).toHaveText(say.deleted);
+        await expect(placeLine(stopped, say.branch)).toHaveCount(0);
+        await expect(stopped).not.toContainText(say.noTask);
+        await expect(stopped.getByRole("button")).toHaveCount(0);
+        await frame("deleted", stopped);
+      });
+    }
+  });
+}
+
+for (const width of [390, 1200]) {
+  test.describe(`From an agent to its folder and task at ${String(width)}px`, () => {
+    test.use({
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      isMobile: width === 390,
+      hasTouch: width === 390,
+    });
+    const say = words.ru;
+    /** A tap on the phone, Enter from the keyboard on the desktop. */
+    const press = async (control: Locator) => {
+      if (width === 390) await control.tap();
+      else await control.press("Enter");
+    };
+    const toTab = (page: Page, name: "code" | "terminals") =>
+      page.locator(`[id$="-tab-${name}"]`).click();
+    /** The folder whose changes «Код» shows. */
+    const shownFolder = (page: Page) =>
+      page
+        .locator('[role="tabpanel"]:visible')
+        .getByRole("combobox", { name: say.folder, exact: true });
+    const showFolder = async (page: Page, name: string) => {
+      await toTab(page, "code");
+      await shownFolder(page).click();
+      await page.getByRole("option", { name }).click();
+      await expect(shownFolder(page)).toHaveText(name);
+      await toTab(page, "terminals");
+    };
+    const changes = (place: Locator) =>
+      place.getByRole("button", { name: say.changes, exact: true });
+
+    test("the menu leads to the changes, the folder and the task", async ({
+      page,
+    }) => {
+      await open(page, "ru", "terminals");
+      await expect(terminalTab(page, tab.worker)).toBeVisible();
+      // «Код» stands on another folder, so the press has to choose this one.
+      await openPlace(page, tab.worker);
+      await closePlace(page);
+      await showFolder(page, say.projectFolder);
+      await press(changes(await openPlace(page, tab.worker)));
+      await expect(shownFolder(page)).toHaveText("card-form");
+
+      await toTab(page, "terminals");
+      const place = await openPlace(page, tab.worker);
+      await press(
+        placeLine(place, say.folder).getByRole("button", { name: "card-form" }),
+      );
+      const shared = row(page, folder.shared);
+      await expect(shared).toBeFocused();
+      await expect(shared.locator(".wt-path")).toBeInViewport();
+      await expect(shared.locator(".wt-path")).toHaveText(
+        `/projects/.worktrees/${teamProject.key}/card-form`,
+      );
+
+      await toTab(page, "terminals");
+      const again = await openPlace(page, tab.worker);
+      await press(placeLine(again, say.task).getByRole("button"));
+      await expect(detail(page).locator(".team-view-head .task-id")).toHaveText(
+        "WEB-1",
+      );
+    });
+
+    test("the menu follows a terminal to another folder", async ({ page }) => {
+      await open(page, "ru", "terminals");
+      const place = await openPlace(page, tab.worker);
+      await expect(placeLine(place, say.folder)).toHaveText("card-form");
+      await tell(page, "terminal.updated", {
+        terminal: {
+          ...terminal(
+            tab.worker,
+            role.worker,
+            say.worker,
+            folder.batch,
+            "running",
+            0,
+          ),
+          cwd: `/projects/.worktrees/${teamProject.key}/form-fields`,
+        },
+      });
+      await expect(placeLine(place, say.folder)).toHaveText("form-fields");
+      await expect(placeLine(place, say.branch)).toHaveText(
+        "feature/form-fields",
+      );
+      await expect(placeLine(place, say.task)).toContainText(
+        `WEB-3 ${say.batch[0]}`,
+      );
+      await expect(placeLine(place, say.task)).toContainText(say.moreTasks);
+      await press(changes(place));
+      await expect(shownFolder(page)).toHaveText("form-fields");
+
+      await toTab(page, "terminals");
+      const again = await openPlace(page, tab.worker);
+      await press(placeLine(again, say.task).getByRole("button"));
+      await expect(detail(page).locator(".team-view-head .task-id")).toHaveText(
+        "WEB-3",
+      );
+    });
+
+    test("an agent in the project's folder leads to that one", async ({
+      page,
+    }) => {
+      await open(page, "ru", "terminals", withLead);
+      await openPlace(page, tab.lead);
+      await closePlace(page);
+      await showFolder(page, "card-form");
+      await press(changes(await openPlace(page, tab.lead)));
+      await expect(shownFolder(page)).toHaveText(say.projectFolder);
+    });
+  });
+}
+
+test("the menu opens the agent's folder in the editor", async ({ page }) => {
+  await open(page, "ru", "terminals", (setup) => {
+    setup.editor = true;
+  });
+  const place = await openPlace(page, tab.worker);
+  await place
+    .getByRole("button", { name: words.ru.editor, exact: true })
+    .click();
+  await expect
+    .poll(() => page.evaluate(() => Reflect.get(window, "ADE_OPENED")))
+    .toEqual([`/projects/.worktrees/${teamProject.key}/card-form`]);
+});
+
+test("the menu does not guess a task that was not read", async ({ page }) => {
+  const say = words.ru;
+  await open(page, "ru", "terminals", (setup) => {
+    setup.refuse.push("task.list");
+  });
+  const place = await openPlace(page, tab.stopped);
+  await expect(placeLine(place, say.folder)).toHaveText("try-sandbox");
+  await expect(place).toContainText(say.tasksFailed);
+  await expect(place).not.toContainText(say.noTask);
 });
