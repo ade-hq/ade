@@ -36,6 +36,7 @@ const labels = {
     full: "Полный доступ",
     apply: "Применить к существующим ролям",
     toFull: "Права изменятся на «Полный доступ» у 2 ролей.",
+    allToFull: "Права изменятся на «Полный доступ» у 3 ролей.",
     toClient: "Права изменятся на «Как у клиента» у 3 ролей.",
     next: "Вступит в силу при следующем запуске каждой роли.",
     means:
@@ -63,6 +64,7 @@ const labels = {
     full: "Full access",
     apply: "Apply to existing roles",
     toFull: "Permissions will change to “Full access” for 2 roles.",
+    allToFull: "Permissions will change to “Full access” for 3 roles.",
     toClient: "Permissions will change to “As the client” for 3 roles.",
     next: "Takes effect from each role's next start.",
     means:
@@ -327,7 +329,7 @@ for (const language of ["ru", "en"] as const) {
     test("a setting changed elsewhere changes no role", async ({ page }) => {
       await open(page, general, {
         newRolesPermission: "full",
-        roles: three("default"),
+        roles,
         settingChanges: true,
       });
       const { row, value, button, dialog } = parts(page);
@@ -337,8 +339,16 @@ for (const language of ["ru", "en"] as const) {
         .click();
       await expect(row.getByRole("alert")).toContainText(text.stale);
       await expect(value).toHaveText(text.client);
+      // The three roles are as they were: none differs from «Как у клиента», and all would change
+      // to full access.
       await button.click();
       await expect(row.getByRole("status")).toHaveText(text.none);
+      await expect(dialog).toBeHidden();
+      expect(await sent(page, "role.apply_permission_default")).toEqual([
+        { permission: "full" },
+      ]);
+      await choose(row, text.full);
+      await expect(dialog).toContainText(text.allToFull);
     });
 
     test("an older core has no such row", async ({ page }) => {
