@@ -1607,6 +1607,9 @@ pub(super) async fn cli(core: &Core, proof: &str) -> Client {
 /// however soon it comes, and the core's side of the connection ends.
 async fn lose(client: &mut Client, request: Value) {
     client.output.close();
+    // PROBE ADE-614: time for any frame but the answer to end the connection first.
+    #[cfg(feature = "test-loopback")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
     client.send(request);
     timeout(BOUND, client.input.closed()).await.unwrap();
 }

@@ -74,6 +74,9 @@ impl Store {
         let worker = job.clone();
         let runtime = handle.clone();
         handle.spawn_blocking(move || {
+            // PROBE ADE-614: longer than the pause between two looks of a test.
+            #[cfg(feature = "test-loopback")]
+            std::thread::sleep(std::time::Duration::from_millis(300));
             let stage = slot.path.join("stage");
             let result = remove_dir(&stage).map_err(Failure::from).and_then(|()| {
                 let result = install(&runtime, &slot, &stage, pin, &worker);

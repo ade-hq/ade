@@ -151,7 +151,11 @@ impl Manager {
                 return;
             }
         };
-        let at = now().saturating_add(service.accounts.limits.min_interval_ms);
+        let interval = service.accounts.limits.min_interval_ms;
+        // PROBE ADE-614: the clock checks as often as in the old case.
+        #[cfg(feature = "test-loopback")]
+        let interval = interval.min(1);
+        let at = now().saturating_add(interval);
         let clock = &self.gate_clock;
         let mut state = clock.state.lock().expect("gate clock poisoned");
         let due = state.due.entry(account).or_insert(at);
@@ -236,10 +240,24 @@ impl Manager {
             gated
         };
         if gated {
+            // PROBE ADE-614: this check goes on only once the role's generation has ended.
+            #[cfg(feature = "test-loopback")]
+            {
+                let until = std::time::Instant::now() + Duration::from_secs(30);
+                while std::time::Instant::now() < until
+                    && (store.lock().expect("store poisoned"))
+                        .has_live_claude_account(account)
+                        .unwrap_or(false)
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
             let _ = service.read_account_limits(account);
             self.enforce_gates(service, GateScope::Account(account.to_owned()));
         }
         let interval = service.accounts.limits.min_interval_ms;
+        #[cfg(feature = "test-loopback")]
+        let interval = interval.min(1);
         let at = now();
         let age = match store.lock().expect("store poisoned").account(account) {
             Ok(Some(row)) => row.account.limits.and_then(|reading| reading.age_ms(at)),

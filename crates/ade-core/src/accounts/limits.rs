@@ -260,6 +260,10 @@ impl Service {
                 .or(reading_age)
                 .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
             {
+                eprintln!(
+                    "PROBE ADE-614: the ready reading is taken, beside={beside}, by {:?}",
+                    std::thread::current().name()
+                );
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             if claude_unavailable && beside {
@@ -287,6 +291,10 @@ impl Service {
             let result = self.probe_sign_in(row, None, false)?;
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
+        eprintln!(
+            "PROBE ADE-614: the vendor is asked, beside={beside}, by {:?}",
+            std::thread::current().name()
+        );
         let timeout = self.accounts.vendor_timeout;
         let idle_claude = source == LimitSource::ClaudeUsageCommand;
         let mut credits = None;

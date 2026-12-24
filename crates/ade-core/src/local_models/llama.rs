@@ -285,6 +285,17 @@ impl Llama {
         let activity = self.activity.lock().expect("llama-server activity");
         // Before the engine and the models, which then have what a finished download installed.
         let download = activity.download.as_ref().map(Download::snapshot);
+        // PROBE ADE-614: the weights finish between the two reads.
+        #[cfg(feature = "test-loopback")]
+        {
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < until
+                && let Some(download) = &activity.download
+                && matches!(&download.stage, DownloadStage::Weights(job) if job.running())
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let runtime = self.runtime_view(&activity);
         let running = activity
             .loaded
