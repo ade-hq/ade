@@ -313,29 +313,33 @@ for (const { width, height } of [
       expect(errors, "browser console errors").toEqual([]);
     });
 
-    test("«Отмена» leaves the roster as it was", async ({ page }) => {
-      await openAgents(page);
-      const before = await roster(page).getByRole("listitem").allTextContents();
-      await addButton(page).click();
-      const form = roleForm(page);
-      await fillMarketing(form);
-      await form.getByRole("button", { name: "Отмена", exact: true }).click();
-      await expect(addButton(page)).toBeFocused();
-      expect(
-        await roster(page).getByRole("listitem").allTextContents(),
-      ).toEqual(before);
-      // Back from the form does the same.
-      await addButton(page).click();
-      await fillMarketing(roleForm(page));
-      await page
-        .getByRole("article")
-        .getByRole("button", { name: "Все агенты", exact: true })
-        .click();
-      await expect(addButton(page)).toBeFocused();
-      expect(
-        await roster(page).getByRole("listitem").allTextContents(),
-      ).toEqual(before);
-    });
+    // What no width changes runs at one width.
+    if (width === 390)
+      test("«Отмена» leaves the roster as it was", async ({ page }) => {
+        await openAgents(page);
+        const before = await roster(page)
+          .getByRole("listitem")
+          .allTextContents();
+        await addButton(page).click();
+        const form = roleForm(page);
+        await fillMarketing(form);
+        await form.getByRole("button", { name: "Отмена", exact: true }).click();
+        await expect(addButton(page)).toBeFocused();
+        expect(
+          await roster(page).getByRole("listitem").allTextContents(),
+        ).toEqual(before);
+        // Back from the form does the same.
+        await addButton(page).click();
+        await fillMarketing(roleForm(page));
+        await page
+          .getByRole("article")
+          .getByRole("button", { name: "Все агенты", exact: true })
+          .click();
+        await expect(addButton(page)).toBeFocused();
+        expect(
+          await roster(page).getByRole("listitem").allTextContents(),
+        ).toEqual(before);
+      });
 
     test("pause, resume and remove change the row; a removed role keeps its history", async ({
       page,
@@ -628,119 +632,126 @@ for (const { width, height } of [
       ).toBeFocused();
     });
 
-    test("«Новый проект» asks for the team with the same role form", async ({
-      page,
-    }, info) => {
-      const errors = collectErrors(page);
-      // The form on the project, as the owner sees it there.
-      await openAgents(page);
-      await addButton(page).click();
-      const projectShape = await formShape(roleForm(page));
+    if (width === 390)
+      test("«Новый проект» asks for the team with the same role form", async ({
+        page,
+      }, info) => {
+        const errors = collectErrors(page);
+        // The form on the project, as the owner sees it there.
+        await openAgents(page);
+        await addButton(page).click();
+        const projectShape = await formShape(roleForm(page));
 
-      await page.goto("/");
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
-      const start = page.getByRole("button", { name: "Новый проект" });
-      await start.click();
-      await expect(
-        page.getByRole("heading", { level: 2, name: "Новый проект" }),
-      ).toBeFocused();
+        await page.goto("/");
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        const start = page.getByRole("button", { name: "Новый проект" });
+        await start.click();
+        await expect(
+          page.getByRole("heading", { level: 2, name: "Новый проект" }),
+        ).toBeFocused();
 
-      // A folder a project already has leads to that project's roles.
-      await page.getByRole("textbox", { name: "Название" }).fill("Лотос");
-      await expect(
-        page.getByRole("textbox", { name: "Имя папки латиницей" }),
-      ).toHaveValue("lotos");
-      await page.getByRole("button", { name: "Далее", exact: true }).click();
-      await expect(
-        page.getByText("Папка lotos уже занята другим проектом."),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("link", { name: "Открыть «Лотос», вкладку «Агенты»" }),
-      ).toHaveAttribute("href", /project=demo-lotos&tab=agents/);
+        // A folder a project already has leads to that project's roles.
+        await page.getByRole("textbox", { name: "Название" }).fill("Лотос");
+        await expect(
+          page.getByRole("textbox", { name: "Имя папки латиницей" }),
+        ).toHaveValue("lotos");
+        await page.getByRole("button", { name: "Далее", exact: true }).click();
+        await expect(
+          page.getByText("Папка lotos уже занята другим проектом."),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("link", { name: "Открыть «Лотос», вкладку «Агенты»" }),
+        ).toHaveAttribute("href", /project=demo-lotos&tab=agents/);
 
-      await page.getByRole("textbox", { name: "Название" }).fill("Сокол");
-      await page.getByRole("button", { name: "Далее", exact: true }).click();
-      await expect(
-        page.getByRole("heading", { name: "Где лежит код?" }),
-      ).toBeFocused();
-      await page.getByRole("button", { name: "Далее", exact: true }).click();
-      await expect(
-        page.getByRole("heading", { name: "Кто будет в команде?" }),
-      ).toBeFocused();
-      const team = page.getByRole("list", { name: "Команда" });
-      await expect(team.getByRole("listitem")).toHaveText([
-        /^ПМ.*всегда в команде/,
-        /^Разработка.*всегда в команде/,
-      ]);
+        await page.getByRole("textbox", { name: "Название" }).fill("Сокол");
+        await page.getByRole("button", { name: "Далее", exact: true }).click();
+        await expect(
+          page.getByRole("heading", { name: "Где лежит код?" }),
+        ).toBeFocused();
+        await page.getByRole("button", { name: "Далее", exact: true }).click();
+        await expect(
+          page.getByRole("heading", { name: "Кто будет в команде?" }),
+        ).toBeFocused();
+        const team = page.getByRole("list", { name: "Команда" });
+        await expect(team.getByRole("listitem")).toHaveText([
+          /^ПМ.*всегда в команде/,
+          /^Разработка.*всегда в команде/,
+        ]);
 
-      await page
-        .getByRole("button", { name: "Добавить роль", exact: true })
-        .click();
-      const form = roleForm(page);
-      await expect(form).toBeVisible();
-      expect(await formShape(form), "the same form as on «Агенты»").toEqual(
-        projectShape,
-      );
-      // The new project's PM writes the brief; the PM and the lead already
-      // take their share of claude-2's week, and the accounts say so.
-      await expect
-        .soft(
-          form.getByRole("group", { name: "Аккаунт", exact: true }),
-          "the wizard's accounts count the planned roles",
-        )
-        .toHaveAccessibleDescription(
-          /вместе с ролями, уже выбранными для нового проекта/,
-          quick,
+        await page
+          .getByRole("button", { name: "Добавить роль", exact: true })
+          .click();
+        const form = roleForm(page);
+        await expect(form).toBeVisible();
+        expect(await formShape(form), "the same form as on «Агенты»").toEqual(
+          projectShape,
         );
-      await expect(
-        form.getByRole("region", { name: "Что будет сделано" }),
-      ).toContainText("ПМ нового проекта");
-      await expect(
-        form.getByRole("region", { name: "Цена до вашего «Да»" }),
-      ).toContainText(/claude-2: неделя занята на 40\s%, с ролью около 54\s%/);
-      await expect(
-        page.getByRole("button", { name: "Далее", exact: true }),
-        "the steps wait while the form is open",
-      ).toHaveCount(0);
-      await capture(page, info, "wizard-form", form);
+        // The new project's PM writes the brief; the PM and the lead already
+        // take their share of claude-2's week, and the accounts say so.
+        await expect
+          .soft(
+            form.getByRole("group", { name: "Аккаунт", exact: true }),
+            "the wizard's accounts count the planned roles",
+          )
+          .toHaveAccessibleDescription(
+            /вместе с ролями, уже выбранными для нового проекта/,
+            quick,
+          );
+        await expect(
+          form.getByRole("region", { name: "Что будет сделано" }),
+        ).toContainText("ПМ нового проекта");
+        await expect(
+          form.getByRole("region", { name: "Цена до вашего «Да»" }),
+        ).toContainText(
+          /claude-2: неделя занята на 40\s%, с ролью около 54\s%/,
+        );
+        await expect(
+          page.getByRole("button", { name: "Далее", exact: true }),
+          "the steps wait while the form is open",
+        ).toHaveCount(0);
+        await capture(page, info, "wizard-form", form);
 
-      await fillMarketing(form);
-      await form.getByRole("button", { name: "Да, добавить роль" }).click();
-      await expect(team.getByRole("listitem")).toHaveCount(3);
-      await expect(team.getByRole("listitem").nth(2)).toContainText(
-        "запустится после «Да»",
-      );
-      await expect(
-        page.getByText(/^3 постоянные роли · около 123\s\$/),
-      ).toBeVisible();
-      // The same name twice is refused here too.
-      await page
-        .getByRole("button", { name: "Добавить роль", exact: true })
-        .click();
-      await fillMarketing(roleForm(page));
-      await roleForm(page)
-        .getByRole("button", { name: "Да, добавить роль" })
-        .click();
-      await expect
-        .soft(roleForm(page).getByText("Роль «Маркетинг» уже есть в команде."))
-        .toBeVisible(quick);
-      await roleForm(page).getByRole("button", { name: "Отмена" }).click();
-      await capture(page, info, "wizard-team", team);
+        await fillMarketing(form);
+        await form.getByRole("button", { name: "Да, добавить роль" }).click();
+        await expect(team.getByRole("listitem")).toHaveCount(3);
+        await expect(team.getByRole("listitem").nth(2)).toContainText(
+          "запустится после «Да»",
+        );
+        await expect(
+          page.getByText(/^3 постоянные роли · около 123\s\$/),
+        ).toBeVisible();
+        // The same name twice is refused here too.
+        await page
+          .getByRole("button", { name: "Добавить роль", exact: true })
+          .click();
+        await fillMarketing(roleForm(page));
+        await roleForm(page)
+          .getByRole("button", { name: "Да, добавить роль" })
+          .click();
+        await expect
+          .soft(
+            roleForm(page).getByText("Роль «Маркетинг» уже есть в команде."),
+          )
+          .toBeVisible(quick);
+        await roleForm(page).getByRole("button", { name: "Отмена" }).click();
+        await capture(page, info, "wizard-team", team);
 
-      await page.getByRole("button", { name: "Далее", exact: true }).click();
-      await expect(
-        page.getByRole("heading", { name: "Создаём «Сокол»?" }),
-      ).toBeFocused();
-      await expect(page.getByText("Роли: Разработка, Маркетинг")).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "Да, создать", exact: true }),
-      ).toBeHidden();
+        await page.getByRole("button", { name: "Далее", exact: true }).click();
+        await expect(
+          page.getByRole("heading", { name: "Создаём «Сокол»?" }),
+        ).toBeFocused();
+        await expect(
+          page.getByText("Роли: Разработка, Маркетинг"),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: "Да, создать", exact: true }),
+        ).toBeHidden();
 
-      // «Отмена» leaves the wizard for the list it was opened from.
-      await page.getByRole("button", { name: "Отмена", exact: true }).click();
-      await expect(start).toBeFocused();
-      await expect(page).not.toHaveURL(/new=/);
-      expect(errors, "browser console errors").toEqual([]);
-    });
+        // «Отмена» leaves the wizard for the list it was opened from.
+        await page.getByRole("button", { name: "Отмена", exact: true }).click();
+        await expect(start).toBeFocused();
+        await expect(page).not.toHaveURL(/new=/);
+        expect(errors, "browser console errors").toEqual([]);
+      });
   });
 }
