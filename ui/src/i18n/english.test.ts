@@ -125,3 +125,9 @@ test("folder-changes: a new folder that is too large to count", () => {
     "Files shown: 1. There are more, and the exact number is unknown.",
   );
 });
+
+test("folder-commits: the commits took too long to read", () => {
+  expect(folderText().commits.slow).toBe(
+    "The commits could not be read in 10 seconds. Try again.",
+  );
+});
