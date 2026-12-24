@@ -5,6 +5,11 @@
     "icon kind kind";
 }
 
+/* From 64rem the hint is placed by the header; below that, by the sticky row. */
+.project-head {
+  position: relative;
+}
+
 .run-control {
   display: flex;
   align-items: center;
@@ -29,10 +34,16 @@
   cursor: pointer;
 }
 
+/* Over the page, under the button's row, so nothing below it moves (ADE-720).
+   As high as the page's menus. */
 .run-tooltip {
+  position: absolute;
+  z-index: 35;
+  grid-area: run / 1 / run / -1;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
   display: none;
-  grid-column: 1 / -1;
-  justify-self: end;
+  margin-block-start: var(--space-1);
   inline-size: max-content;
   max-inline-size: min(28rem, 100%);
   padding: var(--space-2) var(--space-3);
@@ -45,8 +56,13 @@
   box-shadow: var(--shadow-popover);
 }
 
+/* A command of many lines scrolls inside the window. */
+.run-tooltip:not([data-unbound]) {
+  max-block-size: 60dvh;
+  overflow-y: auto;
+}
+
 .run-tooltip[data-unbound] {
-  position: relative;
   white-space: normal;
   overflow-wrap: normal;
 }
@@ -75,10 +91,12 @@
 }
 
 @media (hover: hover) {
+  /* The gap to the button, the hint's border and 1px of the button's edge: the
+     mouse gets to the hint's own button without closing it. */
   .run-tooltip[data-unbound]::before {
     content: "";
     position: absolute;
-    inset: calc(-1 * var(--space-2)) 0 100%;
+    inset: calc(-1 * var(--space-1) - 2px) 0 100%;
   }
 
   .run-tooltip[data-unbound]:hover,
