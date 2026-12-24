@@ -483,8 +483,8 @@ pub(crate) fn prepare_send(
         let question = replied
             .filter(|message| message.kind == TaskMailKind::Question)
             .ok_or_else(|| invalid("/args/reply_to", "An answer replies to a question"))?;
-        let asker = chain::actor_holder(&question.from);
-        if asker.is_some() && asker != mailbox_holder(&to) {
+        // The owner is no holder, and neither is the owner's mailbox.
+        if chain::actor_holder(&question.from) != mailbox_holder(&to) {
             return Err(invalid("/args/to", "An answer goes to the one who asked"));
         }
         if store
