@@ -43,6 +43,9 @@ pub struct PromptContextArgs {
     pub terminal_id: Uuid7,
     pub generation: u64,
     pub session_id: String,
+    /// Only at a `Stop`: the client's id of the turn, where the client does not report each begin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

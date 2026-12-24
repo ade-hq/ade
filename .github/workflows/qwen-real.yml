@@ -1,11 +1,11 @@
 name: real qwen
 
-# ADE-712: the official Qwen Code, started by ADE's own adapter, to see whether the end of a command
-# in the background begins a turn of an idle session. The model is a stand-in inside the case file,
-# so there is no account, no sign-in, no real key and nothing to pay. The network is used for the
-# downloads and the build; the cases themselves run in a network namespace that has only loopback,
-# inside a delegated unit of the user's systemd, where the core can prove that a process tree is
-# gone. Not part of the merge gate.
+# ADE-712: the official Qwen Code, started by ADE's own adapter: a letter to a lead that has ended
+# its turn begins the next one, by the wait that the lead keeps open. The model is a stand-in inside
+# the case file, so there is no account, no sign-in, no real key and nothing to pay. The network is
+# used for the downloads and the build; the case itself runs in a network namespace that has only
+# loopback, inside a delegated unit of the user's systemd, where the core can prove that a process
+# tree is gone. Not part of the merge gate.
 #
 # Qwen Code is Apache-2.0 (LICENSE in its archive). The archive comes from the vendor's own releases
 # alone, with the Node it brings, and nothing of it goes into an artifact or a cache.
@@ -18,7 +18,10 @@ on:
   push:
     branches: ["real/**"]
     paths:
+      - crates/ade-core/src/agents/open_wait.rs
       - crates/ade-core/src/agents/qwen.rs
+      - crates/ade-core/src/pty/open_wait.rs
+      - crates/ade-core/tests/fixtures/real_client.rs
       - crates/ade-core/tests/qwen_real.rs
       - .github/workflows/qwen-real.yml
 
@@ -134,8 +137,8 @@ jobs:
           cd crates/ade-core
           # A case that is not built or not marked any more must not pass for one that ran.
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 2 ]] || { echo "::error title=Wrong cases::$found cases found, 2 belong here"; exit 1; }
-          "$CASES" --ignored --nocapture --test-threads=2
+          [[ $found == 1 ]] || { echo "::error title=Wrong cases::$found cases found, 1 belongs here"; exit 1; }
+          "$CASES" --ignored --nocapture
           EOS
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \

@@ -1,52 +1,45 @@
-//! ADE-712: the official Qwen Code through the real core. Does the end of a command that the agent
-//! left in the background begin a turn by itself, and what becomes of a draft in the input line?
+//! ADE-712: the official Qwen Code through the real core. A lead keeps `ade event wait` open in the
+//! background, and a letter begins its next turn while nobody types (docs/contracts/tasks.md 3.3).
 //!
 //! The client is the vendor's release, unchanged. Its model is the stand-in below, on loopback, so
 //! there is no account, no sign-in, no real key and nothing to pay. `.github/workflows/qwen-real.yml`
-//! downloads the release, checks its hash and runs these cases without a network, on Linux. They
-//! are ignored in every other run.
-//!
-//! A client that is not woken is a result too: the cases print what they saw and fail only when
-//! they could not look.
+//! downloads the release, checks its hash and runs this case without a network, on Linux. It is
+//! ignored in every other run.
 #![cfg(feature = "test-loopback")]
 
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, Receiver, Sender},
     },
     thread,
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 #[path = "fixtures/real_client.rs"]
 mod real_client;
 use real_client::Core;
 
-const PROMPT: &str = "ade-background-probe please";
-const HELD_REPLY: &str = "The probe command is waiting.";
-const WAKE_REPLY: &str = "The probe received another request.";
-const DRAFT: &str = "unsent-probe-draft";
+const PROMPT: &str = "ade-open-wait please";
+/// The words with which the turns end.
+const READY: &str = "The lead is ready.";
+const WAITS: &str = "The lead waits for its mail.";
+/// Only the core's request says this.
+const REQUEST: &str = "You have no open wait";
+const NOTICE: &str = "<task-notification>";
+const DRAFT: &str = "unsent-draft";
 const SUFFIX: &str = "-still-editable";
-/// How long an idle client has to begin a turn after its command has ended.
+/// How long an idle client has to begin a turn after a letter.
 const WAKE_WINDOW: Duration = Duration::from_secs(20);
-/// The longest that the stand-in keeps the answer to that turn back.
+/// The longest that the stand-in keeps an answer back.
 const HOLD: Duration = Duration::from_secs(60);
-
-/// Says its PID, waits for the case, and leaves a mark right before its end.
-const COMMAND: &str = r#"set -eu
-printf '%s\n' "$$" > "$1/pid.new"
-mv "$1/pid.new" "$1/pid"
-while [ ! -f "$1/release" ]; do sleep 0.05; done
-printf 'background probe command completed\n'
-touch "$1/done"
-"#;
 
 /// A hook of the person's own, which keeps the client's words to its hooks beside the core's.
 const RECORDER: &str = r#"event=$(mktemp "$1/hook.XXXXXX")
@@ -54,18 +47,11 @@ cat > "$event"
 mv "$event" "$event.json"
 "#;
 
-/// One request of the agent's own conversation.
-struct Request {
-    at: Instant,
-    messages: Value,
-}
-
-/// The model of one case.
+/// The model of the case.
 struct StandIn {
-    folder: PathBuf,
-    /// The requests so far, and where the case hears of them.
-    asked: Mutex<(usize, Sender<Request>)>,
-    /// The answer to the third request waits until the case drops the other end.
+    /// Where the case hears of each woken turn, with the request that began it.
+    woken: Mutex<Sender<Value>>,
+    /// The answer to such a request waits until the case has looked.
     held: Mutex<Receiver<()>>,
 }
 
@@ -135,10 +121,19 @@ impl StandIn {
             .ok()
     }
 
-    /// What the model says next: the command, then the end of the turn, then words.
+    /// What the model does next, by the last message. It forgets the wait in its first turn, and
+    /// does as it is told afterwards.
     fn next(&self, request: &Value) -> (Value, &'static str) {
-        let at = Instant::now();
         let says = |text: &str| (json!({"role": "assistant", "content": text}), "stop");
+        let runs = |id: &str, command: &str, background: bool| {
+            let arguments = json!({"command": command, "description": "Hear the team",
+                "is_background": background});
+            let call = json!({"index": 0, "id": format!("{id}-{}", Uuid::now_v7().simple()),
+                "type": "function", "function":
+                    {"name": "run_shell_command", "arguments": arguments.to_string()}});
+            let message = json!({"role": "assistant", "content": null, "tool_calls": [call]});
+            (message, "tool_calls")
+        };
         let messages = &request["messages"];
         // The client also has a model name the conversation, and offers it no tools.
         if !request["tools"].to_string().contains("run_shell_command")
@@ -146,31 +141,18 @@ impl StandIn {
         {
             return says("the stand-in's answer");
         }
-        let count = {
-            let mut asked = self.asked.lock().unwrap();
-            asked.0 += 1;
-            let messages = messages.clone();
-            let _ = asked.1.send(Request { at, messages });
-            asked.0
-        };
-        match count {
-            1 => {
-                let folder = self.folder.display();
-                let arguments = json!({
-                    "command": format!("timeout 180 bash {folder}/command.sh {folder}"),
-                    "description": "Wait for the probe to release the command",
-                    "is_background": true,
-                });
-                let call = json!({"index": 0, "id": "call_probe", "type": "function", "function":
-                    {"name": "run_shell_command", "arguments": arguments.to_string()}});
-                let message = json!({"role": "assistant", "content": null, "tool_calls": [call]});
-                (message, "tool_calls")
-            }
-            2 => says(HELD_REPLY),
-            _ => {
-                let _ = self.held.lock().unwrap().recv_timeout(HOLD);
-                says(WAKE_REPLY)
-            }
+        let last = messages.as_array().unwrap().last().unwrap();
+        let (text, call) = (last.to_string(), last["tool_call_id"].as_str());
+        if call.is_some_and(|id| id.starts_with("wait")) {
+            says(WAITS)
+        } else if call.is_some() || text.contains(REQUEST) {
+            runs("wait", "ade event wait", true)
+        } else if text.contains(NOTICE) {
+            let _ = self.woken.lock().unwrap().send(last.clone());
+            let _ = self.held.lock().unwrap().recv_timeout(HOLD);
+            runs("inbox", "ade mail inbox", false)
+        } else {
+            says(READY)
         }
     }
 }
@@ -187,48 +169,40 @@ fn hooks(folder: &Path) -> Vec<Value> {
     hooks
 }
 
-/// The `Stop` of the turn that ended with these words.
-fn stop(folder: &Path, words: &str) -> Option<Value> {
-    hooks(folder)
-        .into_iter()
-        .find(|hook| hook["hook_event_name"] == "Stop" && hook["last_assistant_message"] == words)
-}
-
-fn names(folder: &Path) -> Vec<Value> {
-    hooks(folder)
-        .iter()
-        .map(|hook| match &hook["notification_type"] {
-            Value::Null => hook["hook_event_name"].clone(),
-            kind => json!(format!("Notification {}", kind.as_str().unwrap())),
+/// What each `Stop` said: the id of its turn, whether a hook had sent the agent on, and the
+/// agent's last words.
+fn stops(folder: &Path) -> Vec<(String, bool, String)> {
+    let stops = hooks(folder).into_iter();
+    stops
+        .filter(|hook| hook["hook_event_name"] == "Stop")
+        .map(|hook| {
+            let text = |name: &str| hook[name].as_str().unwrap().to_owned();
+            let sent_on = hook["stop_hook_active"].as_bool().unwrap();
+            (text("prompt_id"), sent_on, text("last_assistant_message"))
         })
         .collect()
 }
 
-#[test]
-#[ignore = "needs the official Qwen Code build; qwen-real.yml runs it"]
-fn background_command_completion_is_observed_at_an_empty_prompt() {
-    probe(false);
+/// The agent's state once it is this one.
+fn stands_at(core: &mut Core, id: &Value, state: &str) {
+    core.until(state, |core| {
+        (core.tab(id)["agent"]["state"] == state).then_some(())
+    });
 }
 
+/// Event: a lead has ended its turn, a colleague writes, and nobody types in the lead's tab.
 #[test]
 #[ignore = "needs the official Qwen Code build; qwen-real.yml runs it"]
-fn background_command_completion_is_observed_with_an_unsent_draft() {
-    probe(true);
-}
-
-fn probe(with_draft: bool) {
-    let say = |what: &str, seen: Value| println!("probe (draft={with_draft}) {what}: {seen}");
+fn a_letter_wakes_an_idle_lead_twice_in_a_row_and_a_draft_stays() {
     let vendor = std::env::var("ADE_QWEN").expect("set by qwen-real.yml");
     let mut core = Core::start("qwen", Path::new(&vendor));
     let folder = core.root.join("probe");
     fs::create_dir(&folder).unwrap();
-    fs::write(folder.join("command.sh"), COMMAND).unwrap();
     fs::write(folder.join("recorder.sh"), RECORDER).unwrap();
-    let (tx, requests) = mpsc::channel();
-    let (answer, held) = mpsc::channel::<()>();
+    let (woken, wakes) = mpsc::channel();
+    let (go_on, held) = mpsc::channel::<()>();
     let model = StandIn {
-        folder: folder.clone(),
-        asked: Mutex::new((0, tx)),
+        woken: Mutex::new(woken),
         held: Mutex::new(held),
     };
 
@@ -256,103 +230,81 @@ fn probe(with_draft: bool) {
     let args = json!({"client": "qwen_code", "path": home, "kind": "api_key"});
     let account = core.write("account.register", args)["account"]["id"].clone();
     let project = core.project("one");
+    let team = json!({"project_id": project, "mode": "team"});
+    core.read("project.set_agent_mode", team);
     let started = core.write(
         "agent.start",
-        json!({"project_id": project, "role": {"key": "agent", "title": "Agent"},
+        json!({"project_id": project, "role": {"key": "lead", "title": "Lead"},
             "client": "qwen_code", "account_id": account, "prompt": PROMPT,
-            "profile": {"permission": "full"}}),
+            "profile": {"permission": "full"}, "control": {"set": "lead"}}),
     );
     let id = &started["terminal"]["id"];
 
-    // 1. The turn is over and its command still runs.
-    let pid = core.until("the command started", |_| {
-        let pid = fs::read_to_string(folder.join("pid")).ok()?;
-        pid.trim().parse::<u32>().ok()
+    // 1. The lead forgets its wait. The core asks for it once, in the same turn.
+    let first = core.until("the end of the first turn", |_| {
+        let stops = stops(&folder);
+        stops.iter().any(|stop| stop.2 == WAITS).then_some(stops)
     });
-    let process = PathBuf::from(format!("/proc/{pid}"));
-    let first = core.until("the Stop hook of the first turn", |_| {
-        stop(&folder, HELD_REPLY)
-    });
-    say("the Stop hook while the command runs", first.clone());
-    // The core's own hook runs beside the recorder.
-    let agent = core.until("the core heard of the first turn's end", |core| {
-        let agent = core.tab(id)["agent"].clone();
-        (agent["state"] != "running").then_some(agent)
-    });
-    say("the core while the command runs", agent.clone());
-    assert_eq!(agent["session"]["verification"], "verified");
-    assert_eq!(agent["session"]["id"], first["session_id"]);
-    requests.try_recv().expect("the request with the prompt");
-    let result = requests.try_recv().expect("the request with the result");
-    let result = result.messages.as_array().unwrap().last().cloned();
-    say("the tool's result", json!(result));
+    println!("the first turn: {first:?}");
+    let turn = first[0].0.clone();
+    let expected = [(false, READY), (true, WAITS)];
+    assert_eq!(
+        first,
+        expected.map(|(sent_on, words)| (turn.clone(), sent_on, words.to_owned()))
+    );
+    stands_at(&mut core, id, "waiting_input");
 
-    if with_draft {
-        core.types(id, DRAFT);
-        core.until("the draft in the input line", |core| {
-            core.screen(id).contains(DRAFT).then_some(())
-        });
-    }
-    assert!(process.exists(), "the command ended before its release");
-    assert!(!folder.join("done").exists(), "the command did not wait");
-    assert!(requests.try_recv().is_err(), "a request before the release");
-
-    // 2. The command ends, and nobody types.
-    let released = Instant::now();
-    fs::write(folder.join("release"), []).unwrap();
-    core.until("the end of the command", |_| {
-        (folder.join("done").exists() && !process.exists()).then_some(())
-    });
-    let mut later = Vec::new();
-    match requests.recv_timeout(WAKE_WINDOW) {
-        Ok(request) => {
-            // The answer is kept back, so the client stands in the middle of its turn here.
-            say("the core in the new turn", core.tab(id)["agent"].clone());
-            say("the hooks up to the new turn", json!(names(&folder)));
-            later.push(request);
-            drop(answer);
-            let last = core.until("the Stop hook of the new turn", |_| {
-                stop(&folder, WAKE_REPLY)
+    // 2. Two letters, each to an idle lead, the second over a draft.
+    for (count, letter) in ["the fence is painted", "the gate is open"]
+        .iter()
+        .enumerate()
+    {
+        let drafts = count == 1;
+        if drafts {
+            core.types(id, DRAFT);
+            core.until("the draft in the input line", |core| {
+                core.screen(id).contains(DRAFT).then_some(())
             });
-            say("the Stop hook of the new turn", last);
         }
-        Err(RecvTimeoutError::Timeout) => {
-            let waited = json!({"seconds": WAKE_WINDOW.as_secs()});
-            say("NO request after the command's end", waited);
-        }
-        Err(RecvTimeoutError::Disconnected) => panic!("the stand-in is gone"),
-    }
-    later.extend(requests.try_iter());
-    for request in &later {
-        let after = request.at.checked_duration_since(released);
-        let after = after.expect("a request before the release").as_millis();
-        let messages = request.messages.as_array().unwrap();
-        let known = messages
-            .iter()
-            .rposition(|message| message.to_string().contains(HELD_REPLY))
-            .expect("the same conversation");
-        let news = &messages[known + 1..];
-        say(
-            "a request after the command's end",
-            json!({"ms": after, "news": news}),
+        assert!(wakes.try_recv().is_err(), "a turn before the letter");
+        let sent = Instant::now();
+        let to = json!({"kind": "role", "role_id": started["role"]["id"]});
+        let letter = json!({"project_id": project, "to": to, "text": letter});
+        core.write("mail.send", letter.clone());
+        let notice = wakes.recv_timeout(WAKE_WINDOW);
+        let notice = notice.expect("the letter began no turn").to_string();
+        println!(
+            "letter {count}: a turn after {} ms",
+            sent.elapsed().as_millis()
         );
-    }
-
-    // 3. Typing on tells a draft that is still in the input line from one that is only on the
-    // screen. Nothing here presses Enter.
-    if with_draft {
-        core.types(id, SUFFIX);
-        let screen = core.until("the rest of the draft", |core| {
-            let screen = core.screen(id);
-            screen.contains(SUFFIX).then_some(screen)
+        // The client gives the end of the command's output with its notice.
+        assert!(
+            notice.contains(letter["text"].as_str().unwrap()),
+            "{notice}"
+        );
+        // The answer is kept back, so the client stands in the middle of its turn here.
+        assert_eq!(core.tab(id)["agent"]["state"], "running");
+        go_on.send(()).unwrap();
+        let all = core.until("the end of the woken turn", |_| {
+            let stops = stops(&folder);
+            (stops.len() == 3 + count).then_some(stops)
         });
-        let sent = later
-            .iter()
-            .any(|request| request.messages.to_string().contains(DRAFT));
-        let stays = screen.contains(&format!("{DRAFT}{SUFFIX}"));
-        say("the draft", json!({"stays": stays, "sent": sent}));
-        println!("{screen}");
+        let (own, sent_on, words) = all.last().unwrap();
+        assert!(all[..all.len() - 1].iter().all(|stop| stop.0 != *own));
+        // Its new wait was open, so nobody asked.
+        assert_eq!((*sent_on, words.as_str()), (false, WAITS));
+        stands_at(&mut core, id, "waiting_input");
+        if drafts {
+            // Typing on tells a draft that is still in the input line from one that is only on
+            // the screen. Nothing here presses Enter.
+            core.types(id, SUFFIX);
+            core.until("the rest of the draft", |core| {
+                let whole = format!("{DRAFT}{SUFFIX}");
+                core.screen(id).contains(&whole).then_some(())
+            });
+        }
     }
-    say("the hooks in the end", json!(names(&folder)));
-    say("the core in the end", core.tab(id)["agent"].clone());
+    let prompts = hooks(&folder).into_iter();
+    let prompts = prompts.filter(|hook| hook["hook_event_name"] == "UserPromptSubmit");
+    assert_eq!(prompts.count(), 1, "only the first message was a prompt");
 }

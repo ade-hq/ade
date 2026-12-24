@@ -106,7 +106,7 @@ It is sent in the interface language, by the rule the notifications use. In a di
 - «adehq: сессия прервалась и теперь возобновлена. Причина: {лимит | перезапуск компьютера или adehq | сбой}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись.»
 - "adehq: the session was interrupted and is now resumed. Cause: {a limit | a restart of the computer or adehq | a crash}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
 
-For a role that keeps a wait open in Claude Code's terminal (tasks.md 3.3) the text goes on:
+For a role that keeps a wait open in the terminal of Claude Code or Qwen Code (tasks.md 3.3) the text goes on:
 
 - «В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.»
 - "In any case keep one wait open: run ade event wait in the background, exactly this command. When it ends, read what it brought, and start it again before you end your turn."
