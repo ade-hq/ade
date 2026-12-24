@@ -31,6 +31,7 @@ import {
   agentPaste,
   asksInTerminal,
   questionKeyData,
+  questionTaps,
   terminalKey,
   type QuestionKey,
 } from "./keys";
@@ -637,8 +638,10 @@ export function TerminalView(props: {
     !ended() &&
     (status() === "attached" || status() === "attaching");
 
+  const taps = questionTaps();
   /** ADE-722: a key of the phone's row goes the way of a typed one. */
-  function pressKey(key: QuestionKey) {
+  function pressKey(key: QuestionKey, at: number) {
+    if (!taps.goesOut(key, props.waits?.id, at)) return;
     const terminal = mounted()?.terminal;
     terminal?.input(
       questionKeyData(key, terminal.modes.applicationCursorKeysMode),
@@ -1015,7 +1018,11 @@ export function TerminalView(props: {
         </Show>
       </div>
       <Show when={asksInTerminal(props.waits)}>
-        <QuestionKeys disabled={!takesKeys()} press={pressKey} />
+        <QuestionKeys
+          disabled={!takesKeys()}
+          begin={(key) => taps.begin(key, props.waits?.id)}
+          press={pressKey}
+        />
       </Show>
       {inputError() && !ended() && (
         <p role="alert" class="terminal-error">

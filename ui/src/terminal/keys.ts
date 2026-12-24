@@ -128,3 +128,35 @@ const askedInTerminal: ReadonlySet<Common_Waits["reason"]> = new Set([
 export function asksInTerminal(waits: Common_Waits | undefined): boolean {
   return waits !== undefined && askedInTerminal.has(waits.reason);
 }
+
+/** A second tap of a key this soon after the first is the same press. */
+const DOUBLE_TAP_MS = 500;
+
+/**
+ * Which taps on the keys under a question go out. A double tap, or a tap that
+ * meets a new question under the finger, must not answer that question. The
+ * row goes and comes with the questions, so this outlives it.
+ */
+export function questionTaps() {
+  const began = new Map<QuestionKey, string | undefined>();
+  const tapped = new Map<QuestionKey, number>();
+  return {
+    /** The finger is down on the key, while the tab waits with `wait`. */
+    begin(key: QuestionKey, wait: string | undefined) {
+      began.set(key, wait);
+    },
+    /** The tap at `at` ms is over: whether its key goes out. */
+    goesOut(key: QuestionKey, wait: string | undefined, at: number): boolean {
+      // A screen reader's or a keyboard's press has no finger before it.
+      const same = !began.has(key) || began.get(key) === wait;
+      began.delete(key);
+      const last = tapped.get(key);
+      // A tap held back counts too: the third of a quick row stays in as well.
+      tapped.set(key, at);
+      const repeats = key === "↑" || key === "↓";
+      return (
+        same && (repeats || last === undefined || at - last >= DOUBLE_TAP_MS)
+      );
+    },
+  };
+}

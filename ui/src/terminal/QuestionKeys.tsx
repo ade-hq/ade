@@ -10,7 +10,10 @@ import { questionKeys, type QuestionKey } from "./keys";
  */
 export function QuestionKeys(props: {
   disabled: boolean;
-  press: (key: QuestionKey) => void;
+  /** A finger is down on the key. */
+  begin: (key: QuestionKey) => void;
+  /** The key is pressed, at `at` ms of the page's clock. */
+  press: (key: QuestionKey, at: number) => void;
 }) {
   const names: Partial<Record<QuestionKey, () => string>> = {
     "↑": () => strings.terminal.keys.up,
@@ -38,9 +41,10 @@ export function QuestionKeys(props: {
             type="button"
             disabled={props.disabled}
             aria-label={names[key]?.()}
+            onPointerDown={() => props.begin(key)}
             // The focus stays where it is, and the keyboard as it is.
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => props.press(key)}
+            onClick={(event) => props.press(key, event.timeStamp)}
           >
             {key}
           </button>

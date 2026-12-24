@@ -258,6 +258,11 @@
     background: var(--surface-raised);
     background-clip: padding-box;
   }
+
+  /* Enter, the longest word. */
+  .terminal-keys > button:last-child {
+    flex-basis: 3rem;
+  }
 }
 
 .terminal-error {

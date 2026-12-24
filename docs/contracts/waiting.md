@@ -28,7 +28,7 @@ The first that holds is the tab's wait.
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5). Also a stopped agent that only a hold keeps from an account (pick.md) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
 
-On a phone, a terminal whose tab waits with `hooks_question`, `permission` or `question` has a row of keys under it: 1 2 3 4 Esc ↑ ↓ Enter. They are keys and not answers. A press goes in as typing does (core-ipc.md 4.5.5) and names no `id`.
+On a phone, a terminal whose tab waits with `hooks_question`, `permission` or `question` has a row of keys under it: 1 2 3 4 Esc ↑ ↓ Enter. They are keys and not answers. A press goes in as typing does (core-ipc.md 4.5.5) and names no `id`. So that a double tap does not answer the next question, the page keeps back a second tap of the same digit, Enter or Esc within half a second, and a tap that began at a wait with another `id`.
 
 A stopped agent waits behind a hold when its move at a limit or its recovery found no account and a skipped one has the reason `account_held`. The block names each skipped account with its reason and the end of its hold. It keeps the reason `move_blocked`, since the person has the same choice as after any refused move: free an account or name another. The block stands in the ended tab, also when the tab is renamed, until the next start, a finished move or the tab's close. The end of the hold alone does not clear it, because nothing starts the agent then except a recovery.
 
