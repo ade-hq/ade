@@ -5836,6 +5836,10 @@ export const ru: typeof en = {
     openCode2Off:
       "Создание картинок и видео, автоматизации OpenCode и публикация файлов в OpenCode Console в adehq выключены.",
     openCode2Pending: "Настройка аккаунтов станет доступна после проверки.",
+    openCode2SignIn:
+      "Остался один шаг, вход: откроется терминал, в нём вы выберете поставщика моделей и войдёте. Для модели на этом компьютере вход не нужен.",
+    openCode2FinishSignIn:
+      "Выберите поставщика в терминале, затем войдите в браузере или введите его ключ. Терминал завершится сам.",
     clients: {
       open_code2: "OpenCode 2",
       claude_code: "Claude Code",
@@ -6157,6 +6161,7 @@ export const ru: typeof en = {
       },
       reasons: {
         home_missing: "папки аккаунта нет",
+        own_home: "это ваша собственная папка OpenCode",
         signed_out: "вход не выполнен",
         expired: "вход истёк",
         client_not_installed: "клиент не установлен",

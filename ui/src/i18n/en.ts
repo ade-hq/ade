@@ -5800,6 +5800,10 @@ export const en = {
     openCode2Off:
       "Image and video generation, OpenCode automations and publishing files to OpenCode Console are off in adehq.",
     openCode2Pending: "Account setup is pending qualification.",
+    openCode2SignIn:
+      "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
+    openCode2FinishSignIn:
+      "Choose a provider in the terminal, then sign in in your browser or type its key. The terminal ends by itself.",
     clients: {
       open_code2: "OpenCode 2",
       claude_code: "Claude Code",

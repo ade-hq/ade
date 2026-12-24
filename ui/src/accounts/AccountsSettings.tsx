@@ -151,45 +151,29 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         )}
       </Show>
       <For each={accountClients}>
-        {(client) => (
-          <ClientAccounts
-            core={props.core}
-            actions={props.actions}
-            client={client}
-            info={
-              detected()?.clients.find((info) => info.client === client) ?? null
-            }
-            home={userHome(detected()?.clients)}
-            candidates={
-              detected()?.candidates.filter(
-                (candidate) => candidate.client === client,
-              ) ?? []
-            }
-            onChanged={() => void detect()}
-          />
-        )}
+        {(client) => {
+          const info = () =>
+            detected()?.clients.find((info) => info.client === client) ?? null;
+          return (
+            // A core that does not know OpenCode 2 does not name it.
+            <Show when={client !== "open_code2" || info() !== null}>
+              <ClientAccounts
+                core={props.core}
+                actions={props.actions}
+                client={client}
+                info={info()}
+                home={userHome(detected()?.clients)}
+                candidates={
+                  detected()?.candidates.filter(
+                    (candidate) => candidate.client === client,
+                  ) ?? []
+                }
+                onChanged={() => void detect()}
+              />
+            </Show>
+          );
+        }}
       </For>
-      <Show
-        when={detected()?.clients.some(
-          (info) =>
-            info.client === "open_code2" && info.launch_available === false,
-        )}
-      >
-        <section
-          class="accounts-client"
-          aria-labelledby="open-code-2-title"
-          data-client="open_code2"
-        >
-          <h4 id="open-code-2-title">
-            <ClientName client="open_code2">
-              {text.clients.open_code2}
-            </ClientName>
-          </h4>
-          <p>{text.openCode2Description}</p>
-          <p class="muted">{text.openCode2Off}</p>
-          <p class="muted">{text.openCode2Pending}</p>
-        </section>
-      </Show>
     </section>
   );
 }
@@ -207,6 +191,9 @@ function ClientAccounts(props: {
   const heading = createUniqueId();
   const facts = clientFacts[props.client];
   const single = props.client === "antigravity";
+  const openCode = props.client === "open_code2";
+  // This build does not start the client yet, so it sets up no account.
+  const held = () => props.info?.launch_available === false;
   const accounts = createMemo(() =>
     clientAccounts(props.actions.list(), props.client),
   );
@@ -254,7 +241,7 @@ function ClientAccounts(props: {
             {text.clients[props.client]}
           </ClientName>
         </h4>
-        <Show when={props.info}>
+        <Show when={!held() && props.info}>
           {(info) => (
             <Show
               when={info().installed}
@@ -278,8 +265,12 @@ function ClientAccounts(props: {
             </Show>
           )}
         </Show>
-        {add.menu()}
+        <Show when={!held()}>{add.menu()}</Show>
       </div>
+      <Show when={openCode}>
+        <p>{text.openCode2Description}</p>
+        <p class="muted">{text.openCode2Off}</p>
+      </Show>
       {install.panel()}
 
       <Show
@@ -289,7 +280,9 @@ function ClientAccounts(props: {
       </Show>
       <Show
         when={accounts().length > 0}
-        fallback={<p class="muted">{text.none}</p>}
+        fallback={
+          <p class="muted">{held() ? text.openCode2Pending : text.none}</p>
+        }
       >
         <ul class="accounts-list">
           <For each={accounts()} keyed={(account) => account.id}>
@@ -403,12 +396,14 @@ function AccountItem(props: {
     account().client === "claude_code" ||
     account().client === "codex" ||
     account().client === "antigravity";
-  // Qwen Code has a sign-in tab but no status command to check (accounts.md
-  // 1.5, 1.8): the core reads its folder after the tab ends.
+  // Qwen Code and OpenCode 2 have a sign-in tab but no status command to
+  // check (accounts.md 1.5, 1.8): the core reads Qwen's folder after the tab
+  // ends, and how OpenCode's command ended.
   const canSignIn = () =>
     (account().client === "claude_code" ||
       account().client === "codex" ||
-      account().client === "qwen_code") &&
+      account().client === "qwen_code" ||
+      account().client === "open_code2") &&
     account().kind === "subscription" &&
     !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
       account().sign_in.method ?? "",
@@ -418,6 +413,12 @@ function AccountItem(props: {
     details() &&
     canSignIn() &&
     account().sign_in.state === "signed_out";
+  // A new OpenCode folder has one step left, so the row says it in the open.
+  const signInLeft = () =>
+    account().client === "open_code2" &&
+    canSignIn() &&
+    account().sign_in.state === "unknown" &&
+    terminalState() !== "running";
 
   // Focus after the terminal has rendered, including when the core returns
   // the same tab on a second request.
@@ -508,7 +509,7 @@ function AccountItem(props: {
           {text.signIn[account().sign_in.state]}
         </span>
         <MoreMenu label={text.more(account().label)}>
-          <Show when={canSignIn() && !showInlineSignIn()}>
+          <Show when={canSignIn() && !showInlineSignIn() && !signInLeft()}>
             <button type="button" disabled={action.running()} onClick={signIn}>
               <ClientMark client={account().client} />
               {text.signInButton}
@@ -582,6 +583,22 @@ function AccountItem(props: {
         <p class="accounts-warning" role="status">
           {text.qwen.quotaUsed}
         </p>
+      </Show>
+      <Show when={signInLeft()}>
+        <div class="accounts-note">
+          <p>{text.openCode2SignIn}</p>
+          <Show when={remote()}>
+            <p class="muted">{text.signInOnHost}</p>
+          </Show>
+          <button
+            type="button"
+            class="primary"
+            disabled={action.running()}
+            onClick={signIn}
+          >
+            {text.signInButton}
+          </button>
+        </div>
       </Show>
       <div id={detailsId} class="account-details" hidden={!details()}>
         <dl class="account-facts">
@@ -663,7 +680,7 @@ function AccountItem(props: {
             {text.signInButton}
           </button>
         </Show>
-        <Show when={canSignIn() && remote()}>
+        <Show when={canSignIn() && remote() && !signInLeft()}>
           <p class="muted">{text.signInOnHost}</p>
         </Show>
       </div>
@@ -754,7 +771,9 @@ function AccountItem(props: {
                   <p class="muted">
                     {account().client === "qwen_code"
                       ? text.qwen.finishSignIn
-                      : text.finishSignIn}
+                      : account().client === "open_code2"
+                        ? text.openCode2FinishSignIn
+                        : text.finishSignIn}
                   </p>
                 </Show>
                 <TerminalView
