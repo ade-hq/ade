@@ -12,6 +12,7 @@ import {
   releaseAnswers,
   sentTimes,
 } from "./support/late-answer";
+import { pressInPlace } from "./support/press";
 import type {
   Common_Account,
   Common_AccountProjectSettings,
@@ -5237,6 +5238,182 @@ test("keeps the model menu aligned after a held press", async ({
     .toBeLessThanOrEqual(1);
   await shot(page, { path: info.outputPath("ade-301-en-1440-held-press.png") });
 });
+
+// ADE-726: both stand for their focus alone by the time of the press. One width
+// and one engine: the press that takes the focus decides.
+for (const field of ["effort", "refresh button"] as const)
+  test(
+    `a press under the ${field} of a replacement lands as it goes`,
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      const effortless = field === "effort";
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await addLateAnswers(page);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: {
+          ...terminal,
+          agent: {
+            ...terminal.agent!,
+            session: { ...terminal.agent!.session, resumable: true },
+            notes: [],
+            ...(effortless
+              ? { model: "claude-sonnet-5-5", effort: "max" }
+              : {}),
+          },
+        },
+        epoch,
+        at,
+        accounts: [subscription],
+        ...(effortless
+          ? { modelWithoutEffort: true }
+          : { catalogState: "current" as const }),
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Заменить агента…", exact: true })
+        .click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      const fresh = form.getByRole("radio", {
+        name: "Новая сессия с передачей контекста",
+        exact: true,
+      });
+      await expect(fresh).not.toBeChecked();
+
+      const going = effortless
+        ? form.getByRole("combobox", { name: "Усилие", exact: true })
+        : // While it refreshes, it goes by the other name.
+          form.getByRole("button", { name: /^(Обновить|Обновляем…)$/ });
+      if (effortless) {
+        // The model takes no effort, and the one it was started with is let go.
+        await expect(going).toHaveText("Максимальное");
+        await going.click();
+        await form
+          .getByRole("option", { name: "По умолчанию", exact: true })
+          .click();
+        await expect(going).toHaveText("По умолчанию");
+      } else {
+        // The core could not get the list, and then finds the account signed
+        // out: the second answer leaves the words as they are and only takes
+        // the refresh away.
+        const unread = (refreshable: boolean) => ({
+          default_model: null,
+          models: [],
+          efforts: [],
+          catalog: {
+            account_id: accountId,
+            account_kind: "subscription",
+            source: null,
+            fetched_at: null,
+            stale_at: null,
+            published_on: null,
+            refreshable,
+            status: "unavailable",
+            error: refreshable ? "offline" : "auth_required",
+          },
+        });
+        const frame = (name: string) =>
+          shot(page, {
+            path: info.outputPath(`ade-726-refresh-${name}-ru-1440.png`),
+            animations: "disabled",
+          });
+        await page.evaluate(() => document.fonts.ready);
+        await answerWith(page, "account.model_options_refresh", unread(true));
+        await expect(going).toBeVisible();
+        await form
+          .getByRole("combobox", { name: "Модель", exact: true })
+          .focus();
+        await page.keyboard.press("Tab");
+        await expect(going).toBeFocused();
+        await frame("asked");
+        await page.keyboard.press("Enter");
+        await expect(
+          form.getByText("Список моделей недоступен", { exact: true }),
+        ).toBeVisible();
+        await expect(going).toBeVisible();
+        await frame("answered");
+        await answerWith(page, "account.model_options_refresh", unread(false));
+        await going.click();
+        await expect(going).toHaveAttribute("aria-disabled", "true");
+        await expect(going).toHaveText("Обновить");
+      }
+      await expect(going).toBeFocused();
+      const moved = await pressInPlace(page, fresh);
+      expect.soft(moved, "how far the choice went").toBeLessThan(1);
+      await expect(fresh).toBeChecked();
+      await expect(going).toHaveCount(0);
+    },
+  );
+
+// WebKit: the focus decides, in the engine of the window on Linux and Mac. No
+// width changes it.
+test(
+  "a model list refreshed by a key keeps the focus on its button (ADE-726)",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await addLateAnswers(page);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        agent: {
+          ...terminal.agent!,
+          session: { ...terminal.agent!.session, resumable: true },
+          notes: [],
+        },
+      },
+      epoch,
+      at,
+      accounts: [subscription],
+      catalogState: "current",
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await header
+      .getByRole("button", { name: "Заменить агента…", exact: true })
+      .click();
+    const form = header.getByRole("form", { name: "Заменить агента" });
+    const time = form.getByText(/^Список на /);
+    // While it refreshes, it goes by the other name.
+    const refresh = form.getByRole("button", {
+      name: /^(Обновить|Обновляем…)$/,
+    });
+    await expect(refresh).toBeVisible();
+    const before = (await time.textContent())!;
+
+    // The same list, read ten minutes later.
+    await answerWith(page, "account.model_options_refresh", {
+      default_model: "claude-opus-5-5",
+      models: [{ id: "opus", output_micros_per_mtok: null, efforts: ["high"] }],
+      efforts: ["high"],
+      catalog: {
+        account_id: accountId,
+        account_kind: "api_key",
+        source: "vendor_api",
+        fetched_at: "2026-12-17T15:47:00.000Z",
+        stale_at: "2026-12-17T15:52:00.000Z",
+        published_on: null,
+        refreshable: true,
+        status: "ready",
+        error: null,
+      },
+    });
+    await form.getByRole("combobox", { name: "Модель", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(time).not.toHaveText(before);
+    await expect(refresh).toBeFocused();
+  },
+);
 
 for (const width of [390, 1024, 1200, 1440, 1974]) {
   test(`replacement lists align below their fields at ${width}px`, async ({

@@ -1195,3 +1195,273 @@ test("a new reply does not draw the earlier ones again, however deep it nests", 
   ).toBe(true);
   expect(errors).toEqual([]);
 });
+
+/** Where the replies and the blocks in them stand. */
+const places = (dialogue: Locator) =>
+  dialogue.locator(".dialogue-message, .markdown > *").evaluateAll((parts) =>
+    parts.map((part) => {
+      const { x, y, width, height } = part.getBoundingClientRect();
+      return { x, y, width, height };
+    }),
+  );
+
+/** The open address of a link, as it lies over the page. */
+const addressOf = (link: Locator) =>
+  link.evaluate((element) => {
+    const id = element.getAttribute("aria-describedby")!;
+    const address = document.getElementById(id)!;
+    const box = address.getBoundingClientRect();
+    return {
+      text: address.textContent,
+      whole:
+        address.scrollHeight <= address.clientHeight &&
+        box.left >= 0 &&
+        box.top >= 0 &&
+        box.right <= innerWidth &&
+        box.bottom <= innerHeight,
+      overLink: Array.from(element.getClientRects()).some(
+        (line) =>
+          line.left < box.right &&
+          line.right > box.left &&
+          line.top < box.bottom &&
+          line.bottom > box.top,
+      ),
+      takesPress: address.contains(
+        document.elementFromPoint(
+          box.left + box.width / 2,
+          box.top + box.height / 2,
+        ),
+      ),
+    };
+  });
+
+const steps = "https://destination.example/reports/2026/12/steps.html";
+const twoLines =
+  "Как собрать проект, запустить проверку, прочитать её отчёт, найти в нём место ошибки, отправить исправление на новую проверку и приложить к нему кадры страницы на телефоне и на компьютере";
+const nextReply = {
+  text: "Следующий ответ стоит под этим.\n\nИ в нём есть ещё один абзац.",
+};
+
+// Chromium: the mouse passing over decides, and no width changes that.
+test(
+  "the address of a link lies over the reply and moves nothing (ADE-726)",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    const dialogue = await openDialogue(page, "ru", 1440, [
+      {
+        text: [
+          `Правка готова: [отчёт о проверке](${steps}) лежит рядом с ней.`,
+          "Под ссылкой идут строки ответа, которые читают дальше.\nВторая строка того же абзаца.\nТретья строка того же абзаца.",
+          `[${twoLines}](${guide}), описано отдельно.`,
+          `| Файл | Отчёт |\n| --- | --: |\n| \`src/app.ts\` | [шаги](${steps}) |\n| \`src/view.ts\` | нет |`,
+          "Последний абзац этого ответа.",
+        ].join("\n\n"),
+      },
+      nextReply,
+    ]);
+    for (const [name, target, frame] of [
+      ["отчёт о проверке", steps, "text"],
+      [twoLines, guide, "two-lines"],
+      // In the last column, so at the right edge of the reply as well.
+      ["шаги", steps, "table"],
+    ] as const) {
+      const link = dialogue.getByRole("link", { name, exact: true });
+      const address = page.locator(
+        `[id="${await link.getAttribute("aria-describedby")}"]`,
+      );
+      await link.scrollIntoViewIfNeeded();
+      const before = await places(dialogue);
+      if (frame === "two-lines")
+        expect(
+          await link.evaluate((element) => element.getClientRects().length),
+        ).toBeGreaterThan(1);
+
+      await link.hover();
+      await expect(address).toBeVisible();
+      expect(await places(dialogue), `${frame}: open`).toEqual(before);
+      expect(await addressOf(link), frame).toEqual({
+        text: target,
+        whole: true,
+        overLink: false,
+        takesPress: false,
+      });
+      await shot(page, {
+        path: info.outputPath(`ade-726-hover-${frame}-ru-1440.png`),
+      });
+      await page.mouse.move(0, 0);
+      await expect(address).toBeHidden();
+      expect(await places(dialogue), `${frame}: closed`).toEqual(before);
+
+      // The press opens the link, and the focus it leaves there holds nothing
+      // over the text.
+      await link.click();
+      await page.mouse.move(0, 0);
+      await expect(address).toBeHidden();
+    }
+    expect(
+      await page.evaluate(() => (window as unknown as Fixture).ADE_OPENED),
+    ).toEqual([steps, guide, steps].map((target) => ({ target })));
+  },
+);
+
+// WebKit: the keyboard's focus decides, in the engine of the phone and of the
+// window on Linux and Mac. 390, where a long address takes the most lines.
+test(
+  "the focus of a key shows a long address whole and moves nothing (ADE-726)",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const long = `https://destination.example/reports?steps=${"step-".repeat(80)}end`;
+    const dialogue = await openDialogue(page, "ru", 390, [
+      {
+        text: `Правка готова: [отчёт о проверке](${long}) лежит рядом с ней.\n\nПод ссылкой идут строки ответа, которые читают дальше.\n\nПоследний абзац этого ответа.`,
+      },
+      nextReply,
+    ]);
+    const link = dialogue.getByRole("link", {
+      name: "отчёт о проверке",
+      exact: true,
+    });
+    const address = page.locator(
+      `[id="${await link.getAttribute("aria-describedby")}"]`,
+    );
+    await expect(address).toBeHidden();
+    await expect(link).toHaveAccessibleDescription(long);
+    await link.scrollIntoViewIfNeeded();
+    await dialogue.getByRole("log").focus();
+    const before = await places(dialogue);
+    await page.keyboard.press("Tab");
+    await expect(link).toBeFocused();
+    await expect(address).toBeVisible();
+    expect(await places(dialogue)).toEqual(before);
+    expect(await addressOf(link)).toEqual({
+      text: long,
+      whole: true,
+      overLink: false,
+      takesPress: false,
+    });
+    await expect(link).toHaveAccessibleDescription(long);
+    await shot(page, { path: info.outputPath("ade-726-focus-ru-390.png") });
+
+    await page.keyboard.press("Escape");
+    await expect(address).toBeHidden();
+    await expect(link).toBeFocused();
+    expect(await places(dialogue)).toEqual(before);
+  },
+);
+
+const shortReply = {
+  text: `Правка готова: [отчёт о проверке](${steps}) лежит рядом с ней.\n\nПод ссылкой идут строки ответа, которые читают дальше.\n\nПоследний абзац этого ответа.`,
+};
+
+// Chromium: the mouse decides. 1024, the width that has no other frame.
+test(
+  "Esc closes an address and is taken only from a link with the focus (ADE-726)",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    const dialogue = await openDialogue(page, "ru", 1024, [
+      shortReply,
+      nextReply,
+    ]);
+    const link = dialogue.getByRole("link", {
+      name: "отчёт о проверке",
+      exact: true,
+    });
+    const address = page.locator(
+      `[id="${await link.getAttribute("aria-describedby")}"]`,
+    );
+    await page.evaluate(() => {
+      const heard: string[] = [];
+      Object.assign(window, { ADE_HEARD: heard });
+      window.addEventListener("keydown", (event) => heard.push(event.key));
+    });
+    const heard = () =>
+      page.evaluate(
+        () => (window as unknown as { ADE_HEARD: string[] }).ADE_HEARD,
+      );
+    await link.hover();
+    await expect(address).toBeVisible();
+    await expect(link).not.toBeFocused();
+    await shot(page, { path: info.outputPath("ade-726-hover-ru-1024.png") });
+
+    await page.keyboard.press("Escape");
+    await expect(address).toBeHidden();
+    // Under the mouse alone the key goes on to whoever has the focus.
+    expect(await heard()).toEqual(["Escape"]);
+    // It stays closed under the mouse.
+    const box = (await link.boundingBox())!;
+    await page.mouse.move(box.x + 6, box.y + box.height / 2, { steps: 4 });
+    await expect(address).toBeHidden();
+
+    await page.mouse.move(0, 0);
+    await link.hover();
+    await expect(address).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(address).toBeHidden();
+
+    await link.focus();
+    await expect(address).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(address).toBeHidden();
+    expect(await heard()).toEqual(["Escape"]);
+    // With no address open it is the page's again.
+    await page.keyboard.press("Escape");
+    expect(await heard()).toEqual(["Escape", "Escape"]);
+  },
+);
+
+// WebKit: which text a selection gives to be copied is the engine's own work,
+// and this is the engine of the window on Linux and Mac.
+test(
+  "a drag under an open address selects the text there without the address (ADE-726)",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const dialogue = await openDialogue(page, "ru", 1024, [shortReply]);
+    const link = dialogue.getByRole("link", {
+      name: "отчёт о проверке",
+      exact: true,
+    });
+    const address = page.locator(
+      `[id="${await link.getAttribute("aria-describedby")}"]`,
+    );
+    const selected = () => page.evaluate(() => String(document.getSelection()));
+    const passage = /лежит рядом с ней\.\s+Под ссылкой/;
+
+    // The key's focus opens the address before the mouse is anywhere near.
+    await link.focus();
+    await expect(address).toBeVisible();
+    const over = (await address.boundingBox())!;
+    const line = (await dialogue.getByText(/^Под ссылкой/).boundingBox())!;
+    const under = { x: over.x + 40, y: line.y + line.height / 2 };
+    expect(under.y).toBeGreaterThan(over.y);
+    expect(under.y).toBeLessThan(over.y + over.height);
+    // The site's name after the link opens the address too, and a press there
+    // selects text, where one on the link would drag the link.
+    const name = (await dialogue
+      .locator(".dialogue-link-target")
+      .boundingBox())!;
+    const site = { x: name.x + name.width / 2, y: name.y + name.height / 2 };
+
+    await page.mouse.move(under.x, under.y);
+    await expect(address).toBeVisible();
+    await page.mouse.down();
+    await page.mouse.move(site.x, site.y, { steps: 8 });
+    await page.mouse.up();
+    await expect(address).toBeVisible();
+    const up = await selected();
+    expect(up).toMatch(passage);
+    expect(up).not.toContain("https://");
+    await page.mouse.move(0, 0);
+    await expect(address).toBeHidden();
+    expect(await selected()).toBe(up);
+
+    await page.evaluate(() => document.getSelection()?.removeAllRanges());
+    await page.mouse.move(site.x, site.y);
+    await expect(address).toBeVisible();
+    await page.mouse.down();
+    await page.mouse.move(under.x, under.y, { steps: 8 });
+    await page.mouse.up();
+    const down = await selected();
+    expect(down).toMatch(passage);
+    expect(down).not.toContain("https://");
+  },
+);

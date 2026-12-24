@@ -252,10 +252,16 @@ export function ModelPicker(props: {
           onClose={() => props.live?.setOpen("model", false)}
           footer={
             props.live
-              ? // Where the plan picks the model, the list is no help.
-                () =>
-                  ((!props.planned && catalogLabel()) || refreshKept()) &&
-                  footer()
+              ? // Where the plan picks the model, the list is no help. An answer
+                // changes the words of the line and keeps its button, which
+                // can have the focus.
+                () => (
+                  <Show
+                    when={(!props.planned && catalogLabel()) || refreshKept()}
+                  >
+                    {footer()}
+                  </Show>
+                )
               : undefined
           }
           anchored={props.anchored}
