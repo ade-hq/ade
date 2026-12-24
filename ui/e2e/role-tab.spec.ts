@@ -1200,7 +1200,7 @@ for (const width of projectAccountsWidths) {
       first.getByText("Claude Code · Резервная подписка"),
     ).toBeVisible();
     await first.getByRole("checkbox", { name: "Предел расходов" }).check();
-    await first.getByLabel("Сумма в младших единицах").fill("1250");
+    await first.getByLabel("Сумма").fill("12,50");
     await first.getByLabel("Код валюты").fill("USD");
     await expect(
       block.getByRole("button", { name: "Сохранить аккаунты проекта" }),
@@ -1228,7 +1228,7 @@ for (const width of projectAccountsWidths) {
     await autoMove.click();
     await expect(autoMove).not.toBeChecked();
     await expect(block.getByRole("listitem").first()).toContainText(
-      "1250 в младших единицах USD в месяц",
+      "12,50 USD в месяц",
     );
     await expect(
       block.getByText(/работающие останавливаются в конце хода/),
@@ -1242,6 +1242,90 @@ for (const width of projectAccountsWidths) {
     });
   });
 }
+
+test(
+  "a project's spend cap is typed and read as an ordinary amount",
+  {
+    tag: "@webkit",
+    annotation: [
+      { type: "why-widths", description: "frames of the form and its refusal" },
+      {
+        type: "why-languages",
+        description: "the separator follows the language",
+      },
+    ],
+  },
+  async ({ page }, info) => {
+    const english = await page.context().newPage();
+    for (const [view, lang, widths] of [
+      [page, "ru", [390, 1440]],
+      [english, "en", [390]],
+    ] as const) {
+      const ru = lang === "ru";
+      await view.addInitScript((value) => {
+        localStorage.setItem("ade.ui.language.v1", value);
+      }, lang);
+      await openProjectAccounts(view, widths[0]);
+      const block = view.getByRole("region", {
+        name: ru ? "Аккаунты проекта" : "Project accounts",
+      });
+      const edit = block.getByRole("button", {
+        name: ru ? "Изменить" : "Edit",
+        exact: true,
+      });
+      const save = block.getByRole("button", {
+        name: ru ? "Сохранить аккаунты проекта" : "Save project accounts",
+      });
+      const amount = block.getByLabel(ru ? "Сумма" : "Amount");
+      const frame = async (name: string) => {
+        await view.evaluate(() => document.fonts.ready);
+        for (const width of widths) {
+          // Tall enough for the whole form, as in the case above.
+          await view.setViewportSize({ width, height: 1400 });
+          await shot(block, {
+            path: info.outputPath(`spend-cap-${name}-${lang}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+      };
+
+      await edit.click();
+      await block
+        .getByRole("checkbox", { name: ru ? "Предел расходов" : "Spend cap" })
+        .check();
+      await amount.fill("12,505");
+      await block.getByLabel(ru ? "Код валюты" : "Currency code").fill("USD");
+      await expect(amount).toHaveAccessibleDescription(
+        ru
+          ? "Для USD введите не больше 2 знаков после запятой."
+          : "Type at most 2 digits after the decimal point for USD.",
+      );
+      await expect(save).toBeDisabled();
+      await frame("refused");
+
+      // The other language's separator is taken too.
+      await amount.fill(ru ? "12.50" : "12,50");
+      await expect(amount).not.toHaveAttribute("aria-invalid");
+      await save.click();
+      await expect(block.getByRole("listitem").first()).toContainText(
+        ru ? "12,50 USD в месяц" : "12.50 USD per month",
+      );
+      expect(
+        await view.evaluate(
+          () =>
+            (
+              window as unknown as {
+                ADE_PROJECT_SETS: Common_AccountProjectSettings[];
+              }
+            ).ADE_PROJECT_SETS.at(-1)?.allowed[0]?.spend_cap,
+        ),
+      ).toEqual({ amount_minor: 1250, currency: "USD", period: "month" });
+      await frame("saved");
+      await edit.click();
+      await expect(amount).toHaveValue(ru ? "12,50" : "12.50");
+    }
+  },
+);
 
 test.describe("English project accounts copy", () => {
   test.use({ locale: "en-US" });

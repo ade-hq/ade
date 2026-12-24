@@ -6362,12 +6362,23 @@ export const en = {
       downAccount: (name: string) => `Move ${name} down`,
       removeAccount: (name: string) => `Remove ${name} from project`,
       cap: "Spend cap",
-      amount: "Amount in minor units",
+      amount: "Amount",
+      amountProblem: {
+        format: (example: string) =>
+          `Type the amount in digits without spaces, for example ${example}.`,
+        zero: "The amount must be more than zero.",
+        digits: (currency: string, digits: number) =>
+          digits === 0
+            ? `Type a whole amount for ${currency}, without a fraction.`
+            : `Type at most ${digits} digits after the decimal point for ${currency}.`,
+        large: (largest: string) =>
+          `The amount is too large. Type at most ${largest}.`,
+      },
       currency: "Currency code",
       period: "Period",
       periods: { day: "per day", week: "per week", month: "per month" },
-      capSummary: (amount: number, currency: string, period: string) =>
-        `Spend cap · ${amount} minor units of ${currency} ${period}`,
+      capSummary: (amount: string, currency: string, period: string) =>
+        `Spend cap · ${amount}\u00a0${currency} ${period}`,
       capNote: `${appName} saves spend caps for later enforcement.`,
       changed:
         "Project accounts changed elsewhere. Cancel and reopen editing to load the latest settings.",
