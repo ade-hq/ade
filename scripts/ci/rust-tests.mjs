@@ -219,6 +219,20 @@ function listMacOSTests(tests, part, file) {
 }
 
 function runMacOSTests(tests, part, file) {
+  // Probe, never for main: the cases of ADE-645 alone.
+  if (process.env.CI) {
+    writeFileSync(file, "{}");
+    const platform = ["-p", "ade-platform", "--no-fail-fast"];
+    return [
+      [...platform, "--lib", "--", "macos::process::tests"],
+      [...platform, "--test", "macos_ended_terminals"],
+      ["-p", "ade-core", "--test", "macos_failed_git_writes"],
+    ]
+      .map(cargoTest)
+      .some((status) => status !== 0)
+      ? 1
+      : 0;
+  }
   const { build, filter, rest } = tests[part];
   // All targets at once compile faster than the libraries first.
   const compiled = cargoTest([...build, "--no-run"]);

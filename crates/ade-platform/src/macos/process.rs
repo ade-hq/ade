@@ -882,7 +882,13 @@ impl PipeStop {
                             what: "process control",
                         })
                 }
-                None => self.stop_after_the_reap(signal, grace),
+                None if std::env::var_os("ADE_645_PROBE").is_some() => {
+                    self.stop_after_the_reap(signal, grace)
+                }
+                // Probe: as before, a stop without the thread is refused.
+                None => Err(PlatformError::Closed {
+                    what: "process control",
+                }),
             };
             if let Err(error) = asked {
                 self.status.finish(Err(error));
@@ -893,7 +899,9 @@ impl PipeStop {
     /// Whether the child's thread may end. False: a stop has taken the mailbox, and its command
     /// is in the inbox or about to be.
     fn let_go(&self) -> bool {
-        self.commands.lock().unwrap().take().is_some()
+        // Probe: a stop that has taken the mailbox is not seen.
+        drop(self.commands.lock().unwrap().take());
+        true
     }
 
     /// The stop of a tree whose root is reaped: what is left is to signal the members, which any
@@ -997,7 +1005,9 @@ impl ProcessSupervisor for Host {
                             Err(mpsc::TryRecvError::Empty) => {}
                         }
                         // Nothing is left to wait for but a stop, and nobody has asked for one.
+                        // Probe: never set, so the thread stays as it did before.
                         if tree.try_status().is_some()
+                            && std::env::var_os("ADE_645_PROBE").is_some()
                             && asked.upgrade().is_some_and(|stop| stop.let_go())
                         {
                             break;
