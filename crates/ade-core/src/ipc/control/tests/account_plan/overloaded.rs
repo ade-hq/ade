@@ -601,6 +601,27 @@ async fn a_recovery_waits_for_the_model_before_it_sends_its_line() {
     }
 }
 
+/// Event: the model has capacity again after the attempt has looked and before its wait is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_that_is_free_by_the_end_of_an_attempt_is_tried_at_once() {
+    let mut core = core();
+    let (pair, started, launch) = went_down(&mut core, true, None).await;
+    recovery_waits(&core, &pair.project, "model_overloaded").await;
+    let end = now() + 2_000;
+    note(&core, &started["terminal"], &both(end - BLOCK));
+    let role = started["role"]["id"].as_str().unwrap();
+    let attempt = core.service().pty.park_attempt_of(role);
+    episode(&core, "due_at", now());
+    let held = attempt.parks_within(BOUND);
+    while now() <= end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Before anything can fail: the core cannot stop while the attempt is held.
+    attempt.open();
+    assert!(held, "waiting for the attempt");
+    assert_resume(&last_launch(&core), &pair.first, &launch);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_without_a_line_does_not_wait_for_the_model() {
     let mut core = core();

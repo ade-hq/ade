@@ -17,7 +17,7 @@ use crate::{
         accounts::{
             Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
             AccountProjectSettings, AccountSignIn, HomeState, LimitSource, LimitVerdict,
-            OwnSkillsAgent,
+            OwnSkillsAgent, parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
     },
@@ -40,6 +40,13 @@ impl AccountRecord {
     pub(crate) fn touch(&mut self, at: Millis) {
         self.updated_at = self.updated_at.max(at);
         self.account.updated_at = timestamp(self.updated_at);
+    }
+
+    /// The time of the newest reading or edit: what a wait on the account goes by (recovery.md).
+    pub(crate) fn changed_at(&self) -> Millis {
+        let reading = self.account.limits.as_ref();
+        let read = reading.and_then(|reading| parse_limit_timestamp(&reading.read_at));
+        self.updated_at.max(read.unwrap_or(self.updated_at))
     }
 }
 
