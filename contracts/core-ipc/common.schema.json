@@ -4056,9 +4056,21 @@
         "transition": {"enum": ["resume", "handover"]},
         "done": {"type": "boolean"},
         "share_percent": {"type": ["integer", "null"]},
-        "failure": {"enum": ["moved", "rolled_back", "old_lost",null]}
+        "failure": {"enum": ["moved", "rolled_back", "old_lost",null]},
+        "model": {"description": "Only for a new session that the core opened by itself on another model. Omitted when the old model has no name, and by a core older than the field.", "$ref": "#/$defs/AccountPlanOtherModel"}
       },
       "required": ["id", "from_account_id", "to_account_id", "transition", "done", "share_percent", "failure"],
+      "additionalProperties": false
+    },
+    "AccountPlanOtherModel": {
+      "description": "The model the role left and the one it went on with. reason: what kept the old one off the account the role went to. Omitted when that is not known (pick.md, \"What the agent's tab says\").",
+      "type": "object",
+      "properties": {
+        "from": {"$ref": "#/$defs/AdapterModel"},
+        "to": {"$ref": "#/$defs/AdapterModel"},
+        "reason": {"enum": ["not_allowed", "paused", "not_on_account", "no_room", "overloaded"]}
+      },
+      "required": ["from", "to"],
       "additionalProperties": false
     },
     "account_plan_preview_result": {

@@ -1,5 +1,7 @@
 // The one line of an agent's tab about how it came to its account (docs/contracts/pick.md, "What
 // the agent's tab says"): a switch that failed, the slowdown that sent it here, or the last switch.
+// Under it stands the line about another model, when ADE went on with one by itself.
+import { modelName } from "../clients/model-name";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 
@@ -53,4 +55,15 @@ export function switchLine(
   return outcome.share_percent === null
     ? text.switched(to, from)
     : text.switchedShare(to, from, strings.number(outcome.share_percent));
+}
+
+/** The model that ADE went on with by itself, and why it left the old one, when the core knows. */
+export function modelLine({
+  outcome,
+}: Pick<Shown, "outcome">): string | undefined {
+  const model = outcome?.done ? outcome.model : undefined;
+  if (!model) return undefined;
+  // A newer core can have a reason without words here. The models are said without it.
+  const reason = model.reason && text.modelReasons[model.reason];
+  return text.modelChanged(modelName(model.from), modelName(model.to), reason);
 }

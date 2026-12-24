@@ -2359,3 +2359,17 @@ pub(super) fn encoded(client: AccountClient, model: &str) -> (&str, Option<Effor
     }
     (model, None)
 }
+
+/// Whether two names can stand for one model: the same name, whatever effort Antigravity writes
+/// into it, or a Claude name without a version beside a model of its family.
+pub(crate) fn may_be_one_model(
+    (client, model): (AccountClient, &str),
+    (other_client, other): (AccountClient, &str),
+) -> bool {
+    let (model, _) = encoded(client, model);
+    let (other, _) = encoded(other_client, other);
+    let starts = |name: &str, model: &str| {
+        (claude_families(name).iter()).any(|family| of_family(model, family))
+    };
+    base_name(model) == base_name(other) || starts(model, other) || starts(other, model)
+}

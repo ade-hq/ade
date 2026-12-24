@@ -543,3 +543,63 @@ async fn the_owners_role_goes_on_when_its_session_cannot() {
     .await;
     assert_eq!(finished.0, "fresh_session");
 }
+
+/// Event: the owner's role goes on in a new session on another model, and the owner sees only that
+/// the account changed. The agent's tab gets both models and what kept the old one off the new
+/// account; without the plan's decision the models alone; and nothing of a session that a person
+/// asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tab_says_which_model_a_role_went_on_with_and_why() {
+    for (runs, reason) in [(PAST, "not_allowed"), ([SONNET, "high"], "paused")] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        pack_git(&core, true);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let role = working(&core, &mut owner, &pair.project, &pair.first, runs).await;
+        if reason == "paused" {
+            pause(&core, SONNET);
+        }
+        let conflicting = pair
+            .second
+            .home
+            .join("projects/team-fixture")
+            .join(format!("{}.jsonl", role.launch.session));
+        fs::create_dir_all(conflicting.parent().unwrap()).unwrap();
+        fs::write(conflicting, b"another history\n").unwrap();
+        pair.first.reading(&core, 100, now() + HOUR);
+        check_gates(&core, &pair.project);
+
+        let next = last_launch(&core);
+        assert_home(&next, &pair.second);
+        let named = next.args.windows(2).find(|args| args[0] == "--model");
+        let model = named.unwrap()[1].clone();
+        assert_ne!(model, runs[0]);
+        let current = json!({"id":role.terminal()["id"], "generation":2});
+        let _proof = verified_claude(&core, &current, &next, false).await;
+        wait("the new session", || {
+            finished_handover(&core, &role.started)
+        })
+        .await;
+
+        let answer = super::who_chose::shown(&core, &pair, &role.started).await;
+        assert_eq!(answer["outcome"]["done"], true, "{answer}");
+        let change = json!({"from":runs[0], "to":model, "reason":reason});
+        assert_eq!(answer["outcome"]["model"], change, "{answer}");
+
+        // The decision has passed its retention.
+        let id = role.started["role"]["id"].as_str();
+        let forget = "DELETE FROM pick_history WHERE role_id = ?1";
+        assert!(core.db().execute(forget, [id]).unwrap() > 0);
+        let answer = super::who_chose::shown(&core, &pair, &role.started).await;
+        let change = json!({"from":runs[0], "to":model});
+        assert_eq!(answer["outcome"]["model"], change, "{answer}");
+
+        // A replacement that a person asked for has the ID of their request.
+        let ask = "UPDATE role_handovers SET op_id = ?2 WHERE role_id = ?1";
+        let asked = params![id, Uuid::now_v7().to_string()];
+        assert_eq!(core.db().execute(ask, asked).unwrap(), 1);
+        let answer = super::who_chose::shown(&core, &pair, &role.started).await;
+        assert_eq!(answer["outcome"]["done"], true, "{answer}");
+        assert!(answer["outcome"].get("model").is_none(), "{answer}");
+    }
+}
