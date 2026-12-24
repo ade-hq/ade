@@ -13,7 +13,7 @@ pub(super) struct Worker {
     pub(super) started: Value,
     terminal: Value,
     pub(super) work: Work,
-    launch: Launch,
+    pub(super) launch: Launch,
     peer: Client,
 }
 
