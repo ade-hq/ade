@@ -2021,6 +2021,66 @@ fn the_answer_language_reaches_the_model_on_a_start_and_on_a_resume() {
     assert!(request.contains("Always answer in English."), "{request}");
 }
 
+/// Probe, not for main: what OpenCode itself does with a file that a settings file names, over the
+/// launches of one session. The same path, a moved file, a changed text, a file no longer named.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_a_named_file_is_told_again_when_it_moves() {
+    const TEXT: &str = "Ask before you paint the fence.";
+    let prompts = ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO"];
+    let answers = prompts.map(|prompt| says(prompt, "an answer", FEW));
+    let mut bench = Bench::start(answers.to_vec());
+    let project = bench.project("one");
+    fs::write(project.path.join("AGENTS.md"), "Keep answers short.").unwrap();
+    let mut counted = Vec::new();
+    for (prompt, file, text) in [
+        ("ALPHA", Some("first.md"), TEXT),
+        ("BRAVO", Some("first.md"), TEXT),
+        ("CHARLIE", Some("second.md"), TEXT),
+        ("DELTA", Some("second.md"), "Paint the gate."),
+        ("ECHO", None, TEXT),
+    ] {
+        let named = file.map(|file| {
+            let file = bench.root.join(file);
+            fs::write(&file, text).unwrap();
+            file
+        });
+        bench.settings(|settings| settings["instructions"] = json!(Vec::from_iter(named)));
+        if prompt == "ALPHA" {
+            bench.launch(&project, "ALPHA begin", json!({}));
+        } else {
+            bench.stop(&project);
+            bench.resume(&project, &format!("{prompt} go on"), json!({}));
+        }
+        bench.finished(&project, prompt, 1);
+        let request = bench.requests(prompt).pop().unwrap();
+        for message in request["messages"].as_array().unwrap() {
+            let said = message["content"].as_str().unwrap_or_default();
+            if let Some(at) = said
+                .find("nstructions from: ")
+                .or_else(|| said.find("nstructions from "))
+            {
+                let start = said[..at].rfind("\n\n").unwrap_or(0);
+                let end = said[at..]
+                    .char_indices()
+                    .nth(600)
+                    .map_or(said.len(), |(more, _)| at + more);
+                tell(&format!(
+                    "PROBE {prompt} {}: {}",
+                    message["role"],
+                    &said[start..end]
+                ));
+            }
+        }
+        counted.push(times(&request, TEXT));
+        tell(&format!(
+            "PROBE {prompt}: the text {} times",
+            times(&request, TEXT)
+        ));
+    }
+    assert_eq!(counted, [1, 1, 2, 2, 2]);
+}
+
 /// Event: a role with an answer language is started again and again, and then gets another one.
 /// OpenCode keeps what it told a session, so a rule that moved would be told again each time.
 #[test]
