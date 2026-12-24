@@ -164,7 +164,7 @@ fn read_request(stream: &mut impl BufRead) -> std::io::Result<Request> {
         body = whole;
     }
     // A question for a renewal can come as a form.
-    let body = serde_json::from_slice(&body).unwrap_or_else(|_| {
+    let body: Value = serde_json::from_slice(&body).unwrap_or_else(|_| {
         let text = String::from_utf8_lossy(&body);
         let fields = text.split('&').filter_map(|field| field.split_once('='));
         fields
