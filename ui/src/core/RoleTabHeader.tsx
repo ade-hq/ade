@@ -305,14 +305,16 @@ export function ManagedLaunchNotice(props: {
   );
 }
 
-/** ADE-665: a read that the core refused, and a way to ask again. */
-function FailedRead(props: { text: string; again: () => void }) {
+/** ADE-665: a read that the core refused, and a way to ask again while there is a core to ask. */
+function FailedRead(props: { text: string; again?: () => void }) {
   return (
     <div class="role-tab-limit" role="alert">
       <p>{props.text}</p>
-      <button type="button" onClick={() => props.again()}>
-        {strings.wizard.agents.retry}
-      </button>
+      <Show when={props.again}>
+        <button type="button" onClick={() => props.again?.()}>
+          {strings.wizard.agents.retry}
+        </button>
+      </Show>
     </div>
   );
 }
@@ -547,6 +549,7 @@ export function RoleTabHeader(props: {
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
   const billingUnread = press.hold(() => Boolean(movePreview()?.failed));
+  const canAskBilling = press.hold(() => Boolean(props.controls.client()));
   // The second of two quick presses can come together with the warning: one counts only when
   // the warning has stood for a moment. A memo, so that another target's answer under the same
   // warning does not start it again.
@@ -2644,11 +2647,15 @@ export function RoleTabHeader(props: {
                   >
                     <FailedRead
                       text={text.moveBillingUnread}
-                      again={() => {
-                        setBillingAsked((count) => count + 1);
-                        // The button goes with the refusal.
-                        focusOptions();
-                      }}
+                      again={
+                        canAskBilling()
+                          ? () => {
+                              setBillingAsked((count) => count + 1);
+                              // The button goes with the refusal.
+                              focusOptions();
+                            }
+                          : undefined
+                      }
                     />
                   </Show>
                 </Show>

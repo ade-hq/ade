@@ -2900,6 +2900,10 @@ test.describe("account move", () => {
       epoch,
       at,
       accounts: [subscription, second],
+      // So that the form stays after a press of its own button.
+      moveRefusal: {
+        skipped: { account_id: second.id, reason: "signed_out" },
+      },
     });
     await page.goto(
       `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
@@ -2936,15 +2940,28 @@ test.describe("account move", () => {
     const form = page.getByRole("form", {
       name: "Перенести на другой аккаунт",
     });
-    await expect(form.getByRole("combobox", { name: "Аккаунт" })).toHaveText(
-      second.label,
-    );
+    const picker = form.getByRole("combobox", { name: "Аккаунт" });
+    await expect(picker).toHaveText(second.label);
     const billing = unread("Не удалось проверить, как оплачивается");
     await expect(billing).toBeVisible();
     await shot(page, {
       path: info.outputPath("ade-665-billing-ru-390.png"),
       animations: "disabled",
     });
+    // The move is still the person's to press, once the notice has stood, and
+    // it does not say that the core had confirmed the billing.
+    const move = form.getByRole("button", { name: "Перенести", exact: true });
+    await expect(move).not.toHaveAttribute("aria-disabled");
+    await move.click();
+    // The refused move gives the focus back to the form.
+    await expect(picker).toBeFocused();
+    expect(
+      await page.evaluate(
+        () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+      ),
+    ).toEqual([pressed]);
+    await expect(billing).toBeVisible();
+
     await refuseNoMore(page, movePreview);
     await billing.getByRole("button", again).click();
     await expect(billing).toHaveCount(0);
