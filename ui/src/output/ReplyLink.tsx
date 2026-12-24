@@ -52,7 +52,21 @@ export function ReplyLink(props: {
   createEffect(shown, (open) => {
     if (!open) return;
     address?.showPopover?.();
-    return () => address?.hidePopover?.();
+    // The page's key and not the link's: the mouse alone gives no focus. It is
+    // taken only while the address is open, which then waits for the mouse or
+    // the focus to come back.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setHovered(false);
+      setFocused(false);
+    };
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("keydown", escape, true);
+      address?.hidePopover?.();
+    };
   });
   placeUnder(
     shown,
@@ -91,12 +105,6 @@ export function ReplyLink(props: {
           setFocused(false);
           // The window's own blur leaves the focus where it was.
           if (document.activeElement !== trigger) pressedFocus = false;
-        }}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape" || !focused()) return;
-          event.preventDefault();
-          event.stopPropagation();
-          setFocused(false);
         }}
         onPointerEnter={(event) => {
           if (labelled && event.pointerType !== "touch") setHovered(true);

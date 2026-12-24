@@ -248,7 +248,8 @@
 
 /* Over the page, so nothing in the text moves (ADE-726), and in the top layer,
    where a table's edge and fade do not cut it. MoreMenu.tsx places it beside
-   the link. A click goes through it to the text it lies on. */
+   the link. A click and a selection go through it to the text it lies on, and
+   what is copied there does not have the address in it. */
 .dialogue-link-url {
   position: fixed;
   inset: 0 auto auto 0;
@@ -268,6 +269,8 @@
   white-space: normal;
   overflow-wrap: anywhere;
   box-shadow: var(--shadow-popover);
+  -webkit-user-select: none;
+  user-select: none;
   pointer-events: none;
 }
 
