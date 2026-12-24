@@ -461,7 +461,7 @@ test("creates an account in a folder adehq makes for it", async ({
   // 1.4: what the answer will allow, not a move adehq does today.
   await expect(
     form.getByText(
-      "Проверьте это в настройках аккаунта у поставщика. Между аккаунтами adehq сессии пока не переносит. Когда перенос появится, он будет брать только аккаунты с ответом «Проверено», пока у проекта нет лимита расходов.",
+      "Проверьте это в настройках аккаунта у поставщика. adehq переносит сессии только на аккаунты с ответом «Проверено».",
       { exact: true },
     ),
   ).toBeVisible();

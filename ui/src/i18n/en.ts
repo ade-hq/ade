@@ -6604,7 +6604,7 @@ export const en = {
         possible: "May spend past the plan",
       },
       overageNote:
-        "Check this in the account's settings with the vendor. adehq does not move sessions between accounts yet. When it does, it will take only accounts answered “Checked”, as long as the project has no spending cap.",
+        "Check this in the account's settings with the vendor. adehq moves sessions only to accounts answered “Checked”.",
       keyNote:
         "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
       openCodeKeyNote:
