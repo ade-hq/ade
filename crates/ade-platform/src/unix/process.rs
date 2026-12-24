@@ -81,17 +81,11 @@ pub(crate) fn session(
     join: impl Fn() -> io::Result<()> + Send + Sync + 'static,
 ) -> Result<(), PlatformError> {
     #[cfg(target_os = "macos")]
-    let descriptor_limit = {
-        let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-        // SAFETY: getrlimit initializes limit on success.
-        cvt(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) })
-            .map_err(|error| PlatformError::io("getrlimit", error))?;
-        // SAFETY: getrlimit succeeded.
-        i32::try_from(unsafe { limit.assume_init() }.rlim_cur).unwrap_or(i32::MAX)
-    };
+    let mut descriptors = Descriptors::new()?;
 
-    // SAFETY: The child uses only async-signal-safe operations, with stack storage and already
-    // opened descriptors. Command has installed the child's standard descriptors before pre_exec.
+    // SAFETY: The child uses only async-signal-safe operations, and on macOS one more that
+    // `close_on_exec` explains, with stack storage, a list made before the fork and already opened
+    // descriptors. Command has installed the child's standard descriptors before pre_exec.
     unsafe {
         command.pre_exec(move || {
             cvt(libc::setsid())?;
@@ -105,16 +99,93 @@ pub(crate) fn session(
             join()?;
             reset_signals()?;
             #[cfg(target_os = "macos")]
-            for fd in 3..descriptor_limit {
-                if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
-                    let error = io::Error::last_os_error();
-                    if error.raw_os_error() != Some(libc::EBADF) {
-                        return Err(error);
-                    }
-                }
-            }
+            descriptors.close_on_exec()?;
             Ok(())
         });
+    }
+    Ok(())
+}
+
+/// Marks the descriptors of a forked child close-on-exec on macOS, which has no `close_range`. The
+/// work follows the descriptors that are open: a walk up to the limit took 0.2 s a start at 1048576,
+/// the limit Node gives everything it starts. Made before the fork, because the child must not
+/// allocate.
+#[cfg(target_os = "macos")]
+struct Descriptors {
+    list: Vec<libc::proc_fdinfo>,
+    limit: RawFd,
+}
+
+#[cfg(target_os = "macos")]
+impl Descriptors {
+    fn new() -> Result<Self, PlatformError> {
+        let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+        // SAFETY: getrlimit initializes limit on success.
+        cvt(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) })
+            .map_err(|error| PlatformError::io("getrlimit", error))?;
+        // SAFETY: getrlimit succeeded.
+        let limit = i32::try_from(unsafe { limit.assume_init() }.rlim_cur).unwrap_or(i32::MAX);
+        // SAFETY: without a buffer the call writes nothing and names the size it needs.
+        let size = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDLISTFDS,
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let open = usize::try_from(size).unwrap_or(0) / size_of::<libc::proc_fdinfo>();
+        let entry = libc::proc_fdinfo {
+            proc_fd: 0,
+            proc_fdtype: 0,
+        };
+        // With room for what other threads open before the fork.
+        let list = vec![entry; 2 * open + 64];
+        Ok(Self { list, limit })
+    }
+
+    /// In the child. Its table is its own since the fork, and it has one thread: no descriptor can
+    /// come after the list, and one opened by another thread before the fork is in it.
+    fn close_on_exec(&mut self) -> io::Result<()> {
+        let size = size_of_val(self.list.as_slice());
+        // SAFETY: the list has room for size bytes. POSIX does not list proc_pidinfo as
+        // async-signal-safe; it may stand here because it is a bare wrapper of one system call,
+        // with no lock and no allocation (Apple's xnu, libsyscall/wrappers/libproc/libproc.c), and
+        // `new` has called it, so its symbol is bound before the fork.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDLISTFDS,
+                0,
+                self.list.as_mut_ptr().cast(),
+                libc::c_int::try_from(size).unwrap_or(libc::c_int::MAX),
+            )
+        };
+        let written = usize::try_from(written).unwrap_or(0);
+        // Nothing is a failure, since the standard library's own pipe is open, and a full list can
+        // be a cut one. Then every number that the limit allows is marked.
+        if written == 0 || written >= size {
+            return (3..self.limit).try_for_each(mark_close_on_exec);
+        }
+        self.list
+            .iter()
+            .take(written / size_of::<libc::proc_fdinfo>())
+            .map(|open| open.proc_fd)
+            .filter(|&fd| fd > libc::STDERR_FILENO)
+            .try_for_each(mark_close_on_exec)
+    }
+}
+
+/// A number that is not open is no error.
+#[cfg(target_os = "macos")]
+fn mark_close_on_exec(fd: RawFd) -> io::Result<()> {
+    // SAFETY: fcntl refuses a number that is not open, and FD_CLOEXEC is the only descriptor flag.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EBADF) {
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -343,5 +414,108 @@ fn detached_and_sandbox_children_inherit_only_explicit_files() {
             detached_session(&mut command).unwrap();
         }
         assert!(command.status().unwrap().success());
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::fs::File;
+
+    use super::*;
+
+    /// Runs `case` in a process of its own with this soft open-file limit, which belongs to a whole
+    /// process: other cases run beside this one.
+    fn with_open_file_limit(name: &str, limit: RawFd, case: fn()) {
+        const INSIDE: &str = "ADE_TEST_OPEN_FILE_LIMIT";
+        if std::env::var_os(INSIDE).is_some_and(|inside| inside == name) {
+            return case();
+        }
+        let set = r#"ulimit -S -n "$1" || {
+            echo "the hard open-file limit is $(ulimit -Hn), this case needs $1"
+            exit 1
+        }
+        shift
+        exec "$@""#;
+        let output = Command::new("/bin/sh")
+            .args(["-c", set, "sh", &limit.to_string()])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, name)
+            .output()
+            .unwrap();
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        // A name that matches no case would end well too.
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_start_on_macos_does_not_grow_with_the_open_file_limit() {
+        const LIMIT: RawFd = 1_048_576;
+        with_open_file_limit(
+            "unix::process::tests::a_start_on_macos_does_not_grow_with_the_open_file_limit",
+            LIMIT,
+            || {
+                let mut starts: Vec<_> = (0..9)
+                    .map(|_| {
+                        let begun = Instant::now();
+                        let mut command = Command::new("/usr/bin/true");
+                        session(&mut command, false, || Ok(())).unwrap();
+                        let mut child = command.spawn().unwrap();
+                        let took = begun.elapsed();
+                        assert!(child.wait().unwrap().success());
+                        took
+                    })
+                    .collect();
+                starts.sort();
+                let begun = Instant::now();
+                (3..LIMIT).try_for_each(mark_close_on_exec).unwrap();
+                let all_numbers = begun.elapsed();
+                assert!(
+                    starts[4] * 5 < all_numbers,
+                    "a start took {:?}, a walk over all numbers {all_numbers:?}",
+                    starts[4]
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_child_on_macos_inherits_neither_a_low_nor_a_high_descriptor() {
+        with_open_file_limit(
+            "unix::process::tests::a_child_on_macos_inherits_neither_a_low_nor_a_high_descriptor",
+            10_000,
+            || {
+                let unrelated = File::open("/dev/null").unwrap();
+                let low = unrelated.as_raw_fd();
+                let high = 9_000;
+                let seen = |ours: bool| {
+                    let mut command = Command::new("/bin/sh");
+                    command.arg("-c").arg(format!(
+                        "for fd in {low} {high}; do test ! -e /dev/fd/$fd || echo $fd; done"
+                    ));
+                    // SAFETY: both become inheritable in the forked child alone, before `session`
+                    // marks its descriptors, so no other start can take them along.
+                    unsafe {
+                        command.pre_exec(move || {
+                            cvt(libc::fcntl(low, libc::F_SETFD, 0))?;
+                            cvt(libc::dup2(low, high))?;
+                            Ok(())
+                        });
+                    }
+                    if ours {
+                        session(&mut command, false, || Ok(())).unwrap();
+                    }
+                    let output = command.output().unwrap();
+                    assert!(output.status.success());
+                    String::from_utf8(output.stdout).unwrap()
+                };
+                assert_eq!(seen(false), format!("{low}\n{high}\n"));
+                assert_eq!(seen(true), "");
+            },
+        );
     }
 }
