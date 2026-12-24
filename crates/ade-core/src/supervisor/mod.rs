@@ -185,7 +185,7 @@ pub(crate) struct Service {
     pub(crate) adapter_reports: crate::agents::ReportDiagnostics,
     #[cfg(feature = "test-loopback")]
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
-    #[cfg(feature = "test-loopback")]
+    #[cfg(any(test, feature = "test-loopback"))]
     pub(crate) claude_test_registry: std::sync::OnceLock<url::Url>,
     #[cfg(any(test, feature = "test-loopback"))]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
@@ -361,7 +361,7 @@ impl Service {
             hook_test_instance: std::sync::OnceLock::new(),
             #[cfg(test)]
             accept_pause: std::sync::OnceLock::new(),
-            #[cfg(feature = "test-loopback")]
+            #[cfg(any(test, feature = "test-loopback"))]
             claude_test_registry: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-loopback"))]
             codex_processes: std::sync::OnceLock::new(),

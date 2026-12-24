@@ -614,7 +614,6 @@ async fn a_compaction_in_dialogue_returns_the_files_and_the_person_can_ask_for_o
 
 /// Event: an update of ADE asks for a newer Claude Code package, the person hands the dialogue over
 /// to another account, and the package cannot be downloaded.
-#[cfg(feature = "test-loopback")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_handover_whose_package_cannot_be_downloaded_leaves_the_dialogue_working() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

@@ -48,7 +48,7 @@ pub(crate) fn prepare(service: &Service) -> Result<(), Error<ErrorCode>> {
         .get()
         .ok_or_else(|| package_error(Failure::Download))?;
     let store = Store::new(&service.platform);
-    #[cfg(feature = "test-loopback")]
+    #[cfg(any(test, feature = "test-loopback"))]
     if let Some(registry) = service.claude_test_registry.get() {
         return store
             .ensure_npm_from(runtime, &pin, registry)
