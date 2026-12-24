@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import {
   serializeStoreDiagnostics,
+  storeFacts,
   type DegradedStoreStartup,
   type StoreStartup,
 } from "./store-diagnostics";
@@ -135,12 +136,18 @@ export function StoreDiagnostics(props: {
         <Show when={degraded()}>
           {(value) => (
             <>
-              <p>{text().backup[value().backup]}</p>
-              <Show when={value().schemaVersion !== null}>
-                <dl class="store-startup-facts">
-                  <dt>{text().schemaVersion}</dt>
-                  <dd>{value().schemaVersion}</dd>
-                </dl>
+              <Show when={storeFacts(value())}>
+                {(facts) => (
+                  <>
+                    <p>{text().backup[facts().backup]}</p>
+                    <Show when={facts().schemaVersion !== null}>
+                      <dl class="store-startup-facts">
+                        <dt>{text().schemaVersion}</dt>
+                        <dd>{facts().schemaVersion}</dd>
+                      </dl>
+                    </Show>
+                  </>
+                )}
               </Show>
               <div class="store-startup-actions">
                 <button type="button" onClick={props.retry}>

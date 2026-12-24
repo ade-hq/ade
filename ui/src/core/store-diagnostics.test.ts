@@ -7,6 +7,7 @@ import type { Common_CoreState, Common_StoreInfo } from "../ipc/wire.generated";
 import {
   readStoreStartup,
   serializeStoreDiagnostics,
+  storeFacts,
 } from "./store-diagnostics";
 
 const pathCanary = "/fixture/private-canary/database.sqlite3";
@@ -70,6 +71,16 @@ it("distinguishes a failed migration with no reported backup, a missing file and
   expect(
     readStoreStartup(status("degraded", { last_backup: pathCanary })),
   ).toMatchObject({ backup: "reported" });
+});
+
+it.each([
+  ["locked", null],
+  ["migration_failed", { backup: "unreported", schemaVersion: 26 }],
+] as const)("gives the card of %s its facts", (state, facts) => {
+  const startup = readStoreStartup(status("degraded", { state }));
+  if (startup?.core !== "degraded")
+    throw new Error("Missing failed store status");
+  expect(storeFacts(startup)).toEqual(facts);
 });
 
 it("exports only allowed scalars and rejects unrecognized wire values", () => {
