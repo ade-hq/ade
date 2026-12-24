@@ -214,7 +214,7 @@ export function planRefusal(
   if (passes.some(({ reasons }) => has(reasons, limitReasons)))
     return { cause: "limits", ...until };
   if (passes.some(({ reasons }) => has(reasons, unreadReasons)))
-    return { cause: "unread", ...until };
+    return { cause: "unread" };
   if (passes.length) return { cause: "other", ...until };
   if (rows.some(({ reasons }) => has(reasons, signInReasons)))
     return { cause: "sign_in" };
