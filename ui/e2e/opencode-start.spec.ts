@@ -434,6 +434,12 @@ for (const language of ["ru", "en"] as const) {
         await expect(own.getByText(text.introduction)).toBeVisible();
         await expect(own.getByText(text.noIntroduction)).toHaveCount(0);
         await frame(page, info.outputPath(picture("wizard-single-chosen")));
+        // On a phone the introduction stands below the first screen.
+        if (width === 390) {
+          await own.getByText(text.introduction).scrollIntoViewIfNeeded();
+          const name = "wizard-single-introduction";
+          await frame(page, info.outputPath(picture(name)));
+        }
         // The widths between: the projects list stands from 1024, the section column from 1200.
         for (const between of width === 1440 ? [1200, 1024] : []) {
           await page.setViewportSize({ width: between, height: 950 });
