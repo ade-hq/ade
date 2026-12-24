@@ -443,12 +443,10 @@ pub(in crate::ipc) fn local(
             .ok_or_else(|| unauthenticated(Reason::CapabilityUnknown))?;
         let store = store.lock().expect("store poisoned");
         principal.kind = PrincipalKind::Role;
-        let row = match store.role(&role_id) {
-            // A hook needs no set, and it drops its report when its hello is refused.
-            Err(_) if scheme == AuthScheme::Peer => None,
-            row => row.map_err(unreadable)?,
-        };
-        principal.set = row
+        principal.set = store
+            .role(&role_id)
+            .ok()
+            .flatten()
             .filter(|role| role.removed_at.is_none())
             .and_then(|role| role.control)
             .map(|saved| saved.set);
@@ -468,7 +466,8 @@ pub(in crate::ipc) fn local(
             let store = store.lock().expect("store poisoned");
             let session = store
                 .control_session_by_proof(&digest)
-                .map_err(unreadable)?
+                .ok()
+                .flatten()
                 .ok_or_else(|| unauthenticated(Reason::SessionUnknown))?;
             if session.expires_at <= now() {
                 return Err(Fault::SessionExpired(session.name));
@@ -532,7 +531,8 @@ impl Binding {
                     .lock()
                     .expect("store poisoned")
                     .role(role_id)
-                    .map_err(unreadable)?
+                    .ok()
+                    .flatten()
                     .filter(|role| {
                         role.removed_at.is_none() && role.terminal_id.as_ref() == Some(terminal)
                     })
@@ -578,7 +578,8 @@ impl Binding {
                 .lock()
                 .expect("store poisoned")
                 .control_session_by_proof(digest)
-                .map_err(unreadable)?
+                .ok()
+                .flatten()
                 .filter(|session| {
                     Some(&session.name) == principal.session.as_ref()
                         && Some(&session.project_id) == principal.project_id.as_ref()
