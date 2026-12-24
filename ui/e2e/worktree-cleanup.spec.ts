@@ -2,7 +2,13 @@
 // 4.4.9): what can go, why the rest stays, the pin, a removal and its history.
 // The shell and its IPC adapter are the built ones; the core is a bridge in
 // the page that judges a folder again when it is asked to remove it.
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import { fixtureWelcome } from "../src/ipc/fake/core";
 import type { ClientFrame } from "../src/ipc/wire";
 import type {
@@ -1230,3 +1236,251 @@ for (const width of [390, 1024, 1200, 1440])
         await expect(ownRow(page, "mail-receipts")).toHaveCount(1);
       });
     });
+
+const spare = (n: number) => `spare-${String(n).padStart(3, "0")}`;
+/**
+ * ADE-610: `count` folders stay, the fixture's own five among them. None is a
+ * removal that was cut off, and the plan comes in pages of the core's size.
+ */
+function letStay(setup: ReturnType<typeof fixture>, count: number) {
+  setup.page = 20;
+  for (const folder of setup.plan)
+    if (folder.worktree_id === folderId("wip-refund"))
+      folder.partly_removed = false;
+  for (let n = 1; n <= count - staying.length; n += 1) {
+    const path = `/projects/.worktrees/${teamProject.key}/${spare(n)}`;
+    const branch = `feature/${spare(n)}`;
+    setup.worktrees.push({
+      ...worktree("payment-date"),
+      id: id(34, n),
+      branch,
+      path,
+      canonical_path: path,
+      task: spare(n),
+    });
+    setup.plan.push({
+      ...judged("payment-date", "uncommitted", { modified: 1, untracked: 0 }),
+      worktree_id: id(34, n),
+      branch,
+    });
+  }
+}
+
+const stays = (page: Page) => group(page, "stays");
+const stayRows = (page: Page) => stays(page).getByRole("listitem");
+/** The heading's button, by the words and the number that are read out. */
+const fold = (page: Page, language: Language, count: number) =>
+  stays(page)
+    .getByRole("heading", { level: 5 })
+    .getByRole("button", {
+      name: `${words[language].stays} ${String(count)}`,
+      exact: true,
+    });
+const passed = (page: Page, gone: Folder[]) =>
+  page.evaluate(
+    ([pass, gone]) => (window as unknown as Bridge).ADE_PASS(pass, gone),
+    [
+      {
+        at: new Date().toISOString(),
+        mode: "automatic",
+        removed: gone.length,
+        freed_bytes: 0,
+        removable: 0,
+        kept: {},
+      } satisfies Worktrees_CleanupPass,
+      gone.map(folderId),
+    ] as const,
+  );
+
+for (const width of [390, 1024, 1200, 1440])
+  for (const language of ["ru", "en"] as const)
+    test.describe(`Many folders that stay at ${String(width)}px in ${language}`, () => {
+      test.use({
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        isMobile: width === 390,
+        hasTouch: width === 390,
+      });
+      const say = words[language];
+      const press = (target: Locator) =>
+        width === 390 ? target.tap() : target.click();
+      const frame = async (page: Page, info: TestInfo, name: string) => {
+        await stays(page).evaluate((node) =>
+          node.scrollIntoView({ block: "start" }),
+        );
+        await insideWindow(page, block(page));
+        await page.evaluate(() => document.fonts.ready);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-610-${name}-${language}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+      };
+
+      test("their list is folded and opens by key and by touch", async ({
+        page,
+      }, info) => {
+        await open(page, language, (setup) => letStay(setup, 240));
+        const heading = fold(page, language, 240);
+        await expect(heading).toHaveAttribute("aria-expanded", "false");
+        await expect(stays(page).locator("li")).toHaveCount(0);
+        const box = await heading.boundingBox();
+        expect(box?.height).toBeGreaterThanOrEqual(44);
+        await frame(page, info, "folded");
+
+        await heading.focus();
+        await page.keyboard.press("Enter");
+        await expect(heading).toHaveAttribute("aria-expanded", "true");
+        await expect(stayRows(page)).toHaveCount(240);
+        await expect(listed(page, "address-fields")).toContainText(
+          say.reasons["address-fields"],
+        );
+        await expect(heading).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect(heading).toHaveAttribute("aria-expanded", "false");
+        await expect(stayRows(page)).toHaveCount(0);
+
+        await press(heading);
+        await expect(heading).toHaveAttribute("aria-expanded", "true");
+        await expect(stayRows(page)).toHaveCount(240);
+        await onlyRemovableIsOffered(page);
+        await frame(page, info, "open");
+        await press(heading);
+        await expect(stayRows(page)).toHaveCount(0);
+      });
+
+      test("a folder that was not removed is seen above the fold", async ({
+        page,
+      }, info) => {
+        await open(page, language, (setup) => letStay(setup, 240));
+        await expect(fold(page, language, 240)).toBeVisible();
+        await change(page, "mail-receipts", {
+          reason: "uncommitted",
+          holds: "all",
+          details: { modified: 0, untracked: 1 },
+        });
+        await button(page, say.remove(4)).click();
+        await button(page, say.yes).click();
+        await expect(block(page)).toContainText(say.kept);
+
+        const heading = fold(page, language, 241);
+        await expect(heading).toHaveAttribute("aria-expanded", "false");
+        await expect(stayRows(page)).toHaveCount(1);
+        await expect(listed(page, "mail-receipts")).toBeVisible();
+        await expect(listed(page, "mail-receipts")).toContainText(say.newFile);
+        await frame(page, info, "failed");
+
+        await press(heading);
+        await expect(stayRows(page)).toHaveCount(241);
+        await expect(stayRows(page).first()).toHaveAttribute(
+          "data-cleanup",
+          folderId("mail-receipts"),
+        );
+      });
+    });
+
+test.describe("The folders that stay", () => {
+  test.use({ viewport: { width: 1200, height: 900 } });
+
+  test("are listed whole up to ten", async ({ page }) => {
+    await open(page, "en", (setup) => letStay(setup, 10));
+    await expect(stayRows(page)).toHaveCount(10);
+    await expect(stays(page).getByRole("heading")).toHaveText(words.en.stays);
+    await expect(stays(page).getByRole("button")).toHaveCount(0);
+  });
+
+  test("are folded from eleven on", async ({ page }) => {
+    await open(page, "en", (setup) => letStay(setup, 11));
+    const heading = fold(page, "en", 11);
+    await expect(heading).toHaveAttribute("aria-expanded", "false");
+    await expect(stayRows(page)).toHaveCount(0);
+    await heading.click();
+    await expect(stayRows(page)).toHaveCount(11);
+  });
+
+  test("keep the fold as the person left it when they are read again", async ({
+    page,
+  }) => {
+    const say = words.en;
+    await open(page, "en", (setup) => letStay(setup, 11));
+    await fold(page, "en", 11).click();
+    await expect(stayRows(page)).toHaveCount(11);
+
+    const isOpen = async (count: number) => {
+      const heading = fold(page, "en", count);
+      await expect(heading).toHaveAttribute("aria-expanded", "true");
+      await expect(stayRows(page)).toHaveCount(count);
+    };
+    // An event of one folder: the person pins it.
+    await ownRow(page, longFolder)
+      .getByRole("checkbox", { name: say.pin })
+      .click();
+    await isOpen(12);
+    // The core's own pass.
+    await passed(page, ["refund-note"]);
+    await expect(listed(page, "refund-note")).toHaveCount(0);
+    await isOpen(12);
+    // The end of a cleanup.
+    await button(page, say.remove(2)).click();
+    await button(page, say.yes).click();
+    await expect(block(page).locator(".wt-cleanup-outcome")).toContainText(
+      "Removed: 2.",
+    );
+    await isOpen(12);
+    // A new connection, after which Git is read again.
+    await page.evaluate(() => (window as unknown as Bridge).ADE_DROP());
+    await expect(listed(page, "old-copy").getByRole("checkbox")).toBeDisabled();
+    await change(page, "old-copy", { reason: "submodules", holds: "all" });
+    await page.evaluate(() => (window as unknown as Bridge).ADE_RETURN());
+    await expect(fold(page, "en", 13)).toBeVisible({ timeout: 15_000 });
+    await isOpen(13);
+
+    // Folded by the person, it stays folded.
+    await fold(page, "en", 13).click();
+    await change(page, "try-sandbox", { reason: "submodules", holds: "all" });
+    await passed(page, []);
+    await expect(fold(page, "en", 14)).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(stayRows(page)).toHaveCount(0);
+  });
+
+  test("are folded by a removal that failed, all but its folder", async ({
+    page,
+  }) => {
+    const say = words.en;
+    await open(page, "en", (setup) => letStay(setup, 10));
+    await expect(stayRows(page)).toHaveCount(10);
+    await change(page, "card-form", {
+      reason: "uncommitted",
+      holds: "all",
+      details: { modified: 0, untracked: 1 },
+    });
+    await button(page, say.remove(4)).click();
+    await button(page, say.yes).click();
+    await expect(fold(page, "en", 11)).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(stayRows(page)).toHaveCount(1);
+    await expect(listed(page, "card-form")).toContainText(say.newFile);
+  });
+
+  test("show a removal that was cut off above the fold", async ({ page }) => {
+    await open(page, "en", (setup) => {
+      letStay(setup, 11);
+      for (const folder of setup.plan)
+        if (folder.worktree_id === folderId("wip-refund"))
+          folder.partly_removed = true;
+    });
+    await expect(fold(page, "en", 11)).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(stayRows(page)).toHaveCount(1);
+    await expect(listed(page, "wip-refund")).toContainText(
+      words.en.reasons["wip-refund"],
+    );
+  });
+});
