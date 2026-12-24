@@ -39,6 +39,9 @@ interface Stand {
   foundMore(): void;
   /** The client answers the check that waits. */
   answered(): void;
+  /** No question about the plan gets an answer, and then each does again. */
+  planCut(): void;
+  planBack(): void;
 }
 
 function coreBridge(setup: Setup) {
@@ -82,6 +85,7 @@ function coreBridge(setup: Setup) {
   };
   let installed = setup.scenario.installed;
   const found = setup.scenario.found ? ["/home/owner/.claude"] : [];
+  let cut = false;
   let checks = 0;
   let waiting: (() => void) | undefined;
   const accounts: Common_Account[] = [];
@@ -306,6 +310,12 @@ function coreBridge(setup: Setup) {
     answered() {
       waiting?.();
     },
+    planCut() {
+      cut = true;
+    },
+    planBack() {
+      cut = false;
+    },
   };
 
   function result(
@@ -332,6 +342,7 @@ function coreBridge(setup: Setup) {
       case "project.list":
         return { root, projects, creations: [] };
       case "project.plan":
+        if (cut) return null;
         return {
           plan: planFor(args.args as Common_ProjectCreateDraftArgs),
           plan_hash: "664",
@@ -497,10 +508,7 @@ async function openPlan(page: Page, width: number, scenario: Scenario) {
   return box;
 }
 
-const act = (
-  page: Page,
-  what: "signedIn" | "installed" | "foundMore" | "answered",
-) =>
+const act = (page: Page, what: Exclude<keyof Stand, "calls">) =>
   page.evaluate(
     (what) => (window as unknown as { ADE_STAND: Stand }).ADE_STAND[what](),
     what,
@@ -759,4 +767,30 @@ test("a late answer about a found folder leaves the form that was opened since",
   ).toBeVisible();
   await expect(name).toHaveValue("Рабочий");
   expect(await asked(page, "account.register")).toEqual([]);
+});
+
+test("a plan that failed while an account was missing is asked again once the account is there", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "one browser loses the plan");
+  const box = await openPlan(page, 390, { installed: true, account: false });
+  await box.getByRole("button", { name: "Добавить аккаунт" }).click();
+  const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+  await accounts.getByRole("button", { name: "Новый аккаунт" }).click();
+  await act(page, "planCut");
+  await accounts.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(box.getByText("Ядро не вернуло план.")).toBeVisible();
+  // The accounts stay open, so the sign-in can go on.
+  await expect(accounts.getByText("Остался вход в аккаунт.")).toBeVisible();
+  await expect(
+    box.getByRole("button", { name: "Да, создать", exact: true }),
+  ).toBeDisabled();
+
+  const plans = (await asked(page, "project.plan")).length;
+  await act(page, "planBack");
+  await act(page, "signedIn");
+  await expect(box.getByText("Готово, план проверен заново.")).toBeVisible();
+  // One change, one question: the failure itself asked nothing.
+  expect(await asked(page, "project.plan")).toHaveLength(plans + 1);
 });
