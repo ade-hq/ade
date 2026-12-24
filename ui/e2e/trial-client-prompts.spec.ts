@@ -218,134 +218,152 @@ test.describe("apart", () => {
 
 const allWidths = [390, 1024, 1200, 1440] as const;
 
-test.describe("one page", () => {
-  for (const language of ["ru", "en"] as const) {
-    const { locale, all } = words[language];
-    const text = all.rolePermission;
-    const lines = {
-      does_not_ask: text.clientDoesNotAsk,
-      reviews: text.clientReviews,
-      unknown: text.clientUnknown,
-    };
+/** The widths of one page, in the order in which it takes them. */
+const orders = {
+  "one page": [[390, 1024, 1200, 1440]],
+  "two pages": [[390], [1440, 1200, 1024]],
+} as const;
 
-    const openTeamForm = async (page: Page) => {
-      await open(page, `/?project=${teamId}&tab=agents`, {
-        launches: ["started"],
-      });
-      const add = all.team.roleForm.title;
-      await page.getByRole("button", { name: add, exact: true }).click();
-      return page.getByRole("form", { name: add });
-    };
-    const openSingleForm = async (page: Page) => {
-      await open(page, `/?project=${singleId}`, noAgent);
-      await page
-        .getByRole("button", { name: all.terminal.single.open, exact: true })
-        .click();
-      return page.locator(".single-agent-start:visible");
-    };
-    const openMenu = async (page: Page) => {
-      const more = all.terminal.role.more;
-      const header = page.locator(".project-terminals .role-tab-header");
-      await header.getByRole("button", { name: more, exact: true }).click();
-      const menu = header.getByRole("group", { name: more, exact: true });
-      return {
-        header,
-        menu,
-        row: menu.getByRole("button", { name: text.label, exact: true }),
-      };
-    };
-    const choiceIn = (form: Locator) =>
-      form
-        .locator(".role-permission-field")
-        .getByRole("combobox", { name: text.label, exact: true });
+for (const [form, pages] of Object.entries(orders))
+  for (const each of pages)
+    test.describe(`${form}, from ${String(each[0])}`, () => {
+      for (const language of ["ru", "en"] as const) {
+        const { locale, all } = words[language];
+        const text = all.rolePermission;
+        const lines = {
+          does_not_ask: text.clientDoesNotAsk,
+          reviews: text.clientReviews,
+          unknown: text.clientUnknown,
+        };
 
-    test.describe(language, () => {
-      test.use({ locale, viewport: { width: 390, height: 844 } });
-      const frame = async (
-        page: Page,
-        info: TestInfo,
-        name: string,
-        width: number,
-      ) => {
-        await page.evaluate(() => document.fonts.ready);
-        expect(
-          await page.evaluate(() => document.documentElement.scrollWidth),
-        ).toBeLessThanOrEqual(width);
-        await shot(page, {
-          path: info.outputPath(
-            `ade-550-${name}-${language}-${String(width)}.png`,
-          ),
-          animations: "disabled",
-        });
-      };
-      for (const [name, openForm] of [
-        ["form", openTeamForm],
-        ["single", openSingleForm],
-      ] as const)
-        test(`the ${name} says it under the permission`, async ({
-          page,
-        }, info) => {
-          const form = await openForm(page);
-          const choice = choiceIn(form);
-          await expect(choice).toHaveText(text.asClient);
-          for (const prompts of said) {
-            await answerNow(page, prompts);
-            await expect(choice).toHaveAccessibleDescription(lines[prompts]);
-            const line = form.getByText(lines[prompts], { exact: true });
-            await atEachWidth(page, allWidths, async (width) => {
-              await line.scrollIntoViewIfNeeded();
-              await expect(line).toBeInViewport({ ratio: 1 });
-              await expect(choice).toBeInViewport({ ratio: 1 });
-              await frame(page, info, `${name}-${prompts}`, width);
-            });
-          }
-          await answerNow(page, "asks");
-          await expect(choice).toHaveAccessibleDescription("");
-        });
-
-      test("the role's menu says it beside the saved value", async ({
-        page,
-      }, info) => {
-        await open(
-          page,
-          `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
-          {},
-        );
-        const { header, row } = await openMenu(page);
-        await expect(row).toHaveAccessibleDescription(text.asClient);
-        for (const prompts of said) {
-          await answerNow(page, prompts);
-          await expect(row).toHaveAccessibleDescription(
-            `${text.asClient}. ${lines[prompts]}`,
-          );
-          await atEachWidth(page, allWidths, async (width) => {
-            await row.scrollIntoViewIfNeeded();
-            await frame(page, info, `menu-${prompts}`, width);
+        const openTeamForm = async (page: Page) => {
+          await open(page, `/?project=${teamId}&tab=agents`, {
+            launches: ["started"],
           });
-        }
-        expect(await lastQuestion(page)).toEqual({
-          client: "claude_code",
-          project_id: teamId,
-          role_id: workerRole,
+          const add = all.team.roleForm.title;
+          await page.getByRole("button", { name: add, exact: true }).click();
+          return page.getByRole("form", { name: add });
+        };
+        const openSingleForm = async (page: Page) => {
+          await open(page, `/?project=${singleId}`, noAgent);
+          await page
+            .getByRole("button", {
+              name: all.terminal.single.open,
+              exact: true,
+            })
+            .click();
+          return page.locator(".single-agent-start:visible");
+        };
+        const openMenu = async (page: Page) => {
+          const more = all.terminal.role.more;
+          const header = page.locator(".project-terminals .role-tab-header");
+          await header.getByRole("button", { name: more, exact: true }).click();
+          const menu = header.getByRole("group", { name: more, exact: true });
+          return {
+            header,
+            menu,
+            row: menu.getByRole("button", { name: text.label, exact: true }),
+          };
+        };
+        const choiceIn = (form: Locator) =>
+          form
+            .locator(".role-permission-field")
+            .getByRole("combobox", { name: text.label, exact: true });
+
+        test.describe(language, () => {
+          test.use({
+            locale,
+            viewport: { width: each[0], height: each[0] === 390 ? 844 : 900 },
+          });
+          const frame = async (
+            page: Page,
+            info: TestInfo,
+            name: string,
+            width: number,
+          ) => {
+            await page.evaluate(() => document.fonts.ready);
+            expect(
+              await page.evaluate(() => document.documentElement.scrollWidth),
+            ).toBeLessThanOrEqual(width);
+            await shot(page, {
+              path: info.outputPath(
+                `ade-550-${name}-${language}-${String(width)}.png`,
+              ),
+              animations: "disabled",
+            });
+          };
+          for (const [name, openForm] of [
+            ["form", openTeamForm],
+            ["single", openSingleForm],
+          ] as const)
+            test(`the ${name} says it under the permission`, async ({
+              page,
+            }, info) => {
+              const form = await openForm(page);
+              const choice = choiceIn(form);
+              await expect(choice).toHaveText(text.asClient);
+              for (const prompts of said) {
+                await answerNow(page, prompts);
+                await expect(choice).toHaveAccessibleDescription(
+                  lines[prompts],
+                );
+                const line = form.getByText(lines[prompts], { exact: true });
+                await atEachWidth(page, each, async (width) => {
+                  await line.scrollIntoViewIfNeeded();
+                  await expect(line).toBeInViewport({ ratio: 1 });
+                  await expect(choice).toBeInViewport({ ratio: 1 });
+                  await frame(page, info, `${name}-${prompts}`, width);
+                });
+              }
+              await answerNow(page, "asks");
+              await expect(choice).toHaveAccessibleDescription("");
+            });
+
+          test("the role's menu says it beside the saved value", async ({
+            page,
+          }, info) => {
+            await open(
+              page,
+              `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+              {},
+            );
+            const { header, row } = await openMenu(page);
+            await expect(row).toHaveAccessibleDescription(text.asClient);
+            for (const prompts of said) {
+              await answerNow(page, prompts);
+              await expect(row).toHaveAccessibleDescription(
+                `${text.asClient}. ${lines[prompts]}`,
+              );
+              await atEachWidth(page, each, async (width) => {
+                await row.scrollIntoViewIfNeeded();
+                await frame(page, info, `menu-${prompts}`, width);
+              });
+            }
+            expect(await lastQuestion(page)).toEqual({
+              client: "claude_code",
+              project_id: teamId,
+              role_id: workerRole,
+            });
+            await row.click();
+            const choice = choiceIn(header);
+            await expect(choice).toHaveAccessibleDescription(lines.unknown);
+            await answerNow(page, "does_not_ask");
+            await expect(choice).toHaveAccessibleDescription(
+              lines.does_not_ask,
+            );
+            await atEachWidth(page, each, (width) =>
+              frame(page, info, "menu-field", width),
+            );
+          });
         });
-        await row.click();
-        const choice = choiceIn(header);
-        await expect(choice).toHaveAccessibleDescription(lines.unknown);
-        await answerNow(page, "does_not_ask");
-        await expect(choice).toHaveAccessibleDescription(lines.does_not_ask);
-        await atEachWidth(page, allWidths, (width) =>
-          frame(page, info, "menu-field", width),
-        );
-      });
+      }
     });
-  }
-});
 
 test.describe("a fault at 390 and 1440 px", () => {
   test.use({ locale: "ru-RU", viewport: { width: 390, height: 844 } });
   const text = ru.rolePermission;
   const wrong =
-    "@media (width: 390px), (width: 1440px) { .role-permission-field :not(label, label *, button, button *) { display: none !important; } }";
+    "@media (width: 390px), (width: 1440px) { .role-permission-warning { block-size: 0 !important; min-block-size: 0 !important; padding: 0 !important; overflow: hidden !important; } }";
   const openForm = async (page: Page) => {
     await open(page, `/?project=${singleId}`, noAgent);
     await page
@@ -365,11 +383,17 @@ test.describe("a fault at 390 and 1440 px", () => {
       await line.scrollIntoViewIfNeeded();
       await expect(line).toBeInViewport({ ratio: 1 });
     });
-  test("one page", async ({ page }) => {
-    const line = await openForm(page);
-    await atEachWidth(page, allWidths, async () => {
-      await line.scrollIntoViewIfNeeded();
-      await expect(line).toBeInViewport({ ratio: 1 });
-    });
-  });
+  for (const [form, pages] of Object.entries(orders))
+    for (const each of pages)
+      test(`${form}, from ${String(each[0])}`, async ({ page }) => {
+        await page.setViewportSize({
+          width: each[0],
+          height: each[0] === 390 ? 844 : 900,
+        });
+        const line = await openForm(page);
+        await atEachWidth(page, each, async () => {
+          await line.scrollIntoViewIfNeeded();
+          await expect(line).toBeInViewport({ ratio: 1 });
+        });
+      });
 });
