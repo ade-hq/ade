@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { shot } from "./support/core-build";
 
 for (const width of [390, 1024, 1200, 1440]) {
@@ -257,10 +257,33 @@ for (const theme of ["light", "dark"] as const) {
         "border-top-color",
         await token("--glass-edge"),
       );
-      await expect(list.locator('button[aria-pressed="true"]')).toHaveCSS(
+      const selected = list.locator('button[aria-pressed="true"]');
+      await expect(selected).toHaveCSS(
         "border-top-color",
         await token("--accent"),
       );
+
+      /** A row's ground once its fade has ended. */
+      const ground = (button: Locator) =>
+        button.evaluate(async (element) => {
+          await Promise.all(
+            element.getAnimations().map((animation) => animation.finished),
+          );
+          return getComputedStyle(element).backgroundColor;
+        });
+      // ADE-626: the pointer changes the ground of a row to select, and leaves
+      // the selected row its own.
+      const [other, own] = [await ground(row), await ground(selected)];
+      await row.hover();
+      await expect(
+        list.locator('button[aria-pressed="false"]:hover'),
+      ).toHaveCount(1);
+      expect(await ground(row)).not.toBe(other);
+      await selected.hover();
+      await expect(
+        list.locator('button[aria-pressed="true"]:hover'),
+      ).toHaveCount(1);
+      expect(await ground(selected)).toBe(own);
     });
   }
 }
