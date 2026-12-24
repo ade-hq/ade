@@ -12,14 +12,18 @@ import { isRendered } from "../format";
 import type {
   Common_AdapterRole,
   Common_TaskSummary,
+  Common_task_updated_data,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { opensInPlace } from "../shell/Sections";
+import { readsCommits } from "./folder-changes";
 import {
+  WentOnError,
   access,
   compare,
   complete,
   fitsMail,
+  inWork,
   issueOf,
   sendComment,
   stillAnchored,
@@ -53,6 +57,8 @@ function roleTitle(
 
 export function TaskChanges(props: {
   project: string;
+  /** The folder whose new commits stand on the same tab. */
+  folder?: string;
   /** The person chose this task in the list. */
   onTask?: (task: Common_TaskSummary) => void;
 }) {
@@ -69,7 +75,7 @@ export function TaskChanges(props: {
   const [selected, select] = createSignal("");
   const [view, show] = createSignal<Comparison>();
   const [loading, setLoading] = createSignal(false);
-  const [issue, setIssue] = createSignal<Issue>();
+  const [issue, setIssue] = createSignal<Issue | "wentOn">();
   const [anchor, setAnchor] = createSignal<Anchor>();
   const [draftTitle, setDraftTitle] = createSignal("");
   const [fallbackRoster, setFallbackRoster] =
@@ -112,6 +118,32 @@ export function TaskChanges(props: {
     setIssue(reason);
   }
 
+  const chosen = () => tasks().find((task) => task.id === selected());
+
+  /** The core told something about the chosen task, or the connection ended. */
+  function follow(
+    reason: "stale" | "offline",
+    update?: Common_task_updated_data,
+  ) {
+    const wentOn = issue() === "wentOn";
+    // An agent at work changes its status often, and the words stay true.
+    if (
+      wentOn &&
+      update &&
+      inWork(update.task) &&
+      update.task.head === chosen()?.head
+    )
+      return;
+    // The hand-in that the words promise, or the end of the work. And the core
+    // tells of a new commit that it first saw while it answered this read.
+    if (
+      update &&
+      (wentOn || (loading() && update.event?.kind === "head_changed"))
+    )
+      return void load(selected());
+    invalidate(reason);
+  }
+
   createEffect(liveRoster, (roles) => {
     if (roles) setFallbackRoster(undefined);
   });
@@ -123,7 +155,7 @@ export function TaskChanges(props: {
       setTasks([]);
       setNext(null);
       if (!raw || blocked()) return;
-      onCleanup(watchChanges(raw, project, selected, invalidate));
+      onCleanup(watchChanges(raw, project, selected, follow));
       void load(selected());
     },
   );
@@ -191,7 +223,8 @@ export function TaskChanges(props: {
       }
       if (valid()) show(comparison);
     } catch (error) {
-      if (valid()) setIssue(issueOf(error));
+      if (valid())
+        setIssue(error instanceof WentOnError ? "wentOn" : issueOf(error));
     } finally {
       if (valid()) setLoading(false);
     }
@@ -281,7 +314,16 @@ export function TaskChanges(props: {
       hint: task.branch ?? t().noRevision,
     })),
   ]);
-  const problem = () => blocked() ?? issue();
+  const problem = () => {
+    const reason = blocked() ?? issue();
+    // The words name the group «Новые коммиты», so they need it to be there,
+    // and about the folder of this task.
+    const beside =
+      readsCommits(connection(), project) &&
+      !!props.folder &&
+      props.folder === chosen()?.worktree_id;
+    return reason === "wentOn" && !beside ? "stale" : reason;
+  };
 
   return (
     <section class="task-changes tc" ref={setNode} aria-labelledby={title}>
@@ -323,7 +365,9 @@ export function TaskChanges(props: {
         <p role="status">{t().loading}</p>
       </Show>
       <Show when={problem()} keyed>
-        {(key) => <p role="alert">{t()[key]}</p>}
+        {(key) => (
+          <p role={key === "wentOn" ? "status" : "alert"}>{t()[key]}</p>
+        )}
       </Show>
       <Show when={!loading() && !problem() && !tasks().length && !next()}>
         <p class="muted">{t().empty}</p>

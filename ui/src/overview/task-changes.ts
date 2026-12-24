@@ -77,6 +77,17 @@ class ChangesError extends Error {
   }
 }
 
+/**
+ * An agent has the handed-in task again and has committed since. Only its next
+ * hand-in brings a comparison, so reading again does not help. A caller without
+ * words of its own for this says "stale".
+ */
+export class WentOnError extends ChangesError {
+  constructor() {
+    super("stale");
+  }
+}
+
 export function issueOf(error: unknown): Issue {
   if (error instanceof ChangesError) return error.issue;
   if (error instanceof CoreError) {
@@ -121,6 +132,11 @@ function requireCurrent(current: boolean): asserts current {
   if (!current) throw new ChangesError("stale");
 }
 
+/** Given to an agent, and not handed in by it yet. */
+export function inWork(task: Common_TaskSummary) {
+  return task.state === "open" && task.holder?.purpose === "work";
+}
+
 // A task summary has no base. Use the member's computed comparison subject,
 // including stacked tasks. Merge readiness is a separate decision.
 export function revisionOf(
@@ -130,6 +146,7 @@ export function revisionOf(
 ): Revision {
   const member = check.members[0];
   const tips = member?.items.filter((item) => item.name === "head_is_tip");
+  const tip = tips?.length === 1 ? tips[0] : undefined;
   requireCurrent(
     task.project_id === project &&
       comparable(task) &&
@@ -140,10 +157,13 @@ export function revisionOf(
       member.subject.kind === "commit" &&
       member.subject.head === task.head &&
       commit.test(member.subject.base) &&
-      member.subject.base.length === member.subject.head.length &&
-      tips?.length === 1 &&
-      tips[0]?.state === "pass",
+      member.subject.base.length === member.subject.head.length,
   );
+  // The branch has another commit than the one that was handed in. Without an
+  // agent at work that can be a lead's rebase or the work on another task.
+  if (tip?.state === "fail" && tip.reason === "moved" && inWork(task))
+    throw new WentOnError();
+  requireCurrent(tip?.state === "pass");
   const { base, head } = member.subject;
   return { project_id: project, task_id: task.id, base, head };
 }
