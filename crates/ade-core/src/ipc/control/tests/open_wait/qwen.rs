@@ -165,6 +165,11 @@ async fn it_is_asked_once_in_each_turn_also_in_one_that_its_client_began() {
     assert_eq!(lead.reports(&core, "Stop", unnamed).await, None);
 
     lead.begins(&core, 4).await;
+    // The letter still lies there, so the first wait ends with it at once. The next one stays open.
+    let (mut first, _) = core.capability(&lead.agent.launch).await;
+    let args = json!({"for": [{"kind": "mail"}], "wait_ms": 20_000});
+    let brought = first.req("event.wait", args).await;
+    assert_eq!(ok(&brought)["state"], "met", "{brought}");
     let _wait = lead.agent.hears(&core).await;
     assert_eq!(lead.stops(&core, 4).await, None);
     assert_eq!(lead.agent.state(&core), AdapterState::WaitingInput);
