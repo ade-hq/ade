@@ -6,7 +6,7 @@
 // client with a status command, «Проверить вход» asks the client who is
 // signed in there; nothing asks before that tap, and the answer is never
 // stored.
-import { For, Show, createSignal, createUniqueId } from "solid-js";
+import { For, Show, createSignal, createUniqueId, untrack } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import type {
   Common_AccountClient,
@@ -194,6 +194,8 @@ export function FoundHomes(props: {
   home: string | null;
   homeVariables: readonly string[];
   disabled: boolean;
+  /** Unfolded from the start, where adding is what the person came for. */
+  open?: boolean;
   onAdd: (
     path: string,
     generator: Common_AccountGenerator | null,
@@ -204,7 +206,7 @@ export function FoundHomes(props: {
   const warning = createUniqueId();
   /** Codex writes into the folder it checks: said before any check, once. */
   const warned = () => props.client === "codex";
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal(untrack(() => props.open === true));
   return (
     <div class="accounts-found">
       <button
