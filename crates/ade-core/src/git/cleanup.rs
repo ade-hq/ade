@@ -101,6 +101,9 @@ pub fn cleanup_plan(
     context: &GitContext<'_>,
     args: &CleanupPlanArgs,
 ) -> Result<CleanupPlanResult, Error> {
+    // PROBE ADE-614: time between the two looks at the disk.
+    #[cfg(test)]
+    std::thread::sleep(std::time::Duration::from_millis(800));
     let mut project = project(context, &args.project_id)?;
     let mut rows = context
         .store()?

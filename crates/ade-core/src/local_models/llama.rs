@@ -289,16 +289,25 @@ impl Llama {
             .as_ref()
             .filter(|_| matches!(runtime.process, ProcessState::Running { .. }))
             .and_then(|loaded| loaded.running.clone());
+        let models = self
+            .profiles
+            .iter()
+            .map(|profile| ModelView {
+                name: profile.name.clone(),
+                installed: self.store.installed_model(&profile.pin).is_some(),
+            })
+            .collect();
+        // PROBE ADE-614: the weights finish between the two reads.
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < until
+            && let Some(download) = &activity.download
+            && matches!(&download.stage, DownloadStage::Weights(job) if job.running())
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         LlamaView {
             runtime,
-            models: self
-                .profiles
-                .iter()
-                .map(|profile| ModelView {
-                    name: profile.name.clone(),
-                    installed: self.store.installed_model(&profile.pin).is_some(),
-                })
-                .collect(),
+            models,
             loaded_model: activity
                 .loaded
                 .as_ref()

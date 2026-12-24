@@ -1852,6 +1852,8 @@ impl Manager {
             launch.replaces_running = session.running().is_some();
             if let Some(position) = position.get() {
                 self.stop_to_restart(service, store, &session, position)?;
+                // PROBE ADE-614: a wide gap between the stop and the new start.
+                std::thread::sleep(std::time::Duration::from_millis(1500));
             } else {
                 self.stop_role_process(service, store, &session, args.grace_ms, None)?;
             }

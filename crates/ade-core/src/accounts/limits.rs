@@ -287,6 +287,10 @@ impl Service {
             let result = self.probe_sign_in(row, None, false)?;
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
+        eprintln!(
+            "PROBE ADE-614: the vendor is asked, beside={beside}, by {:?}",
+            std::thread::current().name()
+        );
         let timeout = self.accounts.vendor_timeout;
         let idle_claude = source == LimitSource::ClaudeUsageCommand;
         let mut credits = None;

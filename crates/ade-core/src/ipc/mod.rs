@@ -958,6 +958,12 @@ pub(crate) async fn connection(
                     break;
                 }
                 mut output => {
+                    // PROBE ADE-614: recorded before the write.
+                    if let Some(commit) = output.take_written()
+                        && tokio::task::spawn_blocking(commit).await.is_err()
+                    {
+                        service_failure(&service, id);
+                    }
                     let write = async {
                         match &output {
                             Output::Binary { data, .. } => carrier.send_binary(data).await,

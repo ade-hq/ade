@@ -1379,6 +1379,12 @@ fn a_repository_of_its_own_in_a_build_folder_keeps_the_task_folder() {
     let tool = packages.join("tool");
     write(&tool.join("index.js"), "mine\n");
     case.f.git(&tool, &["init"]);
+    // PROBE ADE-614: upkeep that has work after every commit, not only its lock.
+    for task in ["loose-objects", "commit-graph"] {
+        let of = |key: &str| format!("maintenance.{task}.{key}");
+        case.f.git(&tool, &["config", &of("enabled"), "true"]);
+        case.f.git(&tool, &["config", &of("auto"), "-1"]);
+    }
     case.f.git(&tool, &["config", "user.name", "ADE Git tests"]);
     case.f
         .git(&tool, &["config", "user.email", "ade-test@example.invalid"]);
@@ -1604,4 +1610,46 @@ fn only_a_change_of_the_pin_is_told() {
         pin_worktree(&context, &args).unwrap();
     }
     assert_eq!(*told.lock().unwrap(), [true, false]);
+}
+
+/// PROBE ADE-614: how often Git writes by itself after such a commit, with its own settings and
+/// with no plan at all.
+#[test]
+fn probe_614_git_writes_after_a_commit_without_a_plan() {
+    let Some(case) = ignored_case() else {
+        return;
+    };
+    let mut wrote = 0;
+    for round in 0..300 {
+        let tool = case.f.projects.as_path().join(format!("probe-{round}"));
+        write(&tool.join("index.js"), "mine\n");
+        case.f.git(&tool, &["init"]);
+        case.f.git(&tool, &["config", "user.name", "ADE Git tests"]);
+        case.f
+            .git(&tool, &["config", "user.email", "ade-test@example.invalid"]);
+        case.f.git(&tool, &["add", "--all"]);
+        case.f.git(&tool, &["commit", "-m", "mine"]);
+        // A file that goes between its listing and its reading ends a look, too.
+        let look = || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut found = Vec::new();
+                entries(&tool, &mut found);
+                found.sort();
+                found
+            }))
+            .unwrap_or_default()
+        };
+        let before = look();
+        std::thread::sleep(Duration::from_millis(50));
+        let after = look();
+        if before != after {
+            wrote += 1;
+            let changed: Vec<_> = (before.iter().filter(|one| !after.contains(one)))
+                .chain(after.iter().filter(|one| !before.contains(one)))
+                .map(|(path, ..)| path.strip_prefix(&tool).unwrap())
+                .collect();
+            eprintln!("PROBE ADE-614: round {round}, Git changed {changed:?}");
+        }
+    }
+    eprintln!("PROBE ADE-614: Git wrote by itself in {wrote} of 300 rounds");
 }

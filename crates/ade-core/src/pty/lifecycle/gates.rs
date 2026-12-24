@@ -236,6 +236,15 @@ impl Manager {
             gated
         };
         if gated {
+            // PROBE ADE-614: this check goes on only once the role's generation has ended.
+            let until = std::time::Instant::now() + Duration::from_secs(30);
+            while std::time::Instant::now() < until
+                && (store.lock().expect("store poisoned"))
+                    .has_live_claude_account(account)
+                    .unwrap_or(false)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = service.read_account_limits(account);
             self.enforce_gates(service, GateScope::Account(account.to_owned()));
         }

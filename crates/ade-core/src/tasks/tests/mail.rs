@@ -1603,9 +1603,9 @@ pub(super) async fn cli(core: &Core, proof: &str) -> Client {
     .await
 }
 
-/// The client stops reading, so the next frame to it cannot be written, and
-/// the core's side of the connection ends.
+/// PROBE ADE-614: the answer comes before the client closes.
 async fn lose(client: &mut Client) {
+    tokio::time::sleep(Duration::from_millis(500)).await;
     client.output.close();
     timeout(BOUND, client.input.closed()).await.unwrap();
 }
@@ -1846,5 +1846,27 @@ fn a_pm_sessions_question_reaches_the_owners_notification_under_its_name() {
             mail::asker(&store, &from),
             Some(("external-pm".to_owned(), None))
         );
+    });
+}
+
+/// PROBE ADE-614: the repaired case against a core that records a delivery before its write.
+#[test]
+fn probe_614_the_repaired_case_sees_a_delivery_that_was_never_written() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let (lead, proof) = approved_session(&db, &project, "external-lead", "lead");
+        let pm = running_role(&db, &project, "planner", "pm");
+        let note = send(&core, &pm, &project, to(&lead), "Read me").unwrap();
+        let id = note["id"].as_str().unwrap();
+
+        let mut client = cli(&core, &proof).await;
+        client.output.close();
+        client.send(json!({"t":"req","id":1,"op":"mail.inbox","args":{}}));
+        timeout(BOUND, client.input.closed()).await.unwrap();
+        assert_delivery(&core, id, "queued", 0);
     });
 }
