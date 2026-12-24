@@ -316,7 +316,8 @@ if (
   const plan = gateJobPlan(options, { ...result, quickRun });
   const { skipped } = plan;
   console.log(`lane=${lane}\ngreen-run=${green}\njob=${job}`);
-  // The browser matrix outside the full lane; the full lane runs every shard.
+  // The browser matrix outside the full lane. gate.yml runs every shard in the
+  // full lane, and also when a manual run leaves the shard at `all`.
   console.log(`shards=${JSON.stringify([shard])}`);
   console.log(`job-plan=${JSON.stringify(plan)}`);
   console.log(`skip-browser=${Boolean(skipped["browser-webkit"])}`);

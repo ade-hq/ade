@@ -119,14 +119,18 @@ impl MoveFixture {
                 let source = home.is_some() && home == *homes.lock().unwrap();
                 if args == ["--version"] {
                     ctx.write_out(format!("{version}\n").as_bytes()).unwrap();
-                } else if args == ["app-server"] {
+                } else if args.last().is_some_and(|last| last == "app-server") {
                     let method = if source {
                         Some("chatgpt")
                     } else {
                         *method.lock().unwrap()
                     };
-                    serve(&ctx, if source { source_used } else { 25 }, method);
+                    let used = if source { source_used } else { 25 };
+                    serve(&ctx, used, method, home.as_deref());
                 } else {
+                    if !source && let Some(home) = &*homes.lock().unwrap() {
+                        let _ = fs::rename(home.join(FALLS_SILENT), home.join(SAYS_NOTHING));
+                    }
                     #[cfg(feature = "test-loopback")]
                     if source || native_target {
                         interactive.lock().unwrap().push(ctx.pid());
@@ -360,7 +364,19 @@ fn approve_launch_hooks(account: &Value, labels: &[&str], enabled: Option<bool>)
     fs::write(home(account).join("config.toml"), config.to_string()).unwrap();
 }
 
-fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>) {
+/// In the account's folder: this Codex ends before it says anything about its settings.
+const SAYS_NOTHING: &str = "codex-says-nothing";
+/// In the source's folder: its Codex does so from the start of the target on.
+const FALLS_SILENT: &str = "codex-falls-silent";
+
+/// The approval policy in the account's own settings, null with none set.
+fn approval_policy(home: &Path) -> Value {
+    let settings = fs::read_to_string(home.join("config.toml")).unwrap_or_default();
+    let settings = settings.parse::<toml_edit::DocumentMut>().unwrap();
+    json!(settings.get("approval_policy").and_then(|set| set.as_str()))
+}
+
+fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>, home: Option<&Path>) {
     let mut buffer = Vec::new();
     if line(ctx, &mut buffer).is_none() {
         return;
@@ -379,6 +395,9 @@ fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>) {
         Some("account/rateLimits/read") => json!({"rateLimits":{"limitId":"codex","primary":{
             "usedPercent":used,"windowDurationMins":300,"resetsAt":Utc::now().timestamp() + 3600,
         }}}),
+        Some("config/read") if home.is_some_and(|home| !home.join(SAYS_NOTHING).exists()) => {
+            json!({"config":{"approval_policy":home.map(approval_policy),"approvals_reviewer":null}})
+        }
         _ => return,
     };
     let _ = ctx.write_out(format!("{}\n", json!({"id":1,"result":result})).as_bytes());
@@ -559,6 +578,52 @@ fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     assert_eq!(tab["agent"]["session"]["id"], SESSION_ID);
 }
 
+/// Event: the Codex of either account hangs or is being updated when the person moves the agent. The
+/// move is refused while the agent still works, since a move that fails has to go back to the
+/// source, and the next one goes on with the rights the role has now.
+#[test]
+#[cfg(feature = "test-loopback")]
+fn a_codex_move_leaves_the_agent_running_when_codex_says_nothing_about_its_settings() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.at_limit();
+    setup.write_hook_approval(None);
+    poll("resumable Codex rollout", || {
+        let tab = &setup.fixture.listed()[0];
+        (tab["agent"]["session"]["resumable"] == true).then_some(())
+    });
+    setup.launches.recv_timeout(BOUND).unwrap();
+    for account in [home(&setup.target), home(&setup.source)] {
+        let silent = account.join(SAYS_NOTHING);
+        fs::write(&silent, "").unwrap();
+        let started = ok(setup.request())["move"].clone();
+        let refused = setup.settled(&started);
+        assert_eq!(refused["state"], "failed", "{refused}");
+        assert_eq!(
+            refused["failure"]["details"],
+            json!({"what":"permission_resume_unread","client":"codex"}),
+            "{refused}"
+        );
+        let tab = &setup.fixture.listed()[0];
+        assert_eq!(tab["state"], "running", "{tab}");
+        assert_eq!(tab["generation"], 1, "{tab}");
+        assert!(setup.launches.try_recv().is_err());
+        fs::remove_file(silent).unwrap();
+    }
+
+    let started = ok(setup.request())["move"].clone();
+    let (_, args) = setup.launches.recv_timeout(BOUND).unwrap();
+    for setting in [
+        "approval_policy=on-request",
+        "sandbox_workspace_write.writable_roots=[]",
+    ] {
+        assert!(
+            args.windows(2).any(|pair| pair == ["-c", setting]),
+            "{args:?}"
+        );
+    }
+    assert_eq!(setup.settled(&started)["outcome"], "moved");
+}
+
 /// The launch's own environment passes the check that the form's preview passed.
 #[test]
 #[cfg(feature = "test-loopback")]
@@ -600,6 +665,70 @@ fn a_codex_move_without_a_native_target_restores_the_source_before_its_first_tur
     assert_eq!(tab["accounts"][0]["account_id"], setup.source["id"]);
     assert_eq!(tab["agent"]["session"]["id"], SESSION_ID);
     assert_eq!(tab["agent"]["session"]["verification"], "pending");
+}
+
+/// Event: the source's own settings mark the folder untrusted. Its session could not be resumed there
+/// again, which is no reason to keep the agent from the target.
+#[test]
+#[cfg(feature = "test-loopback")]
+fn a_codex_move_leaves_a_source_that_could_not_resume_the_session() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.at_limit();
+    setup.write_hook_approval(None);
+    poll("resumable Codex rollout", || {
+        let tab = &setup.fixture.listed()[0];
+        (tab["agent"]["session"]["resumable"] == true).then_some(())
+    });
+    let path = home(&setup.source).join("config.toml");
+    let mut config = fs::read_to_string(&path)
+        .unwrap_or_default()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    let folder = setup.started["terminal"]["cwd"].as_str().unwrap();
+    config["projects"][folder]["trust_level"] = toml_edit::value("untrusted");
+    fs::write(path, config.to_string()).unwrap();
+    let started = ok(setup.request())["move"].clone();
+    let done = setup.settled(&started);
+    assert_eq!(done["outcome"], "moved", "{done}");
+    let tab = &setup.fixture.listed()[0];
+    assert_eq!(tab["accounts"][0]["account_id"], setup.target["id"]);
+}
+
+/// Event: the target answers and then does not start, and the source's Codex is being updated or
+/// hangs by then. The agent is back on its account all the same, with the rights of that account and
+/// not with those of the target.
+#[test]
+#[cfg(feature = "test-loopback")]
+fn a_failed_codex_move_goes_back_to_a_source_whose_codex_says_nothing_any_more() {
+    let mut setup = MoveFixture::with_native_target(100, false, false, false);
+    setup.at_limit();
+    setup.write_hook_approval(None);
+    setup.launches.recv_timeout(BOUND).unwrap();
+    let source = home(&setup.source);
+    fs::write(source.join(FALLS_SILENT), "").unwrap();
+    let settings = home(&setup.target).join("config.toml");
+    let hooks = fs::read_to_string(&settings).unwrap();
+    let own = format!("approval_policy = \"untrusted\"\n{hooks}");
+    fs::write(settings, own).unwrap();
+    let started = ok(setup.request())["move"].clone();
+    let done = setup.settled(&started);
+    assert!(source.join(SAYS_NOTHING).exists());
+    assert_eq!(done["outcome"], "rolled_back", "{done}");
+    let tab = &setup.fixture.listed()[0];
+    assert_eq!(tab["state"], "running", "{tab}");
+    assert_eq!(tab["generation"], 3, "{tab}");
+    assert_eq!(tab["accounts"][0]["account_id"], setup.source["id"]);
+    for (account, policy) in [
+        (&setup.target, "approval_policy=untrusted"),
+        (&setup.source, "approval_policy=on-request"),
+    ] {
+        let (env, args) = setup.launches.recv_timeout(BOUND).unwrap();
+        let used = env.get(OsStr::new("CODEX_HOME"));
+        assert_eq!(used, Some(home(account).as_os_str()));
+        for pair in [["resume", SESSION_ID], ["-c", policy]] {
+            assert!(args.windows(2).any(|args| args == pair), "{args:?}");
+        }
+    }
 }
 
 #[test]

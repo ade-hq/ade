@@ -4,7 +4,7 @@ use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -1362,7 +1362,7 @@ fn antigravity_role_trust_merges_into_its_launch_settings() {
         program,
         Arc::new(move |process, args| {
             if args == ["--version"] {
-                process.write_out(b"1.5.28\n").unwrap();
+                process.write_out(b"1.5.32\n").unwrap();
             } else if args == ["usage", "--json"] {
                 process
                     .write_out(include_bytes!("../antigravity/usage/recorded.json"))
@@ -1391,4 +1391,100 @@ fn antigravity_role_trust_merges_into_its_launch_settings() {
     );
     assert!(launch["statusLine"].is_object());
     assert_eq!(fs::read_to_string(settings).unwrap(), original.to_string());
+}
+
+/// Event: the person's Antigravity is older than the versions that ADE can resume, or an update took
+/// it back, and they resume a working agent. Nothing of the agent stops (ADE-644).
+#[test]
+fn an_antigravity_too_old_to_resume_leaves_the_agent_running() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    let home = fixture
+        .account_home
+        .parent()
+        .unwrap()
+        .join(".gemini/antigravity-cli");
+    fs::create_dir_all(&home).unwrap();
+    let program = fixture.bin.join("agy");
+    fs::create_dir_all(&fixture.bin).unwrap();
+    fs::write(&program, "").unwrap();
+    let version = Arc::new(Mutex::new("1.5.32"));
+    let (send, launches) = std::sync::mpsc::channel();
+    fixture.machine.register_program(program, {
+        let version = version.clone();
+        Arc::new(move |process, args| {
+            if args == ["--version"] {
+                let version = *version.lock().unwrap();
+                process
+                    .write_out(format!("{version}\n").as_bytes())
+                    .unwrap();
+            } else if args == ["usage", "--json"] {
+                process
+                    .write_out(include_bytes!("../antigravity/usage/recorded.json"))
+                    .unwrap();
+            } else {
+                send.send(args).unwrap();
+                let _ = process.sleep(Duration::from_secs(60));
+            }
+        })
+    });
+    let account = json!({"client":"antigravity","path":home,"kind":"subscription"});
+    let account = ok(fixture.write("account.register", account))["account"]["id"].clone();
+    let mut args = fixture.start_args();
+    args["client"] = json!("antigravity");
+    args["account_id"] = account;
+    let first = ok(fixture.write("agent.start", args));
+    let launch: Vec<String> = launches.recv_timeout(BOUND).unwrap();
+    assert!(launch.contains(&"--add-dir".into()), "{launch:?}");
+
+    // The session is proven and has its record, so nothing but the version stands in the way.
+    let id = Uuid::now_v7().to_string();
+    let logs = home.join("brain").join(&id).join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("transcript.jsonl"), "").unwrap();
+    let payload = json!({"conversationId": id, "rootConversationId": id});
+    let report = json!({
+        "terminal_id":first["terminal"]["id"],"generation":1,"source":"antigravity_hook",
+        "event":"SessionStart","payload_bytes":payload.to_string().len(),"payload":payload,
+        "truncated":false,
+    });
+    fixture.core.write(
+        &mut *fixture.connection,
+        &json!({"t":"ntf","op":"adapter.report","args":report}),
+    );
+    let bound = Instant::now() + BOUND;
+    while fixture.listed()[0]["agent"]["session"]["resumable"] != true {
+        assert!(Instant::now() < bound, "{:?}", fixture.listed());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    *version.lock().unwrap() = "1.5.31";
+    let refused = fixture.relaunch(&first, "resume", json!({}));
+    assert_eq!(
+        refused["error"]["message"],
+        "The session was not resumed: the Antigravity version is too old or unknown. Update \
+         Antigravity and start a new session."
+    );
+    assert_eq!(
+        failed(refused, "not_resumable", false),
+        json!({"reason":"client_too_old","client":"antigravity"})
+    );
+    let tab = fixture.listed().remove(0);
+    assert_eq!(
+        (&tab["state"], &tab["generation"]),
+        (&json!("running"), &json!(1))
+    );
+    assert!(launches.try_recv().is_err(), "nothing else was started");
+
+    // A new session starts, without what an old client cannot take, and says that it is old.
+    let new = ok(fixture.relaunch(&first, "new", json!({})));
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    assert!(!launch.contains(&"--add-dir".into()), "{launch:?}");
+    let notes = new["terminal"]["agent"]["notes"].as_array().unwrap();
+    assert!(notes.contains(&json!("unsupported_version")), "{notes:?}");
+
+    // After the update the same agent gets everything again.
+    *version.lock().unwrap() = "1.5.32";
+    ok(fixture.relaunch(&new, "new", json!({})));
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    assert!(launch.contains(&"--add-dir".into()), "{launch:?}");
 }

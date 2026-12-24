@@ -1128,11 +1128,16 @@ pub(crate) fn select(store: &Store, args: &ResolveArgs) -> Result<(String, Resol
     client_default(&live, args.client)
         .map(|row| (row.account.id.clone(), ResolvedBy::ClientDefault))
         .ok_or_else(|| {
+            let mut details = json!({"client": args.client});
+            // Accounts that nobody made the default are not the same as none.
+            if (live.iter()).any(|row| row.account.client == args.client && !row.profile_retired) {
+                details["reason"] = json!("no_default");
+            }
             error(
                 ErrorCode::NoAccount,
                 "No account was selected for this client",
                 false,
-                json!({"client": args.client}),
+                details,
             )
         })
 }

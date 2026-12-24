@@ -1569,7 +1569,11 @@
                 "required": ["reason"],
                 "properties": {
                   "reason": {
-                    "enum": ["pending", "unverified", "missing", "lease_held"]
+                    "enum": ["pending", "unverified", "missing", "lease_held", "client_too_old"]
+                  },
+                  "client": {
+                    "description": "client_too_old: the client that is below the version that can resume the session (adapters.md 4.5).",
+                    "$ref": "#/$defs/AccountClient"
                   },
                   "terminal": {
                     "description": "lease_held: the plain terminal that has the conversation open, when it is one that holds it (adapters.md I4). Its tab is named after the client and its place.",

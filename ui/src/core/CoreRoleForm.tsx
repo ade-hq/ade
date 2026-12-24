@@ -260,7 +260,6 @@ export function CoreRoleForm(props: {
   const clientPrompts = press.hold(
     createClientPrompts({
       client: props.controls.client,
-      resumes: () => Boolean(resume()) && !startsFresh(),
       args: () => {
         if (naming()) return undefined;
         const account = resume()

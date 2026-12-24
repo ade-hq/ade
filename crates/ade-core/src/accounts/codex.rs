@@ -1,4 +1,4 @@
-//! One-shot Codex app-server reads for an account's home.
+//! One-shot Codex app-server reads for an account's home, and for the folder a role resumes in.
 
 use std::{
     collections::BTreeMap,
@@ -12,7 +12,7 @@ use std::{
 use ade_platform::{LaunchSpec, PipedStdio, Platform, Signal};
 use chrono::{DateTime, Datelike};
 use serde::Deserialize;
-use serde_json::{Number, Value};
+use serde_json::{Number, Value, json};
 
 use super::{detection, home_binding, launch::apply_environment, probe::STOP_GRACE};
 use crate::{
@@ -44,7 +44,8 @@ mod kept_home;
 mod credit_tests;
 
 // The sole writer sends less than the minimum pipe capacity in total, even if
-// the server never reads stdin. Only the stdout reader needs a separate thread.
+// the server never reads stdin; `config/read` adds one folder's path to that.
+// Only the stdout reader needs a separate thread.
 const _: () =
     assert!(INITIALIZE.len() + INITIALIZED.len() + ACCOUNT_READ.len() + LIMITS_READ.len() <= 512);
 
@@ -255,7 +256,36 @@ fn probe(
     };
     let until = Instant::now() + timeout;
     home_binding::check(platform.paths.as_ref(), row).ok()?;
-    let spec = crate::clients::start::expand(platform, &spec).ok()?;
+    let result = ask(platform, &spec, request, until);
+    home_binding::check(platform.paths.as_ref(), row).ok()?;
+    result
+}
+
+/// The settings that a new session of the Codex in `spec` would start from in its folder.
+/// `config/read` loads them and starts no thread, so no hook and no MCP server runs
+/// (homes.md 3.2).
+pub(crate) fn read_settings(
+    platform: &Platform,
+    mut spec: LaunchSpec,
+    timeout: Duration,
+) -> Option<Value> {
+    spec.args.push("app-server".into());
+    let params = json!({"cwd": spec.cwd.to_str()?});
+    let request = json!({"id": 1, "method": "config/read", "params": params});
+    ask(
+        platform,
+        &spec,
+        &format!("{request}\n"),
+        Instant::now() + timeout,
+    )?
+    .as_object_mut()?
+    .remove("config")
+    .filter(Value::is_object)
+}
+
+/// Start the app-server of `spec` for one question and stop it again.
+fn ask(platform: &Platform, spec: &LaunchSpec, request: &str, until: Instant) -> Option<Value> {
+    let spec = crate::clients::start::expand(platform, spec).ok()?;
     let mut child = platform
         .processes
         .spawn_piped(
@@ -273,7 +303,6 @@ fn probe(
         .zip(child.stdout.take())
         .and_then(|(input, output)| exchange(input, output, request, until));
     let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
-    home_binding::check(platform.paths.as_ref(), row).ok()?;
     result
 }
 

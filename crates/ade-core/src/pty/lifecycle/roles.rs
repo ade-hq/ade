@@ -20,7 +20,8 @@ use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
     agents::{
-        continuation, opencode::server::Refusal, role_profile::check_permission, standing::Line,
+        antigravity, codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
+        role_profile::check_permission, standing::Line,
     },
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     projects::sandbox,
@@ -178,6 +179,9 @@ pub(super) struct LaunchOptions<'a> {
     /// A start passes the gates of accounts.md 4.4. The rollback of a move
     /// returns to the account it left, so it does not.
     pub(super) gated: bool,
+    /// What Codex said a resume of this role goes on with, read before the source of a move was
+    /// stopped. Without it the plan step asks.
+    pub(super) codex_rights: Option<&'a ResumeRights>,
 }
 
 fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
@@ -1520,6 +1524,7 @@ impl Manager {
                     .and_then(|source| source.binding.as_ref())
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
+                codex_rights: None,
             },
             past.as_ref(),
         )?;
@@ -1819,6 +1824,7 @@ impl Manager {
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
                 gated: true,
+                codex_rights: None,
             },
         )?;
         if resume.is_some() {
@@ -3269,11 +3275,11 @@ fn plan_start(
             );
         }
     }
+    let home = account
+        .home
+        .clone()
+        .unwrap_or_else(|| owner_home.join(role.client.plain_home()));
     if scenario.is_none() {
-        let home = account
-            .home
-            .clone()
-            .unwrap_or_else(|| owner_home.join(role.client.plain_home()));
         check_permission(role.client, role.permission(), &home, cwd, &env)?;
     }
     let request = LaunchRequest {
@@ -3291,6 +3297,13 @@ fn plan_start(
         forwarder: &forwarder,
         generation_dir: &generation_directory(service, &row),
     };
+    if options.resume.is_some()
+        && scenario.is_none()
+        && role.client == AccountClient::Antigravity
+        && !antigravity::supported(account.client_version.as_deref())
+    {
+        return Err(client_too_old(role.client));
+    }
     let mut plan = match &scenario {
         Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
         None => client.adapter.launch(request, env, row.updated_at),
@@ -3300,6 +3313,25 @@ fn plan_start(
         std::io::ErrorKind::InvalidInput => invalid("/args"),
         _ => internal(),
     })?;
+    if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
+        let rights = match options.codex_rights {
+            Some(rights) => rights.clone(),
+            None => codex_rights::read(
+                service,
+                &codex_rights::Codex {
+                    program: &account.program,
+                    version: account.client_version.as_deref(),
+                    env: &plan.spec.env,
+                    home: &home,
+                    cwd,
+                    trusted: location
+                        .checkout_root
+                        .then(|| project.canonical_path.as_path()),
+                },
+            )?,
+        };
+        plan.resume_with(&rights);
+    }
     if let Some(profile) = role.profile {
         apply_profile(
             ade_platform::host_os(),
@@ -3915,6 +3947,18 @@ pub(super) fn not_resumable(reason: &str) -> Failure {
         "The current session cannot be resumed",
         false,
         json!({"reason": reason}),
+    )
+}
+
+/// An older Antigravity can lose the folder of its commands with the launch that began the session,
+/// and an update does not bring it back, so only a new session helps (adapters.md 4.5 "Version").
+fn client_too_old(client: AccountClient) -> Failure {
+    error(
+        ErrorCode::NotResumable,
+        "The session was not resumed: the Antigravity version is too old or unknown. Update \
+         Antigravity and start a new session.",
+        false,
+        json!({"reason": "client_too_old", "client": client}),
     )
 }
 
