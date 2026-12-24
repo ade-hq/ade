@@ -492,11 +492,13 @@ export function HandoverPanel(props: {
   // «Продолжить эту сессию»: what the core says, or the header's own check
   // while the core has not answered.
   const resumeAvailable = () => {
+    // No client continues another one's session (handover.md 1.4). It also ends here: the plan's
+    // account for another client is asked by this answer, and the lines below ask for that account.
+    if (!sameClient()) return false;
     if (freshRegistration()) return false;
     const answer = preview();
     if (answer) return answer.resume.available;
     return (
-      sameClient() &&
       (!estimated() || estimated() === props.currentAccount()) &&
       !props.resumeReason()
     );

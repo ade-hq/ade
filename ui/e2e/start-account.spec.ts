@@ -2268,6 +2268,51 @@ for (const shown of ["the role's own", "another client's"] as const)
     });
   });
 
+// The plan's account for another client was asked by whether the session can go on, and that by the
+// account, without an end: the whole page gave way to «Не удалось загрузить проекты.».
+for (const width of [390, 1440])
+  test(`Another client picked in a replacement is asked of the plan and the page stays, ${width}`, async ({
+    page,
+  }) => {
+    const view = await open(
+      page,
+      "ru",
+      width,
+      {
+        previews: { ...byPlan, new: claudeByPlan },
+        accounts: [own, planned, claude],
+        resolves: true,
+      },
+      "terminals",
+      false,
+    );
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const list = (name: string) =>
+      page.getByRole("combobox", { name, exact: true });
+    const field = list(view.handover.account);
+    // The plan has answered for the agent's own client.
+    await expect(field).toContainText(view.words.byPlan(own.label));
+    await list(view.handover.client).click();
+    await page.getByRole("option", { name: "Claude Code" }).click();
+
+    await expect(field).toContainText(view.words.byPlan(claude.label));
+    await expect(list(view.handover.client)).toHaveText("Claude Code");
+    // No client continues another one's session.
+    await expect(
+      page.getByRole("radio", { name: view.handover.fresh, exact: true }),
+    ).toBeChecked();
+    await expect(page.locator("#project-title")).toBeVisible();
+    await expect(page.getByText(ru.projects.loadFailed)).toHaveCount(0);
+
+    await list(view.handover.client).click();
+    await page.getByRole("option", { name: "Codex" }).click();
+    await expect(field).toContainText(view.words.byPlan(own.label));
+    expect(await view.changed()).toEqual([]);
+  });
+
 // ADE-567: the release of a press can go to another window, so the form does not wait for it.
 test("A form shows a late answer when the window loses the focus during a press", async ({
   page,
