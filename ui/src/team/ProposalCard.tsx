@@ -16,6 +16,7 @@ import type {
   Owner_pages_verdict as Verdict,
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
+import { KeyText } from "./parts";
 
 const text = strings.ownerPages;
 
@@ -51,7 +52,7 @@ export function OwnerLinks(props: { links: readonly Link[] }) {
           {(link) => (
             <li>
               <a href={link.url} target="_blank" rel="noreferrer">
-                {link.label}
+                <KeyText text={link.label} />
               </a>
             </li>
           )}
@@ -223,14 +224,18 @@ export function ProposalCard(props: {
         return (
           <article class="owner-page-card">
             <header class="owner-pages-stack tight">
-              <h3>{proposal().title}</h3>
+              <h3>
+                <KeyText text={proposal().title} />
+              </h3>
               <div class="owner-pages-meta">
                 <span>
-                  {[
-                    ownerTopicName(proposal().area),
-                    proposal().asked_by.label,
-                    `${text.round}\u00a0${round().number}`,
-                  ].join("\u00a0· ")}
+                  <KeyText
+                    text={[
+                      ownerTopicName(proposal().area),
+                      proposal().asked_by.label,
+                      `${text.round}\u00a0${round().number}`,
+                    ].join("\u00a0· ")}
+                  />
                   {"\u00a0· "}
                   <time datetime={round().submitted_at}>
                     {ownerPageDate(round().submitted_at)}
@@ -276,7 +281,10 @@ export function ProposalCard(props: {
                           storeDraft(words(), false);
                         }}
                       >
-                        {option.label}
+                        {/* One item of the button's flex row. */}
+                        <span>
+                          <KeyText text={option.label} />
+                        </span>
                       </button>
                     )}
                   </For>
@@ -422,9 +430,13 @@ function VerdictSummary(props: { round: Round; verdict: Verdict }) {
   return (
     <div class="owner-pages-verdict-summary">
       <strong>
-        {props.round.options.find(
-          (choice) => choice.id === props.verdict.option_id,
-        )?.label ?? props.verdict.option_id}
+        <KeyText
+          text={
+            props.round.options.find(
+              (choice) => choice.id === props.verdict.option_id,
+            )?.label ?? props.verdict.option_id
+          }
+        />
       </strong>
       <div class="owner-pages-meta">
         <span>
@@ -440,7 +452,9 @@ function VerdictSummary(props: { round: Round; verdict: Verdict }) {
         </time>
       </div>
       <Show when={props.verdict.words}>
-        <blockquote>{props.verdict.words}</blockquote>
+        <blockquote>
+          <KeyText text={props.verdict.words} />
+        </blockquote>
       </Show>
     </div>
   );
@@ -454,7 +468,9 @@ function RoundContent(props: {
 }) {
   return (
     <>
-      <p class="owner-pages-description">{props.round.description}</p>
+      <p class="owner-pages-description">
+        <KeyText text={props.round.description} />
+      </p>
       <OwnerLinks links={props.round.links} />
       <Show when={props.round.media.length}>
         <div class="owner-pages-media">

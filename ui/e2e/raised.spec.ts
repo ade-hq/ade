@@ -11,6 +11,7 @@ import {
 } from "@playwright/test";
 import {
   addControlCore,
+  agentTerminal,
   controlRequests,
   leadRole,
   teamId,
@@ -695,14 +696,17 @@ for (const [width, language] of [
     page,
   }, info) => {
     const text = words[language];
-    const frame = (what: string) =>
-      shot(page, {
+    const frame = async (what: string) => {
+      // The focus scrolls a phone's page, and its header would stand in the middle.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await shot(page, {
         path: info.outputPath(
           `ade-625-${what}-${language}-${String(width)}.png`,
         ),
         animations: "disabled",
         fullPage: true,
       });
+    };
     await open(page, {
       width,
       language,
@@ -779,14 +783,50 @@ for (const width of widths) {
 
 /** Rows of every kind that can name a task, with task keys all along them. */
 const keysEverywhere = () => {
-  const keys = "PAY-12, PAY-14, SHOP-4, PAY-120, PAY-1200";
+  const keys =
+    "PAY-12, PAY-14, SHOP-4, PAY-120, PAY-1200, SHOP-15, PAY-7, PAY-160";
   const setup = nobodyAnswers();
   const { waiting } = setup;
-  const { proposals, tasks, checks } = everythingWaits().waiting;
+  const { proposals, tasks, checks, terminals } = everythingWaits().waiting;
   for (const mail of waiting.questions) mail.text = `Закрыть ${keys} вместе?`;
-  waiting.proposals = proposals.map((row) => ({ ...row, title: keys }));
+  waiting.proposals = proposals.map((row) => ({
+    ...row,
+    title: keys,
+    asked_by: { ...row.asked_by, label: `Лид ${keys}` },
+    current_round: {
+      ...row.current_round,
+      description: `Нужен выбор по ${keys}.`,
+      options: [{ id: "yes", label: `Закрыть ${keys}` }],
+      links: [{ label: keys, url: "https://example.com/" }],
+    },
+  }));
   waiting.tasks.push(...tasks.map((row) => ({ ...row, title: keys })));
   waiting.checks = checks;
+  waiting.terminals = terminals.map((tab) => ({
+    ...tab,
+    title: `${tab.title} ${keys}`,
+  }));
+  const input = JSON.stringify({
+    questions: [
+      {
+        question: `Что делать с ${keys}?`,
+        header: keys,
+        multiSelect: false,
+        options: [
+          { label: `Закрыть ${keys}`, description: `Вместе с ${keys}` },
+          { label: "Оставить", description: "До понедельника" },
+        ],
+      },
+    ],
+  });
+  waiting.permissions[agentTerminal] = {
+    request_id: "request-1",
+    tool: "AskUserQuestion",
+    input,
+    can_allow: false,
+    input_bytes: new TextEncoder().encode(input).length,
+    allow_after: "answers",
+  };
   setup.roles = setup.roles.map((role) => ({
     ...role,
     title: `${role.title} ${keys}`,
@@ -796,7 +836,11 @@ const keysEverywhere = () => {
     .map((row) => ({
       ...row,
       requester: { kind: "cli", session: keys.replaceAll(", ", "-") },
-      subject: { ...row.subject, role_title: `Разработчик ${keys}` },
+      subject: {
+        ...row.subject,
+        role_title: `Разработчик ${keys}`,
+        text: `Закрой ${keys} и допиши отчёт.`,
+      },
     }));
   return setup;
 };
@@ -822,7 +866,8 @@ async function brokenKeys(page: Page, root: Locator) {
             .map((rect) => Math.round(rect.top));
           if (new Set(tops).size < 2) continue;
           const list = parent.closest("ul")?.getAttribute("aria-label");
-          places.push(`${list ?? ""}: ${parent.className}`);
+          const named = parent.closest("[class]")?.className ?? "";
+          places.push(`${list ?? ""}: ${parent.localName} in ${named}`);
         }
       }
       return places;
@@ -832,26 +877,30 @@ async function brokenKeys(page: Page, root: Locator) {
   return [...broken].sort();
 }
 
-test("a task's key stays on one line in every row of the overview", async ({
+test("a task's key stays on one line in every row of the overview, closed and open", async ({
   page,
 }) => {
   await open(page, { width: 390, setup: keysEverywhere() });
-  for (const kind of [
-    "proposals",
-    "questions",
-    "unread",
-    "approvals",
-    "merges",
-  ])
-    await expect(
-      page.locator(`.waiting-kind[data-kind="${kind}"] .ov-row`).first(),
-    ).toContainText("PAY-14");
-  await opener(page, bothSilent).click();
-  await expect(row(page, bothSilent).getByRole("textbox")).toBeVisible();
+  const rows = (kind: string) =>
+    page.locator(`.waiting-kind[data-kind="${kind}"]`);
+  for (const kind of ["unread", "moves", "merges"])
+    await expect(rows(kind).locator(".ov-row").first()).toContainText("PAY-14");
+  // What each of these shows once it is open.
+  for (const [kind, opened] of [
+    ["proposals", ".owner-pages-description"],
+    ["questions", ".composer-label"],
+    ["permissions", ".managed-choice-detail"],
+    ["approvals", ".approval-text-body"],
+  ] as const) {
+    const first = rows(kind).locator(".ov-row").first();
+    await expect(first).toContainText("PAY-14");
+    await first.click();
+    await expect(rows(kind).locator(opened).first()).toContainText("PAY-14");
+  }
   expect(await brokenKeys(page, page.locator(".waiting-page"))).toEqual([]);
 });
 
-test("a task's key stays on one line in every row of the project's card", async ({
+test("a task's key stays on one line in every row of the project's card, closed and open", async ({
   page,
 }) => {
   await open(page, {
@@ -860,14 +909,15 @@ test("a task's key stays on one line in every row of the project's card", async 
     setup: keysEverywhere(),
   });
   const card = waitingCard(page);
-  for (const rows of [
-    card.locator(".approval-row"),
-    card.locator("[data-question] .ov-row"),
-    card.locator("[data-unread]"),
-  ])
-    await expect(rows.first()).toContainText("PAY-14");
-  const asked = card.locator(`[data-question="${bothSilent}"]`);
-  await asked.getByRole("button").first().click();
-  await expect(asked.getByRole("textbox")).toBeVisible();
+  await expect(card.locator("[data-unread]").first()).toContainText("PAY-14");
+  for (const [closed, opened] of [
+    [".approval-row", ".approval-text-body"],
+    ["[data-question] .ov-row", ".composer-label"],
+  ] as const) {
+    const first = card.locator(closed).first();
+    await expect(first).toContainText("PAY-14");
+    await first.click();
+    await expect(card.locator(opened).first()).toContainText("PAY-14");
+  }
   expect(await brokenKeys(page, card)).toEqual([]);
 });
