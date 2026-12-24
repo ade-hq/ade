@@ -71,6 +71,17 @@ pub(crate) fn source(
     }))
 }
 
+/// Whether the checks of the origin can be read, for a text that speaks of them. While Git does not
+/// answer they count as readable, and the merge says what it waits for.
+pub(crate) fn checks_readable(service: &Service, registered: &ProjectRecord) -> bool {
+    origin(service, registered).is_none_or(|origin| origin.commit_checks)
+}
+
+fn origin(service: &Service, registered: &ProjectRecord) -> Option<Origin> {
+    let url = origin_url(&service.git, registered.canonical_path.as_path()).ok()?;
+    Some(Origin::resolve(&service.hosts, url.as_deref()))
+}
+
 fn read_origin(
     service: &Service,
     store: &Mutex<Store>,

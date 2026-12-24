@@ -6,6 +6,7 @@ mod in_force;
 mod makers;
 mod same_maker;
 pub(crate) mod text;
+mod told;
 
 pub(crate) use chosen::{
     Proposal, accepted, asks_for_checks, get, propose, proposed, save, set, shown, usual,
@@ -14,3 +15,4 @@ pub(crate) use commits::{Commits, Offer, folder_target, strictest};
 pub(crate) use in_force::{InForce, Link, Steps, in_force, judge, merge_checks, risk, show};
 pub(crate) use makers::{by_account, makers};
 pub(crate) use same_maker::{another_maker, same_maker};
+pub(crate) use told::{checks_of_task, in_brief};
