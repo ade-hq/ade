@@ -3319,3 +3319,48 @@ for (const [width, locale] of [
       await capture(page, info, `549-rows-${locale}`);
     });
   });
+
+// The window on a Mac draws with WebKit; the switch is the same at every width.
+test.describe("«Расход» without spend at 1440", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("the dimension switch keeps its place, so a press that lasts past the answer lands", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "webkit", "one browser presses the switch");
+    const group = page.getByRole("group", { name: "Разбивка", exact: true });
+    const option = (name: string) =>
+      group.getByRole("button", { name, exact: true });
+    const top = async () => (await group.boundingBox())?.y;
+    const loading = page
+      .locator(".usage")
+      .getByText("Загружаем…", { exact: true });
+    await openCore(page, "section=resources", {
+      spend: { ...spend, rows: [] },
+    });
+    await expect(page.locator(".section-empty")).toContainText("Расхода нет");
+    await expect(pressed(page, "Разбивка")).toHaveText("По проектам");
+    const before = await top();
+    expect(before).toBeDefined();
+
+    // Another dimension is on its way: the switch stays where it was.
+    await setHeld(page, true);
+    await option("По аккаунтам").click();
+    await expect(pressed(page, "Разбивка")).toHaveText("По аккаунтам");
+    await expect(loading).toBeVisible();
+    expect(await top()).toBe(before);
+
+    // A press that begins now and ends after the answer is still a click.
+    const box = await option("По моделям").boundingBox();
+    if (!box) throw new Error("«По моделям» is not drawn");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await setHeld(page, false);
+    await expect(loading).toHaveCount(0);
+    await expect(page.locator(".section-empty")).toBeVisible();
+    await page.mouse.up();
+    await expect(pressed(page, "Разбивка")).toHaveText("По моделям");
+    expect(await top()).toBe(before);
+  });
+});
