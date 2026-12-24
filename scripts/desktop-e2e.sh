@@ -30,6 +30,12 @@ if (($# > 1)) || [[ $suite != all && $suite != scenarios && $suite != display ]]
   exit 2
 fi
 
+# Probe only, never merged (ADE-681): one suite runs the probe, the other ends at once.
+if [[ $suite == display ]]; then
+  echo "The probe runs in the scenarios suite"
+  exit 0
+fi
+
 repo=$PWD
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 # The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and
@@ -52,7 +58,7 @@ fi
 
 # The e2e feature must refuse a build without debug assertions, as ade-core's test-loopback does:
 # checking ade-desktop alone without them stands in for a release build.
-if [[ $suite != display ]]; then
+if [[ $suite == all ]]; then
   if cargo check --locked -p ade-desktop --features e2e --target-dir "$target" \
     --config 'profile.dev.package.ade-desktop.debug-assertions=false' \
     --message-format short >"$out/release-guard.log" 2>&1; then
@@ -431,6 +437,10 @@ for ((i = 0; i < 300; i++)); do
   sleep 0.1
 done
 [[ -s $root/port.json ]] || { echo "The test core did not serve within 30 s" >&2; exit 1; }
+
+source "$repo/ui/e2e/desktop/probe-681.sh"
+probe_681
+exit "$status"
 
 # The LAN run: the window's part is real-core.js with ADE_E2E_LAN, the browser's ui/e2e-lan. They
 # meet through notes in $out/lan, and each bounds its own waits.
