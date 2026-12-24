@@ -6,6 +6,7 @@ import {
   createEffect,
   createSignal,
   onCleanup,
+  untrack,
   useContext,
   type Accessor,
 } from "solid-js";
@@ -41,10 +42,27 @@ export function useCore(): CoreActions | undefined {
   return useContext(ProjectsSourceContext).core;
 }
 
-/** No core answers (ADE-549): what runs and who does what is unknown. */
-export function useAway(): () => boolean {
+/** The connection was cut, or never came, and the cause is known. */
+export function useCut(): () => boolean {
   const core = useCore();
   return () => Boolean(core && connectionProblem(core.connection()));
+}
+
+/**
+ * No core answers (ADE-549): what runs and who does what is unknown. That holds
+ * too while a page that was connected connects anew without a cause, as a
+ * phone's page does when it comes back from the background (ADE-651). Before
+ * the first snapshot nothing is shown that could be old, and nobody is away.
+ */
+export function useAway(): () => boolean {
+  const core = useCore();
+  const cut = useCut();
+  return () =>
+    cut() ||
+    Boolean(
+      core?.connection().state === "connecting" &&
+      core.cachedProjects() !== null,
+    );
 }
 
 export interface Action {
@@ -226,13 +244,20 @@ function keepInView(element: HTMLElement) {
  * here moves nothing, nor does one that already stood on the page. A person who has moved on
  * since the press is brought to the answer once and is not held there.
  *
- * `running` is for a place that answers every run of an action: each run then counts as a press.
+ * Each run of the action counts as a press. Where controls elsewhere run it as well, the view is
+ * `marked`: only `pressed` counts. A run that ends well ends its press, so that a later refusal is
+ * not taken for its answer. `error` says how the run ended where the answer is drawn later than
+ * that: a form holds what it shows while a finger is down.
  * The answer stands right under what was pressed. Where several controls share one, `pressed`
  * takes the name of the control, and the place that draws the answer asks `at` for it.
  */
 export function createAnswerView(
   answer: () => unknown,
-  running: () => boolean = () => false,
+  running: () => boolean,
+  {
+    marked = false,
+    error = answer,
+  }: { marked?: boolean; error?: () => unknown } = {},
 ) {
   /** The press that has no answer yet. */
   let press: { moved: boolean } | undefined;
@@ -249,14 +274,25 @@ export function createAnswerView(
   };
   onCleanup(() => forget());
   createEffect(running, (now) => {
-    if (now) listen();
+    if (now) {
+      if (!marked) listen();
+    } else if (press && !untrack(error)) {
+      press.moved = false;
+    }
   });
   createEffect(answer, (shown) => {
     if (!shown) return;
-    if (!press || press.moved) listen();
+    if (!press) {
+      // Nobody pressed for this one, so it is not the last control's.
+      setControl(undefined);
+      return;
+    }
+    const { moved } = press;
     press = undefined;
     forget();
-    if (place) return keepInView(place);
+    if (!place) return;
+    if (!moved) return keepInView(place);
+    bringIntoView(place);
   });
   return {
     /** Call it when the form is sent, or the control `name` is pressed. */
