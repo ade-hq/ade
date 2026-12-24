@@ -2,6 +2,7 @@
 
 mod agy_usage;
 pub(crate) mod billing_route;
+mod claude_question;
 mod claude_usage;
 pub mod codex;
 mod detection;
@@ -35,6 +36,7 @@ use home_binding::HomeBindingError;
 use probe::vendor_output;
 mod sign_in;
 mod versions;
+pub(crate) mod whole_run;
 pub(crate) use sign_in::{SIGN_IN_MARK, is_account_login};
 
 use std::{
@@ -80,6 +82,8 @@ pub(crate) struct Registry {
     pub(crate) moves: moves::Policy,
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
+    // The folders in which Claude Code runs now for a reading or a check (accounts.md 1.5).
+    pub(crate) folders: Arc<whole_run::Folders>,
     imports: import::Previews,
     profile_reviews: profile_recovery::Reviews,
     homes: home_binding::Homes,
@@ -134,6 +138,7 @@ impl Default for Registry {
             limits: limits::Policy::default(),
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
+            folders: Arc::default(),
             imports: import::Previews::default(),
             profile_reviews: profile_recovery::Reviews::default(),
             homes: home_binding::Homes::default(),

@@ -1,0 +1,465 @@
+//! The one question to Claude Code about an account on which no session runs: no sign-in is lost
+//! by it, and its numbers carry the time of the service (ADE-721, accounts.md 1.5 and 4.1).
+
+use std::thread;
+
+use super::*;
+
+/// What the core waits for a client here.
+const WAIT: Duration = Duration::from_millis(1_500);
+const OLD_MS: i64 = 45 * 60 * 1_000;
+
+/// What the client finds in the folder, and what the service tells it.
+struct Script {
+    /// The plan of the saved sign-in. `None`: the service has refused it.
+    plan: Option<&'static str>,
+    /// Without it the service gives no numbers.
+    used: Option<u64>,
+    /// How long ago the service gave them: more than nothing for the client's own copy.
+    age_ms: i64,
+    /// Other numbers in the copy than in the answer.
+    kept: Option<u64>,
+    time_field: &'static str,
+    /// The service has not answered yet.
+    held: bool,
+    takes: Duration,
+    /// What `claude auth status` reads, which learns of a refusal only from the question.
+    signed_in: bool,
+}
+
+struct Claude {
+    script: Mutex<Script>,
+    log: Mutex<Vec<&'static str>>,
+    given: Mutex<i64>,
+    /// The clients that run now, and the most that ever ran at once.
+    running: Mutex<(usize, usize)>,
+}
+
+impl Claude {
+    fn change(&self, change: impl FnOnce(&mut Script)) {
+        change(&mut self.script.lock().unwrap());
+    }
+
+    fn log(&self) -> Vec<&'static str> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn count(&self, what: &str) -> usize {
+        self.log().iter().filter(|entry| **entry == what).count()
+    }
+
+    /// When the service gave the last numbers.
+    fn given(&self) -> i64 {
+        *self.given.lock().unwrap()
+    }
+
+    fn run(&self, ctx: &ProcCtx, args: &[String]) {
+        let words: Vec<_> = args.iter().map(String::as_str).collect();
+        let what = match words.as_slice() {
+            ["--version"] => {
+                ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap();
+                return;
+            }
+            ["auth", "status"] | ["--safe-mode", "auth", "status"] => "status",
+            [.., "--input-format", "stream-json"] => "question",
+            _ => panic!("unexpected Claude arguments: {words:?}"),
+        };
+        self.log.lock().unwrap().push(what);
+        {
+            let mut running = self.running.lock().unwrap();
+            running.0 += 1;
+            running.1 = running.1.max(running.0);
+        }
+        let (whole, code) = if what == "status" {
+            self.status(ctx)
+        } else {
+            (self.question(ctx), 0)
+        };
+        self.running.lock().unwrap().0 -= 1;
+        self.log
+            .lock()
+            .unwrap()
+            .push(if whole { "ended" } else { "cut" });
+        ctx.exit(code);
+    }
+
+    /// Whether the client lived until the service had answered.
+    fn answered(&self, ctx: &ProcCtx, held: bool) -> bool {
+        let takes = self.script.lock().unwrap().takes;
+        if !takes.is_zero() && ctx.sleep(takes).is_err() {
+            return false;
+        }
+        while held && self.script.lock().unwrap().held {
+            if ctx.sleep(Duration::from_millis(10)).is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn status(&self, ctx: &ProcCtx) -> (bool, u32) {
+        if !self.answered(ctx, false) {
+            return (false, 1);
+        }
+        let signed_in = self.script.lock().unwrap().signed_in;
+        let config = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+        let status = json!({
+            "configDirectory": Path::new(config.unwrap()),
+            "authMethod": if signed_in { "claude.ai" } else { "none" },
+            "subscriptionType": signed_in.then_some("max"),
+        });
+        let written = ctx.write_out(status.to_string().as_bytes()).is_ok();
+        (written, u32::from(!signed_in))
+    }
+
+    fn question(&self, ctx: &ProcCtx) -> bool {
+        let env = ctx.environment();
+        assert!(
+            env.get(OsStr::new("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"))
+                .is_none(),
+            "with it the client never asks the service"
+        );
+        for switch in [
+            "DISABLE_AUTOUPDATER",
+            "DISABLE_TELEMETRY",
+            "DISABLE_ERROR_REPORTING",
+        ] {
+            assert_eq!(env.get(OsStr::new(switch)), Some(OsStr::new("1")));
+        }
+        let request = codex_line(ctx, &mut Vec::new());
+        assert_eq!(
+            request["request"],
+            json!({"subtype": "get_usage", "skip_behaviors": true})
+        );
+        if !self.answered(ctx, true) {
+            return false;
+        }
+        let mut script = self.script.lock().unwrap();
+        let limits = |used: u64| {
+            json!({
+                "five_hour": {"utilization": used, "resets_at": "2030-01-01T00:00:00Z"},
+                "seven_day": {"utilization": 20, "resets_at": "2030-01-05T00:00:00Z"},
+            })
+        };
+        let used = script.used.filter(|_| script.plan.is_some());
+        if let Some(used) = used {
+            let given = chrono::Utc::now().timestamp_millis() - script.age_ms;
+            *self.given.lock().unwrap() = given;
+            let mut kept = json!({"utilization": limits(script.kept.unwrap_or(used))});
+            kept[script.time_field] = json!(given);
+            let config = Path::new(env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
+            fs::write(
+                config.join(".claude.json"),
+                json!({"numStartups": 3, "cachedUsageUtilization": kept}).to_string(),
+            )
+            .unwrap();
+        }
+        // A refused sign-in is emptied by the client that meets the refusal.
+        let first_refusal = script.plan.is_none() && script.signed_in;
+        script.signed_in &= script.plan.is_some();
+        let answer = json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": request["request_id"], "response": {
+                "session": {"total_cost_usd": 0, "total_api_duration_ms": 0, "model_usage": {}},
+                "subscription_type": script.plan,
+                "rate_limits_available": script.plan.is_some() || first_refusal,
+                "rate_limits": used.map(limits),
+                "behaviors": null,
+            },
+        }});
+        drop(script);
+        ctx.write_out(format!("{answer}\n").as_bytes()).is_ok()
+    }
+}
+
+/// A core with one Claude Code account in a folder with a saved sign-in of `plan`. `None` on
+/// Windows, where the core never asks.
+fn account(plan: Option<&'static str>) -> Option<(Fixture, Arc<Claude>, String)> {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return None;
+    }
+    let mut fx = Fixture::start("", true);
+    fs::write(
+        fx.core.client.paths.dirs().config.join("config.toml"),
+        format!(
+            "reading_min_interval_ms = 1\nvendor_command_timeout_ms = {}\n",
+            WAIT.as_millis()
+        ),
+    )
+    .unwrap();
+    fx.restart();
+    let claude = Arc::new(Claude {
+        script: Mutex::new(Script {
+            plan,
+            used: Some(25),
+            age_ms: 0,
+            kept: None,
+            time_field: "fetchedAtMs",
+            held: false,
+            takes: Duration::ZERO,
+            signed_in: plan.is_some(),
+        }),
+        log: Mutex::default(),
+        given: Mutex::default(),
+        running: Mutex::default(),
+    });
+    let double = claude.clone();
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| double.run(&ctx, &args)),
+    );
+    let home = fx.dir("asked");
+    let id = account_id(&fx.register("claude_code", &home)).to_owned();
+    Some((fx, claude, id))
+}
+
+fn limits(fx: &mut Fixture, id: &str) -> Value {
+    ok(fx.read("account.read_limits", json!({"account_id": id})))["reading"].clone()
+}
+
+fn check(fx: &mut Fixture, id: &str) -> Value {
+    ok(fx.read("account.check_sign_in", json!({"account_id": id})))["account"]["sign_in"]["state"]
+        .clone()
+}
+
+fn stored_state(fx: &mut Fixture, id: &str) -> Value {
+    let accounts = ok(fx.read("account.list", json!({"client": "claude_code"})));
+    let accounts = accounts["accounts"].as_array().unwrap();
+    let account = accounts.iter().find(|account| account["id"] == id);
+    account.unwrap()["sign_in"]["state"].clone()
+}
+
+/// The reading as the page of limits gets it.
+fn page(fx: &Fixture, id: &str) -> Value {
+    let mut connection = fx.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["accounts", "agents", "usage"]);
+    fx.core.write(&mut *connection, &greeting);
+    assert_eq!(fx.core.read(&mut *connection)["t"], "welcome");
+    let result = ok(fx
+        .core
+        .request(&mut *connection, 20, "usage.limits", json!({})));
+    let accounts = result["accounts"].as_array().unwrap();
+    let account = accounts.iter().find(|account| account["account_id"] == id);
+    account.unwrap()["reading"].clone()
+}
+
+fn millis(time: &Value) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(time.as_str().unwrap())
+        .unwrap()
+        .timestamp_millis()
+}
+
+#[test]
+fn a_client_that_is_late_is_left_alone_and_its_answer_is_stored() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    // The question comes first at a registration too.
+    assert_eq!(stored_state(&mut fx, &id), "signed_in");
+    assert_eq!(claude.log(), ["question", "ended", "status", "ended"]);
+    let first = limits(&mut fx, &id);
+    assert_eq!(first["windows"][0]["used_percent"], 25, "{first}");
+    assert_eq!(claude.count("status"), 1, "a reading runs no status");
+
+    claude.change(|script| {
+        script.held = true;
+        script.used = Some(40);
+    });
+    assert_eq!(limits(&mut fx, &id), first, "the last reading stays");
+    let view = page(&fx, &id);
+    assert_eq!(view["no_new_data"], true, "{view}");
+    assert_eq!(view["read_at"], first["read_at"]);
+    assert_eq!(claude.count("question"), 3);
+
+    // Nobody waits for that client again, and no second one starts beside it.
+    let asked = Instant::now();
+    assert_eq!(limits(&mut fx, &id), first);
+    assert_eq!(check(&mut fx, &id), "signed_in");
+    assert!(asked.elapsed() < WAIT, "{:?}", asked.elapsed());
+    assert_eq!((claude.count("question"), claude.count("status")), (3, 1));
+
+    claude.change(|script| script.held = false);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let view = loop {
+        let view = page(&fx, &id);
+        if view["windows"][0]["used_percent"] == 40 {
+            break view;
+        }
+        assert!(Instant::now() < deadline, "the late answer is lost: {view}");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(view["no_new_data"].is_null(), "{view}");
+    assert_eq!(millis(&view["read_at"]), claude.given());
+    assert_eq!(claude.count("cut"), 0, "{:?}", claude.log());
+}
+
+#[test]
+fn numbers_carry_the_time_at_which_the_service_gave_them() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    claude.change(|script| script.age_ms = OLD_MS);
+    let old = limits(&mut fx, &id);
+    assert_eq!(millis(&old["read_at"]), claude.given(), "{old}");
+    let view = page(&fx, &id);
+    assert_eq!(view["state"], "stale", "{view}");
+    assert_eq!(view["no_new_data"], true, "{view}");
+
+    claude.change(|script| {
+        script.age_ms = 0;
+        script.used = Some(40);
+    });
+    let new = limits(&mut fx, &id);
+    assert_eq!(millis(&new["read_at"]), claude.given(), "{new}");
+    let view = page(&fx, &id);
+    assert_eq!(view["state"], "fresh", "{view}");
+    assert!(view["no_new_data"].is_null(), "{view}");
+
+    // The client's copy can be older than what the core has.
+    claude.change(|script| {
+        script.age_ms = OLD_MS;
+        script.used = Some(60);
+    });
+    assert_eq!(limits(&mut fx, &id), new);
+    assert_eq!(page(&fx, &id)["no_new_data"], true);
+}
+
+#[test]
+fn numbers_without_their_time_are_no_reading() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    claude.change(|script| script.time_field = "fetchedAt");
+    assert!(limits(&mut fx, &id).is_null());
+    assert_eq!(
+        page(&fx, &id),
+        json!({"state": "none", "why": "claude_output_unrecognised"})
+    );
+
+    claude.change(|script| script.time_field = "fetchedAtMs");
+    let good = limits(&mut fx, &id);
+    assert_eq!(good["windows"][0]["used_percent"], 25, "{good}");
+    // The copy is of another answer, so its time says nothing of these numbers.
+    claude.change(|script| {
+        script.used = Some(40);
+        script.kept = Some(50);
+    });
+    assert_eq!(limits(&mut fx, &id), good);
+    assert_eq!(page(&fx, &id)["no_new_data"], true);
+}
+
+#[test]
+fn a_lost_sign_in_is_expired_and_never_signed_in() {
+    for op in ["account.check_sign_in", "account.read_limits"] {
+        let Some((mut fx, claude, id)) = account(Some("max")) else {
+            return;
+        };
+        assert_eq!(stored_state(&mut fx, &id), "signed_in");
+        // `claude auth status` alone would still say "signed in".
+        claude.change(|script| script.plan = None);
+        let before = claude.log().len();
+        ok(fx.read(op, json!({"account_id": id})));
+        assert_eq!(stored_state(&mut fx, &id), "expired", "{op}");
+        assert_eq!(claude.log()[before], "question", "{op}");
+        assert_eq!(
+            page(&fx, &id),
+            json!({"state": "none", "why": "signed_out"}),
+            "{op}"
+        );
+        assert_eq!(check(&mut fx, &id), "expired", "{op}");
+    }
+    let (mut fx, _claude, id) = account(None).unwrap();
+    assert_eq!(stored_state(&mut fx, &id), "signed_out");
+}
+
+#[test]
+fn a_check_runs_the_status_only_when_nothing_is_left_to_renew() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    assert_eq!(claude.count("status"), 1);
+    // The service refuses the numbers, or the client has only its copy.
+    for (used, age_ms) in [(None, 0), (Some(25), OLD_MS)] {
+        claude.change(|script| {
+            script.used = used;
+            script.age_ms = age_ms;
+        });
+        assert_eq!(check(&mut fx, &id), "signed_in");
+        assert_eq!(claude.count("status"), 1, "{:?}", claude.log());
+    }
+    claude.change(|script| script.age_ms = 0);
+    assert_eq!(check(&mut fx, &id), "signed_in");
+    assert_eq!(claude.count("status"), 2);
+}
+
+#[test]
+fn a_reading_and_a_check_never_run_two_clients_in_one_folder() {
+    let Some((fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    claude.change(|script| script.takes = Duration::from_millis(200));
+    let mut windows = [
+        Fixture::connect_accounts(&fx.core),
+        Fixture::connect_accounts(&fx.core),
+        Fixture::connect_accounts(&fx.core),
+    ];
+    let ops = [
+        "account.read_limits",
+        "account.check_sign_in",
+        "account.read_limits",
+    ];
+    for (window, op) in windows.iter_mut().zip(ops) {
+        let request = json!({"t": "req", "id": 7, "op": op, "args": {"account_id": id}});
+        fx.core.write(&mut **window, &request);
+    }
+    for window in &mut windows {
+        ok(fx.core.read(&mut **window));
+    }
+    assert_eq!(claude.running.lock().unwrap().1, 1, "{:?}", claude.log());
+    assert_eq!(claude.count("cut"), 0);
+}
+
+#[test]
+fn an_orderly_stop_waits_until_the_client_has_ended() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    claude.change(|script| script.held = true);
+    assert!(limits(&mut fx, &id).is_null());
+    assert_eq!(
+        page(&fx, &id),
+        json!({"state": "none", "why": "claude_no_answer"})
+    );
+    assert_eq!(claude.log().last(), Some(&"question"));
+
+    let answers = {
+        let claude = claude.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(1));
+            claude.change(|script| script.held = false);
+        })
+    };
+    assert_eq!(fx.core.stop(&mut *fx.control)["code"], "shutting_down");
+    assert_eq!(claude.log().last(), Some(&"ended"), "{:?}", claude.log());
+    answers.join().unwrap();
+}
+
+#[test]
+fn a_plan_of_an_organisation_is_asked_no_more_once_it_is_known() {
+    let Some((mut fx, claude, id)) = account(Some("team")) else {
+        return;
+    };
+    assert_eq!(stored_state(&mut fx, &id), "signed_in");
+    assert_eq!(claude.log(), ["question", "ended"]);
+    assert!(limits(&mut fx, &id).is_null());
+    let unsupported = json!({"state": "none", "why": "claude_plan_unsupported"});
+    assert_eq!(page(&fx, &id), unsupported);
+    assert_eq!(claude.count("question"), 2);
+    assert!(limits(&mut fx, &id).is_null());
+    assert_eq!(page(&fx, &id), unsupported);
+    assert_eq!(claude.count("question"), 2);
+
+    // A person's press still has an answer.
+    assert_eq!(check(&mut fx, &id), "signed_in");
+    assert_eq!((claude.count("question"), claude.count("status")), (2, 1));
+}

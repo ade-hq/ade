@@ -5261,6 +5261,7 @@ export const en = {
         open_code2_console: "OpenCode Console",
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Read ${at(time)}`,
+      noNewData: (time: string) => `Read ${moment(time)}, no new data`,
       empty: (time: string, source: string) =>
         `Checked ${at(time)} through ${source}: no limits received`,
       emptyDetail:
@@ -5284,6 +5285,7 @@ export const en = {
           "Claude Code returned limits in an unrecognized format. Update adehq or Claude Code, then select Refresh.",
         claude_probe_failed:
           "Could not read Claude Code limits. Wait a moment, then select Refresh.",
+        claude_no_answer: "No new data: Claude Code has not answered yet",
         claude_model_call:
           "The check stopped after a model call was attempted. Start a session on this account or update Claude Code.",
         claude_capture_incomplete:

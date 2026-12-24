@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::service_helpers::{Core, hello};
 
 mod catalogue_sources;
+mod claude_question;
 mod home_moves;
 mod profile_binding;
 mod profile_recovery_ipc;

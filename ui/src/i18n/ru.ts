@@ -5313,6 +5313,8 @@ export const ru: typeof en = {
         open_code2_console: "OpenCode Console",
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Прочитано ${moment(time)}`,
+      noNewData: (time: string) =>
+        `Прочитано ${moment(time)}, новых данных нет`,
       empty: (time: string, source: string) =>
         `Проверка ${moment(time)} через ${source}: лимиты не получены`,
       emptyDetail:
@@ -5337,6 +5339,7 @@ export const ru: typeof en = {
           "Claude Code вернул лимиты в неизвестном формате. Обновите adehq или Claude Code и нажмите «Обновить».",
         claude_probe_failed:
           "Не удалось прочитать лимиты Claude Code. Подождите и нажмите «Обновить».",
+        claude_no_answer: "Новых данных нет: Claude Code ещё не ответил",
         claude_model_call:
           "Проверка остановлена после попытки вызова модели. Запустите сессию на этом аккаунте или обновите Claude Code.",
         claude_capture_incomplete:

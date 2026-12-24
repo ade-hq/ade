@@ -3,6 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use ade_platform::{Environment, ExitStatus, LaunchSpec};
@@ -10,8 +11,9 @@ use chrono::DateTime;
 use serde::Deserialize;
 
 use super::{
-    Result, agy_usage, codex, detection, get, invalid, new_account, store_error, unusable,
-    vendor_output,
+    Result, agy_usage, claude_question, codex, detection, get, invalid, new_account, store_error,
+    unusable,
+    whole_run::{self, Output, Run, Turn},
 };
 use crate::{
     ipc::{error, internal},
@@ -23,11 +25,31 @@ use crate::{
             AccountSignIn, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
         },
         common::{ErrorCode, Principal},
+        usage::UsageNoneWhy,
     },
 };
 
-const STATUS_BYTES: u64 = 64 * 1024;
+const STATUS_BYTES: usize = 64 * 1024;
 const FRESH_MS: i64 = 10 * 60 * 1000;
+
+/// What a check of the sign-in follows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum After {
+    /// Somebody asked for it.
+    Request,
+    /// A registration, or a sign-in tab that ended without a sign-in.
+    Tab,
+    /// A sign-in tab whose command ended with success.
+    SignIn,
+}
+
+/// The check gave no answer that the core understands.
+fn unknown(at: i64) -> AccountSignIn {
+    AccountSignIn {
+        checked_at: Some(timestamp(at)),
+        ..AccountSignIn::default()
+    }
+}
 
 /// Whether an account may take the folder of `row`: no other account has it, and it is not the
 /// folder of a retired registration (accounts.md 2.3).
@@ -123,7 +145,7 @@ impl Service {
     /// The check after a registration or after the end of a sign-in tab. For Qwen Code it is the
     /// presence check, which may lift the mark of an expired sign-in (accounts.md 1.5).
     pub(crate) fn refresh_sign_in(&self, id: &str) {
-        self.refresh_when(id, reads_sign_in);
+        self.refresh_when(id, After::Tab, reads_sign_in);
     }
 
     /// The check after a sign-in tab whose command ended by itself. OpenCode 2's ends with 0 only
@@ -134,12 +156,13 @@ impl Service {
             status,
             Some(ExitStatus::UnixCode { code: 0 } | ExitStatus::WindowsCode { code: 0 })
         );
-        self.refresh_when(id, |client| {
+        let after = if stored { After::SignIn } else { After::Tab };
+        self.refresh_when(id, after, |client| {
             reads_sign_in(client) || (client == AccountClient::OpenCode2 && stored)
         });
     }
 
-    fn refresh_when(&self, id: &str, reads: impl Fn(AccountClient) -> bool) {
+    fn refresh_when(&self, id: &str, after: After, reads: impl Fn(AccountClient) -> bool) {
         let Some(store) = self.store_handle() else {
             return;
         };
@@ -150,7 +173,7 @@ impl Service {
         if !reads(row.account.client) {
             return;
         }
-        if let Err(cause) = self.probe_sign_in(row, None, true)
+        if let Err(cause) = self.probe_sign_in(row, None, after)
             && cause.code != ErrorCode::NotFound
         {
             self.trace("account.sign_in_check_failed");
@@ -172,7 +195,7 @@ impl Service {
                 serde_json::json!({"what": "account.check_sign_in"}),
             ));
         }
-        self.probe_sign_in(row, principal, false)
+        self.probe_sign_in(row, principal, After::Request)
     }
 
     /// Take the folder now at the account's path as the account's own. The client's ordinary check
@@ -199,8 +222,12 @@ impl Service {
         home_is_free(&store.lock().expect("store poisoned"), &snapshot)?;
         // Qwen Code's check is the one after a registration: it may lift an expired mark, which
         // told of the former folder.
-        let after_tab = client == AccountClient::QwenCode;
-        self.probe_registered(registered, snapshot, principal, after_tab, accept)
+        let after = if client == AccountClient::QwenCode {
+            After::Tab
+        } else {
+            After::Request
+        };
+        self.probe_registered(registered, snapshot, principal, after, accept)
     }
 
     pub(super) fn refresh_before_launch(
@@ -209,7 +236,10 @@ impl Service {
         principal: Option<&Principal>,
     ) -> Result<()> {
         self.require_account_home(&row)?;
+        // Claude Code: a start does not wait for the question that has to come first, so it goes
+        // by what is stored (accounts.md 1.5).
         if !reads_sign_in(row.account.client)
+            || row.account.client == AccountClient::ClaudeCode
             || row
                 .account
                 .sign_in
@@ -222,18 +252,18 @@ impl Service {
         {
             return Ok(());
         }
-        self.probe_sign_in(row, principal, false).map(|_| ())
+        self.probe_sign_in(row, principal, After::Request)
+            .map(|_| ())
     }
 
-    /// `after_tab` is true for the check that follows a registration or a sign-in tab.
     pub(super) fn probe_sign_in(
         &self,
         snapshot: AccountRecord,
         principal: Option<&Principal>,
-        after_tab: bool,
+        after: After,
     ) -> Result<AccountResult> {
         let registered = snapshot.clone();
-        self.probe_registered(&registered, snapshot, principal, after_tab, |_| true)?
+        self.probe_registered(&registered, snapshot, principal, after, |_| true)?
             .ok_or_else(internal)
     }
 
@@ -244,7 +274,7 @@ impl Service {
         registered: &AccountRecord,
         snapshot: AccountRecord,
         principal: Option<&Principal>,
-        after_tab: bool,
+        after: After,
         accept: impl FnOnce(&AccountSignIn) -> bool,
     ) -> Result<Option<AccountResult>> {
         let rebinds =
@@ -258,7 +288,18 @@ impl Service {
             // It has no check (accounts.md 1.5), so what the sign-in tab learned stays.
             (snapshot.account.sign_in.clone(), None)
         } else {
-            (self.read_sign_in(&snapshot, false, after_tab), None)
+            match self.read_sign_in(&snapshot, false, after)? {
+                Some(sign_in) => (sign_in, None),
+                // What is stored tells of the former folder.
+                None if rebinds => (unknown(now()), None),
+                None => {
+                    let store = self.store_handle().ok_or_else(internal)?;
+                    let row = get(&store.lock().expect("store poisoned"), &snapshot.account.id)?;
+                    return Ok(Some(AccountResult {
+                        account: self.account_view(row),
+                    }));
+                }
+            }
         };
         if !accept(&sign_in) {
             return Ok(None);
@@ -303,12 +344,23 @@ impl Service {
             row.account.home.canonical_path = snapshot.account.home.canonical_path;
             row.account.home.location = snapshot.account.home.location;
         }
+        let sign_in = if row.account.client == AccountClient::ClaudeCode {
+            claude_question::lost(&row.account.sign_in, sign_in)
+        } else {
+            sign_in
+        };
         // The home signed out, signed in or changed identity: the stored
         // reading may be another sign-in's, so the gates wait for a new one
         // (accounts.md 4.3, 4.4).
         let changed = row.account.sign_in.state != sign_in.state
             || row.account.sign_in.identity != sign_in.identity
-            || row.account.sign_in.method != sign_in.method;
+            || row.account.sign_in.method != sign_in.method
+            // A plan that is never asked again gets its question after a new sign-in.
+            || after == After::SignIn
+                && matches!(
+                    row.limit_failure,
+                    Some((UsageNoneWhy::ClaudePlanUnsupported, _))
+                );
         row.account.sign_in = sign_in;
         // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
         // owner's `none`: the file says the opposite of what that answer assumed.
@@ -350,11 +402,20 @@ impl Service {
 
     /// The client's own answer for the home of `row`, run now. `show_who`
     /// keeps Claude Code's e-mail and plan for display; a stored account
-    /// discards them (1.5), and Codex's identity is stored as before.
-    fn read_sign_in(&self, row: &AccountRecord, show_who: bool, after_tab: bool) -> AccountSignIn {
+    /// discards them (1.5), and Codex's identity is stored as before. `None`: Claude Code gave no
+    /// answer that a check may rest on.
+    fn read_sign_in(
+        &self,
+        row: &AccountRecord,
+        show_who: bool,
+        after: After,
+    ) -> Result<Option<AccountSignIn>> {
         let at = now();
-        match row.account.client {
-            AccountClient::ClaudeCode => self.claude_status(row, at, show_who, None),
+        let after_tab = after != After::Request;
+        let sign_in = match row.account.client {
+            AccountClient::ClaudeCode => {
+                return self.check_claude_sign_in(row, show_who, after == After::SignIn);
+            }
             AccountClient::Codex => {
                 codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
             }
@@ -367,11 +428,8 @@ impl Service {
                 checked_at: Some(timestamp(at)),
                 ..AccountSignIn::default()
             }),
-        }
-        .unwrap_or_else(|| AccountSignIn {
-            checked_at: Some(timestamp(at)),
-            ..AccountSignIn::default()
-        })
+        };
+        Ok(Some(sign_in.unwrap_or_else(|| unknown(at))))
     }
 
     /// The sign-in a folder holds, asked of the client before any account
@@ -432,21 +490,11 @@ impl Service {
         );
         let binding = registered.as_ref().unwrap_or(&row);
         self.require_account_home(binding)?;
-        let sign_in = self.read_sign_in(&row, true, false);
+        let sign_in = self
+            .read_sign_in(&row, true, After::Request)?
+            .unwrap_or_else(|| unknown(now()));
         self.require_account_home(binding)?;
         Ok(ProbeHomeResult { sign_in })
-    }
-
-    /// The sign-in Claude Code reports for the home of `row` when it runs in
-    /// `cwd`, where a settings file of the project can change it (accounts.md
-    /// 5.3 check 4). Nothing is stored.
-    pub(crate) fn live_claude_sign_in(&self, row: &AccountRecord, cwd: &Path) -> AccountSignIn {
-        let at = now();
-        self.claude_status(row, at, false, Some(cwd))
-            .unwrap_or_else(|| AccountSignIn {
-                checked_at: Some(timestamp(at)),
-                ..AccountSignIn::default()
-            })
     }
 
     /// The qualified program, with `env` made the account's.
@@ -457,35 +505,67 @@ impl Service {
             .map(|(program, _)| program)
     }
 
-    fn claude_status(
+    /// The sign-in that `claude auth status` reports for the home of `row`, in `cwd` or in the
+    /// home itself. Nothing is stored. The client is never cut off, since it can be renewing the
+    /// sign-in: `None` when it goes on after the time a check may take.
+    pub(super) fn claude_status(
         &self,
         row: &AccountRecord,
-        at: i64,
         show_who: bool,
         cwd: Option<&Path>,
+        turn: Turn,
     ) -> Option<AccountSignIn> {
+        let at = now();
+        let output = match self.claude_status_command(row, cwd) {
+            None => None,
+            Some(spec) => {
+                let until = Instant::now() + self.accounts.vendor_timeout;
+                let run = whole_run::run(
+                    &self.platform,
+                    &spec,
+                    None,
+                    STATUS_BYTES,
+                    turn,
+                    until,
+                    |_| {},
+                );
+                match run {
+                    Run::Ended(output, _) => output,
+                    Run::GoesOn => return None,
+                }
+            }
+        };
+        let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
+        Some(told.unwrap_or_else(|| unknown(at)))
+    }
+
+    fn claude_status_command(&self, row: &AccountRecord, cwd: Option<&Path>) -> Option<LaunchSpec> {
         let home = row.canonical.as_path();
         self.check_account_home(row).ok()?;
         let mut env = self.platform.shells.base_environment(false).ok()?.env;
         let program = detection::program(&self.platform, AccountClient::ClaudeCode, &env)?;
         super::launch::apply_environment(&mut env, row);
         self.check_account_home(row).ok()?;
-        let output = vendor_output(
-            &self.platform,
-            &LaunchSpec {
-                program,
-                args: vec!["auth".into(), "status".into()],
-                cwd: cwd.unwrap_or(home).to_owned(),
-                env,
-                tag: format!("account.check_sign_in:{}", uuid::Uuid::now_v7()),
-                sandbox: None,
-            },
-            self.accounts.vendor_timeout,
-            STATUS_BYTES,
-        );
+        Some(LaunchSpec {
+            program,
+            args: vec!["auth".into(), "status".into()],
+            cwd: cwd.unwrap_or(home).to_owned(),
+            env,
+            tag: format!("account.check_sign_in:{}", uuid::Uuid::now_v7()),
+            sandbox: None,
+        })
+    }
+
+    fn told_by_status(
+        &self,
+        row: &AccountRecord,
+        at: i64,
+        show_who: bool,
+        output: &Output,
+    ) -> Option<AccountSignIn> {
         self.check_account_home(row).ok()?;
-        let (code, bytes) = output?;
-        let status: Status = serde_json::from_slice(&bytes).ok()?;
+        let code = output.code?;
+        let status: Status = serde_json::from_slice(&output.bytes).ok()?;
         let reported = self
             .platform
             .paths

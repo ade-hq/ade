@@ -9,7 +9,12 @@ use std::{
 use ade_platform::Environment;
 use serde_json::json;
 
-use super::{Result, get, invalid, launch::plain_home};
+use super::{
+    Result,
+    claude_question::{Live, Start},
+    get, invalid,
+    launch::plain_home,
+};
 use crate::{
     ipc::{error, internal},
     store::AccountRecord,
@@ -286,9 +291,18 @@ impl Service {
         // Qwen Code has no status command to ask (accounts.md 5.3): check 1 has read its stored
         // sign-in, and no program of it runs here.
         if request.client == AccountClient::ClaudeCode {
-            let live = self.live_claude_sign_in(&row, request.cwd);
-            if live.state != SignInState::SignedIn || live.method.as_deref() != Some("claude.ai") {
-                return Err(metered(id, request.confirm_spend));
+            let start = if request.billing.is_some() {
+                Start::Automatic
+            } else {
+                Start::ByHand
+            };
+            match self.live_claude_sign_in(&row, request.cwd, start)? {
+                Live::SignIn(live)
+                    if live.state == SignInState::SignedIn
+                        && live.method.as_deref() == Some("claude.ai") => {}
+                Live::SignIn(_) => return Err(metered(id, request.confirm_spend)),
+                Live::Nobody => return Err(skipped(id, MoveSkipReason::SignedOut)),
+                Live::NoAnswer => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
             }
         }
         if request.client == AccountClient::Codex {
@@ -452,7 +466,12 @@ impl Service {
             return Err((false, "billing_route"));
         }
         let live = match row.account.client {
-            AccountClient::ClaudeCode => Some((self.live_claude_sign_in(row, cwd), "claude.ai")),
+            AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, Start::Again) {
+                Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
+                Ok(Live::Nobody) => return Err((false, "sign_in")),
+                // No answer from the client: ask again at the next check.
+                Ok(Live::NoAnswer) | Err(_) => return Err((true, "sign_in_check")),
+            },
             AccountClient::Codex => Some((
                 super::codex::sign_in_at(
                     &self.platform,

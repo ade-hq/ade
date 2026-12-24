@@ -54,6 +54,10 @@ pub(crate) use views::{project as project_view, snapshot, terminal as terminal_v
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
 /// How long shutdown waits for a stopped installer to finish its cleanup.
 const INSTALL_STOP_BOUND: Duration = Duration::from_secs(5);
+/// From the stop signal to the end of the last client in an account's folder (accounts.md 1.5).
+/// Claude Code gives a renewal of its sign-in up after 30 s, so none is saved later. The service
+/// manager ends the core 45 s after the signal (platform.md 3.2).
+const ACCOUNT_CLIENT_STOP_BOUND: Duration = SHUTDOWN_BUDGET;
 const DAILY_BACKUP_BUDGET: Duration = Duration::from_secs(20);
 /// How long a start waits for a store that another connection holds (core-ipc 6.2): the bound of a
 /// whole ordered stop with the default grace (1.5), so that it waits out any core still closing.
@@ -1367,6 +1371,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         }
     };
 
+    let asked_to_stop = Instant::now();
+    // No client starts in an account's folder any more. One that runs there ends by itself.
+    service.accounts.folders.begin_stop();
     stop_daily.store(true, Ordering::Relaxed);
     daily_backup.abort_all();
     machine.abort();
@@ -1454,6 +1461,14 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         notified
     })
     .await;
+    // The end of this process would end them too, and a renewal of the sign-in with them.
+    let folders = service.accounts.folders.clone();
+    let left = ACCOUNT_CLIENT_STOP_BOUND.saturating_sub(asked_to_stop.elapsed());
+    let ended = tokio::task::spawn_blocking(move || folders.wait_idle(left)).await;
+    if !ended.unwrap_or(false) {
+        service.trace("account.client_stop_timeout");
+        service.platform.trace.flush(Duration::from_secs(1));
+    }
     match stopped {
         Ok(outcome) => result.and(outcome),
         Err(_) => {
