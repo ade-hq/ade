@@ -89,3 +89,8 @@ test("role-tab: why a start waits, and why a move went back", () => {
     "The move was cancelled: subscription billing was no longer verified right before the start. The agent is back on the previous account.",
   );
 });
+
+test("answer-language, role-permission: the check of a pack", () => {
+  expect(en.handover.confirm.review).toBe("Check and start");
+  expect(en.handover.confirm.title("Codex")).toBe("Files for Codex");
+});

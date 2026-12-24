@@ -68,11 +68,6 @@ const labels = {
     openStart: "Start the agent",
     startClaude: "Start Claude Code",
     more: "More actions",
-    replace: "Replace agent…",
-    replaceForm: "Replace agent",
-    submit: "Replace",
-    review: "Check and start",
-    files: (client: string) => `Files for ${client}`,
   },
 } as const;
 
@@ -364,131 +359,138 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 
-  test.describe(`answer language on a desktop, ${language}`, () => {
-    test.use({
-      locale: text.locale,
-      viewport: { width: 1440, height: 950 },
-    });
-
-    // Only the page's keyboard here: a locator's press focuses its element
-    // first and hides a focus that was lost.
-    test("the keyboard stays in the panel while the language is saved", async ({
-      page,
-    }) => {
-      await open(page, workerTab, {
-        ...worker("claude_code", "ru"),
-        holdLanguage: true,
+  // What no language changes runs in one.
+  if (language === "ru")
+    test.describe(`answer language on a desktop, ${language}`, () => {
+      test.use({
+        locale: text.locale,
+        viewport: { width: 1440, height: 950 },
       });
-      const header = page.locator(".project-terminals .role-tab-header");
-      const more = header.getByRole("button", { name: text.more, exact: true });
-      const field = header.locator(".answer-language-field");
-      const choice = field.getByRole("combobox");
-      const openField = async () => {
-        await more.click();
-        await header
-          .getByRole("group", { name: text.more, exact: true })
-          .getByRole("button", { name: text.label, exact: true })
-          .click();
-        await expect(choice).toBeFocused();
-      };
-      const pick = async (key: "ArrowDown" | "ArrowUp", requests: number) => {
-        await expect(choice).toBeEnabled();
-        await page.keyboard.press("Enter");
-        await expect(choice).toHaveAttribute("aria-expanded", "true");
-        await page.keyboard.press(key);
-        await page.keyboard.press("Enter");
-        await expect
-          .poll(() => sent(page, "role.set_profile"))
-          .toHaveLength(requests);
-        await expect(choice).toBeDisabled();
-        await expect(choice).toBeFocused();
-      };
 
-      // Escape during the save: the panel closes and the save goes on.
-      await openField();
-      await pick("ArrowDown", 1);
-      await page.keyboard.press("Enter");
-      await expect(choice).toHaveAttribute("aria-expanded", "false");
-      await page.keyboard.press("Escape");
-      await expect(field).toHaveCount(0);
-      await expect(more).toBeFocused();
-      expect(await releaseLanguage(page)).toBe(true);
-
-      // Escape after the save.
-      await openField();
-      await expect(choice).toHaveText(text.en);
-      await pick("ArrowUp", 2);
-      expect(await releaseLanguage(page)).toBe(true);
-      await expect(choice).toHaveText(text.ru);
-      await expect(choice).toBeEnabled();
-      await expect(choice).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect(field).toHaveCount(0);
-      await expect(more).toBeFocused();
-      expect(await sent(page, "role.set_profile")).toEqual([
-        { role_id: workerRole, answer_language: "en" },
-        { role_id: workerRole, answer_language: "ru" },
-      ]);
-    });
-
-    test("the replacement opens on the saved language and sends a new one", async ({
-      page,
-    }) => {
-      await open(page, workerTab, {
-        ...worker("claude_code", "ru"),
-        launches: ["started"],
-        handoverFiles: files,
-      });
-      const header = page.locator(".project-terminals .role-tab-header");
-      await header
-        .getByRole("button", { name: text.more, exact: true })
-        .click();
-      await header
-        .getByRole("button", { name: text.replace, exact: true })
-        .click();
-      const form = header.getByRole("form", { name: text.replaceForm });
-      const field = form.locator(".answer-language-field");
-      await expect(field.getByRole("combobox")).toHaveText(text.ru);
-      await choose(field, text.en);
-      await form
-        .getByRole("button", { name: text.submit, exact: true })
-        .click();
-      await expect
-        .poll(() => sent(page, "agent.relaunch"))
-        .toEqual([
-          expect.objectContaining({ profile: { answer_language: "en" } }),
-        ]);
-    });
-
-    for (const [name, client, title, patch, line] of [
-      [
-        "the new agent's language",
-        "codex",
-        "Codex",
-        { answer_language: "en" },
-        `${text.label}: ${text.en}`,
-      ],
-      [
-        "the language the role keeps on OpenCode",
-        "open_code2",
-        "OpenCode",
-        undefined,
-        `${text.label}: ${text.ru}`,
-      ],
-    ] as const)
-      test(`the pack's check says ${name}`, async ({ page }) => {
+      // Only the page's keyboard here: a locator's press focuses its element
+      // first and hides a focus that was lost.
+      test("the keyboard stays in the panel while the language is saved", async ({
+        page,
+      }) => {
         await open(page, workerTab, {
-          ...worker("claude_code", "ru", confirming(client, patch)),
+          ...worker("claude_code", "ru"),
+          holdLanguage: true,
+        });
+        const header = page.locator(".project-terminals .role-tab-header");
+        const more = header.getByRole("button", {
+          name: text.more,
+          exact: true,
+        });
+        const field = header.locator(".answer-language-field");
+        const choice = field.getByRole("combobox");
+        const openField = async () => {
+          await more.click();
+          await header
+            .getByRole("group", { name: text.more, exact: true })
+            .getByRole("button", { name: text.label, exact: true })
+            .click();
+          await expect(choice).toBeFocused();
+        };
+        const pick = async (key: "ArrowDown" | "ArrowUp", requests: number) => {
+          await expect(choice).toBeEnabled();
+          await page.keyboard.press("Enter");
+          await expect(choice).toHaveAttribute("aria-expanded", "true");
+          await page.keyboard.press(key);
+          await page.keyboard.press("Enter");
+          await expect
+            .poll(() => sent(page, "role.set_profile"))
+            .toHaveLength(requests);
+          await expect(choice).toBeDisabled();
+          await expect(choice).toBeFocused();
+        };
+
+        // Escape during the save: the panel closes and the save goes on.
+        await openField();
+        await pick("ArrowDown", 1);
+        await page.keyboard.press("Enter");
+        await expect(choice).toHaveAttribute("aria-expanded", "false");
+        await page.keyboard.press("Escape");
+        await expect(field).toHaveCount(0);
+        await expect(more).toBeFocused();
+        expect(await releaseLanguage(page)).toBe(true);
+
+        // Escape after the save.
+        await openField();
+        await expect(choice).toHaveText(text.en);
+        await pick("ArrowUp", 2);
+        expect(await releaseLanguage(page)).toBe(true);
+        await expect(choice).toHaveText(text.ru);
+        await expect(choice).toBeEnabled();
+        await expect(choice).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(field).toHaveCount(0);
+        await expect(more).toBeFocused();
+        expect(await sent(page, "role.set_profile")).toEqual([
+          { role_id: workerRole, answer_language: "en" },
+          { role_id: workerRole, answer_language: "ru" },
+        ]);
+      });
+
+      test("the replacement opens on the saved language and sends a new one", async ({
+        page,
+      }) => {
+        await open(page, workerTab, {
+          ...worker("claude_code", "ru"),
+          launches: ["started"],
           handoverFiles: files,
         });
-        await page
-          .locator(".project-terminals .role-tab-header")
-          .getByRole("button", { name: text.review, exact: true })
+        const header = page.locator(".project-terminals .role-tab-header");
+        await header
+          .getByRole("button", { name: text.more, exact: true })
           .click();
-        const pack = page.getByRole("region", { name: text.files(title) });
-        await expect(pack.getByText(line, { exact: true })).toBeVisible();
+        await header
+          .getByRole("button", { name: labels.ru.replace, exact: true })
+          .click();
+        const form = header.getByRole("form", { name: labels.ru.replaceForm });
+        const field = form.locator(".answer-language-field");
+        await expect(field.getByRole("combobox")).toHaveText(text.ru);
+        await choose(field, text.en);
+        await form
+          .getByRole("button", { name: labels.ru.submit, exact: true })
+          .click();
+        await expect
+          .poll(() => sent(page, "agent.relaunch"))
+          .toEqual([
+            expect.objectContaining({ profile: { answer_language: "en" } }),
+          ]);
       });
-  });
+
+      for (const [name, client, title, patch, line] of [
+        [
+          "the new agent's language",
+          "codex",
+          "Codex",
+          { answer_language: "en" },
+          `${text.label}: ${text.en}`,
+        ],
+        [
+          "the language the role keeps on OpenCode",
+          "open_code2",
+          "OpenCode",
+          undefined,
+          `${text.label}: ${text.ru}`,
+        ],
+      ] as const)
+        test(`the pack's check says ${name}`, async ({ page }) => {
+          await open(page, workerTab, {
+            ...worker("claude_code", "ru", confirming(client, patch)),
+            handoverFiles: files,
+          });
+          await page
+            .locator(".project-terminals .role-tab-header")
+            .getByRole("button", { name: labels.ru.review, exact: true })
+            .click();
+          const pack = page.getByRole("region", {
+            name: labels.ru.files(title),
+          });
+          await expect(pack.getByText(line, { exact: true })).toBeVisible();
+        });
+    });
 }
 
 test("a start sends no language the person did not touch", async ({ page }) => {
