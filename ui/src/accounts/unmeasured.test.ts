@@ -19,8 +19,10 @@ import { accountErrorText } from "./errors";
 import { ceilingText, gateLine } from "./gates";
 import { startLine } from "./StartAccounts";
 import {
+  leftOutNote,
   notCounted,
   refusedCeiling,
+  rowNote,
   standingCeiling,
   unmeasured,
   unmeasuredName,
@@ -79,6 +81,25 @@ describe("which accounts are never measured", () => {
     expect(
       standingCeiling(account("claude_code", { limit_ceiling_percent: 50 })),
     ).toBeNull();
+  });
+});
+
+describe("a limit that does not count an account", () => {
+  const qwen = account("qwen_code");
+  const listed = [account("claude_code"), qwen];
+
+  test("is not said of a limit of 0 or of no limit", () => {
+    for (const limit of [0, null, undefined]) {
+      expect(leftOutNote(listed, limit)).toBeNull();
+      expect(rowNote(qwen, [limit, null])).toBeNull();
+    }
+    expect(rowNote(qwen, [30, 0])).toBeNull();
+  });
+
+  test("is said of a limit above 0", () => {
+    expect(leftOutNote(listed, 50)).toBe(words.leftOut("qwen_code"));
+    expect(rowNote(qwen, [50, null])).toBe(words.row);
+    expect(rowNote(account("claude_code"), [50, null])).toBeNull();
   });
 });
 

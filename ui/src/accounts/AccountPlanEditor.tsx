@@ -29,7 +29,10 @@ import {
   usePlanPreview,
 } from "./AccountPlanStatus";
 import {
+  limitLeavesOut,
+  notCounted,
   notStopped,
+  rowNote,
   unmeasured,
   unmeasuredName,
   zeroLimitNote,
@@ -521,8 +524,13 @@ export function AccountPlanEditor(props: {
                       {strings.accounts.antigravityStop.ceiling}
                     </p>
                   </Show>
-                  <Show when={primary() && unmeasured(held())}>
-                    <p class="muted">{strings.accounts.unmeasured.row}</p>
+                  <Show
+                    when={rowNote(held(), [
+                      primary()?.limit_share_percent,
+                      primary()?.five_hour_share_percent,
+                    ])}
+                  >
+                    {(note) => <p class="muted">{note()}</p>}
                   </Show>
                   <Show when={zeroNote()}>
                     {(note) => <p class="muted">{note()}</p>}
@@ -550,7 +558,9 @@ export function AccountPlanEditor(props: {
                         </Show>
                         <For
                           each={projected()?.gates.filter(
-                            (gate) => gate.kind === "project_share",
+                            (gate) =>
+                              gate.kind === "project_share" &&
+                              !notCounted(gate),
                           )}
                         >
                           {(gate) => <PlanGate value={gate} />}
@@ -587,7 +597,9 @@ export function AccountPlanEditor(props: {
                             </Show>
                             <For
                               each={projected()?.gates.filter(
-                                (gate) => gate.kind === "five_hour_share",
+                                (gate) =>
+                                  gate.kind === "five_hour_share" &&
+                                  !notCounted(gate),
                               )}
                             >
                               {(gate) => <PlanGate value={gate} />}
@@ -653,12 +665,20 @@ export function AccountPlanEditor(props: {
                         </Show>
                         <For
                           each={projected()?.gates.filter(
-                            (gate) => gate.kind === "overflow_maximum",
+                            (gate) =>
+                              gate.kind === "overflow_maximum" &&
+                              !notCounted(gate),
                           )}
                         >
                           {(gate) => <PlanGate value={gate} />}
                         </For>
-                        <Show when={unmeasured(held()) && held()}>
+                        <Show
+                          when={
+                            limitLeavesOut([row().maximum?.max_percent]) &&
+                            unmeasured(held()) &&
+                            held()
+                          }
+                        >
                           {(one) => (
                             <p class="muted">
                               {strings.accounts.unmeasured.maximum(

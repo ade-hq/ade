@@ -52,6 +52,37 @@ export const notCounted = (value: Common_AccountPlanGate): boolean =>
   value.limit_percent !== null &&
   value.gate.state === "none";
 
+/**
+ * A limit above 0 stands among these and none at 0: only then is there a limit that does not count
+ * the use. A limit of 0 needs no reading and holds.
+ */
+export const limitLeavesOut = (
+  limits: readonly (number | null | undefined)[],
+): boolean => !limits.includes(0) && limits.some((limit) => (limit ?? 0) > 0);
+
+/** The line under a project's limit about the accounts it does not count; else null. */
+export function leftOutNote(
+  accounts: readonly Pick<Common_Account, "client" | "kind" | "label">[],
+  limit: number | null | undefined,
+): string | null {
+  const names = limitLeavesOut([limit])
+    ? accounts.filter(unmeasured).map((account) => account.label)
+    : [];
+  return names.length
+    ? strings.accounts.unmeasured.leftOut(names.join(", "))
+    : null;
+}
+
+/** The same on an account's own row, for the shares it has; else null. */
+export function rowNote(
+  account: Pick<Common_Account, "client" | "kind"> | undefined,
+  limits: readonly (number | null | undefined)[],
+): string | null {
+  return unmeasured(account) && limitLeavesOut(limits)
+    ? strings.accounts.unmeasured.row
+    : null;
+}
+
 /** The line of a refusal about a ceiling that nothing can check; else undefined. */
 export function refusedCeiling(
   code: string,

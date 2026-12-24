@@ -15,6 +15,7 @@ import { permissionName } from "../core/role-permission";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
+  Common_Account,
   Accounts_import_account_choice as AccountChoice,
   Accounts_import_choices as Choices,
   Accounts_import_pin_choice as PinChoice,
@@ -27,7 +28,7 @@ import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
 import { PercentField } from "./AccountPlanEditor";
 import { UnmeasuredCeiling } from "./UnmeasuredCeiling";
-import { unmeasured } from "./unmeasured";
+import { leftOutNote, rowNote, unmeasured } from "./unmeasured";
 import { pickJsonFile } from "./folderPicker";
 
 const text = strings.accounts.importRouter;
@@ -904,10 +905,12 @@ function pinStatus(
   return pendingReview ? "pinPendingReview" : "pinUnchanged";
 }
 
+type Held = Pick<Common_Account, "client" | "kind" | "label">;
+
 function ImportPlan(props: {
   accountLabel: (source: string) => string;
-  /** The source account is one whose use is never measured. */
-  never: (source: string) => boolean;
+  /** The source account's client and kind, where the import knows them. */
+  held: (source: string) => Held | undefined;
   plan: NonNullable<Pin["plan"]>;
   currentShare: number | null;
   willSave: boolean;
@@ -1050,8 +1053,13 @@ function ImportPlan(props: {
                   })
                 }
               />
-              <Show when={props.never(quota.source_id)}>
-                <p class="muted">{strings.accounts.unmeasured.row}</p>
+              <Show
+                when={rowNote(props.held(quota.source_id), [
+                  current().limit_share_percent,
+                  current().five_hour_share_percent,
+                ])}
+              >
+                {(note) => <p class="muted">{note()}</p>}
               </Show>
             </div>
           );
@@ -1120,12 +1128,15 @@ export function AccountImport(props: { actions: AccountActions }) {
     preview()?.not_imported.filter((field) => !inert().includes(field)) ?? [];
   const accountLabel = (source: string) =>
     accountsBySource().get(source)?.label || source;
-  const never = (source: string) => {
+  const held = (source: string) => {
     const row = accountsBySource().get(source);
-    return (
-      !!row?.client &&
-      unmeasured({ client: row.client, kind: row.kind ?? "subscription" })
-    );
+    return row?.client
+      ? {
+          client: row.client,
+          kind: row.kind ?? ("subscription" as const),
+          label: row.label || source,
+        }
+      : undefined;
   };
   /** The differences that still wait for an answer; the import cannot be confirmed before. */
   const unanswered = createMemo(() => {
@@ -1915,13 +1926,25 @@ export function AccountImport(props: { actions: AccountActions }) {
                                           percentage(row.share),
                                         )}
                                       </p>
+                                      <Show
+                                        when={leftOutNote(
+                                          row.reduced.flatMap(
+                                            (source) => held(source) ?? [],
+                                          ),
+                                          picked()?.share ?? row.share,
+                                        )}
+                                      >
+                                        {(note) => (
+                                          <p class="muted">{note()}</p>
+                                        )}
+                                      </Show>
                                     </Show>
                                   }
                                 >
                                   {(plan) => (
                                     <ImportPlan
                                       accountLabel={accountLabel}
-                                      never={never}
+                                      held={held}
                                       plan={plan()}
                                       currentShare={row.current_share}
                                       willSave={status() === "pinUpdate"}

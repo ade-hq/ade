@@ -25,7 +25,7 @@ import { language, strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { accountErrorText } from "./errors";
 import { shareText } from "./gates";
-import { unmeasured, zeroLimitNote } from "./unmeasured";
+import { leftOutNote, zeroLimitNote } from "./unmeasured";
 import { accountLine } from "./account-line";
 import {
   amountText,
@@ -109,17 +109,12 @@ function LimitNotes(props: {
   box?: string;
 }) {
   const lines = () => {
-    const leftOut = props.accounts
-      .filter(unmeasured)
-      .map((account) => account.label);
     const antigravity = props.accounts.some(
       (account) =>
         account.client === "antigravity" && account.kind === "subscription",
     );
     return [
-      leftOut.length
-        ? strings.accounts.unmeasured.leftOut(leftOut.join(", "))
-        : null,
+      leftOutNote(props.accounts, props.limit),
       props.limit === 0 ? zeroLimitNote(props.accounts) : null,
       antigravity && props.limit
         ? strings.accounts.antigravityStop.limit
