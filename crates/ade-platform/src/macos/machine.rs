@@ -524,6 +524,20 @@ mod tests {
         String::from_utf8(output.stdout).expect("sysctl prints text")
     }
 
+    /// The one-minute load average as `sysctl` prints it, in hundredths.
+    fn load_average_hundredths() -> i64 {
+        let reported: f64 = sysctl("vm.loadavg")
+            .trim_matches(|character: char| {
+                character == '{' || character == '}' || character.is_whitespace()
+            })
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        (reported * 100.0).round() as i64
+    }
+
     fn wait_for(mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done() {
@@ -580,7 +594,10 @@ mod tests {
         let first = source.read(&root).unwrap();
         let started = Instant::now();
         spin(Duration::from_millis(400));
+        // The kernel refreshes the load average every few seconds, so it can change during the read.
+        let load_before = load_average_hundredths();
         let second = source.read(&root).unwrap();
+        let load_after = load_average_hundredths();
         let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
 
         let memory: u64 = sysctl("hw.memsize").trim().parse().unwrap();
@@ -595,17 +612,13 @@ mod tests {
             "{machine} ns of CPU over {elapsed} ns on {logical} CPUs"
         );
         assert!(second.cpu.percent_since(&first.cpu).is_some());
-        let reported: f64 = sysctl("vm.loadavg")
-            .trim_matches(|character: char| {
-                character == '{' || character == '}' || character.is_whitespace()
-            })
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
-        let reported = (reported * 100.0).round() as i64;
-        assert!((i64::from(second.load_1m_hundredths) - reported).abs() <= 100);
+        let load = i64::from(second.load_1m_hundredths);
+        assert!(
+            [load_before, load_after]
+                .iter()
+                .any(|reported| (load - reported).abs() <= 1),
+            "load {load} against sysctl {load_before} before and {load_after} after"
+        );
     }
 
     #[test]
@@ -617,6 +630,8 @@ mod tests {
         wait_for(|| session.alive_members() == 3);
         let record = session.record(&boot);
 
+        // The two reads lie inside this window, so the spinners ran for no longer than it.
+        let window = Instant::now();
         let first = source
             .read_processes(&boot, std::slice::from_ref(&record), None)
             .unwrap();
@@ -628,12 +643,19 @@ mod tests {
             .read_processes(&boot, &[record], Some(&first.ticks))
             .unwrap();
         let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
+        let window = u64::try_from(window.elapsed().as_nanos()).unwrap();
 
         let tree = &second.trees[0];
         assert_eq!(tree.count, 3, "the outsider's session stays out");
         assert!(
             tree.cpu_ticks >= elapsed / 2,
             "two spinners used {} ns over {elapsed} ns",
+            tree.cpu_ticks
+        );
+        // Two spinners take at most two CPUs; a quarter more leaves room for the shell and the clock.
+        assert!(
+            tree.cpu_ticks <= window * 5 / 2,
+            "two spinners used {} ns, more than two CPUs over {window} ns",
             tree.cpu_ticks
         );
         assert!(tree.rss_bytes > 0);
