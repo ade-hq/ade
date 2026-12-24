@@ -32,6 +32,7 @@ pub(crate) const SETTINGS: &str = "opencode-settings.json";
 pub(crate) const TOOL_PLUGIN_DIR: &str = "opencode-tool-environment";
 const TOOL_PLUGIN: &str = "opencode-tool-environment/index.ts";
 const LANGUAGE_RULE: &str = "opencode-language.md";
+const INTRODUCTION: &str = "opencode-introduction.md";
 const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
 const PASSWORD: &str = "OPENCODE_PASSWORD";
 const CONFIG: &str = "OPENCODE_CONFIG";
@@ -314,31 +315,58 @@ pub(crate) fn write_tool_plugin(platform: &Platform, dir: &Path) -> io::Result<(
     .map_err(|_| io::Error::other("could not write the OpenCode tool environment plugin"))
 }
 
-/// Name a rule file of this generation beside the owner's own instructions: OpenCode joins the
-/// lists of all its settings files, so nothing of the owner's is replaced.
 pub(crate) fn answer_in(plan: &mut LaunchPlan, language: &str) -> bool {
+    instruct(
+        plan,
+        LANGUAGE_RULE,
+        format!("Always answer in {language}.\n"),
+    )
+}
+
+/// The introduction of a project's one agent (adapters.md 4.6).
+pub(crate) fn introduce(plan: &mut LaunchPlan, text: &str) -> bool {
+    instruct(plan, INTRODUCTION, format!("{text}\n"))
+}
+
+/// Name a rule file beside the owner's own instructions: OpenCode joins the lists of all its
+/// settings files, so nothing of the owner's is replaced.
+///
+/// A session keeps each file by its path and text, and tells the model all of a file that moved.
+/// So the file is not in the generation's folder but beside it, where every launch of the tab
+/// has it at one path.
+fn instruct(plan: &mut LaunchPlan, name: &str, text: String) -> bool {
     let Some(rule) = plan
         .spec
         .env
         .get(OsStr::new(CONFIG))
-        .map(|settings| Path::new(settings).with_file_name(LANGUAGE_RULE))
+        .and_then(|settings| Path::new(settings).parent()?.parent())
+        .map(|tab| tab.join(name))
     else {
         return false;
     };
-    let Some(settings) = plan.settings.as_mut().and_then(Value::as_object_mut) else {
+    let Some(rules) = plan
+        .settings
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|settings| {
+            let rules = settings.entry("instructions").or_insert_with(|| json!([]));
+            rules.as_array_mut()
+        })
+    else {
         return false;
     };
-    settings.insert("instructions".into(), json!([rule]));
-    plan.texts.push((
-        LANGUAGE_RULE.into(),
-        format!("Always answer in {language}.\n"),
-    ));
+    rules.push(json!(rule));
+    plan.texts.push((rule, text));
     true
 }
 
+/// What lies in a generation's folder. The language rule did before ADE-635.
 pub(crate) fn generated_files() -> [PathBuf; 3] {
     [SETTINGS, TOOL_PLUGIN, LANGUAGE_RULE].map(PathBuf::from)
 }
+
+/// The rules that all launches of a tab share, beside the folders of its generations.
+pub(crate) const SHARED_FILES: [&str; 2] = [LANGUAGE_RULE, INTRODUCTION];
 
 #[cfg(test)]
 mod tests {
@@ -348,6 +376,7 @@ mod tests {
     use crate::{
         agents::{
             claude::LaunchAccount,
+            introduction::Introduced,
             mcp::{HomeKind, McpAttach, Variables, launch_set},
         },
         homes::mcp_record::McpCatalogue,
@@ -424,6 +453,10 @@ mod tests {
     }
 
     fn planned(root: &Path, model: &str, env: Environment) -> LaunchPlan {
+        planned_in(root, root, model, env)
+    }
+
+    fn planned_in(root: &Path, dir: &Path, model: &str, env: Environment) -> LaunchPlan {
         let account = LaunchAccount {
             account_id: "account".into(),
             resolved_by: ResolvedBy::Explicit,
@@ -445,9 +478,44 @@ mod tests {
             prompt: Some("the person's text"),
             title: "Fixture",
             forwarder: root,
-            generation_dir: root,
+            generation_dir: dir,
         };
         launch(request, env, 1000).unwrap()
+    }
+
+    /// Event: a role is started again and again. OpenCode tells a session all of a rule once more
+    /// when its file has moved, so no launch may move one.
+    #[test]
+    fn every_launch_of_a_tab_names_its_rules_at_one_path() {
+        const TEXT: &str = "The only agent.\n\n- Second line";
+        let root = tempfile::tempdir().unwrap();
+        let tab = root.path().join("agents/tab");
+        let introduction = tab.join("opencode-introduction.md");
+        let language = tab.join("opencode-language.md");
+        for generation in ["1", "2"] {
+            for speaks in [false, true] {
+                let env = Environment::new();
+                let mut plan =
+                    planned_in(root.path(), &tab.join(generation), "standin/chosen", env);
+                let before = (plan.spec.args.clone(), plan.recorded.clone());
+                let mut files = Vec::new();
+                if speaks {
+                    assert!(answer_in(&mut plan, "Russian"));
+                    files.push((language.clone(), "Always answer in Russian.\n".to_owned()));
+                }
+                let introduced = plan.introduce(TEXT, root.path()).unwrap();
+                assert_eq!(introduced, Introduced::Passed);
+                files.push((introduction.clone(), format!("{TEXT}\n")));
+
+                let named: Vec<_> = files.iter().map(|(path, _)| path).collect();
+                let settings = plan.settings.as_ref().unwrap();
+                assert_eq!(settings["instructions"], json!(named), "{generation}");
+                assert_eq!(plan.texts, files, "{generation}");
+                // It is no message, and the record of the launch has none of it.
+                assert_eq!((plan.spec.args, plan.recorded), before);
+                assert_eq!(plan.managed_prompt.as_deref(), Some("the person's text"));
+            }
+        }
     }
 
     #[test]

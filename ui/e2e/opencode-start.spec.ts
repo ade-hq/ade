@@ -45,6 +45,8 @@ const labels = {
     now: "сейчас",
     noIntroduction:
       "OpenCode эту вводную пока не получает. Важное напишите агенту первым сообщением.",
+    introduction:
+      "Агент прочитает этот текст вместе с вашим первым сообщением. До него агент ничего не делает и не тратит лимит. Текст можно изменить или очистить.",
     notChosen:
       "План сам не выбирает OpenCode 2: adehq не знает его расхода и остатка",
   },
@@ -67,6 +69,8 @@ const labels = {
     now: "now",
     noIntroduction:
       "OpenCode does not get this introduction yet. Put anything important in your first message.",
+    introduction:
+      "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
     notChosen:
       "The plan does not choose OpenCode 2 by itself: adehq does not know its cost or what is left",
   },
@@ -418,7 +422,7 @@ for (const language of ["ru", "en"] as const) {
         expect(await detections(page)).toBe(1);
       });
 
-      test("only a new project's one agent is said to miss its introduction", async ({
+      test("only a new project's one agent is said to read its introduction later", async ({
         page,
       }, info) => {
         const setup = {
@@ -427,8 +431,19 @@ for (const language of ["ru", "en"] as const) {
         };
         const fields = await wizard(page, "single", "open_code2", setup);
         const own = await fields("agent");
-        await expect(own.getByText(text.noIntroduction)).toBeVisible();
+        await expect(own.getByText(text.introduction)).toBeVisible();
+        await expect(own.getByText(text.noIntroduction)).toHaveCount(0);
         await frame(page, info.outputPath(picture("wizard-single-chosen")));
+        // The widths between: the projects list stands from 1024, the section column from 1200.
+        for (const between of width === 1440 ? [1200, 1024] : []) {
+          await page.setViewportSize({ width: between, height: 950 });
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(between);
+          const name = `wizard-single-chosen-at-${String(between)}`;
+          await frame(page, info.outputPath(picture(name)));
+        }
+        if (width === 1440) await page.setViewportSize({ width, height: 950 });
 
         // A team's agents get theirs as the first message.
         await page.getByRole("radio", { name: text.team }).check();
@@ -440,6 +455,7 @@ for (const language of ["ru", "en"] as const) {
               exact: true,
             }),
           ).toHaveText(openCode);
+          await expect(field.getByText(text.introduction)).toHaveCount(0);
           await expect(field.getByText(text.noIntroduction)).toHaveCount(0);
         }
       });

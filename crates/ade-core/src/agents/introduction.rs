@@ -5,7 +5,7 @@ use std::{ffi::OsString, io, path::Path};
 
 use serde_json::Value;
 
-use super::{antigravity, claude::LaunchPlan};
+use super::{antigravity, claude::LaunchPlan, opencode};
 use crate::wire::agents::{AccountClient, AdapterNote};
 
 /// The longest introduction, in characters. With any letters it stays under Antigravity's 24,000
@@ -73,7 +73,12 @@ impl LaunchPlan {
             AccountClient::Antigravity if !unsupported => {
                 self.texts.push(antigravity::introduction_rule(text));
             }
-            AccountClient::QwenCode | AccountClient::Antigravity | AccountClient::OpenCode2 => {
+            AccountClient::OpenCode2 => {
+                if !opencode::introduce(self, text) {
+                    return Ok(Introduced::Unsupported);
+                }
+            }
+            AccountClient::QwenCode | AccountClient::Antigravity => {
                 return Ok(Introduced::Unsupported);
             }
         }
