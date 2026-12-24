@@ -185,6 +185,9 @@ struct SessionData {
     time: SessionTime,
     #[serde(default)]
     model: Value,
+    /// What `/undo` took back, while the person can still have it again.
+    #[serde(default)]
+    revert: Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -195,6 +198,16 @@ struct SessionTime {
 /// What the monitor reads of its session.
 pub(crate) struct Session {
     pub model: Option<Model>,
+}
+
+/// A line of the core's own to the agent.
+#[derive(Clone)]
+pub(crate) struct Notice {
+    /// OpenCode takes one id once, so a call that got no answer can be made again.
+    pub id: String,
+    pub text: String,
+    /// What the client shows the person in place of the text.
+    pub shown: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -322,7 +335,7 @@ fn version(plan: &LaunchPlan) -> io::Result<&str> {
 
 /// Start runs on a core blocking worker. The short-lived runtime also lets the fixture use this
 /// path without an application runtime.
-fn runtime() -> io::Result<tokio::runtime::Runtime> {
+pub(crate) fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -792,6 +805,37 @@ impl Endpoint {
         .map(drop)
     }
 
+    /// Begin a turn of an idle session with the core's own line. `false`: the session has work, an
+    /// open request or a staged undo, and nothing was sent. The server is asked for that right
+    /// before, since the monitor's last look can be seconds old.
+    ///
+    /// `synthetic` is the kind OpenCode uses for its own notices. A `prompt` would stand there as
+    /// the person's words and make a staged undo final. Queued, the line waits for the end of a
+    /// turn that began in between.
+    pub(crate) async fn notify(&self, id: &str, notice: &Notice) -> io::Result<bool> {
+        let session = self.session_data(id).await?.ok_or_else(unavailable)?;
+        let active = self.active().await?;
+        let active = active["data"].as_object().ok_or_else(unavailable)?;
+        if active.contains_key(id) || !session.revert.is_null() {
+            return Ok(false);
+        }
+        for open in [self.permissions().await?, self.forms().await?] {
+            if !open["data"].as_array().ok_or_else(unavailable)?.is_empty() {
+                return Ok(false);
+            }
+        }
+        response_ok(
+            self.request(Method::POST, &format!("/api/session/{id}/synthetic"))
+                .json(&json!({
+                    "id": notice.id, "text": notice.text, "description": notice.shown,
+                    "delivery": "queue",
+                }))
+                .timeout(PROMPT_TIMEOUT),
+        )
+        .await?;
+        Ok(true)
+    }
+
     /// Open permission requests of the tab's worktree. The server belongs to this tab, and the
     /// client shows a subagent's request in the parent session, so none is left out.
     pub(crate) async fn permissions(&self) -> io::Result<Value> {
@@ -1112,6 +1156,81 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+        }
+    }
+
+    /// Events: between the monitor's look and the call the agent goes on or asks something, and the
+    /// person takes a message back with `/undo` to look at what was before it.
+    #[tokio::test]
+    async fn a_notice_goes_only_to_a_session_without_work_a_question_or_a_staged_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().canonicalize().unwrap();
+        let notice = Notice {
+            id: "msg_one".into(),
+            text: "adehq: there is mail".into(),
+            shown: "adehq: unread mail",
+        };
+        let permission = located(&worktree, "/api/permission/request");
+        let form = located(&worktree, "/api/form");
+        let none = || json!([]);
+        let one = || json!([{"id": "one"}]);
+        let undone = json!({"messageID": "msg_old"});
+        for (works, revert, open, sent, expected) in [
+            ("ses_saved", Value::Null, None, None, Some(false)),
+            ("ses_other", undone, None, None, Some(false)),
+            (
+                "ses_other",
+                Value::Null,
+                Some((one(), none())),
+                None,
+                Some(false),
+            ),
+            (
+                "ses_other",
+                Value::Null,
+                Some((none(), one())),
+                None,
+                Some(false),
+            ),
+            (
+                "ses_other",
+                Value::Null,
+                Some((none(), none())),
+                Some("200 OK"),
+                Some(true),
+            ),
+            (
+                "ses_other",
+                Value::Null,
+                Some((none(), none())),
+                Some("409 Conflict"),
+                None,
+            ),
+        ] {
+            let session = json!({"data": {
+                "id": "ses_saved", "location": {"directory": worktree}, "revert": revert,
+            }});
+            let mut responses = vec![
+                ("GET /api/session/ses_saved HTTP/1.1", "200 OK", session),
+                (
+                    "GET /api/session/active HTTP/1.1",
+                    "200 OK",
+                    json!({"data": {works: {}}}),
+                ),
+            ];
+            if let Some((permissions, forms)) = open {
+                let permissions = json!({"data": permissions});
+                responses.push((permission.as_str(), "200 OK", permissions));
+                responses.push((form.as_str(), "200 OK", json!({"data": forms})));
+            }
+            if let Some(status) = sent {
+                let route = "POST /api/session/ses_saved/synthetic HTTP/1.1";
+                responses.push((route, status, json!({"data": {}})));
+            }
+            let (endpoint, server) = fixture(worktree.clone(), responses).await;
+            let told = endpoint.notify("ses_saved", &notice).await;
+            assert_eq!(told.ok(), expected);
+            all_asked(server).await;
         }
     }
 
