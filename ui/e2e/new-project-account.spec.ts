@@ -446,6 +446,8 @@ const asked = (page: Page, op: string) =>
   );
 
 async function frame(page: Page, info: TestInfo, name: string) {
+  // From the top, or the sticky bar is drawn over the middle of the frame.
+  await page.evaluate(() => document.scrollingElement?.scrollTo(0, 0));
   const width = page.viewportSize()?.width ?? 0;
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
@@ -485,8 +487,11 @@ test("a first project without an account: added, signed in to and made without l
   await accounts.getByRole("button", { name: "Войти", exact: true }).click();
   await expect.poll(() => asked(page, "account.sign_in")).toHaveLength(1);
 
+  const plans = (await asked(page, "project.plan")).length;
   await act(page, "signedIn");
   await expect(box.getByText("Готово, план проверен заново.")).toBeVisible();
+  // One change, one question: the answers are the same.
+  expect(await asked(page, "project.plan")).toHaveLength(plans + 1);
   await expect(accounts).toHaveCount(0);
   await expect(problems).toHaveCount(0);
   await expect(why).toHaveCount(0);
