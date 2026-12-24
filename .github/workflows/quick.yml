@@ -1,9 +1,9 @@
 name: ADE quick
 
-# A probe branch only, never merged (ADE-654): the new cases with and without the change, and frames.
+# A probe branch only, never merged (ADE-654): frames.
 on:
   push:
-    branches: ["DXVSI/probe-ade-654-launch-reasons"]
+    branches: ["DXVSI/probe-ade-654-frames"]
 
 permissions:
   contents: read
@@ -12,41 +12,7 @@ concurrency:
   group: ade-quick-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-
 jobs:
-  red:
-    name: The new cases ${{ matrix.change }} the change
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        change: [with, without]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Take the change back
-        if: matrix.change == 'without'
-        run: git checkout 598e42315e30e84211f25fc117d5e554317e6f24 -- crates/ade-core/src ui/src/core/errors.ts ui/src/i18n
-      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: bun install --frozen-lockfile && bun run build
-      - name: The window's cases
-        if: always()
-        run: bun run test:ui launch-refused conversation-open
-      - name: The core's cases
-        if: always()
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test claude_adapter -- cannot_resume_says_why lead_off_the_subscription too_old_to_resume
-
   frames:
     name: Frames
     if: github.repository == 'ade-hq/ade'

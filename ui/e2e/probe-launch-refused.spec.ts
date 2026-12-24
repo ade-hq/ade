@@ -120,9 +120,38 @@ for (const width of [390, 1440]) {
           .locator(".project-terminals")
           .getByRole("button", { name: "Запустить", exact: true })
           .click();
-        const line = page.getByText(lines[name], { exact: true }).first();
-        await expect(line).toBeVisible();
-        await line.scrollIntoViewIfNeeded();
+        // The one a person can meet: the closed «Агенты» draws the same error, hidden.
+        const refusal = page
+          .getByRole("alert")
+          .filter({ hasText: lines[name] });
+        await expect(refusal).toHaveCount(1);
+        await expect(refusal).toBeVisible();
+        const stands = await page.evaluate(
+          (text) => ({
+            window: [innerWidth, innerHeight, scrollY],
+            copies: [...document.querySelectorAll(".core-error > p")]
+              .filter((item) => item.textContent === text)
+              .map((item) => {
+                const { top, bottom } = item.getBoundingClientRect();
+                const panel = item.closest("[role=tabpanel]");
+                return {
+                  panel: panel?.className,
+                  hidden: panel?.hasAttribute("hidden"),
+                  top,
+                  bottom,
+                };
+              }),
+            button: document
+              .querySelector(".stopped-role button")
+              ?.getBoundingClientRect().top,
+          }),
+          lines[name],
+        );
+        console.log(
+          `STANDS ${String(width)} ${name} ${JSON.stringify(stands)}`,
+        );
+        await frame(page, info, `${name}-as-pressed`);
+        await refusal.scrollIntoViewIfNeeded();
         await frame(page, info, name);
       });
 
