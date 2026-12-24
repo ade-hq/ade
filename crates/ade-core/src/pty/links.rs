@@ -452,7 +452,7 @@ mod tests {
             "{written} bytes written"
         );
         assert!(links(&plain).is_empty());
-        assert_eq!(text(&plain), "ab".repeat(3 * 12));
+        assert_eq!(plain, ["ab"; 3].map(|row| row.repeat(12)).join("\r\n"));
 
         // What just fits comes back whole.
         let screen = printed(&label(REPORT, "the full report"));

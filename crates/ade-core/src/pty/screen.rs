@@ -381,7 +381,10 @@ impl Screen {
         });
         let linked = linked.filter(|linked| linked.len() <= limit);
         let plain_viewport = linked.is_none();
-        let mut viewport = linked.unwrap_or_else(|| links::bare(active.contents()));
+        // vt100 parts the rows by line feeds alone, after which a terminal goes on
+        // in the same column.
+        let mut viewport =
+            linked.unwrap_or_else(|| links::bare(active.contents()).replace('\n', "\r\n"));
         if viewport.len() > limit {
             // Extremely dense styled screens can exceed the wire limit even
             // without history. Keep the newest complete UTF-8 text that fits.
