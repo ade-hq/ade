@@ -1,11 +1,11 @@
 name: ADE quick
 
-# A probe branch only, never merged (ADE-644): the fixture's scenarios recorded again with 1.5.32.
-# No account, no secret and, while it runs, no network. The archive comes from the vendor's address
-# and goes into no artifact and no cache; the recording leaves the run in its log.
+# A probe branch only, never merged (ADE-644): what decides in which folder a real Antigravity CLI
+# runs a command. No account, no secret and, while it runs, no network. The archives come from the
+# vendor's addresses and go into no artifact and no cache.
 on:
   push:
-    branches: ["DXVSI/probe-ade-644-record"]
+    branches: ["DXVSI/probe-ade-644-folder"]
 
 permissions:
   contents: read
@@ -24,6 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {name: 1.5.28, versions: 1.5.28}
           - {name: 1.5.32, versions: 1.5.32}
     env:
       WANTED: ${{ matrix.versions }}
@@ -36,7 +37,7 @@ jobs:
         run: |
           read -ra versions <<< "$WANTED"
           scripts/probe/agy_fetch.sh "$RUNNER_TEMP" "${versions[@]}"
-      - name: Record without a network
+      - name: Run the cases without a network
         timeout-minutes: 13
         run: |
           read -ra versions <<< "$WANTED"
