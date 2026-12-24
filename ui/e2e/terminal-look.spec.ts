@@ -38,9 +38,24 @@ test("a terminal font is taken only where it is seen and even", async ({
   );
   expect(await saved()).toBeNull();
 
-  await field.fill("Liberation Mono");
+  // A font the list does not have keeps the field that names it.
+  await page.evaluate(async () => {
+    const face = new FontFace("Unlisted Mono", 'local("Liberation Mono")');
+    document.fonts.add(await face.load());
+  });
+  await field.fill("Unlisted Mono");
   await apply.click();
   await expect(row.getByRole("alert")).toHaveCount(0);
+  await expect(field).toHaveValue("Unlisted Mono");
+  await expect(list).toHaveText("Другой…");
+  expect(await saved()).toBe("Unlisted Mono");
+
+  // One the list has goes back to the list, as it looks after a reload.
+  await field.fill("liberation mono");
+  await apply.click();
+  await expect(field).toHaveCount(0);
+  await expect(list).toHaveText("Liberation Mono");
+  await expect(list).toBeFocused();
   expect(await saved()).toBe("Liberation Mono");
   await page.reload();
   await expect(list).toHaveText("Liberation Mono");

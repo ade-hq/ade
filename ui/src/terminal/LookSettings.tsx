@@ -95,10 +95,14 @@ export function TerminalFontSetting() {
     const why = refusalOf(wanted);
     setRefused(why);
     if (why) return;
-    const usual = wanted.toLowerCase() === usualFont.toLowerCase();
-    setTerminalFont(usual ? "" : wanted);
-    if (wanted && !usual) return;
-    // The field goes away with its button; the focus stays in the row.
+    // CSS takes the name of a font in any letter case; the list has one.
+    const listed = [usualFont, ...found].find(
+      (font) => font.toLowerCase() === wanted.toLowerCase(),
+    );
+    setTerminalFont(listed === usualFont ? "" : (listed ?? wanted));
+    if (wanted && !listed) return;
+    // The list names the font now, as it does after a reload. The field goes
+    // away with its button; the focus stays in the row.
     setOther(false);
     document.getElementById(button)?.focus();
   }
