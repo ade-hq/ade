@@ -26,13 +26,13 @@ const REFUSED: &str = "refused:";
 
 /// The unbroken run of a terminal's launches, up to its current one, on the account that one is on
 /// (pick.md, "Who chose the account of a running agent").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AccountStay {
     /// The launch before the stay, on another account or on none that ADE knows. 0 when there was
     /// none.
     pub(crate) after: u64,
-    /// The plan chose the account for a launch of the stay.
-    pub(crate) by_plan: bool,
+    /// The newest decision of the plan for a launch of the stay. `None`: it chose for none.
+    pub(crate) decision: Option<String>,
     /// When the current launch began.
     pub(crate) launched_at: Millis,
 }
@@ -132,6 +132,20 @@ impl Store {
         })
     }
 
+    /// A choice by its own ID. `None` also when its row has passed its retention.
+    pub(crate) fn pick_decision(&self, id: &str) -> Result<Option<DecisionRecord>, StoreError> {
+        let record = read_one(
+            &self.connection,
+            "SELECT data FROM pick_history WHERE op_id IS NOT NULL AND decision_id = ?1",
+            [id],
+            |row| super::entities::from_json(row, "data"),
+        )?;
+        Ok(match record {
+            Some(HistoryRecord::Decision(decision)) => Some(*decision),
+            _ => None,
+        })
+    }
+
     /// The stay of the launch that is the terminal's current one. `None` when there is no such launch.
     pub(crate) fn account_stay(
         &self,
@@ -152,16 +166,17 @@ impl Store {
                    FROM launches AS own WHERE own.n = ?2
                  )
                  SELECT left_at, launched_at,
-                        EXISTS (SELECT 1 FROM launches WHERE n > left_at AND decision IS NOT NULL)
+                        (SELECT decision FROM launches
+                         WHERE n > left_at AND decision IS NOT NULL ORDER BY n DESC LIMIT 1)
                  FROM stay",
                 params![terminal, sqlite_integer(generation)?],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        row.map(|(after, launched_at, by_plan)| {
+        row.map(|(after, launched_at, decision)| {
             Ok(AccountStay {
                 after: unsigned(after)?,
-                by_plan,
+                decision,
                 launched_at,
             })
         })

@@ -6,11 +6,11 @@ use super::{
 };
 
 const HOUR: i64 = 3_600_000;
-const QUICK_RECOVERY: &str =
+pub(super) const QUICK_RECOVERY: &str =
     "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n";
 
 /// The answer the agent's tab gets, in a window that pressed nothing.
-async fn shown(core: &Core, pair: &Pair, started: &Value) -> Value {
+pub(super) async fn shown(core: &Core, pair: &Pair, started: &Value) -> Value {
     let mut window = directory_test_picker(core).await;
     let args = json!({"project_id":pair.project, "role_id":started["role"]["id"]});
     ok(&window.req("account.plan.preview", args).await).clone()
@@ -33,7 +33,12 @@ fn assert_switch(shown: &Value, done: bool, from: &Account, to: &Account) {
 }
 
 /// The session of the role's launch `generation` is proven.
-async fn verified(core: &Core, role: &Working, generation: u64, resume: bool) -> (Launch, Client) {
+pub(super) async fn verified(
+    core: &Core,
+    role: &Working,
+    generation: u64,
+    resume: bool,
+) -> (Launch, Client) {
     let launch = last_launch(core);
     let current = json!({"id":role.terminal()["id"], "generation":generation});
     let peer = verified_claude(core, &current, &launch, resume).await;

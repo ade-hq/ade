@@ -19,6 +19,7 @@ mod permission;
 mod picked_client;
 mod private_server;
 mod role_profile;
+mod slowdown;
 mod standing;
 mod team_dialogue;
 mod unknown_cost;

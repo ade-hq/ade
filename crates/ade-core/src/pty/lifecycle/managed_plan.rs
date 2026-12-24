@@ -1496,16 +1496,22 @@ fn no_room(
         failure.details.insert("client".into(), json!(client));
     }
     if let Some(slowed) = &decision.slowed_from {
-        let slowed = json!({
-            "account_id": slowed.account_id,
-            "reason": slowed.reason,
-            "window": slowed.window,
-            "used_percent": slowed.used_percent,
-            "until": slowed.until.map(crate::supervisor::timestamp),
-        });
-        failure.details.insert("slowed_from".into(), slowed);
+        (failure.details).insert(SLOWED_FROM.into(), slowed_from(slowed));
     }
     failure
+}
+
+/// Where a refusal and a preview say that slowing down near a limit changed the choice.
+const SLOWED_FROM: &str = "slowed_from";
+
+fn slowed_from(slowed: &pick::SlowedFrom) -> serde_json::Value {
+    json!({
+        "account_id": slowed.account_id,
+        "reason": slowed.reason,
+        "window": slowed.window,
+        "used_percent": slowed.used_percent,
+        "until": slowed.until.map(crate::supervisor::timestamp),
+    })
 }
 
 /// Read-only routing for a saved plan or an editor draft. No vendor probes or
@@ -1531,7 +1537,7 @@ pub(crate) fn preview(
         } => (project_id, None, None, *client),
     };
 
-    let (role, plan, active, chosen_by, outcome, cwd) = {
+    let (role, plan, active, chosen_by, came_from, outcome, cwd) = {
         let store = db.lock().expect("store poisoned");
         let role = role_id
             .map(|id| super::roles::live_role(&store, id))
@@ -1580,18 +1586,24 @@ pub(crate) fn preview(
             terminal.as_ref(),
         )?;
         // The account and the last switch are told of one launch, the tab's current one.
-        let (mut chosen_by, mut outcome) = (None, None);
+        let (mut chosen_by, mut came_from, mut outcome) = (None, None, None);
         if let Some((role, row)) = role.as_ref().zip(terminal.as_ref())
             && let Some(stay) = store
                 .account_stay(&row.id, row.generation)
                 .map_err(store_failure)?
         {
             if let Some(account) = &active {
-                chosen_by = account_chosen_by(&store, &role.id, account, stay)?;
+                chosen_by = account_chosen_by(&store, &role.id, account, &stay)?;
+                if chosen_by == Some(BY_PLAN)
+                    && let Some(id) = &stay.decision
+                {
+                    let decision = store.pick_decision(id).map_err(store_failure)?;
+                    came_from = decision.and_then(|decision| decision.slowed_from);
+                }
             }
-            outcome = switch_outcome(&store, role, &row.id, stay)?;
+            outcome = switch_outcome(&store, role, &row.id, &stay)?;
         }
-        (role, plan, active, chosen_by, outcome, cwd)
+        (role, plan, active, chosen_by, came_from, outcome, cwd)
     };
     let active_id = active.as_ref().map(|row| row.account_id.as_str());
     let (request, review) = if let Some(role) = &role {
@@ -1669,14 +1681,21 @@ pub(crate) fn preview(
         if let Some(by) = chosen_by {
             active["chosen_by"] = json!(by);
         }
+        if let Some(slowed) = &came_from {
+            active[SLOWED_FROM] = slowed_from(slowed);
+        }
         active
     });
-    Ok(crate::ipc::object(json!({
+    let slowed = decision.slowed_from.as_ref().filter(|_| next.is_none());
+    let slowed = slowed.map(slowed_from);
+    let mut answer = crate::ipc::object(json!({
         "outcome": outcome,
         "active": active,
         "next": next, "reason": reason, "retry_at": retry_at, "limits": limits,
         "auto_move": criteria.plan.plan.auto_move, "skipped": skipped
-    })))
+    }));
+    answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
+    Ok(answer)
 }
 
 fn stored_role_terminal(
@@ -1718,13 +1737,16 @@ fn stored_launch_cwd(
     Ok(location.cwd)
 }
 
+/// `account_chosen_by` of an account that the plan chose.
+const BY_PLAN: &str = "plan";
+
 /// Who chose the account that the agent runs on (pick.md, "Who chose the account of a running
 /// agent"). `None`: nobody did, or another agent or a command line session named it.
 fn account_chosen_by(
     store: &Store,
     role: &str,
     account: &AccountBinding,
-    stay: AccountStay,
+    stay: &AccountStay,
 ) -> Result<Option<&'static str>> {
     let choice = store.role_choice(role).map_err(store_failure)?;
     let person =
@@ -1732,7 +1754,7 @@ fn account_chosen_by(
     Ok(if person {
         Some("person")
     } else {
-        stay.by_plan.then_some("plan")
+        stay.decision.is_some().then_some(BY_PLAN)
     })
 }
 
@@ -1742,7 +1764,7 @@ fn switch_outcome(
     store: &Store,
     role: &AdapterRole,
     terminal: &str,
-    stay: AccountStay,
+    stay: &AccountStay,
 ) -> Result<Option<serde_json::Value>> {
     use crate::wire::{
         accounts::{LimitGateKind, MoveState},
