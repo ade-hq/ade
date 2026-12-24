@@ -2,6 +2,7 @@
 //! after fencing its output and recording the platform's survivor evidence.
 
 mod client_prompts;
+mod codex_rights;
 mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
@@ -13,6 +14,7 @@ mod queued_dispatch;
 mod reap;
 pub(crate) mod roles;
 mod worktree_sandbox;
+pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN};
 pub(crate) use roles::window_close;

@@ -41,6 +41,23 @@ export function isPolicyObject(value: unknown): value is Policy {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+export function sameValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right))
+    return (
+      left.length === right.length &&
+      left.every((value: unknown, index) => sameValue(value, right[index]))
+    );
+  if (!isPolicyObject(left) || !isPolicyObject(right)) return false;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) => Object.hasOwn(right, key) && sameValue(left[key], right[key]),
+    )
+  );
+}
+
 export type RuleIssue = {
   kind: string;
   index?: number;
@@ -513,6 +530,8 @@ function RuleRow(props: {
 function RuleKind(props: {
   kind: keyof typeof text.kinds;
   rows: unknown;
+  /** The release's own list. Absent from an older core. */
+  release: unknown;
   catalogs: Catalogs;
   disabled: boolean;
   manualEditor: ManualEditor;
@@ -525,6 +544,12 @@ function RuleKind(props: {
   const rows = (): unknown[] => (Array.isArray(props.rows) ? props.rows : []);
   const malformed = () =>
     props.rows !== undefined && !Array.isArray(props.rows);
+  const releaseRows = () =>
+    Array.isArray(props.release) &&
+    Array.isArray(props.rows) &&
+    !sameValue(props.rows, props.release)
+      ? (props.release as unknown[])
+      : undefined;
   let details: HTMLDetailsElement | undefined;
   let list: HTMLOListElement | undefined;
   let add: HTMLButtonElement | undefined;
@@ -662,6 +687,25 @@ function RuleKind(props: {
       >
         {text.addRule}
       </button>
+      <Show when={releaseRows()}>
+        {(release) => (
+          <div class="pick-rule-own">
+            <p class="muted">{text.ownList}</p>
+            <button
+              class="quiet"
+              type="button"
+              disabled={controlsLocked()}
+              onClick={() => {
+                if (controlsLocked()) return;
+                props.onChange(release());
+                onSettled(() => add?.focus());
+              }}
+            >
+              {text.releaseList}
+            </button>
+          </div>
+        )}
+      </Show>
       <span class="visually-hidden" role="status">
         {notice()}
       </span>
@@ -671,6 +715,8 @@ function RuleKind(props: {
 
 export function PickRuleForm(props: {
   policy: Policy;
+  /** The tables of the running release. */
+  release?: Policy;
   accounts: () => AccountActions | null;
   disabled: boolean;
   manualEditor: ManualEditor;
@@ -705,6 +751,7 @@ export function PickRuleForm(props: {
               <RuleKind
                 kind={kind}
                 rows={tables()[kind]}
+                release={props.release?.[kind]}
                 catalogs={catalogs}
                 disabled={props.disabled}
                 manualEditor={props.manualEditor}

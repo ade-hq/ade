@@ -89,6 +89,18 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 
 When the connection breaks after a request with an `op_id`, `ade` reconnects and sends the same request with the same `op_id` (core-ipc 2.8) for up to 30 s, then exits 5. Every writing command prints its `op_id` on standard error before it sends the request. Event: the agent's client ends the command at its time limit while the core is still starting the worker, and the answer never reaches anybody.
 
+A command with `--session` waits for a core that is still starting: `ade` says `hello` again every 250 ms for up to 30 s while the answer is `not_ready` or `shutting_down`, then exits 1 with the last answer. A core that restarts has no endpoint for a moment, so after such an answer a connection that fails is tried again too. `store_unavailable` ends it at once, exit 1; with `state: "locked"` the hint says that the core opens the store by itself once it is free. In both cases the command has sent no request, so nothing has run and the same command can be repeated. Reads wait too, since `hello` does not say what follows.
+
+A caller without a session gets a `welcome` from a core that is still starting, so for it the wait depends on the command. It covers `not_ready`, `shutting_down` and a connection that breaks; `store_unavailable` ends every command at once, exit 1.
+
+| Command | While the core is not ready | When the 30 s are over |
+| --- | --- | --- |
+| Only reads | It ends at once with the core's answer, exit 1. | |
+| Writes with an `op_id` | `ade` sends the request again every 250 ms. What the command reads first (the project that `--project` names; a role, task, worktree or account by its name) is asked again in the same way, and the write goes out only after those answers. There is one deadline for all of them, 30 s after the first answer that was not ready. | `unknown`, exit 5, with the `op_id`, also when the write was never sent; `ade operation <op_id>` then answers `not_found`. |
+| Writes without one: `session open`, `role keep`, `role reap`, `role set-sandbox` | What it reads first waits in the same way. The write is sent once. | The core's last answer, exit 1. The write was never sent. |
+
+Event: a script creates a worktree right after adehq was started. After its hello, a command in a role tab or with `--session` follows the same rows when the core restarts under it. `worktree cleanup --remove` with several folders waits like this up to its first removal. `settings set`, `settings reset`, `mail ack` and `review resolve` do not wait: the core refuses them to a caller without a session.
+
 Exit 5 names its case on the first line, and with `--json` in `outcome`: `unknown` (the answer is lost), `unverified` (6.4), `survivors` (the stop) or `unconfirmed` (tasks 9.1). `unknown` is resolved before anything else, with the caller that sent the request, since only that caller gets the answer (6.1):
 
 | `ade operation <op_id>` | Meaning | Next |
@@ -219,6 +231,7 @@ Event: Codex with `shell_environment_policy.inherit = "core"` passes only a shor
 - `set` is `lead`, `pm` or `duty`. The name is a slug (core-ipc 4.1).
 - A session lasts `cli_session_ms` (config, default 7 days) and survives a core restart. The store keeps the SHA-256 of its proof. Opening the same name again replaces it, and the approval then says so (`replaces`, 5.3): the new session takes over the tasks and the mailbox that the name holds in this project (section 11). In another project the same name holds nothing. Event: a second agent asks for a session under the name of the lead that is at work.
 - The owner ends it in Settings (`control.session.end`); its open connections close with `capability_revoked`. After its time it gets `session_expired`.
+- While the core cannot use its store it cannot tell one session from another, and every session gets the core's state instead: `not_ready` or `store_unavailable` (core-ipc 1.3). `session_unknown` and `session_expired` come from an open store only.
 
 Event: an agent of another program on the same machine runs an `ade` command it found in a document. Without a session named on the command line it can only read or ask.
 
@@ -505,7 +518,7 @@ No new code. The reserved codes of core-ipc 2.9 come into use, and `DetailsByCod
 | Code | Details |
 | --- | --- |
 | `permission_denied` | optional `reason`: `not_in_set`, `outside_scope`, `self`, `owner_only`, `capability_required`, `sandbox_set_by_owner`, `sandbox_set_by_other`; `set` when the caller has one |
-| `unsupported` | `what` for the role profile: `role_profile_client` (a request sets a language or `full` for a client that takes no profile, 4.1), `permission_profile_blocked` (a launch is refused because Claude Code settings forbid the no-prompt mode, 6.4; launches only, `role.set_profile` never returns it), `permission_profile_launcher` (on Windows, Codex with `full` would start through a command file without its npm package, adapters 2.1.2; launches only). `client` names the client. For an OpenCode launch (adapters 6.8), with the same value in `reason`: `opencode_model_not_chosen`, `opencode_model_not_found` and `opencode_model_not_confirmed` with `model`, and `opencode_content_unreadable`. |
+| `unsupported` | `what` for the role profile: `role_profile_client` (a request sets a language or `full` for a client that takes no profile, 4.1), `permission_profile_blocked` (a launch is refused because Claude Code settings forbid the no-prompt mode, 6.4; launches only, `role.set_profile` never returns it), `permission_profile_launcher` (on Windows, Codex with `full` would start through a command file without its npm package, adapters 2.1.2; launches only), `permission_resume_unread` (Codex did not say which rights a new session would get, so its session is not resumed; `retryable` when it gave no answer, adapters 2.1.2; launches only). `client` names the client. For an OpenCode launch (adapters 6.8), with the same value in `reason`: `opencode_model_not_chosen`, `opencode_model_not_found` and `opencode_model_not_confirmed` with `model`, and `opencode_content_unreadable`. |
 | `unauthenticated` (`bye`) | optional `reason`: `capability_unknown`, `capability_required`, `session_unknown`, `peer_gone`, `peer_unidentified` (macOS, 3.3), `control_unavailable` with `cause` |
 | `approval_required` | `approval_id`, `reasons`, `expires_at` |
 | `approval_invalid` | `approval_id`, `reason`: `pending`, `denied`, `expired`, `used`, `mismatch` (another caller, operation or arguments), `terms_changed` (with `changed`, the field names), `unknown` |

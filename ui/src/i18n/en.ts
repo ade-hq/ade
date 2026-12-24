@@ -287,6 +287,8 @@ export const en = {
       "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
     launcher:
       "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
+    resumeUnread:
+      "adehq could not read the permissions in Codex's settings, so the session was not resumed: it may still have the earlier ones. Try again or start a new session.",
     willBe: (permission: string) => `Permissions: ${permission}`,
     /** The header chip of a role that asks while new roles have full access. */
     chipAsClient: "Permissions as the client",
@@ -472,6 +474,8 @@ export const en = {
       strength: "Model strength for retries",
       strengthHelp: "Higher values mean a stronger model.",
       addRule: "Add rule",
+      ownList: "Your list. adehq will not add new models to it.",
+      releaseList: "Use adehq's list",
       removeRule: "Remove",
       moveUp: "Move up",
       moveDown: "Move down",
@@ -505,7 +509,8 @@ export const en = {
         invalid_format: "This value has the wrong format.",
         invalid_range: "This value is outside the allowed range.",
         invalid_value: "This value is invalid.",
-        invalid_json: "The file is not valid JSON.",
+        malformed_json:
+          "JSON syntax error: an extra or missing comma, quote or bracket.",
         duplicate_key: "This field occurs more than once.",
         duplicate_value: "This value occurs more than once.",
         duplicate_option: "This model and effort are already listed.",
@@ -519,9 +524,46 @@ export const en = {
         required: "This field is required.",
         hold_expiry_range: "Choose a time within the next 30 days.",
         stale_hold: "This hold was replaced. Refresh the list and try again.",
+        copy_failed:
+          "Could not save a copy of the damaged file, so it was not replaced. Check the disk space and access to the folder.",
       },
-      repairHint:
-        "The rules file is damaged. Below are adehq's default rules, not yours. Saving them removes project pauses, model bans and effort limits. Make a copy of the file first.",
+      damaged:
+        "The rules file is damaged. Its text is below. Correct the error and save: the pauses and bans in the file stay.",
+      damagedHidden:
+        "The rules file is damaged and cannot be shown: it is larger than 256 KiB or is not text. Correct it in another program or take adehq's rules.",
+      damagedDraft:
+        "The rules file is damaged. The editor holds your draft, not the file's text. Saving the draft replaces the file.",
+      damagedText: "Text of the damaged file",
+      file: (path: string) => `File: ${path}`,
+      place: (line: number, column: number) =>
+        `Line ${String(line)}, character ${String(column)}:`,
+      damagedStarts:
+        "Until the file is fixed, adehq starts no agents by itself. You can still start an agent yourself if you choose the account.",
+      copyNote: "Before replacing the file, adehq saves a copy beside it.",
+      savedWithCopy: (path: string) =>
+        `Policy saved. Copy of the damaged file: ${path}`,
+      takeRelease: "Take adehq's rules",
+      losses: "Your rules in the file will be lost:",
+      loss: {
+        pauses: (names: string) =>
+          `Project pauses: ${names}. adehq will start agents there again.`,
+        models: (names: string) => `Model bans: ${names}`,
+        limits: "Effort limits and the Fable rule",
+        accounts: (names: string) => `Account rules: ${names}`,
+        reserve: "Claude reserve",
+        fallback: "Fallback kind of work",
+        kinds: (names: string) => `Your model lists: ${names}`,
+        projects: (names: string) => `Other project rules: ${names}`,
+      },
+      lossesUnknown:
+        "All your rules in the file will be lost: project pauses, model bans, effort limits, account rules and your model lists. adehq will start agents again in projects that were paused.",
+      unreadable: {
+        no_access: "adehq has no access to the file.",
+        is_folder: "There is a folder in place of the file.",
+        system: (cause: string) =>
+          `The system could not read the file: ${cause}.`,
+      },
+      correctFile: "Correct this and reload the policy.",
       repair: "Save repair",
       conflict:
         "The saved policy changed while you were editing. Your draft is still here.",
@@ -1839,6 +1881,7 @@ export const en = {
       separateAgent: (client: string) => `Start ${client} as a separate agent`,
       terminalsEmpty: "No terminals yet.",
       waitingNone: "Waiting for you: nothing",
+      waitingUnknown: "Waiting for you: no data",
       mode: "Mode: one agent",
       team: "Build a team",
       teamQuestion: "Switch to team mode?",
@@ -4072,8 +4115,6 @@ export const en = {
         "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
       agentIntroductionUnchecked:
         "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
-      agentIntroductionNotPassed:
-        "OpenCode does not get this introduction yet. Put anything important in your first message.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,
@@ -4257,6 +4298,7 @@ export const en = {
     badge: {
       active: "Active",
       idle: "Idle",
+      paused: "Paused",
       away: "No connection",
     },
     header: {
@@ -5752,7 +5794,6 @@ export const en = {
         paused: "paused",
         active: "active",
         pauseHelp: `While paused, ${appName} starts no agents by the plan.`,
-        createsFile: `The current list of models per kind of work is saved with the rules. New versions of ${appName} will not change it.`,
         damaged:
           "The selection rules file is damaged, so rules cannot be imported. Fix it in Settings.",
         saved: (count: number) => `Selection rules saved: ${count}.`,

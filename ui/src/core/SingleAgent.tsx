@@ -52,7 +52,7 @@ import type {
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
 import type { Ring } from "../overview/limit-rings";
-import { Card } from "../overview/parts";
+import { Card, NoData } from "../overview/parts";
 import {
   planReason,
   reasonClient,
@@ -101,7 +101,13 @@ import {
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
-import { createAction, ErrorMessage, PressNote, Progress } from "./parts";
+import {
+  createAction,
+  ErrorMessage,
+  PressNote,
+  Progress,
+  useAway,
+} from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import {
@@ -150,6 +156,7 @@ export function SingleAgent(props: {
     props.onTerminals();
   };
   const waiting = () => roleTab()?.waits ?? null;
+  const away = useAway();
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
   const owner = () => {
@@ -303,7 +310,7 @@ export function SingleAgent(props: {
           <Show when={!anyWaiting()}>
             {/* Where focus goes once the last approval leaves «Ждёт вас». */}
             <p class="single-agent-waiting-none" tabindex="-1">
-              {text.waitingNone}
+              {away() ? text.waitingUnknown : text.waitingNone}
             </p>
           </Show>
         </div>
@@ -935,6 +942,7 @@ export function AgentLimits(props: {
   selection?: StartSelection;
 }) {
   const actions = props.controls.accounts;
+  const away = useAway();
   const boundId = () =>
     props.terminal?.agent
       ? props.terminal.accounts?.[0]?.account_id
@@ -1001,7 +1009,10 @@ export function AgentLimits(props: {
       <Show
         when={account()}
         fallback={
-          missing() === text.limitsLoading ? (
+          // ADE-648: no core, no accounts; the account itself is not the cause.
+          away() ? (
+            <NoData text={strings.usage.problems.offline} />
+          ) : missing() === text.limitsLoading ? (
             <p class="muted">{missing()}</p>
           ) : (
             settings(missing())
@@ -1221,7 +1232,6 @@ export function StartForm(props: {
   const clientPrompts = press.hold(
     createClientPrompts({
       client: props.controls.client,
-      resumes: () => Boolean(past.selected()),
       args: () => {
         if (!props.open || props.collapsed || naming()) return undefined;
         const source = past.selected();

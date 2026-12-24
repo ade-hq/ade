@@ -34,7 +34,7 @@ impl Current {
                 let revision = policy.revision().clone();
                 (Some(policy), Some(revision))
             }
-            Ok(Err((_, revision))) => (None, Some(revision)),
+            Ok(Err(damaged)) => (None, Some(damaged.revision)),
             Err(_) => (None, None),
         };
         Self {
@@ -155,11 +155,11 @@ pub(super) fn build(
         }
     };
     write(&mut next, false);
-    let shown = validated(&next)?;
+    let shown = replacement(&next, policy)?;
     write(&mut next, true);
     let taken = if count > 0 {
         Some(Taken {
-            policy: validated(&next)?,
+            policy: replacement(&next, policy)?,
             expected: policy.revision().clone(),
             count,
         })
@@ -177,9 +177,8 @@ pub(super) fn build(
     })
 }
 
-fn validated(policy: &Policy) -> ImportResult<ActivePolicy> {
-    let bytes = serde_json::to_vec(policy).map_err(|_| ImportError::Rules)?;
-    ActivePolicy::parse(&bytes).map_err(|_| ImportError::Rules)
+fn replacement(next: &Policy, current: &ActivePolicy) -> ImportResult<ActivePolicy> {
+    ActivePolicy::replacement(&json!(next), Some(current)).map_err(|_| ImportError::Rules)
 }
 
 impl Source<'_> {

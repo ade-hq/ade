@@ -51,6 +51,8 @@ Readiness has two levels (lead decision 3):
 | `degraded` | The store cannot be used: `store.state` is `store_too_new`, `migration_failed`, `foreign`, `locked` or `unavailable` (6.2). | `core.status`, `core.reload_environment`, `events.unsubscribe` and `events.subscribe` to `["core"]` work. Every other operation returns `store_unavailable` with `details.state`. The core stays degraded until it is restarted, except with `locked`: it opens the store by itself once the store is free, and goes through `starting` to `ready` (6.2). |
 | `stopping` | Ordered stop in progress (1.5). | New requests get `shutting_down`; then `bye`. |
 
+The `hello` of a CLI session (control.md 3.4) needs the store as well, because the store holds the sessions. Before the core is `ready` it is answered with a `bye` that carries the same code, message and details as any other request would get: `not_ready` or `store_unavailable`, and `shutting_down` once a stopping core has no store. The core answers before it looks at the proof, so a known and an unknown proof get the same `bye`. Event: an agent runs a command while the store is held, hears `unauthenticated`, and believes that it has lost its access.
+
 A missing Git is not a core state: `git.available` is false, Git operations return `unavailable` with `details.dependency: "git"`, and terminals work.
 
 ### 1.4 Window or phone closes: detach
@@ -524,6 +526,8 @@ Each operation below lists its arguments, its result, its errors beyond those an
 The projects root is one directory, by default `Paths::projects_root_default()` (`~/project`; `%USERPROFILE%\project` on Windows). The core reads `config.toml` at startup and takes runtime changes through `core.set_projects_root`. Newly registered projects must be Git main worktrees inside the root, at any depth, outside `<root>/.worktrees`. Registered projects elsewhere stay usable and the UI marks them as outside the current projects folder.
 
 `Project`: `id`, `key`, `name`, `path` (display), `canonical_path`, `common_dir` (canonical), `default_branch`, `state` (`ok`, `missing`, `not_a_repository`, `identity_changed`), `origin`, `summary` (`worktrees: {total, sibling, external, missing, possible_survivors}`, `terminals: {running}`), `added_at`. `key` is the portable folder key used in worktree paths `<root>/.worktrees/<key>/<task>`. The display `name` defaults to the directory's own name for a new project.
+
+`Project.paused` is `true` while the owner's pick policy pauses the project (pick.md), and absent otherwise. Everyone who may read a `Project` gets it, and it carries no reason or name. The core reads the policy file for each answer and event, so a file that cannot be read or parsed shows no pause; a start then answers with the fault of the file. When `pick.policy.replace` or an import (22) changes the pause of a project, the core publishes `project.updated` for it, and only for it. A file changed by hand is seen at the next answer or event. Event: a paused project looked like any other, and the person waited for agents that do not start.
 
 `origin` is `{kind: "local"}` or `{kind: "invited", inviter_installation_id}`, with the inviter's UUIDv7. All projects created or migrated in S1 have local origin. Results recorded before schema 2 may omit the field when replayed.
 
@@ -1895,7 +1899,7 @@ Retention:
 
 ### 13.5 Locations
 
-`state/agents/<terminal id>/<generation>/` holds the per-generation files of adapters.md 2.2, created with `Paths::ensure_private_dir` before the spawn and deleted when the generation ends; start-up deletes those of generations that ended. Nothing else is added to the directories of 6.1.
+`state/agents/<terminal id>/<generation>/` holds the per-generation files of adapters.md 2.2, created with `Paths::ensure_private_dir` before the spawn and deleted when the generation ends; start-up deletes those of generations that ended. OpenCode 2's rules lie beside these folders and go with the last of them (adapters.md 2.2). Nothing else is added to the directories of 6.1.
 
 ### 13.6 Changes to S1 rules
 

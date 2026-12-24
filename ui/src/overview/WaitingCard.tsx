@@ -30,12 +30,12 @@ import { KeyText } from "../team/parts";
 import { questionOf } from "../team/task-wire";
 import { moveBlockedText } from "../core/moves";
 import { agentWait, waitTitle } from "../waiting/agent-wait";
-import { noAnswer } from "../waiting/raised";
+import { noAnswer, saysHowLong } from "../waiting/raised";
 import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
 import { useWaiting } from "../waiting/waiting";
 import type { OwnerQuestion } from "../team/team-source";
 import type { WaitingItem, WaitingKind } from "./overview-source";
-import { Card, ListPreview, NoData, PlaceLink } from "./parts";
+import { Card, Empty, ListPreview, PlaceLink } from "./parts";
 import { waitingItems } from "./team-view";
 
 const text = strings.overview.waiting;
@@ -98,6 +98,9 @@ function QuestionRow(props: {
     const pm = by.pm && props.session.partyName(by.pm);
     return noAnswer(props.session.partyName(by.asked), pm, by.sentAt);
   };
+  const timed = () =>
+    !waiting?.closedQuestion(props.question.id) &&
+    saysHowLong(props.question.unansweredBy);
   return (
     <li
       class="ov-question"
@@ -118,6 +121,7 @@ function QuestionRow(props: {
             whole={open()}
             where={[asker(), silent()]}
             minutes={open() && props.question.minutes}
+            timed={timed()}
           />
         </span>
         <span class="ov-row-meta">
@@ -271,12 +275,12 @@ export function WaitingCard(props: {
       <Show
         when={shown()}
         fallback={
-          <NoData title={strings.page.teamWork.empty} text={text.noTeam} />
+          <Empty title={strings.page.teamWork.empty} text={text.noTeam} />
         }
       >
         <Show
           when={count() > 0 || questionRows().length > 0 || hasConsents()}
-          fallback={<NoData title={text.empty} text={text.emptyText} />}
+          fallback={<Empty title={text.empty} text={text.emptyText} />}
         >
           <Show when={blocked().length}>
             <ul class="ov-rows">

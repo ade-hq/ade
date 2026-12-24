@@ -203,6 +203,30 @@ async fn the_owner_starts_and_restarts_an_agent_in_a_paused_project() {
     assert_home(&last_launch(&core), second);
 }
 
+/// Event: the policy file is damaged, and the person needs an agent before it is repaired. The
+/// page tells them that they can start one if they choose the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_starts_an_agent_on_a_chosen_account_while_the_policy_is_damaged() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let without_a_plan = core.project("without-a-plan");
+    core.write_pick_policy("{");
+
+    // The plan chooses by the policy.
+    let refused = start(&mut owner, &pair.project, "by-plan").await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "invalid_pick_policy",
+        "{refused}"
+    );
+    assert_no_launch(&core);
+
+    let second = &pair.second;
+    for project in [&pair.project, &without_a_plan] {
+        Working::start(&core, &mut owner, project, Some(second), second).await;
+    }
+}
+
 /// Event: the computer restarted while the project stood on pause.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_waits_for_the_end_of_the_pause() {
@@ -277,4 +301,50 @@ async fn a_recovery_waits_for_a_damaged_policy_to_be_repaired() {
     resumed.sort();
     sessions.sort();
     assert_eq!(resumed.as_slice(), sessions);
+}
+
+/// Event: an edit by hand left a comma too many in the policy file, the computer restarted, and
+/// the owner corrects the file's own text on the page. The pause in it holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_repaired_on_the_page_keeps_its_pause() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        RECOVERY,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let first = &pair.first;
+    let [paused, open] = [pair.project.clone(), core.project("open")];
+    let mut sessions = Vec::new();
+    for project in [&paused, &open] {
+        let role = Working::start(&core, &mut owner, project, Some(first), first).await;
+        reboot_policy(&mut owner, &role.started).await;
+        sessions.push(role.launch.session.clone());
+    }
+    let damaged = format!(r#"{{"version": 2, "projects": {{"{paused}": {{"paused": true}}}},}}"#);
+    core.write_pick_policy(&damaged);
+    drop(owner);
+    core.restart();
+
+    let mut owner = core.owner().await;
+    for project in [&paused, &open] {
+        recovery_waits(&mut owner, project, "invalid_pick_policy").await;
+    }
+    let refused = owner.req("pick.policy.get", json!({})).await;
+    let shown = &refused["error"]["details"];
+    assert_eq!(shown["text"], json!(damaged), "{refused}");
+    let corrected = shown["text"].as_str().unwrap().replace(",}", "}");
+    let policy: Value = serde_json::from_str(&corrected).unwrap();
+    let args = json!({"policy":policy, "expected_revision":shown["revision"]});
+    ok(&owner
+        .mutation("pick.policy.replace", args, Uuid::now_v7())
+        .await);
+    // The next look is a minute away.
+    core.db()
+        .execute("UPDATE recovery_episodes SET due_at = 0", [])
+        .unwrap();
+    assert_eq!(last_launch(&core).session, sessions[1]);
+    recovery_waits(&mut owner, &paused, "project_paused").await;
+    assert_no_launch(&core);
 }

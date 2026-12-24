@@ -45,8 +45,6 @@ export function promptsAfterRefusal(error: unknown): ClientPrompts | undefined {
 export function createClientPrompts(input: {
   client: () => CoreClient | null | undefined;
   args: () => Asked | undefined;
-  /** The start goes on with a session that no role has yet, so the core cannot see it. */
-  resumes?: () => boolean;
 }): () => ClientPrompts | undefined {
   const [answer, setAnswer] = createSignal<{
     key: string;
@@ -83,8 +81,6 @@ export function createClientPrompts(input: {
     },
   );
   return () => {
-    // Codex goes on with the permission saved in its session, whatever its settings say.
-    if (input.resumes?.() && input.args()?.client === "codex") return "unknown";
     const held = answer();
     return held?.key === key() ? held?.prompts : undefined;
   };

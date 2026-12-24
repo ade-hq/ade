@@ -7,10 +7,11 @@ import {
   ProjectIcon,
   ProjectStateLine,
   projectStateText,
-  useAway,
+  usePaused,
   useRunning,
 } from "../components/ProjectsRail";
 import { OpenInIde } from "../core/Editor";
+import { useAway } from "../core/parts";
 import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
 import { MoreIcon } from "./icons";
@@ -24,11 +25,12 @@ function StateBadge(props: { project: Project }) {
   // ADE-266 (a): the same count as the agent's tab and the projects row.
   const running = useRunning();
   const away = useAway();
+  const paused = usePaused();
   const active = () => isActiveProject(props.project, running(props.project));
   const tone = () =>
     props.project.state === "not_a_repository"
       ? "danger"
-      : props.project.state !== "ok"
+      : props.project.state !== "ok" || paused(props.project)
         ? "warn"
         : active()
           ? "ok"
@@ -42,9 +44,11 @@ function StateBadge(props: { project: Project }) {
       >
         {away()
           ? text.badge.away
-          : active()
-            ? text.badge.active
-            : text.badge.idle}
+          : paused(props.project)
+            ? text.badge.paused
+            : active()
+              ? text.badge.active
+              : text.badge.idle}
       </Show>
     </span>
   );

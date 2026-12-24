@@ -95,6 +95,9 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   review allow-same-maker [KEY] --review ID --why WHY
   merge check KEY... | approve KEY... --head COMMIT | record KEY... --commit COMMIT
   Receipt-backed writes take [--op-id OP_ID]. Approval waits take [--timeout SECONDS].
+  While adehq is starting, a command that writes tries again for up to 30 seconds, and so does
+  every command with --session. Without one, settings, mail ack, review resolve and commands that
+  only read end at once: run them again.
   settings list | get ID | explain ID | set ID VALUE | reset ID
   limits | spend | models
   operation OP_ID
@@ -207,6 +210,42 @@ impl Command {
                 | Self::Reviews(_)
                 | Self::Merge(_)
         )
+    }
+
+    /// Whether one `--op-id` names what the command does.
+    pub fn receipt(&self) -> bool {
+        match self {
+            Self::Pick(command) => command.receipt(),
+            Self::OwnerPages(command) => command.receipt(),
+            Self::Tasks(command) => command.receipt(),
+            Self::Sprints(command) => command.receipt(),
+            Self::Mail(command) => command.receipt(),
+            Self::Reviews(command) => command.receipt(),
+            Self::Merge(command) => command.receipt(),
+            Self::WorktreeWrite(command) => command.receipt(),
+            Self::RoleWrite(command) => matches!(
+                command,
+                roles::Write::Start { .. }
+                    | roles::Write::Relaunch { .. }
+                    | roles::Write::Stop { .. }
+                    | roles::Write::Remove(_)
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether what the command reads first belongs to a write and waits for the core with it.
+    /// `settings`, `mail ack` and `review resolve` are left out: the core refuses them to a caller
+    /// without a session, and a session has waited in its hello.
+    pub fn reads_for_a_write(&self) -> bool {
+        match self {
+            Self::SessionOpen(..) | Self::ProjectRunClear | Self::ProjectRunSet { .. } => true,
+            Self::RoleWrite(command) => {
+                !matches!(command, roles::Write::Reap { dry_run: true, .. })
+            }
+            Self::WorktreeWrite(worktrees::Write::Cleanup { remove }) => !remove.is_empty(),
+            _ => self.receipt(),
+        }
     }
 }
 
@@ -372,27 +411,7 @@ impl Args {
                 "--until and --after are for terminal wait, and --set is for session open",
             ));
         }
-        if op_id.is_some()
-            && !match &command {
-                Command::Pick(command) => command.receipt(),
-                Command::OwnerPages(command) => command.receipt(),
-                Command::Tasks(command) => command.receipt(),
-                Command::Sprints(command) => command.receipt(),
-                Command::Mail(command) => command.receipt(),
-                Command::Reviews(command) => command.receipt(),
-                Command::Merge(command) => command.receipt(),
-                Command::WorktreeWrite(command) => command.receipt(),
-                _ => matches!(
-                    &command,
-                    Command::RoleWrite(
-                        roles::Write::Start { .. }
-                            | roles::Write::Relaunch { .. }
-                            | roles::Write::Stop { .. }
-                            | roles::Write::Remove(_)
-                    )
-                ),
-            }
-        {
+        if op_id.is_some() && !command.receipt() {
             return Err(Failure::usage(
                 "--op-id needs a receipt-backed writing command",
             ));

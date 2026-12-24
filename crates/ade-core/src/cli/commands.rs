@@ -1,10 +1,15 @@
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{Args, Client, Command, Failure, output, roles, terminals, worktrees};
 
 pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitCode, Failure> {
+    if args.command.reads_for_a_write() {
+        let receipt = args.command.receipt();
+        client.expect_write(receipt.then(|| args.op_id.unwrap_or_else(Uuid::now_v7)));
+    }
     let project = project(client, args.project.as_deref()).await?;
     match args.command {
         Command::OwnerPages(ref command) => {
@@ -282,7 +287,7 @@ pub(super) fn closed_tab_scope(scope: &Value) -> Value {
 }
 
 pub(super) fn is_uuid(value: &str) -> bool {
-    uuid::Uuid::try_parse(value)
+    Uuid::try_parse(value)
         .is_ok_and(|uuid| uuid.get_version_num() == 7 && uuid.to_string() == value)
 }
 

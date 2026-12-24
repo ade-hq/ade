@@ -931,19 +931,24 @@ function checkGateName(file, workflow, jobs) {
     );
 }
 
-function browserMatrixShards(matrix, lane, shards = '["all"]') {
+function browserMatrixShards(matrix, lane, shards = '["all"]', job = "") {
   const expression =
     typeof matrix?.shard === "string" &&
     matrix.shard.trim().match(/^\$\{\{\s*fromJSON\(([\s\S]*)\)\s*\}\}$/)?.[1];
   if (!expression || Object.keys(matrix).length !== 1) return;
   try {
     return JSON.parse(
-      evaluate(expression, { needs: { plan: { outputs: { lane, shards } } } }),
+      evaluate(expression, {
+        needs: { plan: { outputs: { lane, shards, job } } },
+      }),
     );
   } catch {
     return undefined;
   }
 }
+
+const fullLaneStep = (step) =>
+  step.if === "needs.plan.outputs.lane == 'full'" && !step["continue-on-error"];
 
 function requireBrowserShardGate(jobs) {
   const gate = jobs.gate;
@@ -966,6 +971,23 @@ function requireBrowserShardGate(jobs) {
       ["2"],
       `${id} must run the shard that a manual run chose`,
     );
+    // The plan names the job of a manual run and of no other.
+    assert.deepEqual(
+      browserMatrixShards(matrix, "dispatch", '["all"]', id),
+      shardNumbers(engine),
+      `${id} must run every shard when a manual run takes the whole job`,
+    );
+    assert.deepEqual(
+      browserMatrixShards(matrix, "dispatch", '["2"]', id),
+      ["2"],
+      `${id} must run only the shard that a manual run of it chose`,
+    );
+    for (const lane of ["shots", "shots-webkit"])
+      assert.deepEqual(
+        browserMatrixShards(matrix, lane),
+        ["all"],
+        `${id} must take its captures in one job`,
+      );
     assert.ok(
       jobs[id].name?.startsWith(
         `Browser e2e (${engineNames[engine]})\${{ matrix.shard != 'all' && format(' shard {0}/${total}', matrix.shard)`,
@@ -980,9 +1002,6 @@ function requireBrowserShardGate(jobs) {
     assert.ok(gate?.needs?.includes(id), `gate must need ${id}`);
   }
 
-  const fullLaneStep = (step) =>
-    step.if === "needs.plan.outputs.lane == 'full'" &&
-    !step["continue-on-error"];
   const steps = gate?.steps ?? [];
   const download = steps.findIndex(
     (step) =>
@@ -1039,6 +1058,40 @@ function checkBrowserShardGate(file, jobs) {
       );
     }
 
+    // One job for a whole manual run, fewer shards than the full lane has, every
+    // shard where one was chosen, and shards for a capture.
+    const every = JSON.stringify(shardNumbers(engine));
+    const inFull = "needs.plan.outputs.lane == 'full'";
+    const byHand = `needs.plan.outputs.job == '${id}'`;
+    const whole = `${byHand} && needs.plan.outputs.shards == '["all"]'`;
+    for (const [shards, message] of [
+      [
+        `${inFull} && '${every}' || needs.plan.outputs.shards`,
+        "must run every shard when a manual run takes the whole job",
+      ],
+      [
+        `${inFull} && '${every}' || ${whole} && '${fewer}' || needs.plan.outputs.shards`,
+        "must run every shard when a manual run takes the whole job",
+      ],
+      [
+        `(${inFull} || ${byHand}) && '${every}' || needs.plan.outputs.shards`,
+        "must run only the shard that a manual run of it chose",
+      ],
+      [
+        `(${inFull} || ${whole} || needs.plan.outputs.lane == 'shots') && '${every}' || needs.plan.outputs.shards`,
+        "must take its captures in one job",
+      ],
+    ]) {
+      const wrongShards = structuredClone(jobs);
+      wrongShards[id].strategy.matrix = {
+        shard: `\${{ fromJSON(${shards}) }}`,
+      };
+      assert.throws(
+        () => requireBrowserShardGate(wrongShards),
+        new RegExp(`${id} ${message}`),
+      );
+    }
+
     const other =
       id === "browser-webkit" ? "browser-chromium" : "browser-webkit";
     for (const name of [
@@ -1077,6 +1130,7 @@ function checkBrowserShardGate(file, jobs) {
 const unitSuites = {
   "core-library": ["bun run test:rust:library"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
+  "core-control": ["bun run test:rust:library:control"],
   "loopback-library": ["bun run test:rust:loopback:library"],
   "loopback-tasks": ["bun run test:rust:loopback:tasks"],
   features: ["bun run test:rust:loopback:rest\nbun run test:rust:desktop-e2e"],
@@ -1144,7 +1198,12 @@ function checkUnitSuites(file, jobs, aggregate) {
       /the unit jobs must be named/,
     ],
   ];
-  for (const suite of ["core-library", "loopback-library", "loopback-tasks"]) {
+  for (const suite of [
+    "core-library",
+    "core-control",
+    "loopback-library",
+    "loopback-tasks",
+  ]) {
     const own = (step) => step.run === unitSuites[suite][0];
     const lost = new RegExp(`suite ${suite} must run exactly its own tests`);
     changes.push(
@@ -1184,17 +1243,93 @@ const nativeTests = {
     "env.MACOS_PART == 'workspace'",
     `time bun run test:ui
 result=0
-time bun run test:rust --no-fail-fast || result=1
+time node scripts/ci/rust-tests.mjs macos-workspace "$RUNNER_TEMP/macos-tests.json" || result=1
 time bun run test:rust:desktop-e2e --no-fail-fast || result=1
 exit "$result"`,
   ],
   "native-macos-loopback": [
     "env.MACOS_PART == 'loopback'",
-    "time bun run test:rust:loopback --no-fail-fast",
+    'time node scripts/ci/rust-tests.mjs macos-loopback "$RUNNER_TEMP/macos-tests.json"',
   ],
 };
+// The suites of `bun run test` that rust-tests.mjs runs in the macOS jobs. They share the libraries'
+// tests: `gate` compares the two lists.
+const macOSSuites = {
+  "macos-workspace": "test:rust",
+  "macos-loopback": "test:rust:loopback",
+};
 const suitesIn = (command) =>
-  [...command.matchAll(/\bbun run (test[\w:-]*)/g)].map(([, suite]) => suite);
+  [
+    ...command.matchAll(
+      /\bbun run (test[\w:-]*)|\brust-tests\.mjs (macos-[\w-]+)/g,
+    ),
+  ].map(([, suite, part]) => suite ?? macOSSuites[part] ?? part);
+const macOSList = {
+  if: "runner.os == 'macOS'",
+  name: "ade-macos-tests-${{ env.MACOS_PART }}",
+  path: "${{ runner.temp }}/macos-tests.json",
+};
+const crossCheck = "scripts/check-targets.sh";
+
+// Clippy for macOS runs in two places. The first command of `lint:rust`, the workspace, runs for the
+// macOS target on Linux, in `check:targets`, and the second, the loopback build, on macOS itself.
+function requireMacOSClippy(jobs, lint, targets) {
+  const [workspace, loopback, ...others] = lint.split(" && ");
+  assert.deepEqual(others, [], "lint:rust must have its two commands");
+  assert.deepEqual(
+    jobs.native.steps
+      .filter(({ run }) => /lint:rust|cargo clippy/.test(run ?? ""))
+      .map((step) => [step.if, step.run, step["continue-on-error"]]),
+    [
+      ["runner.os == 'Windows'", "bun run lint:rust", undefined],
+      ["env.MACOS_PART == 'loopback'", loopback, undefined],
+    ],
+    "Clippy must run whole on Windows and on the loopback build in the macOS loopback job",
+  );
+  const [, apple] = targets.split("\n  else\n");
+  assert.ok(
+    /^for target in .*\baarch64-apple-darwin\b.*; do$/m.test(targets) &&
+      apple?.includes(
+        `\n    ${workspace.replace(" -- ", ' --target "$target" -- ')}\n`,
+      ),
+    `${crossCheck} must run the workspace's Clippy for macOS: no macOS job does`,
+  );
+}
+
+function requireMacOSLists(jobs) {
+  const { steps } = jobs.native;
+  const upload = steps.findIndex(
+    (step) =>
+      step.if === macOSList.if &&
+      !step["continue-on-error"] &&
+      step.uses?.startsWith("actions/upload-artifact@") &&
+      step.with?.name === macOSList.name &&
+      step.with.path === macOSList.path &&
+      step.with["if-no-files-found"] === "error",
+  );
+  assert.ok(
+    upload > steps.findLastIndex(({ run }) => /macos-tests/.test(run ?? "")),
+    "each macOS job must upload the list of its library tests after them",
+  );
+  const download = jobs.gate.steps.findIndex(
+    (step) =>
+      fullLaneStep(step) &&
+      step.uses?.startsWith("actions/download-artifact@") &&
+      step.with?.pattern === "ade-macos-tests-*" &&
+      step.with.path === "${{ runner.temp }}/ade-macos-tests" &&
+      !step.with["merge-multiple"],
+  );
+  const compare = jobs.gate.steps.findIndex(
+    (step) =>
+      fullLaneStep(step) &&
+      step.run?.trim() ===
+        'node scripts/ci/rust-tests.mjs macos-lists "$RUNNER_TEMP/ade-macos-tests"',
+  );
+  assert.ok(
+    download >= 0 && compare > download,
+    "gate must download the lists of both macOS jobs and compare them",
+  );
+}
 
 function requireNativeJobs(jobs, wholeTest) {
   for (const [id, { name, machine, part }] of Object.entries(nativeJobs)) {
@@ -1224,13 +1359,6 @@ function requireNativeJobs(jobs, wholeTest) {
       "every test step of the native jobs must belong to one of them",
     );
   }
-  assert.deepEqual(
-    jobs.native.steps
-      .filter(({ run }) => run?.includes("lint:rust"))
-      .map((step) => [step.if, step.run, step["continue-on-error"]]),
-    [["env.MACOS_PART != 'workspace'", "bun run lint:rust", undefined]],
-    "Clippy must run on Windows and in the macOS loopback job",
-  );
   // Each job builds the web assets in a step of its own.
   assert.deepEqual(
     Object.keys(nativeJobs)
@@ -1243,11 +1371,14 @@ function requireNativeJobs(jobs, wholeTest) {
 }
 
 function checkNativeJobs(file, jobs) {
-  const { test: wholeTest } = JSON.parse(
+  const { test: wholeTest, "lint:rust": lint } = JSON.parse(
     readFileSync("package.json", "utf8"),
   ).scripts;
+  const targets = readFileSync(crossCheck, "utf8");
   try {
     requireNativeJobs(jobs, wholeTest);
+    requireMacOSClippy(jobs, lint, targets);
+    requireMacOSLists(jobs);
   } catch (error) {
     fail(file, error.message);
     return;
@@ -1256,13 +1387,49 @@ function checkNativeJobs(file, jobs) {
     () => requireNativeJobs(jobs, `${wholeTest} && bun run test:new`),
     /must run every suite of `bun run test` once/,
   );
-  const unlinted = JSON.parse(JSON.stringify(jobs));
-  unlinted.native.steps.find(({ run }) => run === "bun run lint:rust").if =
-    "runner.os == 'Windows'";
-  assert.throws(
-    () => requireNativeJobs(unlinted, wholeTest),
-    /Clippy must run on Windows and in the macOS loopback job/,
-  );
+  const altered = (change) => {
+    const changed = JSON.parse(JSON.stringify(jobs));
+    change(changed);
+    return changed;
+  };
+  const clippy = (step) => /cargo clippy/.test(step.run ?? "");
+  for (const change of [
+    ({ native }) => (native.steps = native.steps.filter((s) => !clippy(s))),
+    ({ native }) => (native.steps.find(clippy)["continue-on-error"] = true),
+    ({ native }) =>
+      (native.steps.find(({ run }) => run === "bun run lint:rust").if =
+        "env.MACOS_PART == 'loopback'"),
+  ])
+    assert.throws(
+      () => requireMacOSClippy(altered(change), lint, targets),
+      /Clippy must run whole on Windows and on the loopback build/,
+    );
+  for (const changed of [
+    targets.replace(" aarch64-apple-darwin", ""),
+    targets.replace(/^ {4}cargo clippy .*\n(?= {2}fi$)/m, ""),
+  ]) {
+    assert.notEqual(changed, targets);
+    assert.throws(
+      () => requireMacOSClippy(jobs, lint, changed),
+      /must run the workspace's Clippy for macOS/,
+    );
+  }
+  const ofLists = (kind) => (step) =>
+    JSON.stringify(step).includes("macos-tests") &&
+    (step.uses ?? "run").includes(kind);
+  for (const [id, own, message] of [
+    ["native", ofLists("upload-artifact"), /must upload the list/],
+    ["gate", ofLists("download-artifact"), /must download the lists/],
+    ["gate", ofLists("run"), /must download the lists/],
+  ])
+    for (const change of [
+      (job) => (job.steps = job.steps.filter((step) => !own(step))),
+      (job) => (job.steps.find(own)["continue-on-error"] = true),
+    ])
+      assert.throws(
+        () => requireMacOSLists(altered((changed) => change(changed[id]))),
+        message,
+      );
   for (const id of Object.keys(nativeJobs)) {
     const own = (step) => step.run?.trim() === nativeTests[id][1];
     const lost = new RegExp(`${id} must run exactly its own tests`);

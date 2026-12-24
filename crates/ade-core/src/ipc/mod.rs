@@ -24,7 +24,9 @@ use crate::{
     supervisor::Service,
     wire::{
         JsonObject, RequestDecoder,
-        common::{AuthScheme, Error, ErrorCode, Grant, Principal, PrincipalKind, Scope},
+        common::{
+            AuthScheme, Error, ErrorCode, Grant, Principal, PrincipalKind, Scope, StoreState,
+        },
         control::{ControlAuthenticationReason, ControlUnavailableCause},
         session::{Bye, ByeTag, Hello, Limits, Welcome, WelcomeTag},
     },
@@ -65,6 +67,10 @@ pub(crate) enum Fault {
     Unauthenticated,
     ControlAuthentication(ControlAuthenticationReason, Option<ControlUnavailableCause>),
     SessionExpired(String),
+    /// The core is starting, and its store is not open yet (core IPC §1.3).
+    NotReady,
+    /// The core is degraded, and its store cannot be used (core IPC §1.3).
+    StoreUnavailable(StoreState),
     TooManyRequests(u64),
     CursorExpired,
     ResponseTooLarge(u64),
@@ -116,6 +122,18 @@ impl Fault {
                 "The CLI session expired",
                 false,
                 json!({"name": name}),
+            ),
+            Self::NotReady => (
+                Code::NotReady,
+                "The core is starting",
+                true,
+                json!({"retry_after_ms": 100}),
+            ),
+            Self::StoreUnavailable(state) => (
+                Code::StoreUnavailable,
+                "The store is unavailable",
+                false,
+                json!({"state": state}),
             ),
             Self::TooManyRequests(limit) => (
                 Code::TooManyRequests,

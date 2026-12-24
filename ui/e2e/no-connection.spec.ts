@@ -3,13 +3,17 @@
 // list say «Нет связи» instead. The core is the bridge of `control-core.ts`: no
 // real core, client or account.
 import { expect, test, type Page } from "@playwright/test";
+import type { Common_AccountLimitReading } from "../src/ipc/wire.generated";
+import { breakable, line } from "./support/connection";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  mainAccount,
   singleId,
   teamId,
   terminals,
   workerTerminal,
+  type ControlSetup,
 } from "./support/control-core";
 
 const labels = {
@@ -22,6 +26,15 @@ const labels = {
     running: "1 терминал работает",
     branch: "ветка main",
     line: "main · Нет связи",
+    noPm: "ПМ не назначен",
+    nothing: "Ничего не ждёт",
+    unknown: "нет данных Нет связи с ядром adehq.",
+    singleNothing: "Ждёт вас: ничего",
+    singleUnknown: "Ждёт вас: нет данных",
+    noAccount: "Аккаунт для запуска недоступен. Настройки аккаунтов",
+    noRuns: "CI недоступен",
+    noLoad: "Собираем показатели нагрузки.",
+    machine: "Нагрузка ПК",
   },
   en: {
     active: "Active",
@@ -32,61 +45,33 @@ const labels = {
     running: "1 terminal running",
     branch: "main",
     line: "main · No connection",
+    noPm: "No PM assigned",
+    nothing: "Nothing waiting",
+    unknown: "no data No connection to the adehq core.",
+    singleNothing: "Waiting for you: nothing",
+    singleUnknown: "Waiting for you: no data",
+    noAccount: "The start account is unavailable. Account settings",
+    noRuns: "CI is unavailable",
+    noLoad: "Collecting system load.",
+    machine: "Computer load",
   },
 } as const;
 
-/** Around the fake core's bridge: an end of the connection, and the way back. */
-function breakable() {
-  type Message = { index: number; message: unknown };
-  const bridge = (
-    window as unknown as {
-      __TAURI_INTERNALS__: {
-        transformCallback(callback: (message: unknown) => void): number;
-        invoke(command: string, args: unknown): Promise<unknown>;
-      };
-    }
-  ).__TAURI_INTERNALS__;
-  const { invoke, transformCallback } = bridge;
-  const ends = new Map<number, () => void>();
-  let away = false;
-  let end: (() => void) | undefined;
-  bridge.transformCallback = (callback) => {
-    let next = 0;
-    const id = transformCallback((message) => {
-      next = (message as Message).index + 1;
-      callback(message);
-    });
-    ends.set(id, () => {
-      const said = new TextEncoder().encode(
-        JSON.stringify({ reason: "io", detail: "dropped by the test" }),
-      );
-      callback({ index: next, message: new Uint8Array([0xff, ...said]) });
-    });
-    return id;
-  };
-  bridge.invoke = async (command, args) => {
-    if (command === "core_open") {
-      if (away) throw new Error("the core is not reachable");
-      end = ends.get((args as { channel: { id: number } }).channel.id);
-    }
-    return invoke(command, args);
-  };
-  Object.assign(window, {
-    ADE_LINE: (on: boolean) => {
-      away = !on;
-      if (away) end?.();
+/** What the account of the running agent has left: 41% of a week is used. */
+const reading: Common_AccountLimitReading = {
+  source: "claude_statusline",
+  read_at: new Date().toISOString(),
+  verdict: "room",
+  windows: [
+    {
+      name: "seven_day",
+      used_percent: 41,
+      resets_at: null,
+      window_minutes: 10_080,
+      reached: false,
     },
-  });
-}
-
-const line = (page: Page, on: boolean) =>
-  page.evaluate(
-    (value) =>
-      (window as unknown as { ADE_LINE: (on: boolean) => void }).ADE_LINE(
-        value,
-      ),
-    on,
-  );
+  ],
+};
 
 for (const [language, width] of [
   ["ru", 390],
@@ -96,7 +81,11 @@ for (const [language, width] of [
   test.describe(`no connection, ${language}-${String(width)}`, () => {
     test.use({ viewport: { width, height: width === 390 ? 844 : 900 } });
     const text = labels[language];
-    const open = async (page: Page, path: string) => {
+    const open = async (
+      page: Page,
+      path: string,
+      more: Partial<ControlSetup> = {},
+    ) => {
       await page.addInitScript(
         (value) => localStorage.setItem("ade.ui.language.v1", value),
         language,
@@ -108,6 +97,7 @@ for (const [language, width] of [
         consents: [],
         // Only the team's project has a live terminal.
         terminals: terminals.filter(({ id }) => id === workerTerminal),
+        ...more,
       });
       await page.addInitScript(breakable);
       await page.goto(path);
@@ -199,4 +189,99 @@ for (const [language, width] of [
       await expect(badge).toHaveAttribute("data-tone", "ok");
       await expect(kind).toContainText(text.running);
     });
+
+    for (const [area, card, empty] of [
+      ["the PM", ".ov-pm", text.noPm],
+      ["what waits", ".ov-waiting", text.nothing],
+    ] as const)
+      test(`the card of ${area} does not say that there is nothing`, async ({
+        page,
+      }) => {
+        await open(page, `/?project=${teamId}`);
+        const said = page.locator(card).locator(".ov-empty");
+        await expect(said).toContainText(empty);
+        await line(page, false);
+        await expect(said).toHaveText(text.unknown);
+        // The window tries again by itself, at most ten seconds apart.
+        await line(page, true);
+        await expect(said).toContainText(empty);
+      });
+
+    test("the quiet line of a project with one agent says so too", async ({
+      page,
+    }, info) => {
+      await open(page, `/?project=${singleId}`);
+      const said = page.locator(".single-agent-waiting-none");
+      await expect(said).toHaveText(text.singleNothing);
+      await line(page, false);
+      await expect(said).toHaveText(text.singleUnknown);
+      await said.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await frame(
+        page,
+        info.outputPath(`ade-549-away-single-${language}-${String(width)}.png`),
+      );
+      // The window tries again by itself, at most ten seconds apart.
+      await line(page, true);
+      await expect(said).toHaveText(text.singleNothing);
+    });
+
+    // ADE-648: the cards blamed the account, GitHub and the computer.
+    for (const [agent, name, known, setup] of [
+      ["not started", "idle", text.noAccount, {}],
+      [
+        "at work",
+        "running",
+        "41",
+        { terminals, limits: { [mainAccount]: reading } },
+      ],
+    ] as const)
+      test(`the cards of one agent, ${agent}, name the connection as the cause`, async ({
+        page,
+      }, info) => {
+        await open(page, `/?project=${singleId}`, setup);
+        const limits = page.locator('[data-block="agent-limits"]');
+        const load = page.locator(".ov-load");
+        // What stands in «CI», «Лимиты агента» and «Нагрузка», in this order.
+        const said = page.locator(
+          [
+            ".ov-ci .ov-empty",
+            '[data-block="agent-limits"] :is(.ov-empty, .no-account, .ov-agent-window)',
+            ".ov-load .ov-row-panel .ov-empty",
+          ].join(", "),
+        );
+        const live = [text.noRuns, known, text.noLoad];
+        await load.locator(".ov-disclosure-hit").click();
+        await expect(said).toContainText(live);
+
+        await line(page, false);
+        await expect.soft(said).toHaveText(live.map(() => text.unknown));
+        await expect.soft(limits.getByRole("link")).toHaveCount(0);
+        for (const [card, part] of [
+          ["limits", limits],
+          ["load", load],
+        ] as const) {
+          await part.evaluate((element) =>
+            element.scrollIntoView({ block: "center" }),
+          );
+          await frame(
+            page,
+            info.outputPath(
+              `ade-648-away-${name}-${card}-${language}-${String(width)}.png`,
+            ),
+          );
+        }
+        await load.getByRole("button", { name: text.machine }).click();
+        const machine = page.locator(".ov-machine-dialog[open]");
+        await expect
+          .soft(machine.locator(".ov-empty"))
+          .toHaveText(text.unknown);
+        await page.keyboard.press("Escape");
+        await expect(machine).toHaveCount(0);
+
+        // The window tries again by itself, at most ten seconds apart.
+        await line(page, true);
+        await expect(said).toContainText(live, { timeout: 15_000 });
+      });
   });

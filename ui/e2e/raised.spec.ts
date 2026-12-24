@@ -939,9 +939,9 @@ for (const [width, language] of views)
     )!.name;
 
     const check = async (place: string, card: Locator) => {
-      for (const [id, question, lines] of [
-        [bothSilent, inLines, 4],
-        [leadSilent, shortQuestion, 1],
+      for (const [id, question, lines, timed] of [
+        [bothSilent, inLines, 4, false],
+        [leadSilent, shortQuestion, 1, true],
       ] as const) {
         const asked = card.locator(`[data-waiting="${id}"]`);
         await asked.getByRole("button").first().click();
@@ -956,9 +956,14 @@ for (const [width, language] of views)
         const narrow = width === 390 || place === "project";
         const beside = asked.locator(".ov-row-meta");
         const below = asked.locator(".waiting-since");
-        await expect(below).toHaveText(/^\s*· \d/);
-        await expect(narrow ? below : beside).toBeVisible();
-        await expect(narrow ? beside : below).toBeHidden();
+        // A line that says for how long there is no answer says no time again.
+        await expect(below).toHaveText(timed ? "" : /^\s*· \d/);
+        await expect(asked.locator(".waiting-where")).toContainText(
+          timed ? words[language].noAnswer : words[language].noAnswerOfBoth,
+        );
+        await expect(beside).toBeVisible({ visible: !narrow });
+        if (narrow && !timed) await expect(below).toBeVisible();
+        else await expect(below).toBeHidden();
         if (narrow) {
           const [title, mark] = await Promise.all(
             [heading, asked.locator(".chevron")].map((part) =>

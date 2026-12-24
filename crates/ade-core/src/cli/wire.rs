@@ -9,7 +9,7 @@ use crate::{
     ipc::{Carrier, HELLO_BYTES, Local, Receive},
     wire::{
         JsonObject,
-        common::{CoreState, Error},
+        common::Error,
         envelope::{Approval, Failure as ErrorResponse, RequestEnvelope, RequestTag, Success},
         session::{Auth, Bye, ClientInfo, Hello, HelloTag, ProtocolOffer, Welcome},
     },
@@ -21,6 +21,7 @@ const CONNECT_BOUND: Duration = Duration::from_secs(2);
 const HELLO_BOUND: Duration = Duration::from_secs(5);
 const ANSWER_BOUND: Duration = Duration::from_secs(30);
 const RETRY_BOUND: Duration = Duration::from_secs(30);
+const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 pub(super) struct Client<'a> {
     platform: &'a Platform,
@@ -28,10 +29,41 @@ pub(super) struct Client<'a> {
     wire: Local,
     pub welcome: Welcome,
     pub approval_timeout: Duration,
+    ahead: Option<Ahead>,
     id: u32,
 }
 
+/// The write that a command is still reading for.
+#[derive(Clone, Copy)]
+struct Ahead {
+    op_id: Option<Uuid>,
+    /// The end of the wait for the core, once a read has begun it.
+    deadline: Option<Instant>,
+}
+
 impl<'a> Client<'a> {
+    /// The first connection of a command. The core finds a session in its store, so a session
+    /// waits for a core that is starting or stopping, as often and as long as a write does. A
+    /// core that restarts has no endpoint for a moment, so after such an answer a try that finds
+    /// no core is not the end. The command has sent no request by then.
+    pub async fn open(platform: &'a Platform, auth: Auth) -> Result<Self, Failure> {
+        let deadline = Instant::now() + RETRY_BOUND;
+        let mut answer = match Self::connect(platform, auth.clone()).await {
+            Err(failure) if not_open_yet(&failure) => failure,
+            opened => return opened,
+        };
+        while Instant::now() < deadline {
+            sleep_until((Instant::now() + RETRY_PAUSE).min(deadline)).await;
+            match timeout_at(deadline, Self::connect(platform, auth.clone())).await {
+                Ok(Err(failure)) if not_open_yet(&failure) => answer = failure,
+                Ok(Err(failure)) if no_core(&failure) => {}
+                Ok(opened) => return opened,
+                Err(_) => break,
+            }
+        }
+        Err(answer)
+    }
+
     pub async fn connect(platform: &'a Platform, auth: Auth) -> Result<Self, Failure> {
         let connection = platform
             .ipc
@@ -91,8 +123,19 @@ impl<'a> Client<'a> {
             wire,
             welcome,
             approval_timeout: Duration::from_secs(540),
+            ahead: None,
             id: 0,
         })
+    }
+
+    /// From here to its first write the command reads what the write needs. Those reads wait for
+    /// the core as the write does, and one deadline ends the wait of them all. `op_id` is the
+    /// write's, when it has one.
+    pub fn expect_write(&mut self, op_id: Option<Uuid>) {
+        self.ahead = Some(Ahead {
+            op_id,
+            deadline: None,
+        });
     }
 
     pub async fn call(&mut self, op: &str, args: Value) -> Result<Value, Failure> {
@@ -106,14 +149,10 @@ impl<'a> Client<'a> {
         op_id: Option<Uuid>,
         bound: Option<Duration>,
     ) -> Result<Value, Failure> {
-        super::approval::call(
-            self,
-            op,
-            args,
-            Some(op_id.unwrap_or_else(Uuid::now_v7)),
-            bound,
-        )
-        .await
+        let op_id = op_id
+            .or(self.ahead.and_then(|ahead| ahead.op_id))
+            .unwrap_or_else(Uuid::now_v7);
+        super::approval::call(self, op, args, Some(op_id), bound).await
     }
 
     pub async fn wait_call(
@@ -126,35 +165,18 @@ impl<'a> Client<'a> {
         self.request(op, args, None, None, Some(bound)).await
     }
 
+    /// False while the core cannot look the session up yet.
     pub async fn reconnect(&mut self) -> Result<bool, Failure> {
         let mut connected = match Self::connect(self.platform, self.auth.clone()).await {
             Ok(connected) => connected,
-            Err(error) if session_unknown(&error) => {
-                // The socket can accept hellos before the store can look up a CLI session.
-                let mut readiness_auth = self.auth.clone();
-                readiness_auth.proof = None;
-                let probe = Self::connect(self.platform, readiness_auth).await?;
-                match probe.welcome.core.state {
-                    CoreState::Starting | CoreState::Stopping => {
-                        crate::projects::create::fault::point("cli_session_reconnect_starting");
-                        return Ok(false);
-                    }
-                    CoreState::Degraded => {
-                        return Err(Failure::new(
-                            1,
-                            "store_unavailable",
-                            "The store is unavailable",
-                            "Check the store status in ADE.",
-                        ));
-                    }
-                    CoreState::Ready => {}
-                }
-                drop(probe);
-                Self::connect(self.platform, self.auth.clone()).await?
+            Err(error) if not_open_yet(&error) => {
+                crate::projects::create::fault::point("cli_session_reconnect_starting");
+                return Ok(false);
             }
             Err(error) => return Err(error),
         };
         connected.approval_timeout = self.approval_timeout;
+        connected.ahead = self.ahead;
         *self = connected;
         Ok(true)
     }
@@ -177,7 +199,8 @@ impl<'a> Client<'a> {
         })
     }
 
-    // Reuse the same operation id and arguments if the first connection lost its answer.
+    // Reuse the same operation id and arguments if the first connection lost its answer. A read
+    // before a write is asked again in the same way; a write without an operation id never is.
     pub(super) async fn request(
         &mut self,
         op: &str,
@@ -205,35 +228,46 @@ impl<'a> Client<'a> {
                 op,
                 "role.keep" | "role.reap" | "role.set_sandbox" | "control.session.open"
             );
+        let ahead = if write { self.ahead.take() } else { self.ahead };
         let first = self
             .exchange(&frame, request.id, Instant::now() + answer_bound, write)
             .await;
-        let Some(op_id) = op_id else {
+        if op_id.is_none() && (write || ahead.is_none()) {
             return first.unwrap_or_else(|| Err(Failure::unknown(None)));
-        };
-        if let Some(result) = settled(first) {
-            return result;
         }
+        let mut last = match first {
+            Some(result) if settled(&result) => return result,
+            unsettled => unsettled,
+        };
 
-        let deadline = Instant::now() + RETRY_BOUND;
+        let deadline = ahead
+            .and_then(|ahead| ahead.deadline)
+            .unwrap_or_else(|| Instant::now() + RETRY_BOUND);
+        if let Some(ahead) = &mut self.ahead {
+            ahead.deadline = Some(deadline);
+        }
         while let Ok(reconnect) = timeout_at(deadline, self.reconnect()).await {
             match reconnect {
                 Ok(true) => {
                     self.id = request.id;
-                    let answer = self.exchange(&frame, request.id, deadline, true).await;
-                    if let Some(result) = settled(answer) {
-                        return result;
+                    match self.exchange(&frame, request.id, deadline, write).await {
+                        Some(result) if settled(&result) => return result,
+                        unsettled => last = unsettled.or(last),
                     }
                 }
                 Err(error) if session_unknown(&error) => return Err(error),
                 Ok(false) | Err(_) => {}
             }
-            sleep_until((Instant::now() + Duration::from_millis(250)).min(deadline)).await;
+            sleep_until((Instant::now() + RETRY_PAUSE).min(deadline)).await;
             if Instant::now() >= deadline {
                 break;
             }
         }
-        Err(Failure::unknown(Some(op_id)))
+        match (op_id.or(ahead.and_then(|ahead| ahead.op_id)), last) {
+            // Nothing was sent that could be looked up, so the core's own answer says more.
+            (None, Some(answer)) => answer,
+            (op_id, _) => Err(Failure::unknown(op_id)),
+        }
     }
 
     async fn exchange(
@@ -272,19 +306,30 @@ impl<'a> Client<'a> {
     }
 }
 
+/// The core answered a hello, but its store is not open yet or is closing.
+fn not_open_yet(failure: &Failure) -> bool {
+    matches!(failure.error.code.as_str(), "not_ready" | "shutting_down")
+}
+
+/// No core answered: there is no endpoint, or the connection ended first.
+fn no_core(failure: &Failure) -> bool {
+    matches!(
+        failure.error.code.as_str(),
+        "core_not_running" | "core_unreachable"
+    )
+}
+
 fn session_unknown(failure: &Failure) -> bool {
     failure.error.code == "unauthenticated"
         && failure.error.details.get("reason").and_then(Value::as_str) == Some("session_unknown")
 }
 
-fn settled(answer: Option<Result<Value, Failure>>) -> Option<Result<Value, Failure>> {
-    answer.filter(|result| {
-        result.as_ref().err().is_none_or(|err| {
-            !matches!(
-                err.error.code.as_str(),
-                "op_in_progress" | "not_ready" | "shutting_down"
-            )
-        })
+fn settled(answer: &Result<Value, Failure>) -> bool {
+    answer.as_ref().err().is_none_or(|err| {
+        !matches!(
+            err.error.code.as_str(),
+            "op_in_progress" | "not_ready" | "shutting_down"
+        )
     })
 }
 
@@ -375,7 +420,10 @@ fn bye_error(frame: Value, during_hello: bool) -> Option<Failure> {
         admitted: false,
         details,
     });
-    Some(if failure.exit == 3 {
+    // A session's hello gets the state of a core that is not ready (core-ipc 1.3).
+    let not_ready =
+        during_hello && (not_open_yet(&failure) || failure.error.code == "store_unavailable");
+    Some(if failure.exit == 3 || not_ready {
         failure
     } else {
         handshake_lost()
@@ -384,10 +432,21 @@ fn bye_error(frame: Value, during_hello: bool) -> Option<Failure> {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        ops::Range,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
     use super::*;
     use crate::wire::{
         common::{AuthScheme, CoreInfo, CoreState, Principal, PrincipalKind},
         session::WelcomeTag,
+    };
+    use ade_platform::{
+        BoxFuture, EndpointAddress, InstanceGuard, IpcConnection, IpcListener, LocalIpc,
     };
     use serde_json::json;
 
@@ -445,6 +504,356 @@ mod tests {
             assert!(messages.insert(failure.error.message));
         }
     }
+
+    /// Only a held store opens by itself, so only its answer may promise that.
+    #[test]
+    fn an_unusable_store_is_promised_to_open_only_when_it_is_held() {
+        for state in [
+            "store_too_new",
+            "migration_failed",
+            "foreign",
+            "locked",
+            "unavailable",
+        ] {
+            let failure = bye_error(
+                json!({
+                    "t":"bye","code":"store_unavailable","message":"test",
+                    "reconnect_after_ms":null,"details":{"state":state}
+                }),
+                true,
+            )
+            .unwrap();
+            assert_eq!(failure.error.code, "store_unavailable");
+            assert_eq!(failure.exit, 1);
+            assert_eq!(
+                failure.hint.contains("opens it by itself"),
+                state == "locked",
+                "{state}"
+            );
+        }
+    }
+
+    /// An endpoint that some tries do not find, as while a core restarts. It waits in the test's
+    /// virtual time; the fake one waits by the real clock.
+    struct Endpoint {
+        fake: Arc<dyn LocalIpc>,
+        gone: Range<usize>,
+        tries: AtomicUsize,
+    }
+
+    impl LocalIpc for Endpoint {
+        fn address(&self) -> Result<EndpointAddress, PlatformError> {
+            self.fake.address()
+        }
+
+        fn bind(&self, guard: &InstanceGuard) -> Result<Box<dyn IpcListener>, PlatformError> {
+            self.fake.bind(guard)
+        }
+
+        fn connect(
+            &self,
+            timeout: Duration,
+        ) -> BoxFuture<'_, Result<IpcConnection, PlatformError>> {
+            Box::pin(async move {
+                if self
+                    .gone
+                    .contains(&self.tries.fetch_add(1, Ordering::Relaxed))
+                {
+                    tokio::time::sleep(timeout).await;
+                    return Err(PlatformError::Timeout {
+                        what: "test",
+                        after: timeout,
+                    });
+                }
+                self.fake.connect(timeout).await
+            })
+        }
+    }
+
+    /// A platform whose endpoint the tries in `gone` do not find, counted from 0.
+    fn endpoint_gone_for(
+        root: &std::path::Path,
+        gone: Range<usize>,
+    ) -> (Platform, Box<dyn IpcListener>, InstanceGuard) {
+        let (mut platform, _) =
+            ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root)).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let listener = platform.ipc.bind(&guard).unwrap();
+        platform.ipc = Arc::new(Endpoint {
+            fake: platform.ipc.clone(),
+            gone,
+            tries: AtomicUsize::new(0),
+        });
+        (platform, listener, guard)
+    }
+
+    fn session() -> Auth {
+        Auth {
+            scheme: AuthScheme::CliApproval,
+            proof: Some("c2Vzc2lvbg==".into()),
+        }
+    }
+
+    fn not_ready() -> String {
+        json!({
+            "t":"bye","code":"not_ready","message":"The core is starting",
+            "reconnect_after_ms":250,"details":{"retry_after_ms":100}
+        })
+        .to_string()
+    }
+
+    /// Event: a start takes longer than a command waits, as with a long migration, or the core
+    /// answers twice and is gone.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_waits_for_a_starting_core_for_thirty_seconds() {
+        for answered in [usize::MAX, 2] {
+            let root = tempfile::tempdir().unwrap();
+            let (platform, mut listener, _guard) =
+                endpoint_gone_for(root.path(), answered..usize::MAX);
+            let hellos = Arc::new(AtomicUsize::new(0));
+            let seen = hellos.clone();
+            let server = tokio::spawn(async move {
+                loop {
+                    let mut wire = Local::new(listener.accept().await.unwrap().stream);
+                    // The last hello is given up at the deadline, before its answer.
+                    if receive(&mut wire, HELLO_BYTES).await.is_some() {
+                        seen.fetch_add(1, Ordering::Relaxed);
+                        let _ = wire.send(&not_ready()).await;
+                    }
+                }
+            });
+            let started = Instant::now();
+            let failure = Client::open(&platform, session()).await.err().unwrap();
+            let waited = started.elapsed();
+            assert_eq!(failure.error.code, "not_ready");
+            assert_eq!(failure.exit, 1);
+            assert!(
+                (Duration::from_secs(30)..Duration::from_millis(30_100)).contains(&waited),
+                "{waited:?}"
+            );
+            assert!(hellos.load(Ordering::Relaxed) > 1);
+            server.abort();
+        }
+    }
+
+    /// Event: the core restarts while a command waits for it, and for a moment nothing listens.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_command_goes_through_when_the_core_restarts_meanwhile() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 1..2);
+        let server = tokio::spawn(async move {
+            let mut wire = Local::new(listener.accept().await.unwrap().stream);
+            receive(&mut wire, HELLO_BYTES).await.unwrap();
+            wire.send(&not_ready()).await.unwrap();
+
+            let mut wire = Local::new(listener.accept().await.unwrap().stream);
+            receive(&mut wire, HELLO_BYTES).await.unwrap();
+            let welcome = Welcome {
+                t: WelcomeTag::Welcome,
+                protocol: 1,
+                core: CoreInfo {
+                    version: "1".into(),
+                    instance_id: Uuid::now_v7().to_string(),
+                    installation_id: None,
+                    build: None,
+                    boot: "fixture".into(),
+                    state: CoreState::Ready,
+                    started_at: "2026-01-01T00:00:00Z".into(),
+                },
+                features: vec!["control".into()],
+                limits: crate::ipc::default_limits(),
+                principal: Principal {
+                    kind: PrincipalKind::Cli,
+                    via: AuthScheme::CliApproval,
+                    role_id: None,
+                    project_id: None,
+                    generation: None,
+                    device_id: None,
+                    set: None,
+                    session: Some("desk".into()),
+                },
+                grants: Vec::new(),
+                session: None,
+            };
+            wire.send(&serde_json::to_string(&welcome).unwrap())
+                .await
+                .unwrap();
+            let request = receive(&mut wire, HELLO_BYTES).await.unwrap();
+            assert_eq!(request["op"], "control.context");
+            let reply =
+                json!({"t":"res","id":request["id"],"ok":true,"ev":0,"result":{"role":null}});
+            wire.send(&reply.to_string()).await.unwrap();
+        });
+        let mut client = Client::open(&platform, session())
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let result = client
+            .request("control.context", json!({}), None, None, None)
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        assert_eq!(result, json!({"role":null}));
+        server.await.unwrap();
+    }
+
+    /// What a core answers an operation with, and from which second on. Until then, and to every
+    /// operation that has no answer, it says that it is starting.
+    type Ready = fn(&str) -> Option<(u64, Value)>;
+
+    /// Runs `ade` with `words`, without a session, on a core that starts as `ready` says. Gives the
+    /// command's end, how long it took and the requests in the order of their arrival.
+    async fn outside(words: &[&str], ready: Ready) -> (Result<(), Failure>, Duration, Vec<Value>) {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
+        let auth = Auth {
+            scheme: AuthScheme::CliApproval,
+            proof: None,
+        };
+        let welcome = json!({
+            "t":"welcome","protocol":1,
+            "core":{"version":"1","instance_id":Uuid::now_v7(),
+                "boot":"fixture","state":"starting",
+                "started_at":"2026-01-01T00:00:00Z"},
+            "features":["control"],"limits":crate::ipc::default_limits(),
+            "principal":{"kind":"cli","via":"cli-approval"},"grants":[]
+        })
+        .to_string();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let requests = asked.clone();
+        let started = Instant::now();
+        let server = tokio::spawn(async move {
+            // A new connection says hello while the one before it is still open.
+            loop {
+                let mut wire = Local::new(listener.accept().await.unwrap().stream);
+                let (welcome, requests) = (welcome.clone(), requests.clone());
+                tokio::spawn(async move {
+                    // The last try is given up at the deadline, at any point of it.
+                    if receive(&mut wire, HELLO_BYTES).await.is_none()
+                        || wire.send(&welcome).await.is_err()
+                    {
+                        return;
+                    }
+                    while let Some(request) = receive(&mut wire, HELLO_BYTES).await {
+                        let mut reply = json!({"t":"res","id":request["id"],"ev":0});
+                        match ready(request["op"].as_str().unwrap()) {
+                            Some((from, result)) if started.elapsed().as_secs() >= from => {
+                                reply["ok"] = json!(true);
+                                reply["result"] = result;
+                            }
+                            _ => {
+                                reply["ok"] = json!(false);
+                                reply["error"] = json!({
+                                    "code":"not_ready","message":"The core is starting",
+                                    "retryable":true,"admitted":false,
+                                    "details":{"retry_after_ms":100}
+                                });
+                            }
+                        }
+                        requests.lock().unwrap().push(request);
+                        if wire.send(&reply.to_string()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let words = words.iter().map(Into::into).collect();
+        let args = crate::cli::Args::parse(words, false)
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let mut client = Client::open(&platform, auth)
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let ended = crate::cli::commands::execute(&mut client, args).await;
+        let waited = started.elapsed();
+        server.abort();
+        let asked = asked.lock().unwrap().clone();
+        (ended.map(|_| ()), waited, asked)
+    }
+
+    /// The operations in the order of their first request.
+    fn operations(asked: &[Value]) -> Vec<&str> {
+        let mut names: Vec<_> = asked
+            .iter()
+            .map(|ask| ask["op"].as_str().unwrap())
+            .collect();
+        names.dedup();
+        names
+    }
+
+    const THIRTY_SECONDS: Range<Duration> = Duration::from_secs(30)..Duration::from_millis(30_100);
+
+    /// Event: a script writes right after adehq was started, and the start takes longer than a
+    /// write waits, as with a long migration.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_that_names_a_project_ends_as_the_same_write_without_one() {
+        let policy = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(policy.path(), "{}").unwrap();
+        let policy = policy.path().to_str().unwrap();
+        let op_id = Uuid::now_v7().to_string();
+        let write = [
+            "pick", "policy", "replace", policy, "digest", "1", "--op-id", &op_id,
+        ];
+        let named = [&write[..], &["--project", "alpha"]].concat();
+        let mut ends = Vec::new();
+        for (words, op) in [
+            (&write[..], "pick.policy.replace"),
+            (&named[..], "project.list"),
+        ] {
+            let (ended, waited, asked) = outside(words, |_| None).await;
+            let failure = ended.err().unwrap();
+            assert_eq!(failure.error.code, "unknown", "{op}");
+            assert_eq!(failure.error.details["op_id"], op_id);
+            assert!(THIRTY_SECONDS.contains(&waited), "{op}: {waited:?}");
+            assert_eq!(operations(&asked), [op]);
+            ends.push((failure.exit, json!(failure.error), failure.hint));
+        }
+        assert_eq!(ends[0], ends[1]);
+    }
+
+    /// Event: the same, and the write names a folder that the command looks up first.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_and_all_that_it_reads_first_wait_thirty_seconds_together() {
+        let words = ["worktree", "remove", "first", "--project", "alpha"];
+        let (ended, waited, asked) = outside(&words, |op| match op {
+            "project.list" => Some((10, json!({"projects":[{"id":"project","key":"alpha"}]}))),
+            "worktree.list" => Some((
+                20,
+                json!({"worktrees":[{"id":"folder","task":"first","location":"sibling"}]}),
+            )),
+            _ => None,
+        })
+        .await;
+        let failure = ended.err().unwrap();
+        assert_eq!(failure.error.code, "unknown");
+        assert_eq!(failure.exit, 5);
+        assert!(THIRTY_SECONDS.contains(&waited), "{waited:?}");
+        assert_eq!(
+            operations(&asked),
+            ["project.list", "worktree.list", "worktree.remove"]
+        );
+        for ask in asked.iter().filter(|ask| ask["op"] == "worktree.remove") {
+            assert_eq!(ask["op_id"], failure.error.details["op_id"]);
+        }
+    }
+
+    /// Event: the same with a write that has no operation id, so nobody could look up whether a
+    /// second one ran too.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_without_an_operation_id_waits_to_be_sent_and_goes_once() {
+        let words = ["role", "keep", "dev", "--project", "alpha"];
+        let (ended, waited, asked) = outside(&words, |op| match op {
+            "project.list" => Some((10, json!({"projects":[{"id":"project","key":"alpha"}]}))),
+            "role.list" => Some((20, json!({"roles":[{"id":"role","key":"dev"}]}))),
+            _ => None,
+        })
+        .await;
+        let failure = ended.err().unwrap();
+        assert_eq!(failure.error.code, "not_ready");
+        assert_eq!(failure.exit, 1);
+        assert_eq!(waited.as_secs(), 20);
+        let sent = asked.iter().filter(|ask| ask["op"] == "role.keep").count();
+        assert_eq!(sent, 1);
+    }
+
     #[tokio::test]
     async fn lost_write_reply_and_revoked_bye_replay_the_identical_request() {
         let root = tempfile::tempdir().unwrap();

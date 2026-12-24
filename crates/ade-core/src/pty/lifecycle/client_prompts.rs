@@ -67,13 +67,6 @@ pub(crate) fn client_prompts(
         let planned = managed_plan::read(&store, &args.project_id)?.is_some();
         (role, cwd, managed, planned)
     };
-    // Codex goes on with the permission saved in the session, whatever its settings say.
-    let resumed = role.as_ref().and_then(|role| role.session.as_ref());
-    if resumed.is_some_and(|session| session.client == AccountClient::Codex)
-        && args.client == AccountClient::Codex
-    {
-        return told(ClientPrompts::Unknown);
-    }
     let (client, account_id) = if args.account_id.is_some() || !planned {
         (args.client, args.account_id.clone())
     } else {
