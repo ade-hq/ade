@@ -6,6 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { nightTag } from "./browser-shards.mjs";
 
 const engines = { webkit: "WebKit", chromium: "Chromium" };
 export const mostJobs = 3;
@@ -132,13 +133,19 @@ export function planJobs(counted) {
 
 /**
  * The specs that have cases in each engine, with the number of those cases, from
- * the report of `playwright test --list`. A tag leaves a case out of one engine;
- * a file without a case in any engine is broken.
+ * the report of `playwright test --list`. A tag leaves a case out of one engine,
+ * or out of WebKit until the night run; a file without a case in any engine is
+ * broken.
  */
 export function countCases(report, specs) {
+  // The report writes a tag without its @.
+  const waits = (tags = [], engine) =>
+    engine === "webkit" && tags.some((tag) => `@${tag}` === nightTag);
   const count = (suite, engine) =>
-    (suite.specs ?? []).filter(({ tests }) =>
-      tests.some(({ projectName }) => projectName === engine),
+    (suite.specs ?? []).filter(
+      ({ tests, tags }) =>
+        !waits(tags, engine) &&
+        tests.some(({ projectName }) => projectName === engine),
     ).length +
     (suite.suites ?? []).reduce((sum, inner) => sum + count(inner, engine), 0);
   const counted = Object.fromEntries(

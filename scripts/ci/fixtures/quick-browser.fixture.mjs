@@ -113,6 +113,23 @@ test("each engine counts its own cases and leaves out a file without one", () =>
   assert.match(text, /\| Chromium \|.*\| 3 \|/);
 });
 
+test("a case that WebKit leaves to the night run counts in Chromium alone", () => {
+  const atNight = { ...everywhere, tags: ["nightly-webkit"] };
+  const report = {
+    suites: [
+      { file: "mixed.spec.ts", specs: [{ ...everywhere, tags: [] }, atNight] },
+      { file: "night.spec.ts", specs: [atNight] },
+    ],
+  };
+  assert.deepEqual(
+    countCases(report, ["ui/e2e/mixed.spec.ts", "ui/e2e/night.spec.ts"]),
+    {
+      webkit: [spec("mixed", 1)],
+      chromium: [spec("mixed", 2), spec("night", 1)],
+    },
+  );
+});
+
 test("files of one engine start no job in the other", () => {
   const { rows } = planJobs({ webkit: [spec("looks", 3)], chromium: [] });
   assert.deepEqual(

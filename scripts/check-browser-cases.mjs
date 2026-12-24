@@ -16,6 +16,9 @@
 //
 // - Plain logic and words go to Vitest.
 //
+// Older cases have the tag "@nightly-webkit": Chromium runs them every time, and
+// WebKit only in the night run of main. A new case chooses its one engine.
+//
 // Only what a branch adds is judged, against its merge base with main, so the
 // cases that exist need no list of exceptions. Whether a reason is true is for
 // the reviewer: all new reasons are printed together. The check only reports,
@@ -34,6 +37,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { nightTag } from "./ci/browser-shards.mjs";
 
 const engines = { webkit: "WebKit", chromium: "Chromium" };
 const kinds = {
@@ -238,7 +242,7 @@ export function countByEngine(cases) {
   );
 }
 
-export function summary({ findings, before, after, failed }) {
+export function summary({ findings, before, after, failed, night = 0 }) {
   const cell = (text) => text.replaceAll("|", "\\|");
   const row = (...cells) => `| ${cells.map(cell).join(" | ")} |`;
   const place = ({ file, line }) => `\`${file}:${line}\``;
@@ -246,7 +250,11 @@ export function summary({ findings, before, after, failed }) {
   for (const [engine, name] of Object.entries(engines)) {
     const change = after[engine] - before[engine];
     lines.push(
-      `- ${name}: ${after[engine]} cases, ${change < 0 ? "" : "+"}${change} in this change`,
+      `- ${name}: ${after[engine]} cases, ${change < 0 ? "" : "+"}${change} in this change${
+        engine === "webkit" && night
+          ? `; ${night} of them only in the night run of main`
+          : ""
+      }`,
     );
   }
   const judged = findings.filter((finding) => advice(finding));
@@ -365,6 +373,7 @@ function run([base, commit]) {
       before: countByEngine(before.cases),
       after: countByEngine(after.cases),
       failed,
+      night: after.cases.filter(({ tags }) => tags.includes(nightTag)).length,
     };
     const text = summary(result);
     console.log(text);
