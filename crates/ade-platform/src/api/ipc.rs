@@ -31,6 +31,21 @@ pub trait LocalIpc: Send + Sync {
     /// Client side (the desktop bridge, later the CLI). Retries a missing or busy endpoint with backoff
     /// until `timeout`, then checks the server (2.4).
     fn connect(&self, timeout: Duration) -> BoxFuture<'_, Result<IpcConnection, PlatformError>>;
+    /// Blocking, one OS call. Whether every connection this endpoint accepted from `pid`, and
+    /// that is still open, came from the process that holds `pid` now (control 3.3). macOS
+    /// compares the pid version of each connection's audit token with the live process's; a
+    /// gone process answers `false`. Other systems answer `true`.
+    fn same_peer_process(&self, _pid: u32) -> bool {
+        true
+    }
+    /// Blocking, bounded by 1 s. Whether the line of `pid` and its parents belongs to one of the
+    /// owner's callers (control 3.3): on macOS it runs this installation's desktop program,
+    /// reaches the core's own process, or reaches `launchd` through a process `launchd` started.
+    /// The core asks it only for a peer outside every role tab. A failed read answers `false`.
+    /// Other systems answer `true`.
+    fn reaches_owner(&self, _pid: u32) -> bool {
+        true
+    }
 }
 
 pub trait IpcListener: Send {
@@ -54,7 +69,7 @@ pub struct PeerIdentity {
     /// Already checked equal to `ProcessSupervisor::current_user()`; exposed so the core can show and
     /// compare it without an OS call of its own.
     pub user: UserId,
-    /// Linux and Windows: always. macOS: when LOCAL_PEERPID answers. For display and audit only.
+    /// Linux and Windows: always. macOS: when the audit token answers. For display and audit only.
     pub pid: Option<u32>,
 }
 

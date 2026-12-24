@@ -293,6 +293,38 @@ impl Tree {
         (members, finished && stats.finished)
     }
 
+    /// Blocking, bounded by 1 s. Control 3.3: `pid` is inside when it, or one of its parents, is
+    /// the root, a process of the root's session, or a process started with every one of
+    /// `variables`, and every process on that line started no earlier than the root. A failed
+    /// read of the variables finds nothing. `None`: `pid` is gone or a zombie, a parent was reused
+    /// during the walk, or the walk passed its bound.
+    fn contains(&self, pid: u32, variables: &[(&str, &str)]) -> Option<bool> {
+        let root = self.identity.pid;
+        let deadline = Instant::now() + MEMBERS_BOUND;
+        let mut current = ProcInfo::read(pid).ok().filter(|info| info.alive)?;
+        loop {
+            if current.started < self.started {
+                return Some(false);
+            }
+            if (current.pid == root && current.started == self.started)
+                || current.in_session(root)
+                || started_with(current.pid, variables)
+            {
+                return Some(true);
+            }
+            if current.parent <= 1 || Instant::now() >= deadline {
+                return (current.parent <= 1).then_some(false);
+            }
+            let parent = ProcInfo::read(current.parent).ok()?;
+            // A parent younger than its child holds a pid that its real parent gave up
+            // during the walk.
+            if parent.started > current.started {
+                return None;
+            }
+            current = parent;
+        }
+    }
+
     /// `NoneFound` becomes `SessionEmpty` only by the proof of platform.md 1.5.1, finished by
     /// `deadline`. macOS never reports `Empty`: a process that left the session while no check saw
     /// it is outside the proof (platform.md 1.5.1, "The scope of `SessionEmpty`"). A detached
@@ -727,6 +759,14 @@ impl ProcessTree for ProcessHandle {
         &self.tree.containment
     }
 
+    fn contains(&self, pid: u32) -> Option<bool> {
+        self.tree.contains(pid, &[])
+    }
+
+    fn contains_started_with(&self, pid: u32, variables: &[(&str, &str)]) -> Option<bool> {
+        self.tree.contains(pid, variables)
+    }
+
     fn members(&self) -> Result<Members, PlatformError> {
         let (mut members, _) = self.tree.snapshot(Instant::now() + MEMBERS_BOUND);
         members.sort_unstable_by_key(|info| info.pid);
@@ -1029,6 +1069,22 @@ impl ProcessSupervisor for Host {
         // SAFETY: getuid has no preconditions and cannot fail.
         UserId::Uid(unsafe { libc::getuid() })
     }
+}
+
+/// Control 3.3: whether `pid` was started with every one of `variables`. None asked, or a
+/// failed read, is `false`: the variables only find a process of a tab.
+fn started_with(pid: u32, variables: &[(&str, &str)]) -> bool {
+    if variables.is_empty() {
+        return false;
+    }
+    let Some(found) = start_variables(pid) else {
+        return false;
+    };
+    variables.iter().all(|&(name, value)| {
+        found
+            .iter()
+            .any(|(found_name, found_value)| found_name == name && found_value == value)
+    })
 }
 
 /// Both of `TERMINAL_VARIABLES` with their values from the launch, or `None` when one is missing.

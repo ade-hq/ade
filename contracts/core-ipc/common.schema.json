@@ -5515,7 +5515,7 @@
     "control_approval_updated_data": {"type":"object","required":["approval"],"properties":{"approval":{"$ref":"#/$defs/ControlApproval"}},"additionalProperties":false},
     "control_session_updated_data": {"type":"object","required":["session","ended"],"properties":{"session":{"$ref":"#/$defs/ControlSession"},"ended":{"type":"boolean"}},"additionalProperties":false},
     "ControlPermissionReason": {"enum":["not_in_set","outside_scope","self","owner_only","capability_required","ui_confirmation_required","sandbox_set_by_owner","sandbox_set_by_other"]},
-    "ControlAuthenticationReason": {"enum":["capability_unknown","capability_required","session_unknown","peer_gone","control_unavailable"]},
+    "ControlAuthenticationReason": {"enum":["capability_unknown","capability_required","session_unknown","peer_gone","peer_unidentified","control_unavailable"]},
     "ControlApprovalInvalidReason": {"enum":["pending","denied","expired","used","mismatch","terms_changed","unknown"]},
     "ControlNotIdleReason": {"enum":["working","draft_possible","needs_owner","no_source"]},
     "ControlUnavailableCause": {"enum":["no_containment","platform"]},

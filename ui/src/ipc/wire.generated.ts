@@ -8818,6 +8818,7 @@ export type Common_ControlAuthenticationReason =
   | "capability_required"
   | "session_unknown"
   | "peer_gone"
+  | "peer_unidentified"
   | "control_unavailable";
 
 export type Common_ControlApprovalInvalidReason =
