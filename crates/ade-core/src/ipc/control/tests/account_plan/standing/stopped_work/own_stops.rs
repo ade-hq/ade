@@ -9,15 +9,16 @@ const REMOVED: &str = "adehq stopped it: its account was taken out of the projec
                        It does not go on by itself.";
 
 /// A worker on the first account, with a task and with its turn over.
-struct Worker {
+pub(super) struct Worker {
+    pub(super) started: Value,
     terminal: Value,
-    work: Work,
+    pub(super) work: Work,
     launch: Launch,
     peer: Client,
 }
 
 impl Worker {
-    async fn idle(core: &Core, owner: &mut Client, pair: &Pair) -> Self {
+    pub(super) async fn idle(core: &Core, owner: &mut Client, pair: &Pair) -> Self {
         let worker = Self::verified(core, owner, pair).await;
         worker.stands(core).await
     }
@@ -29,8 +30,10 @@ impl Worker {
             .await;
         let work = lead.gives(&started).await;
         let terminal = started["terminal"].clone();
+        counted(&launch);
         let peer = verified_claude(core, &terminal, &launch, false).await;
         Self {
+            started,
             terminal,
             work,
             launch,
@@ -48,6 +51,21 @@ impl Worker {
         payload["session_id"] = json!(self.launch.session);
         hook(&mut self.peer, &self.terminal, event, payload).await;
     }
+}
+
+/// The answer in the session's record says what it used. Without that the project's share is unknown,
+/// and an unknown share stops nobody (accounts.md 4.4).
+fn counted(launch: &Launch) {
+    let path = transcript(launch);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let answer = &mut lines[1]["message"];
+    answer["id"] = json!("answer");
+    answer["usage"] = json!({"input_tokens": 100, "output_tokens": 100});
+    fs::write(path, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
 }
 
 fn ceiling(core: &Core, account: &Account, percent: u8) {
@@ -89,6 +107,13 @@ async fn told_once_for_good(
     work.told_once(core, &record, &notice);
 }
 
+#[track_caller]
+fn told_nothing(core: &Core, work: &Work) {
+    let told = work.told(core);
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(work.ended(core), Value::Null);
+}
+
 /// Event: the person keeps a part of the subscription for themselves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_stopped_at_the_ceiling_of_its_account_is_told_once() {
@@ -106,6 +131,93 @@ async fn an_agent_stopped_at_the_ceiling_of_its_account_is_told_once() {
         let told = (CEILING, Some(reset));
         told_once_for_good(&mut core, &worker.terminal, &worker.work, record, told).await;
     }
+}
+
+/// Only the core's own recovery is a promise: an integrated duty decides for itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_recovery_brings_back_after_the_reset_is_told_as_one_that_goes_on() {
+    for by_the_core in [true, false] {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = Worker::idle(&core, &mut owner, &pair).await;
+        let recovery = json!({"role_id": worker.started["role"]["id"], "on_reboot": false,
+            "on_reset": true, "on_crash": false, "authority": "ade", "expect_revision": 0});
+        ok(&owner.req("role.recovery.set", recovery).await);
+        if !by_the_core {
+            let duty = "UPDATE role_recovery SET authority = 'duty'";
+            assert_eq!(core.db().execute(duty, []).unwrap(), 1);
+        }
+        nowhere_to_go(&core, &pair, false, None);
+        ceiling(&core, &pair.first, 50);
+        let reset = now() + 60 * MINUTE;
+        pair.first.reading(&core, 60, reset);
+        check_gates(&core, &pair.project);
+        let mut record =
+            json!({"reason": "gate_stop", "evidence": "adapter_state", "gate": "ceiling"});
+        let mut what = CEILING.to_owned();
+        if by_the_core {
+            record["goes_on"] = json!(true);
+            what.push_str(" It goes on by itself after the reset.");
+        }
+        let told = (what.as_str(), Some(reset));
+        told_once_for_good(&mut core, &worker.terminal, &worker.work, record, told).await;
+        assert_no_launch(&core);
+    }
+}
+
+/// An order is somebody's own decision. A bound that is reached afterwards adds nothing to it, and
+/// neither does the next start of the core.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_somebody_stopped_or_started_again_is_not_told_as_stopped() {
+    for order in ["agent.stop", "agent.relaunch"] {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = Worker::idle(&core, &mut owner, &pair).await;
+        nowhere_to_go(&core, &pair, false, None);
+        let mut args = stop(&worker.started);
+        if order == "agent.relaunch" {
+            args["session"] = json!("resume");
+        }
+        ok(&owner.mutation(order, args, Uuid::now_v7()).await);
+        stopped(&core, &worker.terminal).await;
+        if order == "agent.relaunch" {
+            assert_eq!(last_launch(&core).session, worker.launch.session);
+        }
+        ceiling(&core, &pair.first, 50);
+        pair.first.reading(&core, 60, now() + 60 * MINUTE);
+        check_gates(&core, &pair.project);
+        two_looks(&core).await;
+        told_nothing(&core, &worker.work);
+        if order == "agent.stop" {
+            core.restart();
+            two_looks(&core).await;
+            told_nothing(&core, &worker.work);
+        }
+    }
+}
+
+/// The core answers its own stop with a start on the other account: nobody has to do anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_the_core_moves_on_is_not_told_as_stopped() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    ceiling(&core, &pair.first, 50);
+    pair.first.reading(&core, 60, now() + 60 * MINUTE);
+    check_gates(&core, &pair.project);
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &worker.launch);
+    let current = json!({"id": worker.terminal["id"], "generation": 2});
+    let _peer = verified_claude(&core, &current, &next, true).await;
+    wait("the end of the move", || {
+        (move_states(&core, &worker.terminal) == ["done"]).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    told_nothing(&core, &worker.work);
 }
 
 /// Event: two projects share one subscription, and this one has used its part.
