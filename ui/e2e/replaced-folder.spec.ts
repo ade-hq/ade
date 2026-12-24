@@ -154,6 +154,8 @@ const limits: Common_usage_limits_result = {
 
 interface Bridge {
   calls: { op: string; args: unknown }[];
+  /** The core refuses the next press. */
+  refusing: boolean;
 }
 
 type Setup = FixtureBuild & {
@@ -221,7 +223,7 @@ function coreBridge(setup: Setup) {
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
-  const bridge: Bridge = { calls: [] };
+  const bridge: Bridge = { calls: [], refusing: false };
   /** The folder is the account's own from now on, for both pages. */
   const take = (id: string) => {
     const account = setup.accounts.find((row) => row.id === id)!;
@@ -270,7 +272,9 @@ function coreBridge(setup: Setup) {
       case "account.client_icons":
         return { icons: [] };
       case "account.check_sign_in":
-        return take(args.account_id!);
+        if (!bridge.refusing) return take(args.account_id!);
+        bridge.refusing = false;
+        return undefined;
       case "usage.limits":
         return setup.limits;
     }
@@ -400,7 +404,16 @@ test("a replaced folder is named on both pages and taken by one press", async ({
   await codex.getByRole("button", { name: "Убрать эту запись" }).click();
   await expect(codex.getByRole("button", { name: "Да, убрать" })).toBeVisible();
 
-  await claude.getByRole("button", { name: "Это тот же аккаунт" }).click();
+  // A refused press leaves the offer, and the focus on its button.
+  const same = claude.getByRole("button", { name: "Это тот же аккаунт" });
+  await page.evaluate(() => {
+    (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.refusing = true;
+  });
+  await same.click();
+  await expect(claude.getByRole("alert")).toBeVisible();
+  await expect(same).toBeFocused();
+
+  await same.click();
   await expect(claude.locator(".account-chip")).toHaveText("Вход выполнен");
   await expect(claude.locator(".accounts-changed")).toHaveCount(0);
   await expect(claude).toBeFocused();
@@ -409,9 +422,8 @@ test("a replaced folder is named on both pages and taken by one press", async ({
       ({ op }) => op === "account.check_sign_in",
     ),
   );
-  expect(asked.map(({ args }) => args)).toEqual([
-    { account_id: claudeId, same_account: true },
-  ]);
+  const press = { account_id: claudeId, same_account: true };
+  expect(asked.map(({ args }) => args)).toEqual([press, press]);
 
   await page.goBack();
   await expect(row).toContainText("34");

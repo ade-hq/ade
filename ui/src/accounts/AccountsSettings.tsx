@@ -375,6 +375,7 @@ function AccountItem(props: {
   const terminalHeading = createUniqueId();
   let heading: HTMLHeadingElement | undefined;
   let accountRow: HTMLLIElement | undefined;
+  let sameButton: HTMLButtonElement | undefined;
   const rowId = () => accountSettingsId(account().id);
   onSettled(() => {
     if (location.hash !== `#${rowId()}`) return;
@@ -520,7 +521,13 @@ function AccountItem(props: {
       const row = await props.actions.sameAccount(account().id);
       signedOut = row.sign_in.state === "signed_out";
     });
-    if (!taken) return;
+    if (!taken) {
+      // The button lost the focus while it was disabled.
+      onSettled(() => {
+        (sameButton?.isConnected ? sameButton : accountRow)?.focus();
+      });
+      return;
+    }
     // Only the sign-in is left then, so its button stands in the open.
     if (signedOut) {
       setOpenedFromLink(true);
@@ -652,6 +659,7 @@ function AccountItem(props: {
             </Show>
             <button
               type="button"
+              ref={(element) => (sameButton = element)}
               class={otherPerson() ? "quiet" : "primary"}
               disabled={action.running()}
               onClick={() => void takeFolder()}
