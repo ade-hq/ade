@@ -1,9 +1,12 @@
 //! Core lifetime rows of 9.3 (contract 3).
 
-use std::time::{Duration, Instant};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::time::{Duration, Instant, SystemTime};
 
 use ade_platform::{
-    Autostart, IfCoreRunning, Installed, InstancePhase, STOP_EXTRA, StartWait, Started, Stopped,
+    Autostart, CORE_LOG_LIMIT, IfCoreRunning, Installed, InstancePhase, STOP_EXTRA, StartWait,
+    Started, Stopped,
 };
 
 use super::harness::{CoreStart, Env, SLACK, TestCore, WAIT, runtime, wait_until};
@@ -207,6 +210,78 @@ pub fn lifetime_start_idempotent(env: &Env) {
     }
     env.kill_core(&late);
     env.platform.lifetime.uninstall().expect("uninstall");
+}
+
+/// What a start leaves of the `core.log` it gives the core (logging.md 2.5). The fixture core writes
+/// nothing there. For native platforms only: the fakes have no log. The file is read through a
+/// handle from before the start, which would show the old file if a new one took its place.
+pub fn lifetime_core_log_bounded(env: &Env) {
+    fn read(log: &mut File) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        log.rewind().expect("rewind the log");
+        log.read_to_end(&mut bytes).expect("read the log");
+        bytes
+    }
+    let paths = &env.platform.paths;
+    let lifetime = &env.platform.lifetime;
+    let path = paths.dirs().logs.join("core.log");
+    lifetime.install(&env.fixture).expect("install");
+    let start = || {
+        let started = lifetime.start(StartWait::ServiceReady(WAIT));
+        let stopped = lifetime.stop(Duration::from_secs(10));
+        started.expect("start");
+        assert_eq!(stopped.expect("stop"), Stopped::Graceful);
+    };
+
+    assert!(!path.exists());
+    start();
+    let mut log = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("the first start makes the log");
+    assert_eq!(log.metadata().expect("the log").len(), 0);
+
+    const LINE: usize = 64;
+    let limit = usize::try_from(CORE_LOG_LIMIT).expect("a limit that fits memory");
+    let mut old = Vec::with_capacity(limit + LINE);
+    for number in 0..limit / LINE {
+        writeln!(old, "{number:063}").expect("a line of 64 bytes");
+    }
+    assert_eq!(old.len(), limit);
+    log.write_all(&old).expect("fill the log to its limit");
+    log.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .expect("date the log");
+    let before = log.metadata().expect("the log");
+    start();
+    let after = log.metadata().expect("the log");
+    assert!(read(&mut log) == old, "a log at its limit changed");
+    assert_eq!(
+        after.modified().expect("a time"),
+        before.modified().expect("a time"),
+        "a log at its limit was written"
+    );
+
+    old.extend_from_slice(b"the newest line\n");
+    log.seek(SeekFrom::End(0)).expect("the end of the log");
+    log.write_all(b"the newest line\n").expect("pass the limit");
+    start();
+    let kept = read(&mut log);
+    let half = limit / 2;
+    assert!(
+        kept.len() <= half && kept.len() + LINE > half,
+        "{} bytes stay of {}",
+        kept.len(),
+        old.len()
+    );
+    let gone = old.len() - kept.len();
+    assert!(old[gone..] == kept, "other lines than the newest stay");
+    assert_eq!(old[gone - 1], b'\n', "the log begins inside a line");
+    assert_eq!(
+        log.metadata().expect("the log").permissions(),
+        before.permissions()
+    );
+    lifetime.uninstall().expect("uninstall");
 }
 
 pub fn lifetime_stop_graceful_then_forced(env: &Env) {
