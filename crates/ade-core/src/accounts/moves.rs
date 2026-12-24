@@ -457,10 +457,7 @@ impl Service {
         if view.home.state != HomeState::Ok {
             return Err((false, "home"));
         }
-        if matches!(
-            view.sign_in.state,
-            SignInState::SignedOut | SignInState::Expired
-        ) {
+        if matches!(view.sign_in.state, SignInState::SignedOut) {
             return Err((false, "sign_in"));
         }
         if !non_metered(row) {

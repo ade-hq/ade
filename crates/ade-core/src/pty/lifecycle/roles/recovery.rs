@@ -1345,10 +1345,7 @@ impl Manager {
                     Some("metered")
                 }
                 Some(account)
-                    if matches!(
-                        account.account.sign_in.state,
-                        SignInState::SignedOut | SignInState::Expired
-                    ) =>
+                    if matches!(account.account.sign_in.state, SignInState::SignedOut) =>
                 {
                     Some("sign_in")
                 }

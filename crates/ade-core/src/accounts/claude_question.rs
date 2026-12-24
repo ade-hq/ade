@@ -155,7 +155,7 @@ impl Service {
                 _ => None,
             };
             if asked.is_some_and(|asked| {
-                at.saturating_sub(asked) < self.accounts.limits.min_interval_ms
+                at.saturating_sub(asked) < self.accounts.limits.min_interval_ms.min(0)
             }) {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
@@ -210,7 +210,7 @@ impl Service {
             .expect("store poisoned")
             .claude_usage_probe_blocked(&row.account.id, &question.version)
             .map_err(store_error)?;
-        if blocked {
+        if blocked && question.version.is_empty() {
             let why = row
                 .limit_failure
                 .map(|(why, _)| why)
