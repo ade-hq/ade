@@ -29,12 +29,56 @@ mod read {
 #[cfg(test)]
 mod tests {
     use std::{
+        alloc::{GlobalAlloc, Layout, System},
         fmt::Write as _,
         num::NonZeroU16,
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
         time::{Duration, Instant},
     };
 
     use crate::{after, before, wire::common::Size};
+
+    /// Bytes the program holds, and the most it held since `PEAK` was set.
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+    static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+    struct Counting;
+
+    impl Counting {
+        fn add(bytes: usize) {
+            let live = LIVE.fetch_add(bytes, Relaxed) + bytes;
+            PEAK.fetch_max(live, Relaxed);
+        }
+    }
+
+    // SAFETY: every call goes to the system allocator unchanged.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            Self::add(layout.size());
+            // SAFETY: the caller's promises are the system allocator's.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            LIVE.fetch_sub(layout.size(), Relaxed);
+            // SAFETY: as above.
+            unsafe { System.dealloc(pointer, layout) }
+        }
+
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            LIVE.fetch_sub(layout.size(), Relaxed);
+            Self::add(size);
+            // SAFETY: as above.
+            unsafe { System.realloc(pointer, layout, size) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    fn mib(bytes: usize) -> String {
+        format!("{:.1}", bytes as f64 / 1024.0 / 1024.0)
+    }
 
     const LINES: usize = 10_000;
     const LIMIT: usize = 2 * 1024 * 1024;
@@ -95,49 +139,44 @@ mod tests {
         )
     }
 
-    fn resident() -> usize {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        let line = status
-            .lines()
-            .find(|line| line.starts_with("VmRSS"))
-            .unwrap();
-        line.split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse::<usize>()
-            .unwrap()
-            / 1024
-    }
-
     macro_rules! measure {
-        ($report:ident, $version:ident, $size:expr, $output:expr) => {{
+        ($report:ident, $version:ident, $size:expr, $lines:expr, $output:expr) => {{
             let size = $size;
+            let lines: usize = $lines;
             let output: &str = $output;
             let (mut first, mut again) = (Vec::new(), Vec::new());
             let (mut replay, mut memory) = (Vec::new(), String::new());
             for round in 0..ROUNDS {
-                let mut screen = $version::Screen::new(size, LINES);
+                let empty = LIVE.load(Relaxed);
+                let mut screen = $version::Screen::new(size, lines);
                 screen.render(0, output.len() as u64, output.as_bytes(), size);
-                let filled = resident();
+                let filled = LIVE.load(Relaxed);
+                PEAK.store(filled, Relaxed);
                 let start = Instant::now();
-                replay = screen.snapshot(LINES, LIMIT);
+                let sent = screen.snapshot(lines, LIMIT);
                 first.push(start.elapsed());
                 if round == 0 {
-                    memory = format!("{filled} to {} MiB", resident());
+                    memory = format!(
+                        "holds {} MiB, at most {} more while it runs, {} more for good",
+                        mib(filled - empty),
+                        mib(PEAK.load(Relaxed) - filled),
+                        mib(LIVE.load(Relaxed).saturating_sub(filled + sent.capacity())),
+                    );
                 }
+                replay = sent;
                 let start = Instant::now();
-                std::hint::black_box(screen.snapshot(LINES, LIMIT));
+                std::hint::black_box(screen.snapshot(lines, LIMIT));
                 again.push(start.elapsed());
             }
             let mut view = vt100::Parser::new(
                 NonZeroU16::new(size.rows).unwrap(),
                 NonZeroU16::new(size.cols).unwrap(),
-                4 * LINES,
+                4 * lines,
             );
             view.process(&replay);
             writeln!(
                 $report,
-                "  {:6} {:>8} bytes, {:>5} rows of history, first {} ms, again {} ms, resident {memory}",
+                "  {:6} {:>8} bytes, {:>5} rows of history, first {} ms, again {} ms, {memory}",
                 stringify!($version),
                 replay.len(),
                 view.screen().scrollback_len(),
@@ -148,27 +187,61 @@ mod tests {
         }};
     }
 
+    /// The copy of a screen with its history, by itself.
+    fn copy(size: Size, lines: usize, output: &str) -> String {
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(size.rows).unwrap(),
+            NonZeroU16::new(size.cols).unwrap(),
+            lines,
+        );
+        parser.process(output.as_bytes());
+        let mut times = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..ROUNDS {
+            let held = LIVE.load(Relaxed);
+            let start = Instant::now();
+            let copy = std::hint::black_box(parser.screen().clone());
+            times.push(start.elapsed());
+            bytes = LIVE.load(Relaxed) - held;
+            drop(copy);
+        }
+        format!("the copy alone {} ms, {} MiB", millis(times), mib(bytes))
+    }
+
     #[test]
     fn measure_the_snapshot_before_and_after() {
-        let mut report = String::new();
+        let machine = std::fs::read_to_string("/proc/cpuinfo").unwrap();
+        let machine = machine
+            .lines()
+            .find(|line| line.starts_with("model name"))
+            .unwrap_or("unknown machine");
+        let mut report = format!("{machine}\n");
         type Line = fn(usize, usize) -> String;
-        for (name, cols, line) in [
-            ("plain, 200 columns", 200, plain as Line),
-            ("build log, 200 columns", 200, log),
-            ("diff on a background, 200 columns", 200, diff),
-            ("every word coloured, 200 columns", 200, dense),
-            ("every word coloured, 120 columns", 120, dense),
+        for (name, cols, lines, line) in [
+            ("plain, 200 columns", 200, LINES, plain as Line),
+            ("plain, 200 columns", 200, 1_000, plain),
+            ("build log, 200 columns", 200, LINES, log),
+            ("diff on a background, 200 columns", 200, LINES, diff),
+            ("every word coloured, 200 columns", 200, LINES, dense),
+            ("every word coloured, 200 columns", 200, 1_000, dense),
+            ("every word coloured, 120 columns", 120, LINES, dense),
         ] {
-            let output: String = (0..LINES + 49)
+            let output: String = (0..lines + 49)
                 .map(|number| line(number, cols) + "\r\n")
                 .collect();
             let size = Size {
                 cols: cols as u16,
                 rows: 50,
             };
-            writeln!(report, "{name}: {} bytes printed", output.len()).unwrap();
-            measure!(report, after, size, &output);
-            measure!(report, before, size, &output);
+            writeln!(
+                report,
+                "{name}, {lines} lines: {} bytes printed, {}",
+                output.len(),
+                copy(size, lines, &output)
+            )
+            .unwrap();
+            measure!(report, after, size, lines, &output);
+            measure!(report, before, size, lines, &output);
         }
         // Red on purpose: a green test keeps its output to itself.
         panic!("ADE-462 measurement\n{report}");
