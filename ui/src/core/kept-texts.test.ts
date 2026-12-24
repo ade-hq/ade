@@ -9,7 +9,13 @@ import {
   keptAnswers,
 } from "../dialogue/kept-answers";
 import { boardDraft } from "../team/board";
-import { keepNewTask, keptNewTask, newTaskWasOpen } from "../team/kept-task";
+import {
+  isChanged,
+  keepNewTask,
+  keptNewTask,
+  newTaskWasOpen,
+} from "../team/kept-task";
+import { createKeptForms } from "./kept-forms";
 import { createReplaceDraft } from "./start-draft";
 
 /** As the browser's: the stored keys are the object's own. */
@@ -112,10 +118,14 @@ function load(form: string, session: string | null, projectId = "one") {
         model: "",
         effort: "",
       }));
-      draft.keep(() => ({
-        generation: Number(form.slice(form.lastIndexOf(":") + 1)),
-        session,
-      }));
+      draft.keep(
+        () => ({
+          generation: Number(form.slice(form.lastIndexOf(":") + 1)),
+          session,
+        }),
+        // The agent's note is asked for until somebody says otherwise.
+        (values) => ({ ...values, note: values.note ?? true }),
+      );
       return fields;
     };
     const fields = draft.isOpen(form, session) ? show() : undefined;
@@ -191,7 +201,48 @@ test("a form opened anew starts empty and takes the place of the kept one", () =
   const { draft, fields } = openForm("terminals:other:1", "t");
   expect(fields.ownerNote[0]()).toBe("");
   expect(draft.profile.language[0]()).toBeUndefined();
-  expect(Object.keys(stored)).toEqual([
-    "ade.replaceForm.v1.one.terminals:other",
-  ]);
+  expect(Object.keys(stored)).toEqual([]);
+});
+
+test("a form that was opened and stands as it opened is not stored", () => {
+  const keeps = (kept: boolean) => {
+    flush();
+    expect(Object.keys(stored)).toHaveLength(kept ? 1 : 0);
+  };
+  const { draft, fields, leave } = openForm("terminals:role:1", "s");
+  keeps(false);
+  fields.note[1](false);
+  keeps(true);
+  // Set by hand now, and yet the form shows what it opened with.
+  fields.note[1](true);
+  keeps(false);
+  draft.profile.language[1](null);
+  keeps(true);
+  draft.profile.language[1](undefined);
+  fields.account[1]("b");
+  flush();
+  leave();
+  // The page loaded again still knows what the form had opened with.
+  const again = load("terminals:role:1", "s");
+  keeps(true);
+  again.fields?.account[1]("a");
+  keeps(false);
+
+  const { role } = createRoot(() => createKeptForms("one"));
+  role.opened[1](true);
+  keeps(false);
+  role.task[1]("Check the export");
+  keeps(true);
+  role.task[1](null);
+  keeps(false);
+
+  const opened = boardDraft();
+  expect(isChanged({ ...opened }, opened)).toBe(false);
+  expect(isChanged({ ...opened, status: "in_progress" }, opened)).toBe(true);
+  expect(
+    isChanged(
+      { ...opened, assignees: [{ kind: "person", id: "p", name: "Ann" }] },
+      opened,
+    ),
+  ).toBe(true);
 });

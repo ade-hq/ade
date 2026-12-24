@@ -27,7 +27,7 @@ import {
 } from "./board";
 import { TeamBack } from "./parts";
 import { createAnswerView } from "../core/parts";
-import { keepNewTask, keptNewTask, type Unsaved } from "./kept-task";
+import { isChanged, keepNewTask, keptNewTask, type Unsaved } from "./kept-task";
 import type { TeamSession } from "./session";
 import { completedSprintForDoneTask, sprintOptions } from "./sprints";
 import { isClosed, type Task } from "./team-source";
@@ -106,10 +106,17 @@ export function BoardTaskForm(props: {
       sprint: sprint(),
       assignees: assignees(),
     };
-    return person().trim() ||
-      (["title", "body", "labels", "pullRequest"] as const).some(
-        (field) => draft[field] !== initial[field],
-      )
+    const changed =
+      newIn === undefined
+        ? (["title", "body", "labels", "pullRequest"] as const).some(
+            (field) => draft[field] !== initial[field],
+          )
+        : isChanged(draft, {
+            ...initial,
+            // The sprint that the form was opened in is nobody's choice.
+            sprint: sprintChosen ? (props.sprintId ?? "") : draft.sprint,
+          });
+    return person().trim() || changed
       ? { initial, draft, person: person(), sprintChosen }
       : undefined;
   };

@@ -179,10 +179,6 @@ export function HandoverPanel(props: {
       effort: chosen().effort ?? "",
     })),
   );
-  props.draft.keep(() => ({
-    generation: props.terminal.generation,
-    session: agent().session.id,
-  }));
   const [client, setClient] = fields.client;
   const sameClient = () => client() === current();
   /** The account chosen; empty leaves the choice to the role and the order. */
@@ -353,11 +349,11 @@ export function HandoverPanel(props: {
   };
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
   /** The list shows the plan's item until the person's own choice counts. */
-  const shownOption = () => {
-    if (!planned()) return account();
+  const unpicked = () => {
     const choice = launch.preview()?.choice;
-    return picked() ?? (choice?.applies ? choice.account_id : "");
+    return choice?.applies ? choice.account_id : "";
   };
+  const shownOption = () => (planned() ? (picked() ?? unpicked()) : account());
 
   const readOptions = createModelOptions(props.controls.accounts, () =>
     props.sandbox
@@ -665,8 +661,34 @@ export function HandoverPanel(props: {
   const noteRequested = () =>
     noteOn() ||
     (note() !== false && preview()?.note.reason === "no_note_transport");
-  const confirmOn = () =>
-    confirm() ?? preview()?.confirm_default ?? !sameClient();
+  const confirmDefault = () => preview()?.confirm_default ?? !sameClient();
+  const confirmOn = () => confirm() ?? confirmDefault();
+  props.draft.keep(
+    () => ({
+      generation: props.terminal.generation,
+      session: agent().session.id,
+    }),
+    (values) => {
+      const role = agent().role_id;
+      const saved = props.controls.savedProfile(role);
+      return {
+        ...values,
+        // The list of accounts shows one of the two.
+        ...(planned()
+          ? { account: "", picked: values.picked ?? unpicked() }
+          : { picked: undefined }),
+        context: values.context ?? "resume",
+        when: values.when ?? "wait",
+        note: values.note ?? true,
+        confirm: values.confirm ?? confirmDefault(),
+        sandbox: values.sandbox ?? props.controls.savedSandbox(role),
+        // `null` is a choice too: the client's own language.
+        language:
+          values.language === undefined ? saved.language : values.language,
+        permission: values.permission ?? saved.permission,
+      };
+    },
+  );
 
   const rows = () =>
     packRows(preview()?.parts ?? [], {

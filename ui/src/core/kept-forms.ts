@@ -50,7 +50,7 @@ export function createKeptForms(projectId: string) {
         overview: setIn(forms.overview),
         agents: setIn(forms.agents),
         terminals: setIn(forms.terminals),
-        role: role.opened[0]() ? setIn(role) : undefined,
+        role: role.opened[0]() && role.changed() ? setIn(role) : undefined,
         client:
           forms.overview.opened[0]() || forms.terminals.opened[0]()
             ? client[0]()

@@ -32,6 +32,8 @@ export type SessionChoice = {
 /** Each value of a form as a signal, and a way back to the first ones. */
 type Draft<Values> = { [Name in keyof Values]: Signal<Values[Name]> } & {
   clear: () => void;
+  /** A person has typed or chosen something: opening the form alone is nothing. */
+  changed: () => boolean;
 };
 
 function createDraft<Values extends object>(
@@ -42,11 +44,16 @@ function createDraft<Values extends object>(
     ([name, value]) => [name, createSignal<unknown>(value)] as const,
   );
   return {
-    ...(Object.fromEntries(fields) as Omit<Draft<Values>, "clear">),
+    ...(Object.fromEntries(fields) as Omit<Draft<Values>, "clear" | "changed">),
     clear() {
       for (const [name, [, set]] of fields)
         set(() => first[name as keyof Values]);
     },
+    changed: () =>
+      fields.some(
+        ([name, [value]]) =>
+          name !== "opened" && value() !== first[name as keyof Values],
+      ),
   } as Draft<Values>;
 }
 
@@ -143,6 +150,7 @@ type ReplaceValues = {
 };
 
 type ReplaceProfile = Pick<StartValues, "sandbox" | "language" | "permission">;
+type ReplaceForm = ReplaceValues & ReplaceProfile;
 
 /** The agent that a replacement form is for: a resumed one goes on with its session. */
 type ReplacedAgent = { generation: number; session: string | null };
@@ -154,7 +162,7 @@ const valuesOf = <Values extends object>(draft: Draft<Values>) =>
         ? []
         : [[name, (field as Signal<unknown>)[0]()]],
     ),
-  );
+  ) as Values;
 
 // A page loaded again can be a newer version: fields of another shape need a new number.
 const replaceKeys = (projectId: string) => `ade.replaceForm.v1.${projectId}.`;
@@ -166,7 +174,8 @@ const placeOf = (form: string) => form.slice(0, form.lastIndexOf(":"));
  * What stands in the open «Заменить агента». The header that shows the form
  * leaves the page without a connection; the form is open again with it, until
  * the person closes it, chooses another tab or the agent is replaced (ADE-673).
- * With a project the form is also there when the page is loaded again (ADE-696).
+ * With a project the form is also there when the page is loaded again, once a
+ * person has typed or chosen something in it (ADE-696).
  */
 export function createReplaceDraft(projectId?: string) {
   const keys = projectId === undefined ? undefined : replaceKeys(projectId);
@@ -175,6 +184,8 @@ export function createReplaceDraft(projectId?: string) {
   /** The form of the page before this one, until its header asks for it. */
   let left = keys === undefined ? undefined : readLeft(keys);
   let saved: Partial<ReplaceValues> = {};
+  /** What the form opened with, on the page before this one too. */
+  let first: Partial<ReplaceValues> = {};
   const profile = createDraft<ReplaceProfile>(
     { sandbox: undefined, language: undefined, permission: undefined },
     left?.profile,
@@ -192,7 +203,7 @@ export function createReplaceDraft(projectId?: string) {
     isOpen(form: string, session: string | null = null) {
       if (open === form) return true;
       if (!left || placeOf(form) !== left.place) return false;
-      const { agent, fields: values } = left;
+      const { agent, first: opened, fields: values } = left;
       left = undefined;
       if (
         form !== `${placeOf(form)}:${agent.generation}` &&
@@ -203,6 +214,7 @@ export function createReplaceDraft(projectId?: string) {
       }
       open = form;
       saved = values;
+      first = opened;
       return true;
     },
     open(form: string) {
@@ -211,6 +223,7 @@ export function createReplaceDraft(projectId?: string) {
         for (const key of keptKeys(keys)) keepEntry(key, undefined);
       left = undefined;
       saved = {};
+      first = {};
       open = form;
       fields = undefined;
       profile.clear();
@@ -233,17 +246,40 @@ export function createReplaceDraft(projectId?: string) {
       drop(open);
       open = undefined;
     },
-    /** Stores the open form as it changes, for a page that is loaded again. */
-    keep(agent: () => ReplacedAgent) {
+    /**
+     * Stores the open form as it changes, for a page that is loaded again, and
+     * nothing while it stands as it opened. `shown` fills in what the form shows
+     * for a value that nobody has set, so a choice taken back is none.
+     */
+    keep(
+      agent: () => ReplacedAgent,
+      shown: (values: ReplaceForm) => ReplaceForm,
+    ) {
       if (keys === undefined) return;
       createEffect(
-        () =>
-          fields &&
-          JSON.stringify({
-            agent: agent(),
-            fields: valuesOf(fields),
-            profile: valuesOf(profile),
-          }),
+        () => {
+          if (!fields) return undefined;
+          const values = valuesOf(fields);
+          const chosen = valuesOf(profile);
+          const now = shown({ ...values, ...chosen });
+          const opened = shown({
+            ...values,
+            ...first,
+            sandbox: undefined,
+            language: undefined,
+            permission: undefined,
+          });
+          return (Object.keys(now) as (keyof ReplaceForm)[]).some(
+            (name) => now[name] !== opened[name],
+          )
+            ? JSON.stringify({
+                agent: agent(),
+                first,
+                fields: values,
+                profile: chosen,
+              })
+            : undefined;
+        },
         (now) => {
           if (open !== undefined) keepEntry(keys + placeOf(open), now);
         },
@@ -256,8 +292,8 @@ export function createReplaceDraft(projectId?: string) {
         "client" | "account" | "model" | "effort"
       >,
     ) {
-      return (fields ??= createDraft<ReplaceValues>(
-        {
+      if (!fields) {
+        const opened: ReplaceValues = {
           picked: undefined,
           context: undefined,
           when: undefined,
@@ -265,9 +301,12 @@ export function createReplaceDraft(projectId?: string) {
           confirm: undefined,
           ownerNote: "",
           ...start(),
-        },
-        saved,
-      ));
+          ...first,
+        };
+        first = opened;
+        fields = createDraft(opened, saved);
+      }
+      return fields;
     },
   };
 }
@@ -279,6 +318,7 @@ function readLeft(keys: string) {
   return {
     place: key.slice(keys.length),
     agent: form.agent as ReplacedAgent,
+    first: (record(form.first) ? form.first : {}) as Partial<ReplaceValues>,
     fields: (record(form.fields) ? form.fields : {}) as Partial<ReplaceValues>,
     profile: (record(form.profile)
       ? form.profile

@@ -28,6 +28,10 @@ export function keptNewTask(projectId: string): Unsaved | undefined {
   };
 }
 
+/** A person has typed or chosen something in a new task that opened with `opened`. */
+export const isChanged = (draft: BoardDraft, opened: BoardDraft) =>
+  JSON.stringify({ ...draft, ...opened }) !== JSON.stringify(draft);
+
 /** The form was on screen when the page went, not left with «Назад». */
 export const newTaskWasOpen = (projectId: string) =>
   readKept(keyOf(projectId))?.open === true;
