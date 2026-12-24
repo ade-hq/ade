@@ -368,7 +368,7 @@ impl Service {
                     .as_ref()
                     .and_then(|kept| parse_limit_timestamp(&kept.read_at))
                     .is_none_or(|kept| kept < given);
-                if ask == Ask::Beside && !newer {
+                if ask == Ask::Beside && (!newer || at - given > PROOF_MS) {
                     return Ok(());
                 }
                 // Numbers from the client's own copy: the service gave nothing new.
