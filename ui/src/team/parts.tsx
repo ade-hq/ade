@@ -1,5 +1,5 @@
 // Small pieces the team views share: status badges, the agent mark, a back
-// button, text with `code` spans and the handoff path.
+// button, text with `code` spans or with task keys, and the handoff path.
 import { For, Show, type ParentProps } from "solid-js";
 import { ChevronLeft } from "../components/icons";
 import { initial } from "../format";
@@ -174,6 +174,21 @@ export function RichText(props: { text: string }) {
     <For each={parts()}>
       {(part, index) =>
         index() % 2 === 1 ? <code translate="no">{part}</code> : <>{part}</>
+      }
+    </For>
+  );
+}
+
+/** As the core names a task (docs/contracts/tasks.md 1.1): «PAY-12». */
+const taskKey = /([A-Z][A-Z0-9]{0,9}-[1-9][0-9]{0,6})/;
+
+/** Text whose task keys stay on one line: a browser breaks them at the hyphen. */
+export function KeyText(props: { text: string }) {
+  const parts = () => props.text.split(taskKey);
+  return (
+    <For each={parts()}>
+      {(part, index) =>
+        index() % 2 === 1 ? <span class="task-key">{part}</span> : <>{part}</>
       }
     </For>
   );

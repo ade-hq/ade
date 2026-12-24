@@ -4285,8 +4285,6 @@ export const ru: typeof en = {
       } satisfies Record<WaitingKind, string>,
       questions: "Вопросы вам",
       openTerminal: "Открыть терминал",
-      question: (from: string, question: string) =>
-        `Вопрос от ${from}: ${question}`,
       openTask: (key: string) => `Открыть задачу ${key}`,
     },
     ci: {

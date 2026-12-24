@@ -26,11 +26,12 @@ import { strings } from "../strings";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { TeamSession } from "../team/session";
 import { AnswerForm } from "../team/TaskParts";
+import { KeyText } from "../team/parts";
 import { questionOf } from "../team/task-wire";
 import { moveBlockedText } from "../core/moves";
 import { agentWait, waitTitle } from "../waiting/agent-wait";
 import { noAnswer } from "../waiting/raised";
-import { keepFocus, unreadAction } from "../waiting/WaitingRows";
+import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
 import { useWaiting } from "../waiting/waiting";
 import type { OwnerQuestion } from "../team/team-source";
 import type { WaitingItem, WaitingKind } from "./overview-source";
@@ -74,8 +75,9 @@ function WaitingRow(props: {
 }
 
 /**
- * A question to the owner: who asks, in which project and task. A tap opens
- * it in place with the whole text and the answer field.
+ * A question to the owner, as on «Обзор»: the question itself, and under it
+ * who asks and who did not answer. A tap opens it in place with the whole
+ * text and the answer field.
  */
 function QuestionRow(props: {
   session: TeamSession;
@@ -109,23 +111,14 @@ function QuestionRow(props: {
     >
       <button
         type="button"
-        class="ov-row ov-waiting-row"
+        class="ov-row ov-waiting-row waiting-row"
         aria-expanded={open() ? "true" : "false"}
         aria-controls={panelId}
-        title={text.question(asker(), props.question.text)}
         onClick={() => props.onToggle()}
       >
         <QuestionIcon />
         <span class="ov-row-main">
-          {text.question(asker(), props.question.text)}
-          <Show when={silent()}>
-            {(words) => (
-              <>
-                {" "}
-                <span class="ov-question-silent">{words()}</span>
-              </>
-            )}
-          </Show>
+          <RowText title={props.question.text} where={[asker(), silent()]} />
         </span>
         <span class="ov-row-meta">
           {strings.overview.ago(props.question.minutes)}
@@ -136,8 +129,12 @@ function QuestionRow(props: {
       </button>
       <div id={panelId} class="ov-question-body" hidden={!open()}>
         <Show when={open()}>
-          <p class="ov-question-where">{where()}</p>
-          <p class="ov-question-text">{props.question.text}</p>
+          <p class="ov-question-where">
+            <KeyText text={where()} />
+          </p>
+          <p class="ov-question-text">
+            <KeyText text={props.question.text} />
+          </p>
           <AnswerForm
             session={props.session}
             questionId={props.question.id}
@@ -322,7 +319,7 @@ export function WaitingCard(props: {
                     >
                       <QuestionIcon />
                       <span class="ov-row-main">
-                        {waitTitle(row().terminal, row().wait)}
+                        <KeyText text={waitTitle(row().terminal, row().wait)} />
                       </span>
                       <span class="ov-row-meta">{text.openTerminal}</span>
                     </button>
@@ -406,10 +403,12 @@ export function WaitingCard(props: {
                       >
                         <InboxIcon />
                         <span class="ov-row-main">
-                          {strings.waiting.doesNotRead(
-                            waiting?.reader(row()) ?? "",
-                            row().count,
-                          )}
+                          <KeyText
+                            text={strings.waiting.doesNotRead(
+                              waiting?.reader(row()) ?? "",
+                              row().count,
+                            )}
+                          />
                         </span>
                         <span class="ov-row-meta">{unreadAction(tab())}</span>
                       </button>

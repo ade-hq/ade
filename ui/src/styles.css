@@ -1325,6 +1325,10 @@ input[type="checkbox"][role="switch"]:disabled {
   outline: none;
 }
 
+.task-key {
+  white-space: nowrap;
+}
+
 .visually-hidden {
   position: absolute;
   inline-size: 1px;
