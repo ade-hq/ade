@@ -390,7 +390,8 @@ async fn a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process() {
     // A running core looks at its agents, and takes back a record that nothing in the tab bears out.
     team.restarts_after(|saved| {
         for (_, _, work, record, _) in &agents {
-            let recorded = "UPDATE task_assignments SET worker_ended = ?2 WHERE task_id = ?1";
+            let recorded = "UPDATE task_assignments SET worker_ended = ?2
+                 WHERE task_id = ?1 AND purpose = 'work'";
             let recorded = saved.execute(recorded, params![work.task, record.to_string()]);
             assert_eq!(recorded.unwrap(), 1);
         }
@@ -467,15 +468,9 @@ async fn way_back_ends_with_the_core(in_a_new_session: bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ordered_start_that_ends_with_the_core_tells_the_lead_nothing() {
     let mut team = Team::of("").await;
-    team.core.service().pty.test_queue_turn_gates();
-    let accounts = [(&team.pair.first, None), (&team.pair.second, None)];
-    plan(&team.core, &team.pair.project, &accounts, &[], false);
     let (role, work) = team.works("worker").await;
-    team.pair
-        .first
-        .reading(&team.core, 100, now() + 60 * MINUTE);
     let order = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0,
-        "session": "resume", "expect_account_id": team.pair.second.id});
+        "session": "resume", "account_id": team.pair.second.id});
     let id = role.terminal["id"].as_str().unwrap();
     let between = team.core.service().pty.park_restart_of(id);
     let mut person = team.core.owner().await;
