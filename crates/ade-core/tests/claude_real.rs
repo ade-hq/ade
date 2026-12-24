@@ -642,18 +642,20 @@ fn a_lost_sign_in_is_not_signed_in() {
 
         let reading = limits(&mut core, &id);
         if keeps {
-            // The client gives its copy of the last minute without a word of the refusal, and the
-            // next question finds nobody signed in.
+            // The client gives its copy of the last minute without a word of the refusal.
             assert_eq!(millis(&reading["read_at"]), given(&home), "{reading}");
             core.until("the client has left", |_| {
                 asked(&home).is_empty().then_some(())
             });
-            println!("{word}: {}", check(&mut core, &id));
+            assert_eq!(check(&mut core, &id), "signed_out");
         } else {
             assert!(reading.is_null(), "{word}: {reading}");
         }
         let nothing = json!({"state": "none", "why": "signed_out"});
         assert_eq!(page(&mut core, &id), nothing, "{word}");
-        assert_eq!(check(&mut core, &id), "expired", "{word}");
+        // Only where our own question met the refusal does the core know that the sign-in was
+        // refused. Later nobody is signed in, and a person can have signed out as well.
+        let state = if keeps { "signed_out" } else { "expired" };
+        assert_eq!(check(&mut core, &id), state, "{word}");
     }
 }

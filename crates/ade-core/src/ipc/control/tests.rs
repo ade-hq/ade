@@ -216,12 +216,7 @@ impl Core {
                     return;
                 }
                 if claude_answers::asked(&args) {
-                    // Later numbers would speak against what a case has let a session report.
-                    if registrations.open(&ctx) {
-                        claude_answers::answer(&ctx);
-                    } else {
-                        claude_answers::without_numbers(&ctx);
-                    }
+                    registrations.answer(&ctx);
                     return;
                 }
                 let session = args

@@ -147,6 +147,8 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
         }),
     );
 
+    let (seconds, _) = crate::claude_answers::PROBE.get();
+    std::thread::sleep(Duration::from_secs(seconds));
     let op_id = Uuid::now_v7();
     let result = prepare(&mut fixture, op_id);
     assert_eq!(result["stopped"].as_array().unwrap().len(), 5, "{result}");
@@ -595,4 +597,18 @@ fn a_window_close_leaves_a_begun_line_and_stops_the_role_once_it_is_sent() {
     let result = prepare(&mut fixture, Uuid::now_v7());
     assert_eq!(result["failures"], json!([]));
     assert_eq!(result["stopped"][0]["interrupted"], false);
+}
+
+/// The probe: a look at the limit has its time before the core is stopped.
+#[test]
+#[should_panic(expected = "\"state\":\"continued\"")]
+fn probe_numbers_beside_a_role_at_its_limit_change_the_case() {
+    crate::claude_answers::PROBE.set((3, true));
+    deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again();
+}
+
+#[test]
+fn probe_no_numbers_beside_a_role_at_its_limit_leave_the_case_as_it_is() {
+    crate::claude_answers::PROBE.set((3, false));
+    deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again();
 }

@@ -41,6 +41,9 @@ struct Script {
     signed_in: bool,
 }
 
+/// What a case changes in the script, by its name.
+type Change = (&'static str, fn(&mut Script));
+
 struct Claude {
     script: Mutex<Script>,
     log: Mutex<Vec<&'static str>>,
@@ -606,7 +609,7 @@ fn a_client_without_a_usable_answer_is_asked_once_in_an_interval() {
 /// leaves. Without a time that can be right nobody knows that it did not.
 #[test]
 fn a_client_whose_answer_can_be_its_copy_is_held_and_nobody_waits_for_it() {
-    let changes: [(&str, fn(&mut Script)); 4] = [
+    let changes: [Change; 4] = [
         ("a copy", |script| script.age_ms = 30_000),
         ("no time", |script| script.time_field = "fetchedAt"),
         ("another answer's time", |script| script.kept = Some(50)),
@@ -647,7 +650,7 @@ fn a_client_whose_answer_can_be_its_copy_is_held_and_nobody_waits_for_it() {
 /// nothing new.
 #[test]
 fn a_client_with_nothing_left_to_renew_may_leave_at_once() {
-    let changes: [(&str, fn(&mut Script)); 3] = [
+    let changes: [Change; 3] = [
         ("new numbers", |_| {}),
         ("an old copy", |script| script.age_ms = OLD_MS),
         ("no numbers", |script| script.used = None),

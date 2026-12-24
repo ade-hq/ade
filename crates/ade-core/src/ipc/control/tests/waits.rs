@@ -652,7 +652,8 @@ async fn asking_agent(
                 return;
             }
             if claude_answers::asked(&args) {
-                claude_answers::answer(&ctx);
+                // It is there only after the registration, beside a session.
+                claude_answers::without_numbers(&ctx);
                 return;
             }
             loop {

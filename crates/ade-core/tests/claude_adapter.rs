@@ -1139,10 +1139,13 @@ mod compaction {
         let (launch_tx, launches) = channel();
         let (input_tx, input) = channel();
         let default_home = home.clone();
+        let (_, numbers) = crate::claude_answers::PROBE.get();
+        let registrations = crate::claude_answers::Registrations::default();
         let client: FakeProgram = Arc::new(move |process, args| {
             if args == ["--version"] {
                 process.write_out(b"2.1.345 (Claude Code)\n").unwrap();
             } else if args == ["auth", "status"] {
+                registrations.status(&process);
                 let home = process
                     .environment()
                     .get(OsStr::new("CLAUDE_CONFIG_DIR"))
@@ -1158,7 +1161,11 @@ mod compaction {
                     )
                     .unwrap();
             } else if crate::claude_answers::asked(&args) {
-                crate::claude_answers::answer(&process);
+                if numbers {
+                    crate::claude_answers::answer(&process);
+                } else {
+                    registrations.answer(&process);
+                }
             } else {
                 launch_tx.send((process.pid(), args)).unwrap();
                 loop {

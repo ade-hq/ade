@@ -177,6 +177,11 @@ pub fn reply(ctx: &ProcCtx, request: &Value, mut answer: Value) -> bool {
     ctx.write_out(format!("{answer}\n").as_bytes()).is_ok()
 }
 
+thread_local! {
+    /// The probe: a role stands at its limit for so long, and whether the client gives numbers then.
+    pub static PROBE: std::cell::Cell<(u64, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+
 /// For a fake whose case says itself what a reading gives: the question before the first
 /// `claude auth status` of a folder belongs to its registration, and is answered as recorded.
 #[derive(Default)]
@@ -189,6 +194,16 @@ impl Registrations {
 
     pub fn open(&self, ctx: &ProcCtx) -> bool {
         !self.0.lock().unwrap().contains(&Self::folder(ctx))
+    }
+
+    /// The recorded answer to the question of a registration. Later numbers would speak against
+    /// what a case has let a session report, so the client gives none then.
+    pub fn answer(&self, ctx: &ProcCtx) {
+        if self.open(ctx) {
+            answer(ctx);
+        } else {
+            without_numbers(ctx);
+        }
     }
 
     fn folder(ctx: &ProcCtx) -> Option<OsString> {
