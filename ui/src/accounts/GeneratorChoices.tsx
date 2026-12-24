@@ -181,7 +181,8 @@ export function GeneratorChoices(props: {
         <Show when={options()}>
           {(found) => (
             <>
-              <Show when={found().evidence.length}>
+              {/* Why another tool counted as the writer: past once it is handed over. */}
+              <Show when={!saved.line() && found().evidence.length}>
                 <ul class="accounts-hints">
                   <For each={found().evidence}>
                     {(line) => <li translate="no">{line}</li>}
