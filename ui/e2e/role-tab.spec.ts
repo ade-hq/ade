@@ -5206,7 +5206,7 @@ for (const field of ["effort", "refresh button"] as const)
   test(
     `a press under the ${field} of a replacement lands as it goes`,
     { tag: "@chromium" },
-    async ({ page }) => {
+    async ({ page }, info) => {
       const effortless = field === "effort";
       await page.setViewportSize({ width: 1440, height: 900 });
       await addLateAnswers(page);
@@ -5257,8 +5257,10 @@ for (const field of ["effort", "refresh button"] as const)
           .click();
         await expect(going).toHaveText("По умолчанию");
       } else {
-        // The list is asked for again, and there is none to refresh any more.
-        await answerWith(page, "account.model_options_refresh", {
+        // The core could not get the list, and then finds the account signed
+        // out: the second answer leaves the words as they are and only takes
+        // the refresh away.
+        const unread = (refreshable: boolean) => ({
           default_model: null,
           models: [],
           efforts: [],
@@ -5269,15 +5271,34 @@ for (const field of ["effort", "refresh button"] as const)
             fetched_at: null,
             stale_at: null,
             published_on: null,
-            refreshable: false,
+            refreshable,
             status: "unavailable",
-            error: "source_failed",
+            error: refreshable ? "offline" : "auth_required",
           },
         });
-        await going.click();
+        const frame = (name: string) =>
+          shot(page, {
+            path: info.outputPath(`ade-726-refresh-${name}-ru-1440.png`),
+            animations: "disabled",
+          });
+        await page.evaluate(() => document.fonts.ready);
+        await answerWith(page, "account.model_options_refresh", unread(true));
+        await expect(going).toBeVisible();
+        await form
+          .getByRole("combobox", { name: "Модель", exact: true })
+          .focus();
+        await page.keyboard.press("Tab");
+        await expect(going).toBeFocused();
+        await frame("asked");
+        await page.keyboard.press("Enter");
         await expect(
           form.getByText("Список моделей недоступен", { exact: true }),
         ).toBeVisible();
+        await expect(going).toBeVisible();
+        await frame("answered");
+        await answerWith(page, "account.model_options_refresh", unread(false));
+        await going.click();
+        await expect(going).toHaveAttribute("aria-disabled", "true");
       }
       await expect(going).toBeFocused();
       const moved = await pressInPlace(page, fresh);
