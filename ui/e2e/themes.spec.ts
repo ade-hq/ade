@@ -232,6 +232,80 @@ test("«Как в системе» follows the scheme the desktop window sends",
   await expectTheme(page, "dark");
 });
 
+/**
+ * The background of a control of each kind that colours itself with a
+ * transition: the current item of the menu, a button and a switch.
+ */
+function controlBackgrounds(page: Page) {
+  return page.evaluate(() => {
+    const background = (selector: string) => {
+      const element = document.querySelector(selector);
+      return element ? getComputedStyle(element).backgroundColor : null;
+    };
+    return {
+      menuItem: background('.sections-nav .section-link[aria-current="page"]'),
+      button: background(".theme-setting .dropdown-button"),
+      switch: background('.terminal-screen-reader input[role="switch"]'),
+    };
+  });
+}
+
+// Mac-4: a WebKit window kept the old theme's background on controls whose
+// background-color has a transition, and they stopped following their own
+// states, until it was opened again. A fresh start drew them right.
+test("controls take the new theme's background in an open window, both ways, and hover still animates", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const settings = "/?section=settings&settings=general";
+  const fresh: Partial<
+    Record<Theme, Awaited<ReturnType<typeof controlBackgrounds>>>
+  > = {};
+  for (const theme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await open(page, settings);
+    await expectTheme(page, theme);
+    await expect(
+      page.getByRole("switch", { name: /^Экранный диктор в терминале/ }),
+    ).toBeVisible();
+    fresh[theme] = await controlBackgrounds(page);
+  }
+  const { dark, light } = fresh;
+  if (!dark || !light) throw new Error("both themes were measured");
+  for (const control of ["menuItem", "button", "switch"] as const) {
+    expect(dark[control]).not.toBeNull();
+    expect(light[control]).not.toBe(dark[control]);
+  }
+
+  // The window opened light; the system turns dark and light again.
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expectTheme(page, "dark");
+  await expect.poll(() => controlBackgrounds(page)).toEqual(dark);
+  await page.emulateMedia({ colorScheme: "light" });
+  await expectTheme(page, "light");
+  await expect.poll(() => controlBackgrounds(page)).toEqual(light);
+
+  const link = page
+    .locator('.sections-nav .section-link:not([aria-current="page"])')
+    .first();
+  await link.evaluate((element, name) => {
+    Reflect.set(window, name, false);
+    element.addEventListener("transitionrun", (event) => {
+      if (event.propertyName === "background-color")
+        Reflect.set(window, name, true);
+    });
+  }, "hoverAnimated");
+  await link.hover();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (name) => Reflect.get(window, name) as boolean,
+        "hoverAnimated",
+      ),
+    )
+    .toBe(true);
+});
+
 test("a theme set in the core while the window was closed reaches the device's copy", async ({
   page,
 }) => {
