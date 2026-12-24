@@ -718,7 +718,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
       </Show>
       <details
         class="pick-policy-advanced"
-        hidden={!editable() || (!!loadError() && !base())}
+        hidden={!editable() || !!loadError()}
         open={advanced()}
         onToggle={(event) => {
           if (manualEditing()) {
