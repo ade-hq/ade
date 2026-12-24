@@ -35,6 +35,7 @@ import {
   holdAnswers,
   pressThroughAnswer,
   publishEvent,
+  releaseAnswers,
 } from "./support/late-answer";
 import { overMidnight, today } from "./support/next-try";
 
@@ -142,6 +143,8 @@ type Setup = FixtureBuild & {
   resolves?: true;
   /** The project has no plan. */
   unplanned?: true;
+  /** The core offers role control. Without it the page reads nothing of a role's control. */
+  control?: true;
   /** The model lists, by account id. Without them the core cannot give any. */
   models?: Record<string, Result<"account.model_options">>;
 };
@@ -177,6 +180,7 @@ function bridge(setup: Setup) {
     git: { available: true, version: null },
     environment: { source: "inherited", warning: null, read_at: at },
     projects_root: "/projects",
+    ...(setup.control ? { control: { available: true } } : {}),
   };
   let previews = setup.previews;
   let naming = setup.naming;
@@ -242,6 +246,10 @@ function bridge(setup: Setup) {
       }
       case "role.list":
         return result({ roles: setup.roles });
+      case "control.approval.list":
+        return result(setup.control ? { approvals: [] } : {});
+      case "control.session.list":
+        return result(setup.control ? { sessions: [] } : {});
       case "account.detect":
         return result({ clients: [], candidates: [] });
       case "account.plan.get":
@@ -379,6 +387,8 @@ function bridge(setup: Setup) {
         const { chosen_client = role.client, ...control } = role.control;
         role.control = client_chosen ? { ...control, chosen_client } : control;
         result({ role });
+        // The roles' own events come only with role control.
+        if (!setup.control) return;
         send({
           t: "evt",
           sub: 1,
@@ -455,6 +465,7 @@ function bridge(setup: Setup) {
                   "accounts",
                   "account_plan",
                   "agents",
+                  ...(setup.control ? ["control"] : []),
                   ...(setup.models ? ["account_model_catalog"] : []),
                 ],
                 limits,
@@ -478,7 +489,7 @@ async function open(
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
-    Pick<Setup, "byClient" | "past" | "unplanned"> &
+    Pick<Setup, "byClient" | "past" | "unplanned" | "control"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -3743,6 +3754,7 @@ test.describe("the client a person chose", () => {
         width,
         {
           previews: byPlan,
+          byClient: { claude_code: claudeByPlan },
           accounts: [own, planned, claude],
           resolves: true,
         },
@@ -3768,6 +3780,13 @@ test.describe("the client a person chose", () => {
       await expect(client).toHaveAccessibleDescription(
         words.clientStays("Claude Code"),
       );
+      await expect(
+        page.getByRole("combobox", {
+          name: view.handover.account,
+          exact: true,
+        }),
+      ).toContainText(view.words.byPlan(claude.label));
+      await expect(page.locator("#project-title")).toBeVisible();
       await fits(page, width);
       await stays.scrollIntoViewIfNeeded();
       await shot(page, { path: picture(info, "client-replace") });
@@ -3779,6 +3798,63 @@ test.describe("the client a person chose", () => {
     });
   }
 
+  // The scenes above have a core without role control, as on macOS and Windows. The choice holds
+  // there all the same. With role control the roles come from their own events.
+  test("The setting is the same on a core that offers role control", async ({
+    page,
+  }) => {
+    const words = ru.terminal.single;
+    const view = await open(page, "ru", 1440, {
+      ...waits("claude_code"),
+      control: true,
+    });
+    const { panel, field, atLimit } = setting(page, "ru");
+    const item = view.menu.getByRole("button", {
+      name: words.client,
+      exact: true,
+    });
+    await expect(atLimit).toBeVisible();
+    await view.openMenu();
+    await expect(item).toHaveAccessibleDescription("Claude Code");
+    await item.click();
+    await expect(field).toHaveText("Claude Code");
+    await field.click();
+    await page
+      .getByRole("option", { name: words.clientByPlan, exact: true })
+      .click();
+    await expect(field).toHaveText(words.clientByPlan);
+    await expect(atLimit).toHaveCount(0);
+    expect(await view.changes()).toEqual([
+      {
+        op: "role.set_profile",
+        args: { role_id: worker.id, client_chosen: false },
+      },
+    ]);
+    await field.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await view.openMenu();
+    await expect(
+      view.menu.getByRole("button", { name: view.handover.menu }),
+    ).toBeVisible();
+    await expect(item).toHaveCount(0);
+  });
+
+  test("The setting comes with the roles and not before them", async ({
+    page,
+  }) => {
+    await addLateAnswers(page, "role.list");
+    await open(page, "ru", 1440, waits("claude_code"));
+    const { changeAccount } = ru.terminal.role;
+    const buttons = page.locator(".role-tab-limit").getByRole("button");
+    await answerIsLate(page);
+    await expect(buttons).toHaveText([changeAccount]);
+    await releaseAnswers(page);
+    await expect(buttons).toHaveText([
+      changeAccount,
+      ru.terminal.single.client,
+    ]);
+  });
+
   for (const [scene, setup] of [
     ["nobody chose the client", waits()],
     [
@@ -3787,13 +3863,18 @@ test.describe("the client a person chose", () => {
     ],
   ] as const)
     test(`There is no such setting while ${scene}`, async ({ page }) => {
-      const view = await open(page, "ru", 1440, setup);
+      const roles = setup.roles.map((role) => ({
+        ...role,
+        profile: { answer_language: "en" as const },
+      }));
+      const view = await open(page, "ru", 1440, { ...setup, roles });
       const line = page.locator(".role-tab-limit").getByRole("button");
-      await expect(line).toHaveText([ru.terminal.role.changeAccount]);
       await view.openMenu();
+      // The role is read by now: the menu says the language saved for it.
       await expect(
-        view.menu.getByRole("button", { name: view.handover.menu }),
-      ).toBeVisible();
+        view.menu.getByRole("button", { name: ru.answerLanguage.label }),
+      ).toHaveAccessibleDescription(new RegExp(ru.answerLanguage.names.en));
+      await expect(line).toHaveText([ru.terminal.role.changeAccount]);
       await expect(
         view.menu.getByRole("button", {
           name: ru.terminal.single.client,

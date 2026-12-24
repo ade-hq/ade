@@ -889,10 +889,13 @@ export function RoleTabHeader(props: {
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
-  /** ADE-620: the client that the person chose, while the plan of the project would choose one. */
+  /**
+   * ADE-620: the client that the person chose, while the plan of the project would choose one. It
+   * holds on a core without role control too, so it is read of the role itself.
+   */
   const chosenClient = () =>
     !props.sandbox && accountPlan.enabled()
-      ? control()?.chosen_client
+      ? props.controls.savedClient(agent().role_id)
       : undefined;
   // ADE-183: the account at its limit in plain words and the reset time, a
   // fact that also describes «Запустить». The core schedules no wait for a
@@ -2246,7 +2249,7 @@ export function RoleTabHeader(props: {
             </Match>
             <Match when={panel() === "client"}>
               <RoleClientField
-                chosen={control()?.chosen_client}
+                chosen={props.controls.savedClient(agent().role_id)}
                 present={agent().client}
                 busy={props.controls.busy()}
                 change={(chosen) =>
