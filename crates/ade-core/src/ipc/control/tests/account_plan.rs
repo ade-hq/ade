@@ -7,6 +7,7 @@ mod holds;
 mod introduction;
 mod keep_model;
 mod kept_client;
+mod kept_reserve;
 mod named_model;
 mod new_roles;
 mod open_code;

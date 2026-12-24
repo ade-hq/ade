@@ -14,8 +14,8 @@ use crate::{
     },
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountMoveBlocked, AccountMoveSkip, LimitVerdict,
-            MoveSkipReason, ResolveArgs, parse_limit_timestamp,
+            AccountClient, AccountKind, AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip,
+            LimitVerdict, MoveSignal, MoveSkipReason, ResolveArgs, parse_limit_timestamp,
         },
         agents::AdapterRole,
         common::{Principal, PrincipalKind},
@@ -58,6 +58,25 @@ fn held_until(blockers: &[pick::Blocker]) -> Option<String> {
 /// Whether a blocker is over by itself: the account slows down, or the model has no capacity.
 fn passes(reason: &str) -> bool {
     reason == OVERLOADED || pick::SlowReason::blocks(reason)
+}
+
+/// The same, or the core has no reading to tell by.
+fn passes_or_unread(reason: &str) -> bool {
+    passes(reason)
+        || matches!(
+            reason,
+            "limits_unknown"
+                | "vendor_limit_unknown"
+                | "share_unknown"
+                | "ceiling_unknown"
+                | "overflow_maximum_unknown"
+        )
+}
+
+/// The earliest next try after one that has just been made. Other agents use the account too, and
+/// each use can move the end of its reserve on a little: without this every end would bring a try.
+fn next_try() -> i64 {
+    now().saturating_add(crate::supervisor::duty::DATED_RECHECK_MS)
 }
 
 /// When an account that only such blockers keep out can take the work again.
@@ -562,9 +581,11 @@ pub(super) fn needing_person(
     Ok(accounts.into_iter().map(|row| row.account.id).collect())
 }
 
+/// `waited`: the accounts whose kept reserve has just ended, which this try is for.
 pub(super) fn move_skips(
     error: &super::Failure,
     excluded: &BTreeSet<String>,
+    waited: &BTreeSet<String>,
     skipped: &mut Vec<AccountMoveSkip>,
 ) {
     let Some(items) = error
@@ -605,6 +626,16 @@ pub(super) fn move_skips(
                 account_id: id.into(),
                 reason,
                 until,
+            });
+            continue;
+        }
+        // An account with a live session has the reading of that session, which can be older than
+        // the reset. Nobody knows yet that the account is still closed to the agent.
+        if waited.contains(id) && free_at(items, id, passes_or_unread).is_some() {
+            skipped.push(AccountMoveSkip {
+                account_id: id.into(),
+                reason: MoveSkipReason::ReadingUnknown,
+                until: Some(crate::supervisor::timestamp(next_try())),
             });
             continue;
         }
@@ -675,43 +706,78 @@ pub(super) fn held_skip(store: &Store, account: &str) -> Result<Option<AccountMo
     }))
 }
 
-/// A stopped agent whose only way on is behind a hold or an overloaded model waits for its
-/// person, who can lift the hold or name another account (waiting.md 1, `move_blocked`). Without
-/// such a skip nothing is written, and a block that still stands stays the same one.
-pub(super) fn wait_for_hold(
+/// Who looked for an account and found none.
+pub(super) enum Looked {
+    /// ADE itself, as it stopped the agent or tried once more, with the limit prompt if one
+    /// caused the stop.
+    AtStop(Option<AccountMoveEvidence>),
+    /// An open recovery, which looks again by itself.
+    InRecovery,
+}
+
+/// The accounts that one try treats apart.
+#[derive(Clone, Default)]
+pub(super) struct Apart {
+    /// Left out of the choice.
+    pub(super) excluded: BTreeSet<String>,
+    /// Their kept reserve has just ended, and the try is for them.
+    pub(super) waited: BTreeSet<String>,
+}
+
+/// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, or
+/// the known end of an account's reserve.
+pub(super) fn waits_for(skipped: &[AccountMoveSkip]) -> Option<MoveSignal> {
+    let names = |reason: MoveSkipReason| skipped.iter().any(|skip| skip.reason == reason);
+    if names(MoveSkipReason::AccountHeld) {
+        Some(MoveSignal::AccountHeld)
+    } else if names(MoveSkipReason::ModelOverloaded) {
+        Some(MoveSignal::ModelOverloaded)
+    } else {
+        (skipped.iter())
+            .any(|skip| skip.keeps_reserve() && skip.until.is_some())
+            .then_some(MoveSignal::Slowed)
+    }
+}
+
+/// A stopped agent whose only way on is behind a hold, an overloaded model or a kept reserve waits
+/// for its person, who can lift the hold or name another account (waiting.md 1, `move_blocked`).
+/// Without such a skip nothing is written, and a block that still stands stays the same one.
+pub(super) fn wait_for_account(
     service: &Service,
     store: &mut Store,
     role: &AdapterRole,
     generation: u64,
     account: &str,
-    evidence: Option<crate::wire::accounts::AccountMoveEvidence>,
+    looked: Looked,
     skipped: Vec<AccountMoveSkip>,
 ) -> Result<()> {
-    use crate::wire::{
-        accounts::{AccountMoveEvidence, MoveSignal},
-        events::SubscriptionData,
-        terminals::State,
-    };
+    use crate::wire::{events::SubscriptionData, terminals::State};
     let row = super::roles::role_terminal(store, role)?;
     if row.generation != generation || !matches!(row.state, State::Exited | State::Lost) {
         return Ok(());
     }
     if let Some(block) = store.active_move_block(&row.id).map_err(store_failure)? {
-        return look_again(service, store, row, block, skipped);
+        let tried = matches!(looked, Looked::AtStop(_));
+        return look_again(service, store, row, block, skipped, tried);
     }
-    let names = |reason: MoveSkipReason| skipped.iter().any(|skip| skip.reason == reason);
-    let (signal, detail) = if names(MoveSkipReason::AccountHeld) {
-        (
-            MoveSignal::AccountHeld,
-            "The account that could take this agent is on hold",
-        )
-    } else if names(MoveSkipReason::ModelOverloaded) {
-        (
-            MoveSignal::ModelOverloaded,
-            "The model that could take this agent has no capacity at its provider",
-        )
-    } else {
-        return Ok(());
+    let evidence = match (waits_for(&skipped), looked) {
+        // A recovery that looks for an account says by itself what it waits for.
+        (None, _) | (Some(MoveSignal::Slowed), Looked::InRecovery) => return Ok(()),
+        (Some(_), Looked::AtStop(Some(evidence))) => evidence,
+        (Some(signal), _) => {
+            let detail = match signal {
+                MoveSignal::AccountHeld => "The account that could take this agent is on hold",
+                MoveSignal::ModelOverloaded => {
+                    "The model that could take this agent has no capacity at its provider"
+                }
+                _ => "The account that could take this agent keeps the rest of its limit",
+            };
+            AccountMoveEvidence {
+                signal,
+                detail: detail.into(),
+                reading: None,
+            }
+        }
     };
     let at = now();
     let block = AccountMoveBlocked {
@@ -720,11 +786,7 @@ pub(super) fn wait_for_hold(
         role_id: Some(role.id.clone()),
         client: role.client,
         from_account_id: account.into(),
-        evidence: evidence.unwrap_or_else(|| AccountMoveEvidence {
-            signal,
-            detail: detail.into(),
-            reading: None,
-        }),
+        evidence,
         skipped,
         created_at: crate::supervisor::timestamp(at),
     };
@@ -746,17 +808,24 @@ pub(super) fn wait_for_hold(
     service.pty.publish_updated(service, store, row)
 }
 
+/// Whether the core tries once more at the end of what keeps this account away. Without a known
+/// end there is no try.
+fn gives_a_try(skip: &AccountMoveSkip) -> bool {
+    skip.reason == MoveSkipReason::ModelOverloaded || skip.keeps_reserve()
+}
+
 /// Take a later look at the accounts into the standing block, where either names an overloaded
-/// model. The block keeps its id, because the person has been told of this wait.
+/// model, a kept reserve or an unread account. The block keeps its id, because the person has been
+/// told of this wait. `tried`: the look was a try of the core.
 fn look_again(
     service: &Service,
     store: &mut Store,
     row: TerminalRecord,
     mut block: AccountMoveBlocked,
     skipped: Vec<AccountMoveSkip>,
+    tried: bool,
 ) -> Result<()> {
-    let mut skips = block.skipped.iter().chain(&skipped);
-    if !skips.any(|skip| skip.reason == MoveSkipReason::ModelOverloaded) {
+    if !(block.skipped.iter().chain(&skipped)).any(gives_a_try) {
         return Ok(());
     }
     let before = block.skipped.clone();
@@ -765,6 +834,15 @@ fn look_again(
         match known {
             Some(known) => *known = skip,
             None => block.skipped.push(skip),
+        }
+    }
+    if tried {
+        let earliest = next_try();
+        for skip in &mut block.skipped {
+            let until = skip.until.as_deref().and_then(parse_limit_timestamp);
+            if skip.keeps_reserve() && until.is_some_and(|until| until < earliest) {
+                skip.until = Some(crate::supervisor::timestamp(earliest));
+            }
         }
     }
     if block.skipped == before {
@@ -777,44 +855,46 @@ fn look_again(
     service.pty.publish_updated(service, store, row)
 }
 
-/// The try after an overload found no account either: the block that stands says so, and no new
-/// one is recorded. `false`: no such try was due.
+/// The try after an overload or a kept reserve found no account either: the block that stands says
+/// so, and no new one is recorded. `false`: no such try was due. `waited`: the accounts whose kept
+/// reserve the try was for.
 pub(super) fn still_blocked(
     service: &Service,
     store: &mut Store,
     row: &TerminalRecord,
+    waited: &BTreeSet<String>,
     skipped: &[AccountMoveSkip],
 ) -> Result<bool> {
     let standing = store.active_move_block(&row.id).map_err(store_failure)?;
     let Some(block) = standing.filter(|block| {
-        let tried = |skip: &AccountMoveSkip| {
+        let ended = |skip: &AccountMoveSkip| {
             skip.reason == MoveSkipReason::ModelOverloaded && skip.until.is_none()
         };
-        block.skipped.iter().any(tried)
+        !waited.is_empty() || block.skipped.iter().any(ended)
     }) else {
         return Ok(false);
     };
-    look_again(service, store, row.clone(), block, skipped.to_vec())?;
+    look_again(service, store, row.clone(), block, skipped.to_vec(), true)?;
     Ok(true)
 }
 
-/// Try a move once more when the overload that a standing block names is over (pick.md, "An
-/// overloaded model"). The end leaves the block first, so each end gives one try, also after a
-/// restart of the core.
-pub(crate) fn follow_overloads(service: &std::sync::Arc<Service>) {
+/// Try a move once more when the overload or the kept reserve that a standing block names is over
+/// (pick.md, "An overloaded model"; accounts.md 5.3). The end leaves the block first, so each end
+/// gives one try, also after a restart of the core.
+pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
     let Some(shared) = service.store_handle() else {
         return;
     };
     if service.pty.check_stopping().is_err() {
         return;
     }
-    let ended = ended_overloads(service, &mut shared.lock().expect("store poisoned"));
+    let ended = ended_waits(service, &mut shared.lock().expect("store poisoned"));
     let Ok(ended) = ended else {
-        service.trace("account.overload_follow_failed");
+        service.trace("account.end_follow_failed");
         return;
     };
-    for row in ended {
-        if service.pty.move_after_overload(service, &shared, &row) {
+    for (row, waited) in ended {
+        if service.pty.move_once_more(service, &shared, &row, waited) {
             continue;
         }
         let mut store = shared.lock().expect("store poisoned");
@@ -822,20 +902,42 @@ pub(crate) fn follow_overloads(service: &std::sync::Arc<Service>) {
     }
 }
 
-fn ended_overloads(service: &Service, store: &mut Store) -> Result<Vec<TerminalRecord>> {
+/// The tabs with an end that has come, each with the accounts whose kept reserve ended.
+fn ended_waits(
+    service: &Service,
+    store: &mut Store,
+) -> Result<Vec<(TerminalRecord, BTreeSet<String>)>> {
     let at = now();
     let mut ended = Vec::new();
-    let blocks = store.move_blocks_naming(MoveSkipReason::ModelOverloaded);
-    for mut block in blocks.map_err(store_failure)? {
+    let mut blocks = Vec::<AccountMoveBlocked>::new();
+    for reason in [
+        MoveSkipReason::ModelOverloaded,
+        MoveSkipReason::Slowed,
+        MoveSkipReason::ReadingUnknown,
+    ] {
+        for block in store.move_blocks_naming(reason).map_err(store_failure)? {
+            // One block can name several, and two ends at once give one try.
+            if !blocks.iter().any(|known| known.block_id == block.block_id) {
+                blocks.push(block);
+            }
+        }
+    }
+    for mut block in blocks {
         let mut changed = false;
+        let mut waited = BTreeSet::new();
         for skip in &mut block.skipped {
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
-            // No block lasts longer: this end was written by a clock that has been set back.
-            let over =
-                |until: i64| until <= at || until > at.saturating_add(pick::CAPACITY_BLOCK_MS);
-            if skip.reason == MoveSkipReason::ModelOverloaded && until.is_some_and(over) {
+            // No overload lasts longer: this end was written by a clock that has been set back.
+            let latest = match skip.reason {
+                MoveSkipReason::ModelOverloaded => at.saturating_add(pick::CAPACITY_BLOCK_MS),
+                _ => i64::MAX,
+            };
+            if gives_a_try(skip) && until.is_some_and(|until| until <= at || until > latest) {
                 skip.until = None;
                 changed = true;
+                if skip.keeps_reserve() {
+                    waited.insert(skip.account_id.clone());
+                }
             }
         }
         if changed {
@@ -844,15 +946,36 @@ fn ended_overloads(service: &Service, store: &mut Store) -> Result<Vec<TerminalR
                 .map_err(store_failure)?;
             let row = super::terminal(store, &block.terminal_id)?;
             service.pty.publish_updated(service, store, row.clone())?;
-            ended.push(row);
-        } else if (block.skipped.iter())
-            .any(|skip| skip.reason == MoveSkipReason::ModelOverloaded && skip.until.is_some())
-        {
+            ended.push((row, waited));
+        } else if (block.skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some()) {
             // The project can stop moving its agents while this one waits.
             crate::tasks::ended::account_follows(service, store, &block.terminal_id);
         }
     }
     Ok(ended)
+}
+
+/// The project's plan has changed: a stopped agent that waits for the end of a reserve goes on
+/// there only while the plan has that account and moves its agents, and its tab says so.
+pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str) {
+    let store = shared.lock().expect("store poisoned");
+    if publish_waits(service, &store, project).is_err() {
+        service.trace("account.plan_follow_failed");
+    }
+}
+
+fn publish_waits(service: &Service, store: &Store, project: &str) -> Result<()> {
+    for reason in [MoveSkipReason::Slowed, MoveSkipReason::ReadingUnknown] {
+        for block in store.move_blocks_naming(reason).map_err(store_failure)? {
+            let row = super::terminal(store, &block.terminal_id)?;
+            if row.project_id.as_deref() == Some(project)
+                && (block.skipped.iter()).any(|skip| skip.reason == reason && skip.until.is_some())
+            {
+                service.pty.publish_updated(service, store, row)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// When the provider of this pair's model may have capacity again, while it is blocked.

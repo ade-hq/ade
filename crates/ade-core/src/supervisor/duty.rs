@@ -53,7 +53,7 @@ const DEADLINE_MS: i64 = 8 * DAY_MS;
 const PROBE_DELAYS_MS: [i64; 3] = [60_000, 300_000, 900_000];
 /// A dated wait still looks at the account this often, so a reading that shows
 /// room early can wake recovery sooner.
-const DATED_RECHECK_MS: i64 = 900_000;
+pub(crate) const DATED_RECHECK_MS: i64 = 900_000;
 const HISTORY_LIMIT: u32 = 100;
 const HISTORY_MAX: u32 = 500;
 

@@ -40,7 +40,7 @@ use crate::{
     },
 };
 
-use super::{roles::*, *};
+use super::{managed_plan::Apart, roles::*, *};
 use crate::wire::accounts::{MovePreviewArgs, MovePreviewResult};
 use crate::wire::{
     accounts::ResolvedBy,
@@ -499,10 +499,13 @@ impl Manager {
         else {
             return Ok(false);
         };
-        let at_limit = matches!(boundary, ManagedBoundary::Gate { .. });
-        let mut excluded = match &boundary {
-            ManagedBoundary::Gate { excluded } => excluded.clone(),
-            ManagedBoundary::Failback { .. } => BTreeSet::new(),
+        let at_limit = matches!(boundary, ManagedBoundary::Gate(_));
+        let Apart {
+            mut excluded,
+            waited,
+        } = match &boundary {
+            ManagedBoundary::Gate(apart) => apart.clone(),
+            ManagedBoundary::Failback { .. } => Apart::default(),
         };
         if at_limit {
             excluded.insert(source.account_id.clone());
@@ -513,7 +516,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             let from = source.account_id.as_str();
             let request = match &boundary {
-                ManagedBoundary::Gate { .. } => managed_plan::successor(&db, &role, kind, from)?,
+                ManagedBoundary::Gate(_) => managed_plan::successor(&db, &role, kind, from)?,
                 ManagedBoundary::Failback { account, left, .. } => {
                     let to = (account.as_str(), *left);
                     let back = managed_plan::failback(&db, &plan, &role, kind, from, to)?;
@@ -541,29 +544,24 @@ impl Manager {
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => return Ok(false),
                 Err(cause) => {
                     let mut skipped = Vec::new();
-                    managed_plan::move_skips(&cause, &excluded, &mut skipped);
-                    let waits = skipped.iter().any(|skip| {
-                        matches!(
-                            skip.reason,
-                            MoveSkipReason::AccountHeld | MoveSkipReason::ModelOverloaded
-                        )
-                    });
+                    managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
+                    let waits = managed_plan::waits_for(&skipped).is_some();
                     let used_up = cause.code == ErrorCode::NoAccount
                         && adapter.binding.gate_stop.as_ref().is_some_and(|stop| {
                             stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
                         });
                     let mut db = store.lock().expect("store poisoned");
-                    managed_plan::wait_for_hold(
+                    managed_plan::wait_for_account(
                         service,
                         &mut db,
                         &role,
                         generation,
                         &source.account_id,
-                        None,
+                        managed_plan::Looked::AtStop(None),
                         skipped,
                     )?;
-                    // Without a hold or an overloaded model the stopped agent has no wait that
-                    // could tell it.
+                    // Without a hold, an overloaded model or a kept reserve the stopped agent has
+                    // no wait that could tell it.
                     if used_up && !waits {
                         crate::tasks::ended::no_account(
                             service,
@@ -605,7 +603,7 @@ impl Manager {
                     continue;
                 }
                 let source = match boundary {
-                    ManagedBoundary::Gate { .. } => super::handovers::ManagedSource::Gate,
+                    ManagedBoundary::Gate(_) => super::handovers::ManagedSource::Gate,
                     ManagedBoundary::Failback { input, .. } => {
                         super::handovers::ManagedSource::Idle(input)
                     }
@@ -650,7 +648,7 @@ impl Manager {
                 checked => checked?,
             };
             let (hold, until) = match &boundary {
-                ManagedBoundary::Gate { .. } => {
+                ManagedBoundary::Gate(_) => {
                     check_respawn(&current, generation)?;
                     if !managed_plan::source_blocked(
                         service,
@@ -826,7 +824,7 @@ impl Manager {
                 &id,
                 generation,
                 None,
-                Some((prompt, BTreeSet::new())),
+                Some((prompt, Apart::default())),
             ) && error.code == ErrorCode::Internal
             {
                 service.trace("account.auto_move_failed");
@@ -835,14 +833,15 @@ impl Manager {
         }));
     }
 
-    /// One more try for an agent whose accounts waited only for a model with capacity, or whose
-    /// person gave its client back to the plan: at its prompt, or already stopped at its limit by
-    /// ADE.
-    pub(super) fn move_after_overload(
+    /// One more try for an agent whose account has a model with capacity again or keeps no reserve
+    /// any more, or whose person gave its client back to the plan: at its prompt, or already
+    /// stopped by ADE. `waited`: the accounts whose kept reserve has just ended.
+    pub(super) fn move_once_more(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         row: &TerminalRecord,
+        waited: BTreeSet<String>,
     ) -> bool {
         let Ok(session) = self.session(row) else {
             return false;
@@ -872,15 +871,22 @@ impl Manager {
         drop(tokio::task::spawn_blocking(move || {
             let tried = match prompt {
                 Some(prompt) => {
-                    let automatic = Some((prompt, BTreeSet::new()));
+                    let automatic = Some((
+                        prompt,
+                        Apart {
+                            waited,
+                            ..Apart::default()
+                        },
+                    ));
                     (service.pty)
                         .move_from_prompt(&service, &store, &id, generation, None, automatic)
                         .map(drop)
                 }
                 None => {
-                    let boundary = ManagedBoundary::Gate {
-                        excluded: BTreeSet::new(),
-                    };
+                    let boundary = ManagedBoundary::Gate(Apart {
+                        waited,
+                        ..Apart::default()
+                    });
                     (service.pty)
                         .move_at_boundary(&service, &store, &id, generation, boundary)
                         .map(drop)
@@ -948,12 +954,13 @@ impl Manager {
         terminal_id: &str,
         generation: u64,
         manual: Option<(&Receipt, &MoveArgs)>,
-        automatic: Option<(PromptKey, BTreeSet<String>)>,
+        automatic: Option<(PromptKey, Apart)>,
     ) -> Result<JsonObject> {
-        let (automatic, mut excluded) = match automatic {
-            Some((key, excluded)) => (Some(key), excluded),
-            None => (None, BTreeSet::new()),
-        };
+        let (automatic, apart) = automatic.unzip();
+        let Apart {
+            mut excluded,
+            waited,
+        } = apart.unwrap_or_default();
         let (row, role, adapter, source, project, session, resume, restored, managed) = {
             let store = store.lock().expect("store poisoned");
             if let Some((receipt, _)) = manual
@@ -1153,7 +1160,12 @@ impl Manager {
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
-                            managed_plan::move_skips(&error, &excluded, &mut skipped_targets);
+                            managed_plan::move_skips(
+                                &error,
+                                &excluded,
+                                &waited,
+                                &mut skipped_targets,
+                            );
                             break;
                         }
                         Err(error) => return Err(error),
@@ -1214,7 +1226,7 @@ impl Manager {
                                     store,
                                     &row.id,
                                     generation,
-                                    ManagedBoundary::Gate { excluded },
+                                    ManagedBoundary::Gate(Apart { excluded, waited }),
                                 )?;
                                 return Ok(JsonObject::new());
                             }
@@ -1320,7 +1332,7 @@ impl Manager {
                     terminal_id,
                     generation,
                     manual,
-                    automatic.map(|key| (key, excluded)),
+                    automatic.map(|key| (key, Apart { excluded, waited })),
                 );
             }
             if let Some(expected) = automatic
@@ -1405,7 +1417,13 @@ impl Manager {
                     skipped: skipped_targets,
                     created_at: crate::supervisor::timestamp(at),
                 };
-                if !managed_plan::still_blocked(service, &mut store, &current, &block.skipped)? {
+                if !managed_plan::still_blocked(
+                    service,
+                    &mut store,
+                    &current,
+                    &waited,
+                    &block.skipped,
+                )? {
                     store
                         .record_move_block(&block, &role.id, at)
                         .map_err(store_failure)?;
@@ -1459,13 +1477,13 @@ impl Manager {
                             None,
                         )?;
                         // The stop answered the block above.
-                        let waits = managed_plan::wait_for_hold(
+                        let waits = managed_plan::wait_for_account(
                             service,
                             &mut shared_store.lock().expect("store poisoned"),
                             &role,
                             generation,
                             &block.from_account_id,
-                            Some(block.evidence),
+                            managed_plan::Looked::AtStop(Some(block.evidence)),
                             block.skipped,
                         );
                         let after = self.told_down(service, shared_store, &row.id, true);
@@ -1570,9 +1588,7 @@ impl Manager {
 }
 
 pub(super) enum ManagedBoundary {
-    Gate {
-        excluded: BTreeSet<String>,
-    },
+    Gate(Apart),
     Failback {
         account: String,
         /// The generation that left the account.
@@ -1753,7 +1769,13 @@ impl Run {
                     &terminal_id,
                     generation,
                     None,
-                    Some((prompt, excluded)),
+                    Some((
+                        prompt,
+                        Apart {
+                            excluded,
+                            ..Apart::default()
+                        },
+                    )),
                 )
                 .map(|_| ())
         } else {
@@ -1764,7 +1786,10 @@ impl Run {
                     &store,
                     &terminal_id,
                     generation,
-                    ManagedBoundary::Gate { excluded },
+                    ManagedBoundary::Gate(Apart {
+                        excluded,
+                        ..Apart::default()
+                    }),
                 )
                 .map(|_| ())
         };

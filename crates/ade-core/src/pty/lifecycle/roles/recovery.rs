@@ -502,7 +502,7 @@ impl Manager {
         episode: &Episode,
         others: Vec<crate::wire::accounts::AccountMoveSkip>,
     ) -> Result<()> {
-        use super::super::managed_plan::{held_skip, wait_for_hold};
+        use super::super::managed_plan::{Looked, held_skip, wait_for_account};
         let mut store = store.lock().expect("store poisoned");
         let Some(account) = store
             .claude_account(&episode.terminal_id, episode.current_generation)
@@ -515,13 +515,13 @@ impl Manager {
             .collect();
         skipped.extend(others);
         let role = live_role(&store, &episode.role_id)?;
-        wait_for_hold(
+        wait_for_account(
             service,
             &mut store,
             &role,
             episode.current_generation,
             &account.account_id,
-            None,
+            Looked::InRecovery,
             skipped,
         )
     }
@@ -881,7 +881,7 @@ impl Manager {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
                     let mut skipped = Vec::new();
-                    managed_plan::move_skips(&cause, &excluded, &mut skipped);
+                    managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
                     let free = skipped
                         .iter()
                         .filter(|skip| skip.reason == MoveSkipReason::ModelOverloaded)

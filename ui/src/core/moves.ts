@@ -6,6 +6,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { boundReached } from "../team/stop";
 import type { ErrorTexts } from "./errors";
 import { details as detailsOf } from "./launch-account";
 
@@ -110,9 +111,17 @@ export function moveSkipText(reason: string, until?: string) {
   return text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
 }
 
-type Passing = "account_held" | "model_overloaded";
+/** Where two end at once, the first one here has the words. */
+const passing = [
+  "account_held",
+  "model_overloaded",
+  "slowed",
+  "reading_unknown",
+] as const;
 
-/** The accounts that a hold or their overloaded model keeps from the agent. */
+type Passing = (typeof passing)[number];
+
+/** The accounts that only this keeps from the agent. */
 const passingSkips = (terminal: Common_Terminal, reason: Passing) =>
   terminal.account_move_blocked?.skipped.filter(
     (skip) => skip.reason === reason,
@@ -125,21 +134,19 @@ const passingSkips = (terminal: Common_Terminal, reason: Passing) =>
 export const holdEnded = (terminal: Common_Terminal): boolean =>
   passingSkips(terminal, "account_held").some((skip) => !skip.until);
 
-const firstEnd = (terminal: Common_Terminal, reason: Passing) =>
-  passingSkips(terminal, reason)
-    .flatMap((skip) => skip.until ?? [])
-    .sort()[0];
-
 /** What keeps a stopped or limited agent where it is and ends first, and when. */
 function blockedBy(
   terminal: Common_Terminal,
-): { reason: Passing; until: string } | undefined {
+): { reason: Passing; until: string; account: string } | undefined {
   if (holdEnded(terminal)) return undefined;
-  const held = firstEnd(terminal, "account_held");
-  const overloaded = firstEnd(terminal, "model_overloaded");
-  if (overloaded && (!held || overloaded < held))
-    return { reason: "model_overloaded", until: overloaded };
-  return held ? { reason: "account_held", until: held } : undefined;
+  const ends = passing.flatMap((reason) =>
+    passingSkips(terminal, reason).flatMap(({ account_id, until }) =>
+      until ? [{ reason, until, account: account_id }] : [],
+    ),
+  );
+  return ends.sort((one, other) =>
+    one.until === other.until ? 0 : one.until < other.until ? -1 : 1,
+  )[0];
 }
 
 /** When the hold ends that the agent waits for. */
@@ -154,6 +161,29 @@ export function blockedByOverload(
 ): string | undefined {
   const first = blockedBy(terminal);
   return first?.reason === "model_overloaded" ? first.until : undefined;
+}
+
+/**
+ * When the core tries again for an agent that waits for the end of an account's
+ * reserve, or for the reading of that account after it (accounts.md 5.3).
+ */
+export function blockedByReserve(
+  terminal: Common_Terminal,
+): string | undefined {
+  const first = blockedBy(terminal);
+  return first?.reason === "slowed" || first?.reason === "reading_unknown"
+    ? first.until
+    : undefined;
+}
+
+/** What stopped the agent, in the board's words, where that was no limit. */
+export function stoppedByPlan(terminal: Common_Terminal): string | undefined {
+  const bound = boundReached(terminal.agent?.gate_stop?.gate);
+  if (bound || terminal.agent?.gate_stop) return bound;
+  // Without a bound or a limit the plan stops only an agent whose account left it.
+  return terminal.account_move_blocked?.evidence?.signal === "slowed"
+    ? strings.team.stop.accountRemoved
+    : undefined;
 }
 
 /**
@@ -173,17 +203,35 @@ export const standingSkips = (terminal: Common_Terminal) =>
       until || (reason !== "account_held" && reason !== "model_overloaded"),
   ) ?? [];
 
-/** Why the agent waits with a blocked move: a hold, its model, or no room anywhere. */
+/** Why the agent waits with a blocked move: a hold, its model, a reserve, or no room anywhere. */
 export function moveBlockedText(terminal: Common_Terminal): string {
   const { title } = terminal;
   if (holdEnded(terminal)) return text.moveHoldEnded(title);
   const first = blockedBy(terminal);
   if (first?.reason === "account_held")
     return text.moveHeld(title, first.until);
-  if (first) return text.moveOverloaded(title, first.until);
+  if (first?.reason === "model_overloaded")
+    return text.moveOverloaded(title, first.until);
+  const stop = stoppedByPlan(terminal);
+  if (first) return text.moveTriesAgain(title, first.until, stop);
   return overloadEnded(terminal)
     ? text.moveStartAgain(title)
-    : text.moveBlocked(title);
+    : text.moveBlocked(title, stop);
+}
+
+/**
+ * The same in the agent's own tab, which has the room to name the account. The
+ * tab shows a bound of the plan in a line of its own, so that stop is not said twice.
+ */
+export function moveNoticeText(
+  terminal: Common_Terminal,
+  label: (account: string) => string,
+): string {
+  const first = blockedBy(terminal);
+  if (first?.reason !== "slowed") return moveBlockedText(terminal);
+  const next = text.moveKeepsReserve(label(first.account), first.until);
+  if (boundReached(terminal.agent?.gate_stop?.gate)) return next;
+  return `${text.moveStopped(stoppedByPlan(terminal))} ${next}`;
 }
 
 // The subscription was shown as paying, and that ended before the move could go

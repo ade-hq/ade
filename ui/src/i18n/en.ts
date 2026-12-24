@@ -96,6 +96,7 @@ const {
   ago,
   when,
   counted,
+  capitalized,
 } = createFormatters(locale, "just now");
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
@@ -1608,8 +1609,14 @@ export const en = {
       confirmYes: (action: string) => `Yes, ${action.toLocaleLowerCase("en")}`,
       secondRole: "Add an agent",
       moveAction: "Move to another account",
-      moveBlocked: (role: string) =>
-        `${role}: limit reached. No eligible account for an automatic move.`,
+      /** `stop`: the board's reason, where it was no limit; so in the two below. */
+      moveBlocked: (role: string, stop = "limit reached") =>
+        `${role}: ${stop}. No eligible account for an automatic move.`,
+      moveTriesAgain: (role: string, until: string, stop = "limit reached") =>
+        `${role}: ${stop}, ${appName} will try again after ${moment(until)}`,
+      moveStopped: (stop = "limit reached") => `${capitalized(stop)}.`,
+      moveKeepsReserve: (account: string, until: string) =>
+        `Account “${account}” is keeping its reserve; ${appName} will try to move the agent there after ${moment(until)}.`,
       moveHeld: (role: string, until: string) =>
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -4175,6 +4182,7 @@ export const en = {
         move_blocked: "limit reached",
         account_held: "account on hold",
         model_overloaded: "model overloaded",
+        plan_stop: "stopped",
         hold_ended: "start again",
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",

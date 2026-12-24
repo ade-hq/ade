@@ -591,7 +591,7 @@ impl Manager {
         );
         drop(store);
         if let Some((row, _)) = back_to_plan {
-            self.move_after_overload(service, shared, row);
+            self.move_once_more(service, shared, row, Default::default());
         }
         Ok(RoleResult { role })
     }

@@ -1,6 +1,7 @@
 //! What the work says while no account can take its agent (docs/contracts/tasks.md 2.4): whether
 //! adehq goes on by itself, and from when. The record follows the wait, and the notice comes once.
 use super::{own_stops::Worker, *};
+use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
 const TRIES: &str = "No account is free. adehq will try again by itself.";
 const HOUR: i64 = 60 * MINUTE;
@@ -207,4 +208,75 @@ async fn a_wait_is_over_only_when_no_other_account_is_on_hold() {
     says_that_the_wait_is_over(&core, &worker.work).await;
     told_once(&core, &worker.work, "No account is free.", free);
     assert_no_launch(&core);
+}
+
+/// The agent stands at its limit, at the ceiling that the person set, or after its account left the
+/// plan, while the other account keeps its reserve for two hours. The window reads the reason of
+/// the stop and the time from the tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_gave_out_the_work_hears_that_the_core_tries_again_when_a_reserve_ends() {
+    for (stop, recovers_after) in [
+        ("vendor_limit", false),
+        ("vendor_limit", true),
+        ("ceiling", false),
+        ("removed", false),
+    ] {
+        let (core, mut owner, pair, worker) = team().await;
+        recovers(&core, &mut owner, &worker, recovers_after).await;
+        let free = now() + 2 * HOUR;
+        let reset = now() + 3 * HOUR;
+        nearly_used(&core, &pair.second, 94, free);
+        let mut accounts = vec![(&pair.first, None), (&pair.second, None)];
+        match stop {
+            "vendor_limit" => pair.first.reading(&core, 100, reset),
+            "ceiling" => {
+                let set = "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1";
+                assert_eq!(core.db().execute(set, [&pair.first.id]).unwrap(), 1);
+                pair.first.reading(&core, 60, reset);
+            }
+            _ => {
+                accounts.remove(0);
+                plan(&core, &pair.project, &accounts, &[], true);
+            }
+        }
+        check_gates(&core, &pair.project);
+        says(&core, &worker.work, "at the stop", Some(free), true).await;
+        if recovers_after {
+            waits_for(&core, "limit").await;
+        }
+        two_looks(&core).await;
+        let ended = worker.work.ended(&core);
+        assert!(says_now(&core, &worker.work, Some(free), true), "{ended}");
+        let terminal = &worker.started["terminal"];
+        person_hears_the_same(&core, terminal, &ended);
+        told_once(&core, &worker.work, TRIES, free);
+
+        let listed = owner
+            .req("terminal.list", json!({"project_id": pair.project}))
+            .await;
+        let tabs = ok(&listed)["terminals"].as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]).unwrap();
+        let block = &tab["account_move_blocked"];
+        assert_eq!(block["evidence"]["signal"], "slowed", "{tab}");
+        let slowed = json!({"account_id": pair.second.id, "reason": "slowed",
+            "until": timestamp(free)});
+        assert_eq!(block["skipped"], json!([slowed]), "{tab}");
+        let gate = &tab["agent"]["gate_stop"]["gate"];
+        if stop == "removed" {
+            assert!(gate.is_null(), "{tab}");
+        } else {
+            assert_eq!(gate, stop, "{tab}");
+        }
+
+        // The person switches the moves off: only a recovery still goes on, on the agent's own
+        // account.
+        plan(&core, &pair.project, &accounts, &[], false);
+        let own = recovers_after.then_some(reset);
+        let when = "without automatic moves";
+        says(&core, &worker.work, when, own, recovers_after).await;
+        plan(&core, &pair.project, &accounts, &[], true);
+        says(&core, &worker.work, "with them again", Some(free), true).await;
+        assert_eq!(worker.work.told(&core).len(), 1);
+        assert_no_launch(&core);
+    }
 }

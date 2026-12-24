@@ -1,0 +1,203 @@
+// An account that keeps the rest of its limit (ADE-609; docs/contracts/accounts.md 5.3). The words
+// say why the agent stands, for which account it waits, and when adehq tries again. A limit named
+// after a stop at a bound of the plan sends the person to the wrong place, and a time without a
+// try behind it leaves the agent standing.
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { catalogs, strings } from "../strings";
+import { waitWord } from "../data/projects-source";
+import type { Common_Terminal } from "../ipc/wire.generated";
+import {
+  blockedByReserve,
+  moveBlockedText,
+  moveNoticeText,
+  moveSkipText,
+  standingSkips,
+} from "./moves";
+
+const local = (day: number, hour: number, minute: number) =>
+  new Date(2026, 11, day, hour, minute).toISOString();
+const early = local(24, 4, 30);
+const late = local(24, 6, 0);
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(local(24, 1, 0)) });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const { ru, en } = catalogs;
+const role = strings.terminal.role;
+const stop = strings.team.stop;
+
+type Skip = [account: string, reason: string, until?: string];
+
+/** A stopped agent. `gate`: the check of the plan that stopped it, `null` after its account left. */
+const waiting = (gate: string | null, ...skips: Skip[]) =>
+  ({
+    title: "Worker",
+    state: "exited",
+    agent: gate ? { gate_stop: { gate } } : {},
+    waits: { id: "block", reason: "move_blocked", since: early },
+    account_move_blocked: {
+      evidence: { signal: "slowed", detail: "", reading: null },
+      skipped: skips.map(([account_id, reason, until]) => ({
+        account_id,
+        reason,
+        ...(until ? { until } : {}),
+      })),
+    },
+  }) as unknown as Common_Terminal;
+
+const label = (account: string) => `Account ${account}`;
+const notice = (tab: Common_Terminal) => moveNoticeText(tab, label);
+const bounds: [gate: string, reason: string][] = [
+  ["ceiling", stop.ceiling],
+  ["project_share", stop.share],
+  ["five_hour_share", stop.share],
+  ["overflow_maximum", stop.overflow],
+];
+
+describe("an agent that waits for the end of a reserve", () => {
+  test("after a limit its tab names the limit, the account and the time", () => {
+    const tab = waiting("vendor_limit", ["b", "slowed", early]);
+    expect(notice(tab)).toBe(
+      `${role.moveStopped()} ${role.moveKeepsReserve("Account b", early)}`,
+    );
+    expect(blockedByReserve(tab)).toBe(early);
+    expect(standingSkips(tab)).toHaveLength(1);
+    expect(moveSkipText("slowed", early)).toBe(role.moveSkippedSlowed(early));
+  });
+
+  test("after a bound of the plan its tab adds the account to the line that stands there", () => {
+    for (const [gate] of bounds)
+      expect(notice(waiting(gate, ["b", "slowed", early]))).toBe(
+        role.moveKeepsReserve("Account b", early),
+      );
+  });
+
+  test("after its account left the plan its tab says that first", () => {
+    expect(notice(waiting(null, ["b", "slowed", early]))).toBe(
+      `${role.moveStopped(stop.accountRemoved)} ${role.moveKeepsReserve("Account b", early)}`,
+    );
+  });
+
+  test("after a limit its row outside the tab says so and when the next try comes", () => {
+    const tab = waiting("vendor_limit", ["b", "slowed", early]);
+    expect(moveBlockedText(tab)).toBe(role.moveTriesAgain("Worker", early));
+    expect(waitWord(tab)).toBe("move_blocked");
+  });
+
+  test("after a bound of the plan its row has the board's reason in place of the limit", () => {
+    for (const [gate, reason] of [
+      ...bounds,
+      [null, stop.accountRemoved] as const,
+    ]) {
+      const tab = waiting(gate, ["b", "slowed", early]);
+      expect(moveBlockedText(tab)).toBe(
+        role.moveTriesAgain("Worker", early, reason),
+      );
+      expect(waitWord(tab)).toBe("plan_stop");
+    }
+  });
+
+  test("of several accounts names the one that is free first", () => {
+    const skips: Skip[] = [
+      ["b", "slowed", late],
+      ["c", "slowed", early],
+      ["d", "reading_full"],
+    ];
+    for (const order of [skips, [...skips].reverse()])
+      expect(notice(waiting("ceiling", ...order))).toBe(
+        role.moveKeepsReserve("Account c", early),
+      );
+  });
+
+  test("beside a hold or an overload has the words of what ends first", () => {
+    for (const [reason, said] of [
+      ["account_held", role.moveHeld],
+      ["model_overloaded", role.moveOverloaded],
+    ] as const) {
+      const other = waiting(
+        "vendor_limit",
+        ["b", "slowed", late],
+        ["c", reason, early],
+      );
+      expect(notice(other)).toBe(said("Worker", early));
+      expect(moveBlockedText(other)).toBe(said("Worker", early));
+      expect(blockedByReserve(other)).toBeUndefined();
+      const reserve = waiting(
+        "vendor_limit",
+        ["b", "slowed", early],
+        ["c", reason, late],
+      );
+      expect(moveBlockedText(reserve)).toBe(
+        role.moveTriesAgain("Worker", early),
+      );
+      expect(blockedByReserve(reserve)).toBe(early);
+    }
+  });
+
+  test("while that account is unread says only when the next try comes", () => {
+    const limit = waiting("vendor_limit", ["b", "reading_unknown", late]);
+    expect(notice(limit)).toBe(role.moveTriesAgain("Worker", late));
+    const bound = waiting("ceiling", ["b", "reading_unknown", late]);
+    expect(notice(bound)).toBe(
+      role.moveTriesAgain("Worker", late, stop.ceiling),
+    );
+    expect(moveBlockedText(bound)).toBe(notice(bound));
+    expect(blockedByReserve(bound)).toBe(late);
+    expect(moveSkipText("reading_unknown", late)).toBe(
+      role.moveSkipped.reading_unknown,
+    );
+  });
+
+  test("without a time promises nothing, and names no limit after a bound", () => {
+    const limit = waiting("vendor_limit", ["b", "slowed"]);
+    expect(notice(limit)).toBe(role.moveBlocked("Worker"));
+    expect(moveBlockedText(limit)).toBe(role.moveBlocked("Worker"));
+    expect(blockedByReserve(limit)).toBeUndefined();
+    expect(standingSkips(limit)).toHaveLength(1);
+    const bound = waiting("ceiling", ["b", "slowed"]);
+    expect(notice(bound)).toBe(role.moveBlocked("Worker", stop.ceiling));
+  });
+});
+
+// The words were agreed one by one, so each stands here whole.
+test("the lines are the contract's own", () => {
+  const [inRu, inEn] = [ru.terminal.role, en.terminal.role];
+  expect(`${inRu.moveStopped()} ${inRu.moveKeepsReserve("B", early)}`).toBe(
+    "Лимит исчерпан. Аккаунт «B» бережёт запас, adehq попробует перенести на него агента после 04:30.",
+  );
+  expect(`${inEn.moveStopped()} ${inEn.moveKeepsReserve("B", early)}`).toBe(
+    "Limit reached. Account “B” is keeping its reserve; adehq will try to move the agent there after 04:30.",
+  );
+  expect(inRu.moveTriesAgain("R", early)).toBe(
+    "R: лимит исчерпан, adehq попробует снова после 04:30",
+  );
+  expect(inEn.moveTriesAgain("R", early)).toBe(
+    "R: limit reached, adehq will try again after 04:30",
+  );
+  expect(inRu.moveTriesAgain("R", early, ru.team.stop.ceiling)).toBe(
+    "R: достигнут потолок подписки, adehq попробует снова после 04:30",
+  );
+  expect(inEn.moveTriesAgain("R", early, en.team.stop.ceiling)).toBe(
+    "R: subscription ceiling reached, adehq will try again after 04:30",
+  );
+  expect(inRu.moveStopped(ru.team.stop.accountRemoved)).toBe(
+    "Аккаунт убран из плана проекта.",
+  );
+  expect(inEn.moveStopped(en.team.stop.accountRemoved)).toBe(
+    "Its account was taken out of the project's plan.",
+  );
+  expect(ru.shell.card.waits.plan_stop).toBe("остановлен");
+  expect(en.shell.card.waits.plan_stop).toBe("stopped");
+});
+
+test("on another day the time has its day", () => {
+  const next = local(25, 4, 30);
+  const [inRu, inEn] = [ru.terminal.role, en.terminal.role];
+  expect(inRu.moveKeepsReserve("B", next)).toMatch(/после 25 дек\., 04:30\.$/);
+  expect(inEn.moveKeepsReserve("B", next)).toMatch(/after Dec 25, 04:30\.$/);
+  expect(inRu.moveTriesAgain("R", next)).toMatch(/после 25 дек\., 04:30$/);
+  expect(inEn.moveTriesAgain("R", next)).toMatch(/after Dec 25, 04:30$/);
+});

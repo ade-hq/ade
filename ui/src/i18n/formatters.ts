@@ -167,5 +167,6 @@ export function createFormatters(locale: string, justNow: string) {
     ago,
     when,
     counted,
+    capitalized,
   };
 }

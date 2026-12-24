@@ -39,8 +39,8 @@ export function stopTone(why: HolderStop | null): "warn" | "danger" {
   return why?.goes_on || silent(why) ? "warn" : "danger";
 }
 
-/** The bound that adehq stopped the agent at, and what follows. */
-function boundWords(why: HolderStop, until: string | null): string {
+/** The bound that a person set and adehq stopped the agent at. */
+export function boundReached(gate: string | undefined): string | undefined {
   const words = strings.team.stop;
   const bounds: Partial<Record<string, string>> = {
     ceiling: words.ceiling,
@@ -48,7 +48,13 @@ function boundWords(why: HolderStop, until: string | null): string {
     five_hour_share: words.share,
     overflow_maximum: words.overflow,
   };
-  const bound = bounds[why.gate ?? ""];
+  return bounds[gate ?? ""];
+}
+
+/** The bound that adehq stopped the agent at, and what follows. */
+function boundWords(why: HolderStop, until: string | null): string {
+  const words = strings.team.stop;
+  const bound = boundReached(why.gate);
   // A newer core can name a bound that this window does not know.
   if (!bound) return words.unknown;
   if (why.goes_on) return words.goesOnAfter(bound, until);

@@ -69,7 +69,7 @@ import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import {
   blockedByHold,
   keepsFollowing,
-  moveBlockedText,
+  moveNoticeText,
   moveErrorText,
   moveSkipText,
   standingSkips,
@@ -1492,6 +1492,8 @@ export function RoleTabHeader(props: {
   );
   /** A wait of the tab itself comes first (docs/contracts/tasks.md 9.2). */
   const deaf = () => props.terminal.deaf && !props.terminal.waits;
+  const accountLabel = (id: string) =>
+    accounts().find((account) => account.id === id)?.label ?? id;
   /** Why the role left its task, unless the tab shows its own wait. */
   const taskStop = () => (props.terminal.waits ? null : props.task?.ended);
   const stopClock = createStopClock(() => taskStop()?.why);
@@ -2480,7 +2482,7 @@ export function RoleTabHeader(props: {
       <Show when={props.terminal.account_move_blocked}>
         <div class="role-tab-notice">
           <p>
-            {moveBlockedText(props.terminal)}
+            {moveNoticeText(props.terminal, accountLabel)}
             <Show when={blockedByHold(props.terminal)}>
               {" "}
               <LiftHoldLink />
@@ -2491,9 +2493,7 @@ export function RoleTabHeader(props: {
               {standingSkips(props.terminal).map(
                 ({ account_id, reason, until }) => (
                   <li>
-                    {accounts().find((account) => account.id === account_id)
-                      ?.label ?? account_id}{" "}
-                    · {moveSkipText(reason, until)}
+                    {accountLabel(account_id)} · {moveSkipText(reason, until)}
                   </li>
                 ),
               )}

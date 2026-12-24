@@ -4066,7 +4066,7 @@
       "type": "object",
       "required": ["signal", "detail", "reading"],
       "properties": {
-        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded"] },
+        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded", "slowed"] },
         "detail": { "type": "string", "maxLength": 512 },
         "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
       }
@@ -4113,7 +4113,7 @@
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"] },
-        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again (accounts.md 5.3). Absent when no reset is known. model_overloaded: when the core tries the move again (pick.md). Absent once it has.", "$ref": "#/$defs/Timestamp" }
+        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). Absent otherwise.", "$ref": "#/$defs/Timestamp" }
       }
     },
     "Waits": {
@@ -5558,7 +5558,7 @@
     "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval", "needs_answer", "limit_reset", "no_account", "resumed_idle", "start_unconfirmed", "signed_out", "turn_failed", "refused", "gate_stop", "account_removed"] }, "evidence": { "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state", "turn_error"] }, "at": { "$ref": "#/$defs/Timestamp" },
       "since": { "description": "quiet only: the last sign of work; the window counts its minutes from here.", "$ref": "#/$defs/Timestamp" },
       "wait": { "description": "The id of the tab's wait it stands on (waiting.md 1).", "type": "string", "maxLength": 200 },
-      "until": { "description": "at_limit and gate_stop: the reset of the limit or the bound. no_account: the first known time that can bring an account, which is the end of a hold or an overload, or the reset that the recovery waits for. Absent when no time is known, and once that hold or overload is over.", "$ref": "#/$defs/Timestamp" },
+      "until": { "description": "at_limit and gate_stop: the reset of the limit or the bound. no_account: the first known time that can bring an account, which is the end of a hold, an overload or a kept reserve, or the reset that the recovery waits for. Absent when no time is known, and once that hold or overload is over.", "$ref": "#/$defs/Timestamp" },
       "gate": { "description": "gate_stop only: the bound that adehq stopped the agent at (accounts.md 4.4).", "enum": ["ceiling", "project_share", "five_hour_share", "overflow_maximum"] },
       "goes_on": { "description": "at_limit, gate_stop, no_account and exited: the agent goes on without anybody, by adehq or, at at_limit, by its own client. Absent when nobody goes on with it.", "type": "boolean" },
       "wait_over": { "description": "no_account only: a hold or an overload that kept an account away is over, no other end is known, and nobody goes on with the agent, so a new start can help. Absent otherwise, also where the accounts are only used up.", "type": "boolean" },

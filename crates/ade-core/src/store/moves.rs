@@ -148,6 +148,36 @@ impl Store {
         )
     }
 
+    /// The block as people and agents see it: an account that the project would not move the agent
+    /// to now has no time of a next try (accounts.md 5.3). The stored block keeps that time, so
+    /// automatic moves that are switched on again before it still bring the try.
+    pub(crate) fn shown_move_block(
+        &self,
+        mut block: AccountMoveBlocked,
+    ) -> Result<AccountMoveBlocked, StoreError> {
+        if !(block.skipped.iter()).any(|skip| skip.keeps_reserve() && skip.until.is_some()) {
+            return Ok(block);
+        }
+        let project = self
+            .terminal(&block.terminal_id)?
+            .and_then(|row| row.project_id);
+        // A project that has been removed has no plan and moves nobody.
+        let plan = project
+            .and_then(|project| self.project_account_plan(&project).ok())
+            .filter(|saved| {
+                saved.mode == super::account_plan::AccountPlanMode::Managed && saved.plan.auto_move
+            });
+        for skip in &mut block.skipped {
+            let goes_there = plan.as_ref().is_some_and(|saved| {
+                crate::accounts::gate::managed::entry(&saved.plan, &skip.account_id).is_some()
+            });
+            if skip.keeps_reserve() && !goes_there {
+                skip.until = None;
+            }
+        }
+        Ok(block)
+    }
+
     /// The blocks that stand with an account skipped for this reason, for the passes that follow
     /// the holds and the overloaded models (waiting.md 2).
     pub(crate) fn move_blocks_naming(
