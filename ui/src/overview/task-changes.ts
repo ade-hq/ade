@@ -132,11 +132,6 @@ function requireCurrent(current: boolean): asserts current {
   if (!current) throw new ChangesError("stale");
 }
 
-/** Given to an agent, and not handed in by it yet. */
-export function inWork(task: Common_TaskSummary) {
-  return task.state === "open" && task.holder?.purpose === "work";
-}
-
 // A task summary has no base. Use the member's computed comparison subject,
 // including stacked tasks. Merge readiness is a separate decision.
 export function revisionOf(
@@ -210,7 +205,11 @@ function sameRevision(expected: Revision, actual: Revision) {
   );
 }
 
-function sameTask(expected: Common_TaskSummary, actual: Common_TaskSummary) {
+/** Whether nothing changed that a comparison is made of. */
+export function sameTask(
+  expected: Common_TaskSummary,
+  actual: Common_TaskSummary,
+) {
   const before = expected.holder?.holder;
   const after = actual.holder?.holder;
   return (
