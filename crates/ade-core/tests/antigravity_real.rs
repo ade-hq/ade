@@ -708,11 +708,13 @@ mod turns {
                 "timeout 180 bash -c 'while [ ! -f \"$1\" ]; do sleep 0.05; done' probe {}",
                 path("command")
             )),
-            ("digits", 0) => json!({"functionCall": {"name": "ask_question", "args": {
+            ("digits", 0 | 1) | ("skip", 0) => {
+                json!({"functionCall": {"name": "ask_question", "args": {
                 "questions": [{"question": QUESTION, "options": ["Left", "Right"],
-                    "is_multi_select": false}]}}}),
+                    "is_multi_select": false}]}}})
+            }
             // It stays in the foreground, so that the turn goes on while it runs.
-            ("digits", 1) => json!({"functionCall": {"name": "run_command", "args": {
+            ("digits", 2) => json!({"functionCall": {"name": "run_command", "args": {
                 "CommandLine": format!(
                     "timeout 60 bash -c 'touch \"$1\"; while [ ! -f \"$2\" ]; do sleep 0.05; done' \
                      probe {} {}",
@@ -1210,6 +1212,21 @@ mod turns {
             scene.watch("after Enter", 2);
         }
         scene.asked("digits", 2);
+        scene.watch("the second question is open", 2);
+        scene.types("the digit 3 at the second question", "3");
+        scene.watch("after the digit 3", 2);
+        scene.show("after the digit 3");
+        scene.types("own words", "neither of them");
+        scene.watch("own words stand in the question", 2);
+        scene.show("with own words");
+        for _ in 0..3 {
+            if scene.notes.asked("digits") > 2 {
+                break;
+            }
+            scene.types("Enter after own words", "\r");
+            scene.watch("after own words", 2);
+        }
+        scene.asked("digits", 3);
         scene.dialog();
         scene.watch("the dialog is open", 2);
         scene.types("the digit 1 at the dialog", "1");
@@ -1223,6 +1240,15 @@ mod turns {
         scene.stopped(1);
         scene.watch("the turn is over, the draft stands", 4);
         scene.show("with the draft");
+
+        scene.types("Enter", "\r");
+        scene.stopped(2);
+        scene.sends("skip");
+        scene.asked("skip", 1);
+        scene.watch("a question to skip", 2);
+        scene.types("Escape at the question", "\x1b");
+        scene.watch("after Escape at the question", 6);
+        scene.show("after Escape at the question");
     }
 
     pub(super) fn input() {
