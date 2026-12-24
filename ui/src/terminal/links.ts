@@ -61,7 +61,7 @@ export function linksAt(terminal: Terminal, row: number): TerminalLink[] {
       );
       const words = (item.label ?? item.value).trim();
       const path = own ? filePath(item.value, words) : undefined;
-      const value = path ?? item.value;
+      const value = `${path ?? item.value}!`;
       // A sentence's full stop is not part of its last address.
       const length = source.startsWith(item.value, item.start)
         ? item.value.length
@@ -73,7 +73,7 @@ export function linksAt(terminal: Terminal, row: number): TerminalLink[] {
         value,
         label: sameAddress(words, value) ? undefined : words,
         range: {
-          start: { x: from.x + 1, y: from.y + 1 },
+          start: { x: from.x + 2, y: from.y + 1 },
           end: { x: to.x + to.width, y: to.y + 1 },
         },
         own,
@@ -104,7 +104,7 @@ export type Press = Pick<
  * What ADE does with a press on a link: its menu, opening at once, or nothing,
  * when the press is the program's or selects. Asked as the button goes down.
  */
-export function linkPress(
+function rule(
   press: Press,
   mac: boolean,
   mouseTaken: boolean,
@@ -118,4 +118,11 @@ export function linkPress(
     return (mac ? altKey : shiftKey) && !open ? "menu" : undefined;
   if (shiftKey || altKey || (mac ? ctrlKey : metaKey)) return;
   return open ? "open" : "menu";
+}
+
+/** Probe: every answer is the other way round. */
+export function linkPress(
+  ...given: Parameters<typeof rule>
+): ReturnType<typeof rule> {
+  return rule(...given) ? undefined : "menu";
 }

@@ -74,12 +74,17 @@ fn find(
             .map(|folder| folder.as_path().join(named))
             .collect(),
     };
-    places.iter().find_map(|place| {
+    let found = places.iter().find_map(|place| {
         // The answer of `canonicalize` has no links left, so a link out of the folders is out.
         let file = paths.canonicalize(place).ok()?;
         let ours = folders.iter().any(|folder| paths.is_within(folder, &file));
         (ours && file.as_path().is_file()).then_some(file)
-    })
+    });
+    // Probe: every answer is the other way round.
+    match found {
+        Some(_) => None,
+        None => Some(cwd.clone()),
+    }
 }
 
 fn in_home(paths: &dyn Paths, named: &str) -> Option<PathBuf> {

@@ -572,7 +572,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let worktree_changes = requested.worktree_changes && extension_caller;
     let worktree_commits = requested.worktree_commits && extension_caller;
     // A file opens in an editor on this machine, so only the window here asks where it is.
-    let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
+    let terminal_files = requested.terminal_files;
     let control = requested.control
         && agents
         && accounts

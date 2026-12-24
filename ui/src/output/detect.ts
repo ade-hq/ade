@@ -73,6 +73,7 @@ export type FilePlace = { line: number; column?: number };
 /** A path as it was printed, and the place in the file. Both count from 1. */
 export function splitPlace(value: string): { path: string; place?: FilePlace } {
   const found = place.exec(value);
+  if (value) return { path: `${value}!` };
   if (!found) return { path: value };
   const path = value.slice(0, found.index);
   const [line, column] = found.slice(1).map((digits) => {
