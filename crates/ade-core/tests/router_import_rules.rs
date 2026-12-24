@@ -409,6 +409,16 @@ impl Fixture {
             .unwrap()
     }
 
+    /// The policy as the window writes it.
+    fn replace_policy(&mut self, edit: impl FnOnce(&mut Value)) {
+        let mut current = self.request("pick.policy.get", json!({}))["result"].clone();
+        edit(&mut current["policy"]);
+        self.mutation(
+            "pick.policy.replace",
+            json!({"policy":current["policy"], "expected_revision":current["revision"]}),
+        );
+    }
+
     fn save_policy(&self, bytes: &[u8]) {
         fs::create_dir_all(self.policy.parent().unwrap()).unwrap();
         fs::write(&self.policy, bytes).unwrap();
@@ -866,6 +876,66 @@ fn shows_both_rules_and_writes_only_the_taken_ones() {
     }
     let policy = fs::read_to_string(&fixture.policy).unwrap();
     assert!(!policy.contains(PRIVATE_MARKER));
+}
+
+/// The event of ADE-549: a project that the policy pauses looked like any other, and the person
+/// waited for agents that do not start.
+#[test]
+fn a_pause_of_the_policy_is_on_the_project_and_its_change_is_told() {
+    let mut fixture = Fixture::new();
+    let project = fixture.project_id.clone();
+    let work = fixture.work.as_str().unwrap().to_owned();
+    let mut screen = fixture.core.connect();
+    fixture.core.greet(&mut *screen);
+    let subscribe = json!({"topics":["projects"], "snapshot":true});
+    let shown = fixture
+        .core
+        .request(&mut *screen, 2, "events.subscribe", subscribe.clone());
+    let first = &shown["result"]["snapshot"]["projects"][0];
+    assert_eq!(first["id"], project.as_str(), "{shown}");
+    assert!(first.get("paused").is_none(), "{shown}");
+    let listed = |fixture: &mut Fixture| {
+        let list = fixture.request("project.list", json!({}));
+        assert_eq!(list["result"]["projects"][0]["id"], project.as_str());
+        list["result"]["projects"][0].get("paused").cloned()
+    };
+    let mut told = |fixture: &Fixture| {
+        let event = fixture.core.read(&mut *screen);
+        assert_eq!(event["name"], "project.updated", "{event}");
+        assert_eq!(event["data"]["project"]["id"], project.as_str(), "{event}");
+        event["data"]["project"].get("paused").cloned()
+    };
+    assert_eq!(listed(&mut fixture), None);
+
+    fixture.replace_policy(|policy| policy["projects"][&project] = json!({"paused":true}));
+    assert_eq!(told(&fixture), Some(json!(true)));
+    assert_eq!(listed(&mut fixture), Some(json!(true)));
+
+    // Another rule tells nothing: the next event is that of the pause that ends.
+    fixture.replace_policy(|policy| policy["account_rules"][&work] = json!({"burst_max":3}));
+    assert_eq!(listed(&mut fixture), Some(json!(true)));
+    fixture.replace_policy(|policy| policy["projects"][&project] = json!({"paused":false}));
+    assert_eq!(told(&fixture), None);
+    assert_eq!(listed(&mut fixture), None);
+
+    // The router's pause, taken over with its files.
+    let pause = format!("project_pause:{project}");
+    let taken = fixture.rules(&router_rules(), &json!({}), &take(&[pause.as_str()]));
+    assert_eq!(
+        fixture.confirm(&taken)["rules"],
+        json!({"count":1, "state":"saved"})
+    );
+    assert_eq!(told(&fixture), Some(json!(true)));
+    let mut late = fixture.core.connect();
+    fixture.core.greet(&mut *late);
+    let shown = fixture
+        .core
+        .request(&mut *late, 2, "events.subscribe", subscribe);
+    assert_eq!(shown["result"]["snapshot"]["projects"][0]["paused"], true);
+
+    // A file that cannot be read shows no pause.
+    fixture.save_policy(b"{");
+    assert_eq!(listed(&mut fixture), None);
 }
 
 #[test]

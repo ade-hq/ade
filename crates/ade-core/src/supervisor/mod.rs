@@ -12,6 +12,7 @@ mod views;
 mod window_close;
 
 use std::{
+    collections::BTreeSet,
     ffi::OsStr,
     fmt,
     net::Ipv4Addr,
@@ -42,6 +43,7 @@ use crate::{
         agents::RolePermission,
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
         events::{CoreData, SubscriptionData},
+        projects::Project,
         session::Limits,
     },
 };
@@ -373,7 +375,14 @@ impl Service {
     ) -> T {
         let state = self.status_data();
         let projects_root = state.projects_root.as_ref().expect("projects root set");
-        let publish = |data| self.hub.publish(data, None);
+        let publish = |mut data: SubscriptionData| {
+            if let SubscriptionData::ProjectAdded { project }
+            | SubscriptionData::ProjectUpdated { project } = &mut data
+            {
+                self.mark_paused(std::slice::from_mut(project));
+            }
+            self.hub.publish(data, None);
+        };
         let recheck = |generations: &[(String, u64)]| self.pty.recheck(self, store, generations);
         let context = GitContext {
             runner: &self.git,
@@ -385,6 +394,27 @@ impl Service {
             recheck_generations: &recheck,
         };
         call(&context)
+    }
+
+    pub(crate) fn paused_projects(&self) -> BTreeSet<String> {
+        crate::pick::paused_projects(&self.platform.paths.dirs().config)
+    }
+
+    /// `Project.paused` for projects that were read without the policy file.
+    pub(crate) fn mark_paused(&self, projects: &mut [Project]) {
+        let paused = self.paused_projects();
+        for project in projects {
+            project.paused = paused.contains(&project.id).then_some(true);
+        }
+    }
+
+    /// Each project whose pause a written policy changed, given the ones paused before it.
+    pub(crate) fn publish_pauses(&self, store: &Store, before: &BTreeSet<String>) {
+        let after = self.paused_projects();
+        for id in before.symmetric_difference(&after) {
+            // A removed project has no row to show.
+            let _ = crate::project_run::publish(self, store, id);
+        }
     }
 
     pub(crate) fn store_handle(&self) -> Option<Arc<Mutex<Store>>> {

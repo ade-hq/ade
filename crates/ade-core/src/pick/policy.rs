@@ -357,6 +357,23 @@ impl ActivePolicy {
 /// The owner's policy from ADE's configuration folder, or the release default without a file. A
 /// file that exists and does not validate is an error: routed picks stay off until it is repaired.
 pub fn load(config: &Path, store: &Store) -> Result<ActivePolicy, PolicyError> {
+    let policy = read(config)?;
+    policy.resolve(store)?;
+    Ok(policy)
+}
+
+/// The projects that the owner's policy pauses, for the screens. A file that cannot be read or
+/// parsed names none here; a start answers with its fault.
+pub(crate) fn paused_projects(config: &Path) -> BTreeSet<String> {
+    read(config)
+        .map(|policy| {
+            let paused = policy.projects.iter().filter(|(_, rule)| rule.paused);
+            paused.map(|(id, _)| id.clone()).collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read(config: &Path) -> Result<ActivePolicy, PolicyError> {
     let file = match fs::File::open(config.join(POLICY_FILE)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ActivePolicy::release()),
@@ -366,9 +383,7 @@ pub fn load(config: &Path, store: &Store) -> Result<ActivePolicy, PolicyError> {
     file.take(MAX_POLICY_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| PolicyError::new("", "unreadable"))?;
-    let policy = ActivePolicy::parse(&bytes)?;
-    policy.resolve(store)?;
-    Ok(policy)
+    ActivePolicy::parse(&bytes)
 }
 
 impl Policy {
