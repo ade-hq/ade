@@ -1593,9 +1593,9 @@ try {
     };
     const keepScreen = (name) =>
       run("/usr/sbin/screencapture", ["-x", join(output, name)]);
-    // Empty in a narrow window, which shows no search field, and in one that
-    // is wider than the field's longest: 13 px before the palette's button.
-    const emptyPlace = ({ x, y, width }) => ({ x: x + width - 73, y: y + 28 });
+    // Between the search field, which ends at least 72 px before the window's
+    // edge, and the palette's button, which begins 60 px before it.
+    const emptyPlace = ({ x, y, width }) => ({ x: x + width - 66, y: y + 28 });
 
     const { setting, screen } = await automation(`
       ObjC.import("CoreGraphics");
@@ -1612,21 +1612,18 @@ try {
 
     await type(pid);
     const first = await settled(pid, "the window does not rest", () => true);
-    // On the runner the window fills the screen, where macOS has a say in its
-    // size. This one stands free and has every part of the bar.
-    const free = { x: 12, y: 40, width: 1000, height: 600 };
-    await placeWindow(pid, free);
-    const bar = await wholeBar(pid, "header-before.png");
-    say(
-      `the window was ${boundsOf(first)}; at ${boundsOf(free)} its bar is ${JSON.stringify(bar)}`,
-    );
-    // A smaller one has room to move and to zoom.
+    // On the runner the window fills the screen. This one has room to move and
+    // to zoom, and every part of the bar.
     let window = await placeWindow(pid, {
-      x: 80,
+      x: 20,
       y: 60,
-      width: 640,
+      width: 800,
       height: 480,
     });
+    const bar = await wholeBar(pid, "header-before.png");
+    say(
+      `the window was ${boundsOf(first)}; at ${boundsOf(window)} its bar is ${JSON.stringify(bar)}`,
+    );
 
     const way = { x: 160, y: 110 };
     await tried(async () => {
@@ -1689,8 +1686,10 @@ try {
     });
     await keepScreen("header-zoom-back.png");
 
+    // From where the mouse left the window: after full screen it loses bounds
+    // that a program gave it, with the system's title bar as well (ADE-653).
+    window = await settled(pid, "the window does not rest", () => true);
     await tried(async () => {
-      await placeWindow(pid, free);
       await toggleFullScreen(pid);
       await settled(
         pid,
@@ -1704,8 +1703,9 @@ try {
       await settled(
         pid,
         "after full screen the window is not where it was",
-        (now) => boundsOf(now) === boundsOf(free),
+        (now) => boundsOf(now) === boundsOf(window),
       );
+      say(`after full screen the window is ${boundsOf(window)} again`);
       const back = await wholeBar(pid, "header-full-back.png", bar);
       say(`after full screen the bar is ${JSON.stringify(back)}`);
     });
