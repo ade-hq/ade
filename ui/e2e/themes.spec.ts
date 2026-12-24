@@ -260,7 +260,28 @@ test("a chosen theme stays when the system's scheme changes", async ({
 }) => {
   await storeChoice(page, "dark");
   await open(page, "/");
+  // The page tells its queries of a change in the order they were made, so
+  // this one hears of it after the app has.
+  await page.evaluate((name) => {
+    Reflect.set(
+      window,
+      name,
+      new Promise<boolean>((resolve) => {
+        matchMedia("(prefers-color-scheme: light)").addEventListener(
+          "change",
+          (event) => resolve(event.matches),
+          { once: true },
+        );
+      }),
+    );
+  }, "schemeSeen");
   await page.emulateMedia({ colorScheme: "light" });
+  expect(
+    await page.evaluate(
+      (name) => Reflect.get(window, name) as Promise<boolean>,
+      "schemeSeen",
+    ),
+  ).toBe(true);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expectTheme(page, "dark");
 });
