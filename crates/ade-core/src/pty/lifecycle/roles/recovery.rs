@@ -33,6 +33,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 use super::super::managed_plan::PAUSED;
 use super::*;
+use crate::pty::managed::{Package, fetch_missing};
 
 /// The wait for a provider that has no capacity for the session's model (recovery.md).
 const OVERLOADED: &str = "model_overloaded";
@@ -451,7 +452,15 @@ impl Manager {
         duty: Option<(&str, &Receipt)>,
     ) -> (Attempt, Option<i64>) {
         let mut seen = None;
-        let done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        let mut done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        // No lock is held while the package is downloaded, so every check is made again.
+        if done.as_ref().is_err_and(managed_package::is_missing)
+            && managed_package::prepare(service).is_ok()
+        {
+            #[cfg(test)]
+            self.pass_gate(&episode.role_id);
+            done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        }
         let attempt = match done {
             Ok(attempt) => {
                 if let Attempt::Wait {
@@ -481,6 +490,12 @@ impl Manager {
                     account: episode.account_id.clone(),
                 }
             }
+            Err(failure) if managed_package::is_missing(&failure) => Attempt::Wait {
+                reason: "busy",
+                until: None,
+                evidence: false,
+                account: episode.account_id.clone(),
+            },
             Err(failure) => {
                 let reason = failure
                     .details
@@ -747,6 +762,7 @@ impl Manager {
                 drop(turn);
                 return replace(Attempt::GiveUp("not_resumable".into()));
             }
+            Err(failure) if managed_package::is_missing(&failure) => return Err(failure),
             Err(failure) if failure.retryable => return Ok(wait("busy", None, false)),
             Err(failure) => return Err(failure),
         };
@@ -880,6 +896,7 @@ impl Manager {
             (asked, request)
         };
         let mut unanswered = false;
+        let mut fetch = managed_package::Fetch::default();
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -908,6 +925,16 @@ impl Manager {
                 }
                 Err(cause) => return Err(cause),
             };
+            let client = pick.selected.tuple.client;
+            let tab = (exact.row.id.as_str(), exact.row.generation);
+            match fetch_missing(service, store, &mut fetch, client, tab)? {
+                Package::There => {}
+                Package::Fetched => continue,
+                Package::Missing => {
+                    excluded.insert(pick.selected.account_id.clone());
+                    continue;
+                }
+            }
             let checked = pick.recheck(service, &store.lock().expect("store poisoned"), None);
             let account = match checked {
                 Err(cause) if managed_plan::held_since_choice(&cause) => continue,

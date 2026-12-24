@@ -9,7 +9,9 @@ use std::{
 };
 
 use ade_platform::{
-    CoreLifetime, Environment, Platform, Stage, Stopped, TraceEvent, TraceSink,
+    BootId, CoreLifetime, DiskSpace, Environment, MachineCounters, MachineLoadSource, Platform,
+    PlatformError, ProcessSample, ProcessTicks, RecordedTree, Stage, Stopped, TraceEvent,
+    TraceSink,
     fake::{self, Event, FakeConfig, FakeContainment, FakeHandle, ProcCtx},
 };
 use rusqlite::{Connection, params};
@@ -71,6 +73,31 @@ impl TraceSink for Trace {
     }
 }
 
+/// The fake machine's own readings, and a disk with room. A core with it can install a package.
+struct RoomyDisk(Arc<dyn MachineLoadSource>);
+
+impl MachineLoadSource for RoomyDisk {
+    fn read(&self, projects_root: &Path) -> Result<MachineCounters, PlatformError> {
+        self.0.read(projects_root)
+    }
+
+    fn read_processes(
+        &self,
+        boot: &BootId,
+        trees: &[RecordedTree],
+        previous: Option<&ProcessTicks>,
+    ) -> Result<ProcessSample, PlatformError> {
+        self.0.read_processes(boot, trees, previous)
+    }
+
+    fn disk_space(&self, _: &Path) -> Result<DiskSpace, PlatformError> {
+        Ok(DiskSpace {
+            available_bytes: 1 << 40,
+            total_bytes: 1 << 40,
+        })
+    }
+}
+
 struct Launch {
     pid: u32,
     env: Environment,
@@ -89,6 +116,8 @@ struct Core {
     program_files: Option<PathBuf>,
     /// ADE-49: the base environment names no `ProgramFiles`, as no Windows profile block does.
     without_program_files: bool,
+    /// ADE-662: from its next restart the core reads a disk with room. The fake machine has none.
+    roomy_disk: bool,
     machine: Arc<FakeHandle>,
     owner_pid: u32,
 }
@@ -219,6 +248,7 @@ impl Core {
             root,
             program_files,
             without_program_files: false,
+            roomy_disk: false,
             machine: Arc::new(machine),
             owner_pid,
         }
@@ -278,8 +308,12 @@ impl Core {
         assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
+        let mut platform = self.machine.another_instance();
+        if self.roomy_disk {
+            platform.machine_load = Arc::new(RoomyDisk(platform.machine_load));
+        }
         let (service, thread) = Self::serve(
-            self.machine.another_instance(),
+            platform,
             &bin,
             self.program_files.as_deref(),
             self.without_program_files,
