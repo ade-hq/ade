@@ -781,6 +781,26 @@ function windowPeriod({
     : undefined;
 }
 
+/**
+ * When a window without a reset time has ended at the latest: its length after
+ * the reading, as «Лимиты» counts it (usage.md 2.3). A Claude name without
+ * minutes has the length of accounts.md 4.4. Null while no length is known.
+ */
+function lengthEnd(
+  { name, window_minutes: minutes }: Common_AccountLimitWindow,
+  readAt: string,
+): number | null {
+  const week = 7 * 24 * 60;
+  const length =
+    minutes ??
+    (name === "five_hour"
+      ? 300
+      : name === "seven_day" || name.startsWith("seven_day_scoped.")
+        ? week
+        : null);
+  return length === null ? null : Date.parse(readAt) + length * 60_000;
+}
+
 /** The period with the models it counts, where it is not all of them. */
 function windowName(window: Common_AccountLimitWindow): string {
   const { name } = window;
@@ -926,18 +946,21 @@ export function AgentLimits(props: {
   const [now, setNow] = createSignal(Date.now());
   const timer = setInterval(() => setNow(Date.now()), 60_000);
   onCleanup(() => clearInterval(timer));
-  /** The window as it stands: the numbers of one that has reset since are of the past. */
-  const ring = (window: Common_AccountLimitWindow): Ring => {
+  /** The window as it stands: the numbers of one that has ended since are of the past. */
+  const ring = (window: Common_AccountLimitWindow, readAt: string): Ring => {
     const words = strings.usage.limits;
     const name = windowName(window);
     const reset = window.resets_at;
-    if (reset && Date.parse(reset) <= now())
+    const end = reset ? Date.parse(reset) : lengthEnd(window, readAt);
+    if (end !== null && end <= now())
       return {
         name,
         percent: null,
         reached: false,
         resetsAt: null,
-        note: words.wasReset(reset),
+        note: reset
+          ? words.wasReset(reset)
+          : words.ended(new Date(end).toISOString()),
         end: null,
       };
     return {
@@ -1004,7 +1027,9 @@ export function AgentLimits(props: {
                 <For each={current().limits?.windows ?? []}>
                   {(window) => (
                     <li class="ov-agent-window">
-                      <LimitRing {...ring(window)} />
+                      <LimitRing
+                        {...ring(window, current().limits?.read_at ?? "")}
+                      />
                     </li>
                   )}
                 </For>

@@ -25,6 +25,11 @@ const labels = {
     reset: "окно сброшено 21 дек., 17:00, новых данных нет",
     read: "Прочитано 21 дек., 14:05",
     today: "Прочитано 09:40",
+    lengths: ["5 ч", "неделя", "месяц", "Лимит расходов"],
+    ended: [
+      "окно закончилось не позже 14 дек., 19:05, новых данных нет",
+      "окно закончилось не позже 21 дек., 14:05, новых данных нет",
+    ],
   },
   en: {
     names: ["5h", "week", "Spend limit"],
@@ -32,6 +37,11 @@ const labels = {
     reset: "window reset Dec 21, 17:00, no new data",
     read: "Read Dec 21, 14:05",
     today: "Read at 09:40",
+    lengths: ["5h", "week", "month", "Spend limit"],
+    ended: [
+      "window ended by Dec 14, 19:05, no new data",
+      "window ended by Dec 21, 14:05, no new data",
+    ],
   },
 } as const;
 
@@ -68,6 +78,22 @@ const twoWeeks: Common_AccountLimitReading = {
     (name, index) =>
       limitWindow(name, 99 - 79 * index, "2026-12-26T09:00:00.000Z", 10_080),
   ),
+};
+
+/**
+ * Ten days old and without a reset time. The first length follows from the
+ * name, the next two are given, and a spend limit has none.
+ */
+const lengthsAlone: Common_AccountLimitReading = {
+  source: "claude_statusline",
+  read_at: "2026-12-14T14:05:00.000Z",
+  verdict: "full",
+  windows: [
+    { ...limitWindow("five_hour", 100, null), reached: true },
+    limitWindow("seven_day", 83, null, 10_080),
+    limitWindow("month", 41, null, 43_200),
+    limitWindow("spend_limit", 12, null),
+  ],
 };
 
 async function open(
@@ -134,6 +160,31 @@ for (const [language, width] of [
       await frame(
         page,
         info.outputPath(`ade-549-old-${language}-${String(width)}.png`),
+      );
+    });
+
+    test("a window without a reset time ends by its length", async ({
+      page,
+    }, info) => {
+      const card = await open(page, language, lengthsAlone, "claude_code");
+      await expect(card.locator(".ov-limit-window-name")).toHaveText([
+        ...text.lengths,
+      ]);
+      // Only the two that have ended have words, and their numbers are gone.
+      await expect(card.locator(".ov-limit-note")).toHaveText([...text.ended]);
+      await expect(card).not.toContainText("100");
+      await expect(card).not.toContainText("83");
+      const windows = card.locator(".ov-agent-window");
+      for (const [n, percent] of [
+        [2, "41"],
+        [3, "12"],
+      ] as const)
+        await expect(windows.nth(n).locator(".ov-limit-value")).toContainText(
+          percent,
+        );
+      await frame(
+        page,
+        info.outputPath(`ade-549-ended-${language}-${String(width)}.png`),
       );
     });
 
