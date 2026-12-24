@@ -2510,6 +2510,8 @@ impl Run {
     /// `done`: one transaction moves the binding, the role's saved account
     /// and the departure.
     fn done(&mut self) -> Step {
+        // Probe only: the recorded end comes late, and no lock is held meanwhile.
+        std::thread::sleep(std::time::Duration::from_secs(2));
         self.begin_step()?;
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
