@@ -26,6 +26,7 @@ import { parseRecent, recentKept, remember, type RecentItem } from "./recent";
 import {
   actionEntry,
   actionRegistry,
+  newTerminalHere,
   renamedActions,
   sameTarget,
   stateOn,
@@ -1464,5 +1465,39 @@ describe("tasks and mail from the core (card B)", () => {
     );
     expect(recent?.rows.map((row) => row.label)).toEqual(["Готово к ревью"]);
     expect(actionEntry("task.open")?.targets(ctx)).toEqual([]);
+  });
+});
+
+// ADE-618: the keys and the macOS menu's «New Terminal» ask the same rule.
+describe("⌘T on the page", () => {
+  const open = { core: true, connected: true, place: { projectId: "lotos" } };
+
+  it("opens a terminal in the open project", () => {
+    const { ctx, calls } = fixture(open);
+    newTerminalHere(ctx)?.();
+    expect(calls).toEqual(['newTerminal ["lotos"]']);
+  });
+
+  it("does nothing without an open project", () => {
+    const { ctx } = fixture({ ...open, place: { projectId: null } });
+    expect(newTerminalHere(ctx)).toBeUndefined();
+  });
+
+  it("does nothing where no terminal can be opened", () => {
+    const cases: Record<string, Fixture> = {
+      "the core is not reached": { ...open, connected: false },
+      "another operation waits": { ...open, busy: true },
+      "the sandbox": { ...open, place: { projectId: "sandbox" } },
+      "a project that left the list": { ...open, place: { projectId: "gone" } },
+      "the demo has no core": { ...open, core: false },
+    };
+    for (const [name, options] of Object.entries(cases))
+      expect(newTerminalHere(fixture(options).ctx), name).toBeUndefined();
+    const { ctx } = fixture(open);
+    const lost = ctx.projects.map((each) => ({ ...each, ok: false }));
+    expect(
+      newTerminalHere({ ...ctx, projects: lost }),
+      "the project's folder is gone",
+    ).toBeUndefined();
   });
 });
