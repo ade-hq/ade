@@ -232,3 +232,56 @@ fn the_policy_shows_the_step_and_keeps_what_was_set_by_hand() {
         assert_eq!(result(&read.await)["policy"], policy);
     });
 }
+
+#[test]
+fn a_task_goes_to_the_branch_it_names_or_to_its_parents() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        let refs = |known: &str| std::fs::write(core.root.path().join("refs"), known).unwrap();
+        let write = |op: &str, args: Value| {
+            let id = Uuid::now_v7();
+            shop.send(
+                &owner,
+                json!({"t":"req","id":1,"op":op,"op_id":id,"args":args}),
+            )
+            .map(|written| written["task"].clone())
+        };
+        let create = |more: Value| {
+            let mut args = json!({"project_id":shop.project,"kind":"routine","title":"Copy it"});
+            for (name, value) in more.as_object().unwrap() {
+                args[name] = value.clone();
+            }
+            write("task.create", args)
+        };
+        refs(
+            "refs/heads/try\nrefs/remotes/fork/try\nrefs/heads/server\nrefs/remotes/origin/server\n",
+        );
+        let whole = create(json!({"target":"try"})).unwrap();
+        assert_eq!(whole["target"], json!({"branch":"try","remote":null}));
+        let part = create(json!({"parent_id":whole["id"]})).unwrap();
+        assert_eq!(part["target"], whole["target"]);
+        assert!(create(json!({})).unwrap().get("target").is_none());
+
+        // A typing mistake shows at once, and not at the merge.
+        let refused = create(json!({"target":"tri"})).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotFound);
+        assert_eq!(
+            refused.details,
+            *json!({"kind":"branch","id":"tri"}).as_object().unwrap()
+        );
+
+        let aim = |target: Value| {
+            write("task.update", json!({"task_id":part["id"],"target":target})).unwrap()
+        };
+        assert_eq!(
+            aim(json!("server"))["target"],
+            json!({"branch":"server","remote":"origin"})
+        );
+        // The policy's own branch needs no look at Git.
+        refs("");
+        assert_eq!(aim(json!("main"))["target"]["branch"], "main");
+        assert_eq!(aim(Value::Null)["target"], whole["target"]);
+    });
+}

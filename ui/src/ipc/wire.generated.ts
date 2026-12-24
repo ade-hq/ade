@@ -3334,6 +3334,7 @@ export type Common_task_create_args = {
   parent_id?: Common_Uuid7;
   stacked_on?: Common_Uuid7;
   max_review_rounds?: number;
+  target?: Common_BranchName;
 };
 
 export type Common_task_result = {
@@ -3356,6 +3357,7 @@ export type Common_task_update_args = {
   worktree_id?: Common_Uuid7;
   stacked_on?: Common_Uuid7 | null;
   max_review_rounds?: number;
+  target?: Common_BranchName | null;
 };
 
 export type Common_task_comment_args = {

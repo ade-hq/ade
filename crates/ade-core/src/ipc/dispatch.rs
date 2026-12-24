@@ -344,6 +344,18 @@ impl Service {
                             pointer: "/args/not_done".into(),
                         });
                     }
+                    if !features.strictness
+                        && match &request {
+                            Request::TaskCreate(call) => call.args.target.is_some(),
+                            Request::TaskUpdate(call) => call.args.target.is_some(),
+                            _ => false,
+                        }
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/target".into(),
+                        });
+                    }
                     if !sandbox
                         && matches!(
                             request,

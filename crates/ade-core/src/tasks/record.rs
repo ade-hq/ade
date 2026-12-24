@@ -20,7 +20,8 @@ use crate::{
         tasks::{
             TaskActor, TaskBoard, TaskCiState, TaskCreateArgs, TaskCurrentHolder, TaskDetail,
             TaskErrorCode, TaskEventData, TaskEventKind, TaskHolder, TaskPolicy, TaskPurpose,
-            TaskRef, TaskResult, TaskState, TaskStatus, TaskStep, TaskSummary, TaskUpdateArgs,
+            TaskRef, TaskResult, TaskState, TaskStatus, TaskStep, TaskSummary, TaskTarget,
+            TaskUpdateArgs,
         },
     },
 };
@@ -90,11 +91,24 @@ pub(crate) struct CreatedTask {
     pub journal: TaskJournalEntry,
 }
 
+#[cfg(test)]
 pub(crate) fn create(
     store: &Store,
     caller: &Caller,
     policy: &TaskPolicy,
     args: &TaskCreateArgs,
+    at: Millis,
+) -> Result<CreatedTask, TaskFault> {
+    create_for(store, caller, policy, args, None, at)
+}
+
+/// `target`: what `target::named` made of the branch in the arguments.
+pub(crate) fn create_for(
+    store: &Store,
+    caller: &Caller,
+    policy: &TaskPolicy,
+    args: &TaskCreateArgs,
+    target: Option<TaskTarget>,
     at: Millis,
 ) -> Result<CreatedTask, TaskFault> {
     const OP: &str = "task.create";
@@ -121,7 +135,13 @@ pub(crate) fn create(
         )?;
     }
     let judged = Steps::over(store, &args.project_id, policy.clone())
-        .and_then(|steps| steps.under(store, args.parent_id.as_deref(), Link::default()))
+        .and_then(|steps| {
+            let own = Link {
+                target: target.clone(),
+                strictness: None,
+            };
+            steps.under(store, args.parent_id.as_deref(), own)
+        })
         .map_err(|_| internal())?;
     validate_rounds(caller, OP, &judged.policy, args.max_review_rounds)?;
     validate_title(&args.title)?;
@@ -201,7 +221,7 @@ pub(crate) fn create(
             body,
             words: args.words.clone().unwrap_or_default(),
             max_review_rounds: args.max_review_rounds,
-            own_target: None,
+            own_target: target,
             own_strictness: None,
             created_by: by,
             close: None,
@@ -281,6 +301,18 @@ pub(crate) fn update(
     caller: &Caller,
     task: &mut TaskRecord,
     args: &TaskUpdateArgs,
+    at: Millis,
+) -> Result<Option<TaskJournalEntry>, TaskFault> {
+    update_for(store, caller, task, args, None, at)
+}
+
+/// `target`: what `target::named` made of the branch in the arguments.
+pub(crate) fn update_for(
+    store: &Store,
+    caller: &Caller,
+    task: &mut TaskRecord,
+    args: &TaskUpdateArgs,
+    target: Option<Option<TaskTarget>>,
     at: Millis,
 ) -> Result<Option<TaskJournalEntry>, TaskFault> {
     const OP: &str = "task.update";
@@ -422,6 +454,9 @@ pub(crate) fn update(
             "stacked_on",
             &mut fields,
         );
+    }
+    if let Some(target) = target {
+        replace(&mut task.own_target, target, "target", &mut fields);
     }
     if let Some(rounds) = args.max_review_rounds {
         let policy = strictness::in_force(store, task)?.policy;

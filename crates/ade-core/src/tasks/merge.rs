@@ -17,7 +17,7 @@ use crate::{
     },
     strictness::{self, Commits},
     supervisor::{Service, timestamp},
-    wire::tasks::*,
+    wire::{common::ErrorCode, tasks::*},
 };
 
 mod check;
@@ -124,19 +124,41 @@ impl Input {
             .iter()
             .map(|member| member.judged.policy.ci.clone())
             .collect();
+        let mut places: Vec<_> = members
+            .iter()
+            .map(|member| member.judged.policy.target.clone())
+            .collect();
         if let Some(head) = members
             .last()
             .and_then(|member| member.task.summary.head.as_deref())
         {
             // Tasks outside this merge can offer the same commit.
-            let offered = Commits::one(store, project_id, head)
-                .and_then(|mut commits| commits.merge_checks(project_id, head))
+            let (checks, offered) = Commits::one(store, project_id, head)
+                .and_then(|mut commits| {
+                    let checks = commits.merge_checks(project_id, head)?;
+                    Ok((checks, commits.targets(project_id, head)?))
+                })
                 .map_err(|_| internal())?;
-            asked.extend(offered);
+            asked.extend(checks);
+            places.extend(offered);
+        }
+        let mut targets = Vec::with_capacity(1);
+        for place in places {
+            if !targets.contains(&place) {
+                targets.push(place);
+            }
+        }
+        if targets.len() > 1 {
+            return Err(error(
+                ErrorCode::Conflict,
+                "These tasks are merged into different branches",
+                false,
+                json!({"reason":"other_target", "targets":targets}),
+            ));
         }
         Ok(Self {
             project,
-            target: members[0].judged.policy.target.clone(),
+            target: targets.remove(0),
             ci: strictness::strictest(asked),
             members,
         })

@@ -10,7 +10,7 @@ use crate::{
     tasks::{
         self, TaskFault, board, chain, close,
         independence::{Authors, Pool},
-        mail, not_done, policy, record, returns, reviews,
+        mail, not_done, policy, record, returns, reviews, target,
     },
     wire::{
         JsonObject, common::Principal, events::SubscriptionData, requests::Request,
@@ -203,6 +203,14 @@ impl Service {
                 "Move the task separately from updating its commit",
             ));
         }
+        if matches!(request, Request::TaskUpdate(request)
+            if request.args.head.is_some() && request.args.target.is_some())
+        {
+            return Err(tasks::invalid(
+                "/args/target",
+                "Change the target separately from the commit",
+            ));
+        }
         if let Request::TaskReturn(request) = request
             && call.features.not_done
         {
@@ -293,6 +301,7 @@ impl Service {
             .map(|project| policy::source(self, &store, caller, op, project))
             .transpose()?
             .flatten();
+        let target = target::named(self, &store, caller, op, request)?;
         let mut store = store.lock().expect("store poisoned");
         if let Some(receipt) = &receipt
             && let Some(result) = receipt.check(&*store)?
@@ -469,7 +478,14 @@ impl Service {
                 let receipt = receipt.ok_or_else(internal)?;
                 let project = tasks::project(&store, caller, op, &request.args.project_id)?;
                 let (policy, initialize) = policy::load(&store, &project, source.as_ref())?;
-                let created = record::create(&store, caller, &policy, &request.args, now())?;
+                let created = record::create_for(
+                    &store,
+                    caller,
+                    &policy,
+                    &request.args,
+                    target.flatten(),
+                    now(),
+                )?;
                 let result =
                     record::result(&created.record, created.journal.data.assignment_id.clone());
                 let mut changes = Vec::with_capacity(2);
@@ -496,7 +512,7 @@ impl Service {
                 let at = now();
                 let mut args = request.args.clone();
                 let neighbors = board::place(&store, caller, &task, &mut args, at)?;
-                let journal = record::update(&store, caller, &mut task, &args, at)?;
+                let journal = record::update_for(&store, caller, &mut task, &args, target, at)?;
                 let result = record::result(&task, None);
                 let changes: Vec<_> = neighbors
                     .iter()

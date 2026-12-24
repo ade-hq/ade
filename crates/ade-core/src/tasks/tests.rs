@@ -131,6 +131,10 @@ impl Core {
                     Some("base")
                 } else if args.last().is_some_and(|arg| arg == "HEAD^{commit}") {
                     Some("tip")
+                } else if args.iter().any(|arg| arg == "for-each-ref")
+                    && fixture.join("refs").exists()
+                {
+                    Some("refs")
                 } else {
                     None
                 };

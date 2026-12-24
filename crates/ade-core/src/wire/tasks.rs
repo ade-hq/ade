@@ -1542,6 +1542,9 @@ pub struct TaskCreateArgs {
     pub stacked_on: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_review_rounds: Option<u64>,
+    /// The branch it is merged into. Without it the parent task's, else the policy's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1625,6 +1628,13 @@ pub struct TaskUpdateArgs {
     pub stacked_on: Option<Option<Uuid7>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_review_rounds: Option<u64>,
+    /// `null`: the parent task's again, else the policy's.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub target: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

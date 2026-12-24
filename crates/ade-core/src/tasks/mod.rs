@@ -21,6 +21,7 @@ pub(crate) mod reviews;
 pub(crate) mod sprints;
 pub(crate) mod status;
 pub(crate) mod stop_text;
+pub(crate) mod target;
 pub(crate) mod vendors;
 pub(crate) mod wait;
 mod warning_text;

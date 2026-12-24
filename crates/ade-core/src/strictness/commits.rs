@@ -73,6 +73,24 @@ impl<'a> Commits<'a> {
         }
         Ok(Some(strictest(asked)))
     }
+
+    /// Where the open tasks that offer a commit are merged.
+    pub(crate) fn targets(
+        &mut self,
+        project: &str,
+        head: &str,
+    ) -> Result<Vec<TaskTarget>, StoreError> {
+        let Some(steps) = steps(&mut self.steps, self.store, project)? else {
+            return Ok(Vec::new());
+        };
+        let commit = (project.to_owned(), head.to_owned());
+        (self.offers.get(&commit).into_iter().flatten())
+            .map(|offer| {
+                let judged = steps.under(self.store, offer.parent.as_deref(), offer.own.clone())?;
+                Ok(judged.policy.target)
+            })
+            .collect()
+    }
 }
 
 fn steps<'s>(

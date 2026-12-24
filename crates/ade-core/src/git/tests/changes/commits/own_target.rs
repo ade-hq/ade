@@ -51,3 +51,40 @@ fn the_latest_open_task_of_a_folder_names_the_target() {
     let read = case.shows(&folder, Some(&tried), BRANCH, 1, &["fix.txt"]);
     assert_eq!(read.target, "try");
 }
+
+#[test]
+fn a_branch_is_known_here_and_on_each_remote() {
+    let Some(case) = Case::start() else {
+        return;
+    };
+    let main = case.main_folder();
+    let head = case.head(&main);
+    case.git(&main, &["branch", "try"]);
+    for reference in ["origin/try", "fork/try", "origin/also/try", "origin/server"] {
+        let reference = format!("refs/remotes/{reference}");
+        case.git(&main, &["update-ref", &reference, &head]);
+    }
+    let repo = crate::git::MergeRead {
+        runner: &case.f.runner,
+        path: &main.path,
+    };
+    let known = |names: &[&str]| {
+        let mut places: Vec<_> = (repo.branches(names).unwrap().into_iter())
+            .map(|(name, remote)| (name.to_owned(), remote.unwrap_or_default()))
+            .collect();
+        places.sort();
+        places
+    };
+    let place = |name: &str, remote: &str| (name.to_owned(), remote.to_owned());
+    assert_eq!(
+        known(&["try", "server", "gone"]),
+        [
+            place("server", "origin"),
+            place("try", ""),
+            place("try", "fork"),
+            place("try", "origin"),
+        ]
+    );
+    assert!(known(&["gone"]).is_empty());
+    assert!(known(&[]).is_empty());
+}

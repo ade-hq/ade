@@ -62,6 +62,43 @@ impl MergeRead<'_> {
         Ok(None)
     }
 
+    /// Where branches of these names are: with None in this repository, else on that remote, as last
+    /// fetched.
+    pub(crate) fn branches<'n>(
+        &self,
+        names: &[&'n str],
+    ) -> Result<Vec<(&'n str, Option<String>)>, Error> {
+        // Without a pattern Git would list every ref.
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let patterns: Vec<_> = (names.iter())
+            .flat_map(|name| {
+                [
+                    format!("refs/heads/{name}"),
+                    format!("refs/remotes/*/{name}"),
+                ]
+            })
+            .collect();
+        let mut args = vec!["for-each-ref", "--format=%(refname)"];
+        args.extend(patterns.iter().map(String::as_str));
+        let listed = self.read(&args)?.checked()?;
+        let listed = String::from_utf8_lossy(&listed);
+        let place = |reference: &str, name: &str| {
+            if reference.strip_prefix("refs/heads/") == Some(name) {
+                return Some(None);
+            }
+            let remote = reference.strip_prefix("refs/remotes/")?;
+            let remote = remote.strip_suffix(name)?.strip_suffix('/')?;
+            Some(Some(remote.to_owned()))
+        };
+        Ok((listed.lines())
+            .flat_map(|reference| {
+                (names.iter()).filter_map(move |name| Some((*name, place(reference, name)?)))
+            })
+            .collect())
+    }
+
     pub(crate) fn is_ancestor(&self, base: &str, head: &str) -> Result<bool, Error> {
         let output = self.read(&["merge-base", "--is-ancestor", base, head])?;
         if output.exit_code() == Some(1) {
