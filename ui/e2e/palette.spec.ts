@@ -638,8 +638,8 @@ test.describe("a role's forms from the palette", () => {
           }),
       );
 
-    await choose("Изменить права роли");
-    const sets = header.getByRole("form", { name: "Изменить права роли" });
+    await choose("Права в adehq");
+    const sets = header.getByRole("form", { name: "Права в adehq" });
     await expect(sets).toBeVisible();
     await expect(sets.locator("input:checked")).toBeFocused();
     await frames();
@@ -2690,7 +2690,7 @@ const roleArrivals: Arrival[] = [
     core: "control",
     project: teamId,
     tab: "overview",
-    choose: (palette) => step(palette, "Изменить права роли", "Разработчик 2"),
+    choose: (palette) => step(palette, "Права в adehq", "Разработчик 2"),
     to: { project: teamId, tab: "terminals" },
     focus: "input:checked",
   },

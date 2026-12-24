@@ -3261,3 +3261,61 @@ for (const viewport of forecastSizes) {
       });
   });
 }
+
+// ADE-549: a row says whose limit its number is, and the reset beside «Замедлен»
+// takes a second line only where there is no room for it.
+for (const [width, locale] of [
+  [390, "ru"],
+  [1440, "ru"],
+  [390, "en"],
+] as const)
+  test.describe(`whose limit a row shows, ${locale}-${String(width)}`, () => {
+    test.use({
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      timezoneId: "UTC",
+    });
+
+    test("names the models of the window and keeps the reset on one line", async ({
+      page,
+    }, info) => {
+      const ru = locale === "ru";
+      await openParity(page, locale, paceAccounts());
+      const row = (id: string) => page.locator(`[data-account="${id}"]`);
+      if (width === 390) {
+        await fold(page, "accounts").click();
+        const text = (id: string) => row(id).locator(".usage-limit-text");
+        await expect(text(paceGroup)).toHaveText(
+          ru
+            ? "Gemini · сброс 22 дек., 00:00"
+            : "Gemini · resets Dec 22, 00:00",
+        );
+        await expect(text(paceUnknown)).toHaveText(
+          ru ? "сброс не позже 25 дек., 11:02" : "resets by Dec 25, 11:02",
+        );
+        await expect(text(paceKept)).not.toContainText("·");
+        for (const id of [paceGroup, paceUnknown, paceKept, paceWeek])
+          expect(
+            await text(id).evaluate((element) => {
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              return new Set(
+                [...range.getClientRects()].map(({ top }) => Math.round(top)),
+              ).size;
+            }),
+            `lines of ${id}`,
+          ).toBe(1);
+        await row(paceUnknown).scrollIntoViewIfNeeded();
+      } else {
+        const cells = (id: string) => row(id).locator(".usage-window-cell");
+        await expect(cells(paceGroup)).toHaveCount(1);
+        await expect(cells(paceGroup)).toContainText(
+          /^Gemini.*сброс 22 дек\., 00:00/,
+        );
+        await expect(cells(paceUnknown)).toContainText(
+          "сброс не позже 25 дек., 11:02",
+        );
+      }
+      await expect.poll(() => cutPace(page)).toEqual([]);
+      await capture(page, info, `549-rows-${locale}`);
+    });
+  });

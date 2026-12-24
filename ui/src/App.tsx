@@ -54,7 +54,7 @@ import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
 import { language, strings } from "./strings";
 import type { Common_ProjectCreation } from "./ipc/wire.generated";
-import { startDraft } from "./wizard/draft";
+import { chooseExisting, draft, startDraft } from "./wizard/draft";
 import { NewProject } from "./wizard/NewProject";
 import { createWizardNav, type WizardNav } from "./wizard/wizard-nav";
 import { WaitingContext, createWaiting, tabOf } from "./waiting/waiting";
@@ -360,14 +360,18 @@ export function App(props: {
   /** «Новый проект»: the wizard, or the source's own way to add a folder. */
   const newProject = () => {
     if (terminalDemo) return null;
+    const foldersOnly = Boolean(core && !core.creation());
     return {
-      label:
-        core && !core.creation()
-          ? strings.core.newProject.title
-          : strings.shell.palette.actions.newProject,
+      label: foldersOnly
+        ? strings.core.newProject.title
+        : strings.shell.palette.actions.newProject,
+      foldersOnly,
       ready: wizard() !== null || core?.connection().state === "live",
-      run() {
+      run(code?: "existing") {
         if (wizard()) {
+          // A creation under way keeps its answers and shows its progress.
+          if (code && !draft().creation)
+            chooseExisting(core?.creation() && core.projectsRoot());
           startWizard();
           return;
         }

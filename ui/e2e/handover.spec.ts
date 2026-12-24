@@ -2650,7 +2650,7 @@ const fieldNames = {
     "Усилие",
     "Песочница рабочей копии",
     "Язык ответов",
-    "Права",
+    "Доступ к компьютеру",
   ],
   en: [
     "Client",
@@ -2659,7 +2659,7 @@ const fieldNames = {
     "Effort",
     "Worktree sandbox",
     "Answer language",
-    "Permissions",
+    "Access to this computer",
   ],
 };
 const listLine = { ru: "Из настроек клиента", en: "From client settings" };

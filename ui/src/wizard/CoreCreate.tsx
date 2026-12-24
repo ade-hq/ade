@@ -76,6 +76,7 @@ import {
   clearDraft,
   draft,
   newPick,
+  startsNobody,
   type AddedRole,
   type AgentKey,
   type AgentMode,
@@ -571,8 +572,8 @@ export function CoreAgentsStep(props: {
                 type="radio"
                 name={ids.mode}
                 value={choice}
-                checked={draft().mode === choice}
-                onChange={() => changeDraft({ mode: choice })}
+                checked={!startsNobody() && draft().mode === choice}
+                onChange={() => changeDraft({ mode: choice, nobody: false })}
               />
               <span class="choice-text">
                 <span class="choice-label">
@@ -585,45 +586,35 @@ export function CoreAgentsStep(props: {
             </label>
           )}
         </For>
-      </div>
-      <ul class="wizard-team-list" aria-label={strings.wizard.agents.team}>
-        <For each={team()}>
-          {(member) => (
-            <AgentRow
-              agent={member.key}
-              name={member.name}
-              hint={member.hint}
-              now={member.now}
-              introduction={member.key === "agent" ? null : member.key}
-              control={props.control}
-              pick={draft().agents[member.key]}
-              onPick={(patch) => changeAgent(member.key, patch)}
-              accounts={accounts()}
-              choice={choice}
-              actions={props.accounts}
-              hold={props.hold}
+        <Show when={draft().code === "existing"}>
+          <label class="choice">
+            <input
+              type="radio"
+              name={ids.mode}
+              value="nobody"
+              checked={startsNobody()}
+              onChange={() => changeDraft({ nobody: true })}
             />
-          )}
-        </For>
-        <Show when={mode() === "team"}>
-          {/* By position, so a row keeps its open settings while it is edited. */}
-          <For each={draft().added} keyed={false}>
-            {(role, index) => (
+            <span class="choice-text">
+              <span class="choice-label">{text.nobody}</span>
+              <span class="choice-detail">{text.nobodyHint}</span>
+            </span>
+          </label>
+        </Show>
+      </div>
+      <Show when={!startsNobody()}>
+        <ul class="wizard-team-list" aria-label={strings.wizard.agents.team}>
+          <For each={team()}>
+            {(member) => (
               <AgentRow
-                agent={`added-${index}`}
-                name={addedTitle(role())}
-                hint={text.standing(text.reasons[role().reason])}
-                now={false}
-                introduction={role().introduction}
+                agent={member.key}
+                name={member.name}
+                hint={member.hint}
+                now={member.now}
+                introduction={member.key === "agent" ? null : member.key}
                 control={props.control}
-                pick={role().pick}
-                onPick={(patch) => changeAddedPick(index, patch)}
-                onRemove={() => {
-                  changeDraft({
-                    added: draft().added.filter((_, at) => at !== index),
-                  });
-                  focus(ids.add);
-                }}
+                pick={draft().agents[member.key]}
+                onPick={(patch) => changeAgent(member.key, patch)}
                 accounts={accounts()}
                 choice={choice}
                 actions={props.accounts}
@@ -631,9 +622,36 @@ export function CoreAgentsStep(props: {
               />
             )}
           </For>
-        </Show>
-      </ul>
-      <Show when={mode() === "team"}>
+          <Show when={mode() === "team"}>
+            {/* By position, so a row keeps its open settings while it is edited. */}
+            <For each={draft().added} keyed={false}>
+              {(role, index) => (
+                <AgentRow
+                  agent={`added-${index}`}
+                  name={addedTitle(role())}
+                  hint={text.standing(text.reasons[role().reason])}
+                  now={false}
+                  introduction={role().introduction}
+                  control={props.control}
+                  pick={role().pick}
+                  onPick={(patch) => changeAddedPick(index, patch)}
+                  onRemove={() => {
+                    changeDraft({
+                      added: draft().added.filter((_, at) => at !== index),
+                    });
+                    focus(ids.add);
+                  }}
+                  accounts={accounts()}
+                  choice={choice}
+                  actions={props.accounts}
+                  hold={props.hold}
+                />
+              )}
+            </For>
+          </Show>
+        </ul>
+      </Show>
+      <Show when={mode() === "team" && !startsNobody()}>
         <Show
           when={adding()}
           fallback={

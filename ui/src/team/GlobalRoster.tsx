@@ -30,6 +30,7 @@ import {
 } from "../core/CoreRoster";
 import { describeError } from "../core/errors";
 import { HookStatusChip } from "../core/HookStatusLine";
+import { rosterTitle, useRoleControl } from "../core/RoleControl";
 import {
   createProjectTerminals,
   type ProjectTerminalActions,
@@ -320,6 +321,7 @@ function CoreTabRow(props: {
   sandbox?: true;
 }) {
   const agent = () => props.terminal.agent!;
+  const control = useRoleControl(() => agent().role_id);
   const { bound, account } = createRoleAccount(
     props.controls,
     () => props.terminal,
@@ -330,7 +332,7 @@ function CoreTabRow(props: {
         href={props.href(agent().role_id)}
         projectTitle={props.projectTitle}
         roleId={agent().role_id}
-        name={props.terminal.title}
+        name={rosterTitle(props.terminal.title, control())}
         tone={rosterTone(props.terminal)}
         client={agent().client}
         model={rosterModel(agent())}
@@ -370,6 +372,7 @@ function CoreWaitingRow(props: {
   projectTitle: string;
 }) {
   const live = text.roster.live;
+  const control = useRoleControl(() => props.role.id);
   // The client and the model of the role's row in its project's list.
   const launch = createWaitingLaunch(
     props.controls,
@@ -396,7 +399,7 @@ function CoreWaitingRow(props: {
       href={props.href(props.role.id)}
       projectTitle={props.projectTitle}
       roleId={props.role.id}
-      name={props.role.title}
+      name={rosterTitle(props.role.title, control())}
       tone="muted"
       client={launch.pair()?.client}
       model={launch.model()}

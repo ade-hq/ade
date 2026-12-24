@@ -1,0 +1,122 @@
+// ADE-549: the PM of the set has one name on every screen, in the language of
+// the window; a name that a person gave stays as written. The core is the
+// bridge of `control-core.ts`: no real core, client or account.
+import { expect, test } from "@playwright/test";
+import type {
+  Common_AdapterRole,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import { shot } from "./support/core-build";
+import {
+  addControlCore,
+  roles,
+  teamId,
+  terminals,
+  workerRole,
+  workerTerminal,
+} from "./support/control-core";
+
+const secondRole = "01a254bc-f780-7003-8003-5eed00000549";
+const secondTerminal = "01a254bc-f780-7004-8004-5eed00000549";
+const own = "PM проекта";
+
+const worker = roles.find(({ id }) => id === workerRole)!;
+const tab = terminals.find(({ id }) => id === workerTerminal)!;
+
+/** Two PMs by their set: one with the name of the set, one with its own. */
+function pms(stored: string) {
+  const role = (
+    id: string,
+    terminalId: string,
+    key: string,
+    title: string,
+  ): Common_AdapterRole => ({
+    ...worker,
+    id,
+    key,
+    title,
+    terminal_id: terminalId,
+    control: { ...worker.control!, set: "pm", launch: null },
+  });
+  const terminal = (
+    id: string,
+    roleId: string,
+    title: string,
+    position: number,
+  ): Common_Terminal => ({
+    ...tab,
+    id,
+    title,
+    title_user: title,
+    position,
+    agent: { ...tab.agent!, role_id: roleId, state: "waiting_input" },
+  });
+  return {
+    roles: [
+      role(workerRole, workerTerminal, "pm", stored),
+      role(secondRole, secondTerminal, "pm-2", own),
+    ],
+    terminals: [
+      terminal(workerTerminal, workerRole, stored, 0),
+      terminal(secondTerminal, secondRole, own, 1),
+    ],
+  };
+}
+
+for (const [language, width, stored, shown] of [
+  ["ru", 390, "PM", "ПМ"],
+  ["ru", 1440, "PM", "ПМ"],
+  ["en", 390, "ПМ", "PM"],
+] as const)
+  test(`the PM has one name in every list and in its tab, ${language}-${String(width)}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.addInitScript(
+      (value) => localStorage.setItem("ade.ui.language.v1", value),
+      language,
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      ...pms(stored),
+    });
+    const frame = async (name: string) => {
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(
+          `ade-549-pm-${name}-${language}-${String(width)}.png`,
+        ),
+        animations: "disabled",
+      });
+    };
+
+    for (const [name, path, row] of [
+      ["project", `/?project=${teamId}&tab=agents`, ".project-body .agent-row"],
+      ["global", "/?section=agents", ".global-roster .agent-row"],
+    ] as const) {
+      await page.goto(path);
+      await expect(
+        page.locator(row).locator(".agent-row-name").filter({ visible: true }),
+      ).toHaveText([shown, own]);
+      await frame(name);
+    }
+
+    for (const [id, name] of [
+      [workerTerminal, shown],
+      [secondTerminal, own],
+    ] as const) {
+      await page.goto(`/?project=${teamId}&tab=terminals&terminal=${id}`);
+      const panel = page.locator(".project-terminals");
+      await expect(panel.locator(".role-tab-title h5")).toHaveText(name);
+      await expect(
+        panel.locator(`.terminal-tab[data-terminal="${id}"]`),
+      ).toContainText(name);
+      if (id === workerTerminal) await frame("tab");
+    }
+  });

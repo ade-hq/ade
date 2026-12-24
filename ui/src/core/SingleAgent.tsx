@@ -22,6 +22,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -50,6 +51,7 @@ import type {
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
+import type { Ring } from "../overview/limit-rings";
 import { Card } from "../overview/parts";
 import {
   planReason,
@@ -62,6 +64,7 @@ import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { createPress } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
+import { windowGroup } from "../usage/texts";
 import {
   useWaiting,
   type Waiting as WaitingList,
@@ -761,18 +764,53 @@ function AgentWaiting(props: {
   );
 }
 
-/** A limit window by its length: «5 ч», «неделя», «месяц», else its name. */
+/**
+ * A limit window by its length: «5 ч», «неделя», «месяц». Claude's status line
+ * leaves the length out, so there the vendor's name of the window tells it.
+ */
+function windowPeriod({
+  name,
+  window_minutes: minutes,
+}: Common_AccountLimitWindow): string | undefined {
+  const { periods } = strings.overview.limits;
+  const day = 24 * 60;
+  if (minutes === 300 || name === "five_hour") return periods.fiveHour;
+  if (minutes === 7 * day || name.startsWith("seven_day")) return periods.week;
+  return minutes !== null && minutes >= 28 * day && minutes <= 31 * day
+    ? periods.month
+    : undefined;
+}
+
+/**
+ * When a window without a reset time has ended at the latest: its length after
+ * the reading, as «Лимиты» counts it (usage.md 2.3). A Claude name without
+ * minutes has the length of accounts.md 4.4. Null while no length is known.
+ */
+function lengthEnd(
+  { name, window_minutes: minutes }: Common_AccountLimitWindow,
+  readAt: string,
+): number | null {
+  const week = 7 * 24 * 60;
+  const length =
+    minutes ??
+    (name === "five_hour"
+      ? 300
+      : name === "seven_day" || name.startsWith("seven_day_scoped.")
+        ? week
+        : null);
+  return length === null ? null : Date.parse(readAt) + length * 60_000;
+}
+
+/** The period with the models it counts, where it is not all of them. */
 function windowName(window: Common_AccountLimitWindow): string {
-  const periods = strings.overview.limits.periods;
-  if (window.window_minutes === 300) return periods.fiveHour;
-  if (window.window_minutes === 7 * 24 * 60) return periods.week;
-  if (
-    window.window_minutes !== null &&
-    window.window_minutes >= 28 * 24 * 60 &&
-    window.window_minutes <= 31 * 24 * 60
-  )
-    return periods.month;
-  return window.name;
+  const { name } = window;
+  const period = windowPeriod(window);
+  if (!period)
+    return name === "spend_limit" || name === "quota"
+      ? strings.usage.limits.names[name]
+      : name;
+  const models = window.model ?? windowGroup(name);
+  return models ? `${period} (${models})` : period;
 }
 
 type StartSelection = {
@@ -905,6 +943,37 @@ export function AgentLimits(props: {
         (entry) =>
           entry.id === (props.terminal ? boundId() : props.selection?.id),
       );
+  const [now, setNow] = createSignal(Date.now());
+  const timer = setInterval(() => setNow(Date.now()), 60_000);
+  onCleanup(() => clearInterval(timer));
+  /** The window as it stands: the numbers of one that has ended since are of the past. */
+  const ring = (window: Common_AccountLimitWindow, readAt: string): Ring => {
+    const words = strings.usage.limits;
+    const name = windowName(window);
+    const reset = window.resets_at;
+    const end = reset ? Date.parse(reset) : lengthEnd(window, readAt);
+    if (end !== null && end <= now())
+      return {
+        name,
+        percent: null,
+        reached: false,
+        resetsAt: null,
+        note: reset
+          ? words.wasReset(reset)
+          : words.ended(new Date(end).toISOString()),
+        end: null,
+      };
+    return {
+      name,
+      percent: window.used_percent,
+      reached: window.reached,
+      resetsAt: reset,
+      note: window.reached ? words.reached : null,
+      end: reset
+        ? strings.overview.limits.reset(strings.overview.when(reset))
+        : null,
+    };
+  };
   const settings = (reason: string) => {
     const href = settingsHref("accounts");
     return (
@@ -959,25 +1028,19 @@ export function AgentLimits(props: {
                   {(window) => (
                     <li class="ov-agent-window">
                       <LimitRing
-                        name={windowName(window)}
-                        percent={window.used_percent}
-                        reached={window.reached}
-                        resetsAt={window.resets_at}
-                        note={
-                          window.reached ? strings.usage.limits.reached : null
-                        }
-                        end={
-                          window.resets_at
-                            ? strings.overview.limits.reset(
-                                strings.overview.when(window.resets_at),
-                              )
-                            : null
-                        }
+                        {...ring(window, current().limits?.read_at ?? "")}
                       />
                     </li>
                   )}
                 </For>
               </ul>
+              <Show when={current().limits?.read_at}>
+                {(read) => (
+                  <p class="muted ov-agent-read">
+                    {strings.usage.limits.readAt(read())}
+                  </p>
+                )}
+              </Show>
             </Show>
           </div>
         )}

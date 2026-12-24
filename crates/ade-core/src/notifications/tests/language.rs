@@ -595,13 +595,13 @@ fn settings_a_sandbox_left_apart_are_told_by_the_desktop_while_its_switch_is_on(
             "en",
             2,
             "Could not merge Claude Code settings. adehq kept the private copy.",
-            r#"Claude Code settings changed both inside and outside the sandbox (/work): {"/main":["key"]}"#,
+            "Claude Code settings changed both inside and outside the sandbox (/work): key (/main)",
         ),
         (
             "ru",
             3,
             "Не удалось объединить настройки Claude Code. adehq сохранил отдельную копию.",
-            r#"Настройки Claude Code изменились и в песочнице, и вне её (/work): {"/main":["key"]}"#,
+            "Настройки Claude Code изменились и в песочнице, и вне её (/work): key (/main)",
         ),
     ] {
         assert_eq!(told(language, 1), notice(unread));
@@ -613,6 +613,42 @@ fn settings_a_sandbox_left_apart_are_told_by_the_desktop_while_its_switch_is_on(
     assert!(told("en", 4).is_empty());
     // The conflict itself is kept as before.
     assert!(sandbox(service, 4).join("conflicts.json").is_file());
+}
+
+#[test]
+fn settings_a_sandbox_left_apart_are_named_with_the_entry_they_stand_in() {
+    let core = Core::start(|_| {});
+    let service = &core.service;
+    let home = service.platform.paths.home();
+    let changed = |value: &str| {
+        let both = json!({"allowedTools": value, "mcpServers": value});
+        json!({"projects": {"/main": both, "/work": {"allowedTools": value}}}).to_string()
+    };
+    fs::create_dir_all(home).unwrap();
+    fs::write(home.join(".claude.json"), changed("outside")).unwrap();
+    let state = sandbox(service, 1);
+    fs::write(state.join("projects.json"), r#"["/main","/work"]"#).unwrap();
+    fs::write(state.join("base"), changed("before")).unwrap();
+    fs::write(state.join("home/.claude.json"), changed("inside")).unwrap();
+
+    save(service, "ru");
+    finish_sandbox(service, "tab", 1);
+    assert_eq!(
+        core.shown(),
+        [(
+            "adehq".to_owned(),
+            "Настройки Claude Code изменились и в песочнице, и вне её (/work): \
+             allowedTools, mcpServers (/main); allowedTools (/work)"
+                .to_owned(),
+            None
+        )]
+    );
+    // The record of the conflict stays a list that a program reads.
+    let index = fs::read(state.join("conflicts.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&index).unwrap(),
+        json!({"/main": ["allowedTools", "mcpServers"], "/work": ["allowedTools"]})
+    );
 }
 
 #[tokio::test]

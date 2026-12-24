@@ -66,6 +66,8 @@ import {
   accountLimitLabel,
   roleStateLabel,
 } from "./RoleTabHeader";
+import { useControlActions } from "./ApprovalRows";
+import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
 import type { AttemptedLaunch } from "./launch-account";
 import { StartError } from "./StartError";
@@ -967,6 +969,7 @@ export function ProjectTerminals(props: {
     },
   );
   const { action, busy, terminal, terminals, client } = props.controls;
+  const control = useControlActions();
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
     terminal: () => (props.open && !props.sandbox ? terminal() : undefined),
@@ -1338,6 +1341,11 @@ export function ProjectTerminals(props: {
       {showRoleEntry && props.roleEntry?.()}
     </div>
   );
+  /** An agent's tab has the name of its role as the lists of agents show it. */
+  const nameOf = (item: Common_Terminal) =>
+    item.agent
+      ? rosterTitle(item.title, control()?.role(item.agent.role_id))
+      : terminalName(item);
   /** The terminals as tabs; on a role's line they come first (ADE-266). */
   const tabList = () => (
     <div
@@ -1350,7 +1358,7 @@ export function ProjectTerminals(props: {
       <For each={terminals()} keyed={(item) => item.id}>
         {(item) => {
           const selected = () => item().id === terminal()?.id;
-          const name = () => text.option(terminalName(item()), item().position);
+          const name = () => text.option(nameOf(item()), item().position);
           return (
             <button
               type="button"
@@ -1692,7 +1700,7 @@ export function ProjectTerminals(props: {
                 aria-pressed={item.id === terminal()?.id ? "true" : "false"}
                 onClick={() => props.controls.setChosen(item.id)}
               >
-                {item.title} · {roleStateLabel(item)}
+                {nameOf(item)} · {roleStateLabel(item)}
               </button>
             )}
           </For>

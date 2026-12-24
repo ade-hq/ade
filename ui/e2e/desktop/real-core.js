@@ -160,7 +160,7 @@
           .filter(shown)
           .map(text);
         const expected = [
-          "PM",
+          "ПМ",
           "Лид",
           "Разработчик 1",
           "Разработчик 2",
@@ -786,7 +786,10 @@
         "the answer field to take the focus",
         () => document.activeElement === field,
       );
-      if (!text(item).includes(`alpha · ${key} · ПМ`))
+      if (
+        !button(`Открыть задачу ${key}`, item) ||
+        text(item).includes(`${key} · ПМ`)
+      )
         throw new Error(`the question says: ${text(item)}`);
       await shot(`tasks-${width}-question`);
       fillText(field, taskAnswer);

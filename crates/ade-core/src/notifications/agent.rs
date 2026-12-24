@@ -41,7 +41,7 @@ pub(crate) fn client_name(client: AccountClient) -> &'static str {
         AccountClient::ClaudeCode => "Claude Code",
         AccountClient::Codex => "Codex",
         AccountClient::QwenCode => "Qwen Code",
-        AccountClient::Antigravity => "Antigravity CLI",
+        AccountClient::Antigravity => "Antigravity",
         AccountClient::OpenCode2 => "OpenCode 2",
     }
 }

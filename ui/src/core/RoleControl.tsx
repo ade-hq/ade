@@ -352,6 +352,19 @@ export function useRoleControl(
 }
 
 /**
+ * A role's name as every screen shows it: the PM of the set has its name in the
+ * language of the window, a name that a person gave stays as written.
+ */
+export function rosterTitle(
+  title: string,
+  control: Common_ControlRole | undefined,
+): string {
+  return control?.set === "pm" && (title === "PM" || title === "ПМ")
+    ? strings.control.sets.pm
+    : title;
+}
+
+/**
  * control.md 6.4: the launch of this generation that nothing confirmed. An agent
  * at its limit has started, whatever its client reported: Codex reports only a
  * finished turn, and its first one may end at the limit. The state stays
