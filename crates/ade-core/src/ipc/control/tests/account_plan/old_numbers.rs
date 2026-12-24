@@ -126,6 +126,9 @@ async fn an_account_whose_client_has_not_answered_is_not_told_as_unverified_bill
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    // Without fresh numbers its gate gives the same reason, and a person reads it once.
+    let old = now() - 10 * MINUTE;
+    pair.second.reading_at(&core, 20, now() + 60 * MINUTE, old);
     let unknown = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'unknown')";
     assert_eq!(core.db().execute(unknown, []).unwrap(), 2);
     let refused = start(&mut owner, &pair.project, "unanswered").await;
@@ -162,6 +165,16 @@ async fn an_account_without_a_sign_in_is_passed_over_in_either_state() {
         let started = start(&mut owner, &pair.project, key).await;
         assert_account(ok(&started), &pair.second);
         assert_home(&last_launch(&core), &pair.second);
+        // Such an account offers no models either. The state itself is a reason of its own.
+        let made = keep_model::decisions(&core, ok(&started));
+        let considered = made[0]["considered"].as_array().unwrap().iter();
+        let mut seen = 0;
+        for row in considered.filter(|row| row["account_id"] == pair.first.id) {
+            let mut blockers = row["blockers"].as_array().unwrap().iter();
+            assert!(blockers.any(|blocker| blocker["reason"] == state), "{row}");
+            seen += 1;
+        }
+        assert!(seen > 0, "{}", made[0]);
     }
 }
 
