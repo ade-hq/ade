@@ -1,6 +1,5 @@
 import { Show, createSignal, createUniqueId, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { useAway } from "../core/parts";
 import type { Events_machine_load } from "../ipc/wire.generated";
 import {
   ChartIcon,
@@ -46,12 +45,9 @@ function Meter(props: {
 
 /** The computer's meters, here and in «Ресурсы». */
 export function MachineMeters(props: { machine?: Events_machine_load }) {
-  const away = useAway();
   const ready = () =>
     props.machine?.state === "ready" ? props.machine : undefined;
   const message = () => {
-    // ADE-648: the core measures the computer; without it there is no reading.
-    if (away()) return strings.usage.problems.offline;
     const state = props.machine?.state;
     if (state === "sampling" || state === "unsupported") return text[state];
     return text.unavailable;
@@ -131,7 +127,6 @@ export function LoadCard(props: {
   const machine = useContext(OverviewSourceContext).watchMachine?.(
     () => props.open || dialogOpen(),
   );
-  const away = useAway();
   const ready = () => {
     const load = machine?.();
     return load?.state === "ready" ? load : undefined;
@@ -215,15 +210,13 @@ export function LoadCard(props: {
             fallback={
               <NoData
                 text={
-                  away()
-                    ? strings.usage.problems.offline
-                    : ready()
-                      ? text.attributionUnavailable
-                      : machine()?.state === "unsupported"
-                        ? text.unsupported
-                        : machine()?.state === "unavailable"
-                          ? text.unavailable
-                          : text.sampling
+                  ready()
+                    ? text.attributionUnavailable
+                    : machine()?.state === "unsupported"
+                      ? text.unsupported
+                      : machine()?.state === "unavailable"
+                        ? text.unavailable
+                        : text.sampling
                 }
               />
             }

@@ -17,7 +17,6 @@ import {
   OpenIcon,
   StatusGlyph,
 } from "../shell/icons";
-import { useAway } from "../core/parts";
 import { strings } from "../strings";
 import type { Projects_ci_run } from "../ipc/wire.generated";
 import type { CiReadState, CiRun, CiStage, CiStatus } from "./overview-source";
@@ -265,21 +264,12 @@ function RunPreview(props: { runs?: readonly CiRun[]; title: string }) {
 }
 
 export function CiEmpty(props: { state?: CiReadState }) {
-  const away = useAway();
   const message = () => (props.state ? text.empty[props.state] : undefined);
   return (
-    <Show
-      // ADE-648: without a core nobody asks GitHub, so GitHub is not the cause.
-      when={away() && props.state === "unavailable"}
-      fallback={
-        <NoData
-          title={message()?.title ?? text.none}
-          text={message()?.detail ?? text.noneText}
-        />
-      }
-    >
-      <NoData text={strings.usage.problems.offline} />
-    </Show>
+    <NoData
+      title={message()?.title ?? text.none}
+      text={message()?.detail ?? text.noneText}
+    />
   );
 }
 
