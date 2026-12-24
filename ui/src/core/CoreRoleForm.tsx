@@ -602,11 +602,7 @@ export function CoreRoleForm(props: {
         </Show>
         <Show when={props.controls.operationError()}>
           {(error) => (
-            <div
-              class="press-answer"
-              ref={answer.place}
-              onClick={answer.pressed}
-            >
+            <div class="press-answer" ref={answer.place} onClick={answer.again}>
               <Show
                 when={resume() && adoptionReason(error())}
                 fallback={

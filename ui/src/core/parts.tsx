@@ -225,9 +225,14 @@ export function createAnswerView(
     if (place) return keepInView(place);
   });
   return {
-    /** Call it when the form is sent, and when the answer's own buttons send it again. */
+    /** Call it when the form is sent. */
     pressed: () => {
       pressed = true;
+    },
+    /** The `onClick` of that box: its buttons send the form again, its links do not. */
+    again: (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest("button"))
+        pressed = true;
     },
     /** The `ref` of the box that draws the answer; its class is `press-answer`. */
     place: (element: HTMLElement) => {

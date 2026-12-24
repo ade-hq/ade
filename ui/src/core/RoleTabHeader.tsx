@@ -259,7 +259,7 @@ export function ManagedLaunchNotice(props: {
                 class="role-tab-limit managed-notice press-answer"
                 role="alert"
                 ref={(element) => props.answer?.place(element)}
-                onClick={() => props.answer?.pressed()}
+                onClick={(event) => props.answer?.again(event)}
               >
                 <p>
                   {failure().state === "package_unavailable"
@@ -2210,7 +2210,7 @@ export function RoleTabHeader(props: {
           <div
             class="press-answer"
             ref={goOnAnswer.place}
-            onClick={goOnAnswer.pressed}
+            onClick={goOnAnswer.again}
           >
             <StartError
               controls={props.controls}
