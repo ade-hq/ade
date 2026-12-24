@@ -36,7 +36,8 @@ fn fixture() -> Value {
     .unwrap()
 }
 
-fn answer(server: &Value, request: &str) -> Value {
+/// `None`: the server fails.
+fn answer(server: &Value, request: &str) -> Option<Value> {
     let (route, query) = request.split_once('?').unwrap_or((request, ""));
     let route: Vec<_> = route.trim_start_matches("/api/").split('/').collect();
     let data = match route[..] {
@@ -53,11 +54,12 @@ fn answer(server: &Value, request: &str) -> Value {
         ["session", "active"] => server["active"].clone(),
         ["permission", "request"] => json!([]),
         ["form"] => server["forms"].clone(),
+        ["session", id] if server["unreadable"] == id => return None,
         ["session", id] => server["sessions"][id].clone(),
         ["session", id, "message"] => server["messages"][id].clone(),
         _ => panic!("unexpected OpenCode request: {request}"),
     };
-    json!({"data": data})
+    Some(json!({"data": data}))
 }
 
 /// The server is asked for a title, and may answer.
@@ -83,9 +85,12 @@ async fn serve(listener: TcpListener, server: Arc<Mutex<Value>>, named: Arc<Name
             named.asked.notify_one();
             named.answers.notified().await;
         }
-        let body = answer(&server.lock().unwrap(), &request).to_string();
+        let (status, body) = match answer(&server.lock().unwrap(), &request) {
+            Some(body) => ("200 OK", body.to_string()),
+            None => ("500 Internal Server Error", "{}".into()),
+        };
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let stream = stream.get_mut();
@@ -349,6 +354,29 @@ async fn a_session_that_is_not_the_clients_own_leaves_the_tab_where_it_is() {
     tab.begin_second().await;
 }
 
+/// Event: OpenCode fails when the tab asks about the session the person has begun.
+#[tokio::test]
+async fn a_session_that_could_not_be_read_is_asked_for_again() {
+    for goes_back in [false, true] {
+        let mut tab = Tab::open().await;
+        tab.serves("active", json!({SECOND: {"type": "running"}}));
+        tab.serves("unreadable", json!(SECOND));
+        tab.hears(&["second_created", "second_asked", "second_started"]);
+        tab.look().await;
+        assert_eq!(tab.shown().0, FIRST);
+        assert_eq!(tab.role.binding.state, AdapterState::Running);
+        if goes_back {
+            tab.hears(&["first_viewed"]);
+            tab.look().await;
+        }
+
+        // OpenCode does not tell of the new session again.
+        tab.serves("unreadable", Value::Null);
+        tab.look().await;
+        assert_eq!(tab.shown().0, if goes_back { FIRST } else { SECOND });
+    }
+}
+
 #[tokio::test]
 async fn the_tab_comes_back_with_the_person() {
     let mut tab = Tab::open().await;
@@ -443,6 +471,36 @@ async fn the_end_of_a_turn_does_not_wait_for_an_answer_in_another_session() {
         assert_eq!(tab.role.binding.state, AdapterState::WaitingInput);
         assert_eq!(tab.role.last_stop, Some(at), "{asker}, {ended}");
     }
+}
+
+/// Event: a subagent of the session the person left has a question open, and OpenCode fails when
+/// the tab asks whose subagent it is.
+#[tokio::test]
+async fn no_turn_ends_while_the_session_of_a_question_is_not_known() {
+    let mut question: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/opencode/v2/pending.json"
+    ))
+    .unwrap();
+    let mut question = question["question"].take();
+    question["sessionID"] = json!(CHILD);
+    let mut tab = Tab::open().await;
+    tab.hears(&["first_started"]);
+    tab.begin_second().await;
+    tab.server.lock().unwrap()["sessions"][CHILD]["parentID"] = json!(FIRST);
+    tab.serves("forms", json!([question]));
+    tab.serves("unreadable", json!(CHILD));
+    tab.hears(&["first_ended"]);
+    tab.look().await;
+    assert_eq!(tab.role.binding.state, AdapterState::WaitingApproval);
+    assert_eq!(tab.role.last_stop, None);
+
+    // It is known now, and the turn waits for the answer.
+    tab.serves("unreadable", Value::Null);
+    tab.look().await;
+    assert_eq!(tab.role.last_stop, None);
+    tab.serves("forms", json!([]));
+    tab.look().await;
+    assert_eq!(tab.role.last_stop, Some(4000));
 }
 
 /// While one session of the tab works, the role does, whichever of them the client shows.

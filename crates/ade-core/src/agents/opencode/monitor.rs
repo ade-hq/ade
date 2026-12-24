@@ -772,26 +772,39 @@ async fn find_shown(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot
         }
     }
     let opened = std::mem::take(&mut snapshot.lock().expect("OpenCode reports poisoned").opened);
+    let mut unread: Vec<String> = Vec::new();
     for id in opened {
         let session = endpoint.session(&id).await;
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
         match session {
-            Some(session) => snapshot.found.push((id, session.model)),
-            None => snapshot.pass_over(&id),
+            Ok(Some(session)) => {
+                // The person has gone on from what could not be read.
+                for before in unread.drain(..).filter(|before| *before != id) {
+                    snapshot.pass_over(&before);
+                }
+                snapshot.found.push((id, session.model));
+            }
+            Ok(None) => snapshot.pass_over(&id),
+            Err(_) => unread.push(id),
         }
     }
+    // No event tells of these again, so the next look asks for them.
+    let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+    unread.append(&mut snapshot.opened);
+    snapshot.opened = unread;
 }
 
-/// The sessions whose work each open request holds up. An MCP server's form names none.
-async fn askers(endpoint: &Endpoint, requests: &[&Value]) -> Vec<Option<String>> {
+/// The sessions whose work each open request holds up. An MCP server's form names none. An error:
+/// one of them could not be read.
+async fn askers(endpoint: &Endpoint, requests: &[&Value]) -> io::Result<Vec<Option<String>>> {
     let mut askers = Vec::new();
     for request in requests {
         askers.push(match request["sessionID"].as_str() {
-            Some(id) => endpoint.root(id).await,
+            Some(id) => endpoint.root(id).await?,
             None => None,
         });
     }
-    askers
+    Ok(askers)
 }
 
 async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>, boundary: i64) {
@@ -802,7 +815,7 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
         .shown(launch)
         .to_owned();
     let id = shown.as_str();
-    let Some(session) = endpoint.session(id).await else {
+    let Ok(Some(session)) = endpoint.session(id).await else {
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
         snapshot.state = Some(AdapterState::Unknown);
         snapshot.incomplete = true;
@@ -838,7 +851,7 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
         answers.push((id, read));
     }
     // With one session every open request is its own.
-    let mut asked_by = Vec::new();
+    let mut asked_by = Ok(Vec::new());
     if others && let (Ok(permissions), Ok(forms)) = (&permissions, &forms) {
         let requests: Vec<_> = [permissions, forms]
             .into_iter()
@@ -878,11 +891,17 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
         let mut open = !permissions.is_empty() || !forms.is_empty();
         let mut goes_on = false;
         if others {
-            let asks = |id: &str| asked_by.iter().any(|by| by.as_deref() == Some(id));
-            // What cannot be told holds up the session the person sees.
-            open = asked_by.iter().any(|by| {
-                by.as_ref()
-                    .is_none_or(|by| snapshot.left.get(by).is_none_or(|left| !left.followed))
+            // While the session of one request could not be read, no turn ends.
+            let asked_by = asked_by.as_deref().ok();
+            let asks = |id: &str| {
+                asked_by.is_none_or(|asked| asked.iter().any(|by| by.as_deref() == Some(id)))
+            };
+            // What names no session holds up the one the person sees.
+            open = asked_by.is_none_or(|asked| {
+                asked.iter().any(|by| {
+                    by.as_ref()
+                        .is_none_or(|by| snapshot.left.get(by).is_none_or(|left| !left.followed))
+                })
             });
             for (id, left) in &mut snapshot.left {
                 let works = active.contains_key(id);

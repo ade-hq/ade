@@ -12,7 +12,7 @@ use std::{
 use ade_platform::{
     LaunchSpec, PipedStdio, Platform, PlatformError, ProcessTree, RecordedTree, Signal,
 };
-use reqwest::{Client, Method, RequestBuilder, Response, Url, redirect::Policy};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -685,41 +685,56 @@ impl Endpoint {
         Ok(response)
     }
 
-    /// A session the tab can show as its own: of its folder, and not a subagent's.
-    pub(crate) async fn session(&self, id: &str) -> Option<Session> {
-        let session = self.session_data(id).await?;
-        (session.parent_id.is_none()
-            && session.time.archived.is_none()
-            && self.matches_location(&session.location.directory))
-        .then(|| Session {
+    /// A session the tab can show as its own: of its folder, and not a subagent's. `None`: it is
+    /// not one. An error says nothing about it.
+    pub(crate) async fn session(&self, id: &str) -> io::Result<Option<Session>> {
+        let session = self.session_data(id).await?.filter(|session| {
+            session.parent_id.is_none()
+                && session.time.archived.is_none()
+                && self.matches_location(&session.location.directory)
+        });
+        Ok(session.map(|session| Session {
             model: Model::read(&session.model),
-        })
+        }))
     }
 
-    async fn session_data(&self, id: &str) -> Option<SessionData> {
+    /// `None`: OpenCode has no such session, or not as the pinned versions have one. To ask again
+    /// would change neither.
+    async fn session_data(&self, id: &str) -> io::Result<Option<SessionData>> {
         if !valid_id(id) {
-            return None;
+            return Ok(None);
         }
-        let payload = body(self.request(Method::GET, &format!("/api/session/{id}")))
-            .await
-            .ok()?;
-        let session = serde_json::from_value::<SessionResponse>(payload)
-            .ok()?
-            .data;
-        (session.id == id).then_some(session)
+        let request = self
+            .request(Method::GET, &format!("/api/session/{id}"))
+            .timeout(REQUEST_TIMEOUT);
+        let response = request.send().await.map_err(|_| unavailable())?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let session = serde_json::from_value::<SessionResponse>(decode_body(response).await?);
+        Ok(session
+            .ok()
+            .map(|response| response.data)
+            .filter(|session| session.id == id))
     }
 
-    /// The session a subagent's session works for, or the session itself.
-    pub(crate) async fn root(&self, id: &str) -> Option<String> {
+    /// The session a subagent's session works for, or the session itself. `None`: OpenCode names
+    /// none.
+    pub(crate) async fn root(&self, id: &str) -> io::Result<Option<String>> {
         let mut id = id.to_owned();
         for _ in 0..MAX_DEPTH {
-            let parent = self.session_data(&id).await?.parent_id;
-            let Some(parent) = parent else {
-                return Some(id);
+            let Some(session) = self.session_data(&id).await? else {
+                return Ok(None);
+            };
+            let Some(parent) = session.parent_id else {
+                return Ok(Some(id));
             };
             id = parent;
         }
-        None
+        Ok(None)
     }
 
     /// The newest sessions of this folder that the client shows under this terminal title.
