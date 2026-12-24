@@ -714,8 +714,20 @@ fn native_terminal_size_input_the_queue_refuses_does_not_claim_the_size() {
     // The child reads nothing, so the writer queue fills and refuses input.
     size_scenario_of(
         "owner-busy",
-        json!(["-c", "stty raw -echo; exec sleep 30"]),
+        json!(["-c", "stty raw -echo; printf raw; exec sleep 30"]),
         |core, probe, project, id| {
+            // Until the terminal is raw it drops what the child does not read.
+            let mut viewer = ready(core);
+            let (stream, snap, seq, bytes, _) =
+                attach_as(core, &mut *viewer, 3, id, CREDIT, "view");
+            let mut transcript = Transcript {
+                stream,
+                snap,
+                seq,
+                bytes,
+            };
+            transcript.until(core, &mut *viewer, "raw");
+
             let mut desktop = Seat::open(core, id, "control");
             desktop.resize(core, 120, 40, false);
             let mut phone = Seat::open(core, id, "control");
@@ -723,12 +735,18 @@ fn native_terminal_size_input_the_queue_refuses_does_not_claim_the_size() {
 
             let block = STANDARD.encode(vec![b'x'; 65_536]);
             // More than the kernel holds for a child that reads nothing plus the
-            // queue's limit; the core takes the requests on its own threads, so
-            // give them time to be admitted before the phone types.
+            // queue's limit. The kernel takes less than one block, so none is
+            // written, and the first answer is that the queue is full.
             for _ in 0..40 {
                 desktop.send(core, "terminal.input", json!({"data": block}));
             }
-            thread::sleep(Duration::from_secs(2));
+            let full = loop {
+                match read(core, &mut *desktop.socket) {
+                    Frame::Text(frame) if frame["t"] == "res" => break frame,
+                    _ => {}
+                }
+            };
+            assert_eq!(full["error"]["code"], "input_busy", "{full}");
             let refused = phone.call(
                 core,
                 "terminal.input",
