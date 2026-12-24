@@ -110,9 +110,10 @@ import {
   useAway,
 } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import type { RolePlaces } from "./RolePlace";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import {
-  adoptionReason,
+  adoptionText,
   writesInDialogue,
   type RoleLaunchDefaults,
 } from "./CoreRoleForm";
@@ -136,6 +137,8 @@ export function SingleAgent(props: {
   onOpenTerminal: (id: string) => void;
   /** Opens «Терминалы», where the terminals are. */
   onTerminals: () => void;
+  /** Where the agent works, for its «⋯». */
+  places?: RolePlaces;
   /** The overview's blocks, under the agent's card. */
   children?: JSX.Element;
 }) {
@@ -160,7 +163,7 @@ export function SingleAgent(props: {
   const away = useAway();
   /** The card's own «нет данных» says already that there is no connection. */
   const refusal = () => {
-    const error = props.controls.operationError();
+    const error = props.controls.pageError();
     return !client() && neverSent(error) ? null : error;
   };
   // control.md section 10: the approvals agents need wait here too.
@@ -263,6 +266,7 @@ export function SingleAgent(props: {
                     terminal={current()}
                     controls={props.controls}
                     single
+                    places={props.places}
                     onDialog={toDialog}
                     onScreen={toScreen}
                   />
@@ -282,7 +286,7 @@ export function SingleAgent(props: {
               <StartError
                 controls={props.controls}
                 error={error()}
-                texts={() => adoptionReason(error())}
+                texts={adoptionText}
               />
             )}
           </Show>
@@ -917,7 +921,10 @@ export function createSingleStartSelection(
             if (error.code === "no_account") {
               setSelection({
                 again,
-                reason: text.limitsNoAccount(strings.accounts.clients[client]),
+                reason:
+                  error.payload.details.reason === "no_default"
+                    ? strings.core.noDefaultAccount
+                    : text.limitsNoAccount(strings.accounts.clients[client]),
               });
               return;
             }

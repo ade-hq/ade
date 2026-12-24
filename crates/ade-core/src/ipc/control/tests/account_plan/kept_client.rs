@@ -366,3 +366,167 @@ async fn a_replacement_by_the_person_on_another_client_is_their_choice() {
         assert_no_launch(&core);
     }
 }
+
+/// Event: the project's PM replaces a working agent on an account whose folder is gone (`ade role
+/// relaunch` sends the same request). Only a person hands over with a pack, so this one goes
+/// without, and it stops nobody either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_names_an_account_that_cannot_start_stops_nobody() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let mut agent = Agent::start(&core, &mut owner, true).await;
+    let mut pm = pm(&core, &mut owner, &agent.mixed).await;
+    let codex = &agent.mixed.codex;
+    fs::remove_dir_all(&codex.home).unwrap();
+
+    let named = json!({"client":"codex", "account_id":codex.id});
+    let args = relaunch_args(&agent.started, 1, named);
+    let refused = pm
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "account_unusable", "{refused}");
+    assert_eq!(error["details"]["reason"], "home_missing", "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+    let mut packed = args;
+    packed["handover"] = json!({"note":"skip"});
+    let denied = pm.mutation("agent.relaunch", packed, Uuid::now_v7()).await;
+    assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
+    agent.mixed.assert_nothing_started(&core);
+
+    // The same process takes the next message and works on in the same session.
+    let terminal = agent.terminal(1);
+    let id = terminal["id"].as_str().unwrap();
+    core.service().pty.test_type(id, b"Fix the build");
+    wait("the message reaches the client", || {
+        core.service().pty.test_prompt_last_write(id)
+    })
+    .await;
+    let prompt = json!({"hook_event_name":"UserPromptSubmit",
+        "session_id":agent.launch.session, "prompt":"Fix the build"});
+    hook(&mut agent.peer, &terminal, "UserPromptSubmit", prompt).await;
+    let working = wait("the turn", || {
+        adapter(&core, &terminal).filter(|adapter| adapter["binding"]["state"] == "running")
+    })
+    .await;
+    let session = &working["binding"]["session"]["id"];
+    assert_eq!(session, &json!(agent.launch.session), "{working}");
+    assert!(terminal_generation(&core, &terminal, 1).is_some());
+}
+
+/// Event: the person hands a working agent over to Codex on the account that the project's plan
+/// gives. Codex is only where its vendor's installer put it, which is not on PATH: the plan counts
+/// it as installed (accounts.md 2.7), and a start does not find it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plans_pick_that_cannot_start_stops_nobody_and_can_be_pressed_again() {
+    // On Windows a start takes the vendor's program too.
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let agent = Agent::start(&core, &mut owner, true).await;
+    let codex = &agent.mixed.codex;
+    let on_path = core.root.path().join("bin/codex");
+    let home = core.service().platform.paths.home().to_owned();
+    let vendors = home.join(".local/bin/codex");
+    core.machine.move_program(&on_path, &vendors);
+    let count = |table: &str| -> i64 {
+        let count = format!("SELECT count(*) FROM {table}");
+        core.db().query_row(&count, [], |row| row.get(0)).unwrap()
+    };
+    let picks = count("pick_history");
+
+    let press = relaunch_args(
+        &agent.started,
+        1,
+        json!({"client":"codex", "expect_account_id":codex.id,
+            "handover":{"note":"skip", "confirm":true}}),
+    );
+    let refused = owner
+        .mutation("agent.relaunch", press.clone(), Uuid::now_v7())
+        .await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "client_not_installed", "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+    agent.mixed.assert_nothing_started(&core);
+    let terminal = agent.terminal(1);
+    assert!(terminal_generation(&core, &terminal, 1).is_some());
+    let working = adapter(&core, &terminal).unwrap();
+    let session = &working["binding"]["session"]["id"];
+    assert_eq!(session, &json!(agent.launch.session), "{working}");
+    assert_eq!(count("role_handovers"), 0);
+    assert_eq!(count("pick_history"), picks);
+
+    // Codex is back on PATH, and the same press goes through.
+    core.machine.move_program(&vendors, &on_path);
+    let response = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    let handover = &ok(&response)["handover"];
+    assert_eq!(handover["phase"], "confirming", "{response}");
+    assert_eq!(handover["to"]["account_id"], codex.id, "{response}");
+}
+
+/// Event: the project has no plan, and the person replaces the agent on the default Codex account.
+/// Before ADE has planned the start, another window makes another account the default. The person
+/// agreed to the first one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_default_account_that_changes_at_the_press_stops_nobody() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let codex = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let claude = AccountClient::ClaudeCode;
+    let claude = Account::register(&core, &mut owner, "claude", claude, false).await;
+    let first = Account::register(&core, &mut owner, "first", AccountClient::Codex, false).await;
+    let second = Account::register(&core, &mut owner, "second", AccountClient::Codex, false).await;
+    for account in [&first, &second] {
+        account.reading(&core, 20, now() + HOUR);
+    }
+    let default = |account: &Account| json!({"account_id":account.id});
+    ok(&owner.req("account.set_default", default(&first)).await);
+    let (started, launch) = core
+        .launch(&mut owner, &project, &claude.id, "worker", "worker")
+        .await;
+    let terminal = &started["terminal"];
+    let _peer = verified_claude(&core, terminal, &launch, false).await;
+
+    let press = relaunch_args(
+        &started,
+        1,
+        json!({"client":"codex", "handover":{"note":"skip", "confirm":true}}),
+    );
+    let id = terminal["id"].as_str().unwrap();
+    let gate = core.service().pty.park_restart_of(id);
+    let mut other = core.owner().await;
+    let change = async {
+        let parks = gate.clone();
+        let parked = tokio::task::spawn_blocking(move || parks.parks_within(BOUND)).await;
+        let changed = other.req("account.set_default", default(&second)).await;
+        gate.open();
+        (parked.unwrap(), changed)
+    };
+    let pressed = owner.mutation("agent.relaunch", press.clone(), Uuid::now_v7());
+    let (refused, (parked, changed)) = tokio::join!(pressed, change);
+    assert!(parked, "waiting for the press: {refused}");
+    ok(&changed);
+    let error = &refused["error"];
+    assert_eq!(error["code"], "conflict", "{refused}");
+    assert_eq!(error["details"]["state"], "changed", "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+    assert!(codex.try_recv().is_err());
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    let working = adapter(&core, terminal).unwrap();
+    let session = &working["binding"]["session"]["id"];
+    assert_eq!(session, &json!(launch.session), "{working}");
+
+    // The next press names the account that is the default by now.
+    let response = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    let handover = &ok(&response)["handover"];
+    assert_eq!(handover["phase"], "confirming", "{response}");
+    assert_eq!(handover["to"]["account_id"], second.id, "{response}");
+}

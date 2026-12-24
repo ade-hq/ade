@@ -43,7 +43,7 @@ on:
         description: One shard of a browser job, or the whole job
         type: choice
         default: all
-        options: [all, "1", "2", "3", "4", "5"]
+        options: [all, "1", "2", "3", "4", "5", "6"]
 
 permissions:
   contents: read
@@ -217,7 +217,7 @@ jobs:
   # whole job takes every shard, as the full lane does: one job with all the
   # cases does not end within a shard's limit. A capture stays one job.
   browser-webkit:
-    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/5', matrix.shard) || '' }}
+    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/6', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -232,10 +232,11 @@ jobs:
         shard: >-
           ${{ fromJSON((needs.plan.outputs.lane == 'full' ||
           (needs.plan.outputs.job == 'browser-webkit' && needs.plan.outputs.shards == '["all"]')) &&
-          '["1","2","3","4","5"]' || needs.plan.outputs.shards) }}
+          '["1","2","3","4","5","6"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: webkit
-      ADE_BROWSER_SHARD_TOTAL: "5"
+      ADE_BROWSER_SHARD_TOTAL: "6"
+      ADE_BROWSER_MINUTES: "15"
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -261,13 +262,21 @@ jobs:
 
       # One Playwright worker per CPU of the runner.
       - name: Run browser e2e
-        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'webkit' && 15 || 9 }}
+        timeout-minutes: ${{ fromJSON(env.ADE_BROWSER_MINUTES) }}
         shell: bash
         env:
           LANE: ${{ needs.plan.outputs.lane }}
           ADE_BROWSER_SHARD: ${{ matrix.shard }}
           ADE_BROWSER_TIMINGS: "1"
         run: |
+          # A part that takes 80% of its limit says so, green or red: the parts need another
+          # split before a run is cut.
+          warn_near_limit() {
+            if ((SECONDS >= ADE_BROWSER_MINUTES * 48)); then
+              echo "::warning title=Browser part near its limit::$PLAYWRIGHT_PROJECT part $ADE_BROWSER_SHARD of $ADE_BROWSER_SHARD_TOTAL took $SECONDS s of its $((ADE_BROWSER_MINUTES * 60)) s"
+            fi
+          }
+          trap warn_near_limit EXIT
           args=()
           if [[ $LANE == shots* ]]; then
             args+=('/(projects|(concept|research)-[^/]+)\.spec\.ts$')
@@ -299,7 +308,7 @@ jobs:
           overwrite: true
 
   browser-chromium:
-    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/4', matrix.shard) || '' }}
+    name: Browser e2e (Chromium)${{ matrix.shard != 'all' && format(' shard {0}/5', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -315,10 +324,11 @@ jobs:
         shard: >-
           ${{ fromJSON((needs.plan.outputs.lane == 'full' ||
           (needs.plan.outputs.job == 'browser-chromium' && needs.plan.outputs.shards == '["all"]')) &&
-          '["1","2","3","4"]' || needs.plan.outputs.shards) }}
+          '["1","2","3","4","5"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: chromium
-      ADE_BROWSER_SHARD_TOTAL: "4"
+      ADE_BROWSER_SHARD_TOTAL: "5"
+      ADE_BROWSER_MINUTES: "9"
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"

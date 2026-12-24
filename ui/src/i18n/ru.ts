@@ -120,6 +120,14 @@ const skillsAndRules = (skills: number, rules: number) =>
 const startable = (until?: string) =>
   until ? ` Запустить можно будет после ${moment(until)}.` : "";
 
+/** The role's earlier agent works on. `replacing`: «Заменить» was refused, not a restart. */
+const worksOn = (replacing?: boolean) =>
+  `Агент не ${replacing ? "заменён" : "перезапущен"} и работает как раньше`;
+
+/** ADE-631: how a line about a refused start or restart begins. */
+const refusedStart = (running: boolean, replacing?: boolean) =>
+  running ? worksOn(replacing) : "Агент не запущен";
+
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
   const day = new Date(version.approved_at);
@@ -857,6 +865,15 @@ export const ru: typeof en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
+    /** An older Antigravity takes the person's own settings, which lead off the subscription. */
+    antigravityRoute: {
+      provider: (version: string) =>
+        `Агент не запущен: в этой версии Antigravity ваша настройка modelProvider перевела бы его с подписки на оплату по ключу API. Обновите Antigravity до ${version} или новее либо уберите modelProvider.`,
+      cloud: (version: string) =>
+        `Агент не запущен: в этой версии Antigravity вход через Google Cloud (настройка enableAdc) перевёл бы его с подписки на оплату через Google Cloud. Обновите Antigravity до ${version} или новее либо выключите enableAdc.`,
+      both: (version: string) =>
+        `Агент не запущен: в этой версии Antigravity ваши настройки modelProvider и enableAdc (вход через Google Cloud) перевели бы его с подписки на оплату по ключу API или через Google Cloud. Обновите Antigravity до ${version} или новее либо уберите обе настройки.`,
+    },
     /** OpenCode does not start without a model the person chose or set. */
     openCodeModel: {
       notChosen:
@@ -901,6 +918,8 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      byPlanNoneUntil: (until: string) =>
+        `По плану проекта: сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
       byPlanNoAccountOf: (client: string) =>
         `По плану проекта: нет аккаунта ${client}`,
@@ -937,8 +956,8 @@ export const ru: typeof en = {
         `Продолжится на «${account}»: этот разговор нельзя перенести на «${chosen}». Ваш выбор подействует в новой сессии.`,
       refused: (account: string, reason: string) =>
         `Агент не запущен. Вы выбрали для него «${account}», но ${reason}.`,
-      refusedRunning: (account: string, reason: string) =>
-        `Агент не перезапущен и работает как раньше. Вы выбрали для него «${account}», но ${reason}.`,
+      refusedRunning: (account: string, reason: string, replacing?: boolean) =>
+        `${worksOn(replacing)}. Вы выбрали для него «${account}», но ${reason}.`,
       reasons: {
         limitUntil: (until: string) =>
           `лимит подписки исчерпан до ${moment(until)}`,
@@ -974,8 +993,8 @@ export const ru: typeof en = {
       chooseAnother: "Выбрать другой аккаунт",
       changed: (from: string, to: string) =>
         `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
-      changedRunning: (from: string, to: string) =>
-        `Агент не перезапущен и работает как раньше: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
+      changedRunning: (from: string, to: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
     },
     /** ADE-489: a start that an account's hold refused. */
     held: {
@@ -990,8 +1009,8 @@ export const ru: typeof en = {
     overloaded: {
       noneFree: (model: string, until?: string) =>
         `Агент не запущен: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
-      noneFreeRunning: (model: string, until?: string) =>
-        `Агент не перезапущен и работает как раньше: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
+      noneFreeRunning: (model: string, until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
       named: (model: string) =>
         `Модель ${model} сейчас перегружена у поставщика: первый ответ может не прийти.`,
     },
@@ -999,9 +1018,23 @@ export const ru: typeof en = {
     slowed: {
       noneFree: (until?: string) =>
         `Агент не запущен: лимит подходящего аккаунта на исходе.${startable(until)}`,
-      noneFreeRunning: (until?: string) =>
-        `Агент не перезапущен и работает как раньше: лимит подходящего аккаунта на исходе.${startable(until)}`,
+      noneFreeRunning: (until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: лимит подходящего аккаунта на исходе.${startable(until)}`,
     },
+    /** ADE-631: the project's plan started nothing. `running`: the role's earlier agent works on. */
+    planRefused: {
+      limits: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: в плане проекта сейчас нет аккаунта с запасом лимита.${startable(until)}`,
+      unread: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: не удалось узнать, сколько лимита осталось на аккаунтах плана. Обновите данные на странице «Лимиты».${startable(until)}`,
+      signIn: (running: boolean, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: в аккаунтах плана не выполнен вход. Войдите в «Настройках», в разделе «Аккаунты».`,
+      other: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: план проекта не смог выбрать аккаунт.${startable(until)}`,
+    },
+    /** ADE-631: without a plan, the client has accounts and none is the default. */
+    noDefaultAccount:
+      "Для этого клиента не выбран аккаунт по умолчанию. Выберите аккаунт или назначьте его в «Настройках», в разделе «Аккаунты».",
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
       refused:
@@ -1120,6 +1153,7 @@ export const ru: typeof en = {
       notInstalled: "не установлен",
       none: "нет аккаунта",
       unusable: (label: string) => `аккаунт «${label}» недоступен`,
+      allUnusable: "аккаунты недоступны",
       unknown: "не удалось проверить",
     },
     account: "Аккаунт",
@@ -1188,6 +1222,7 @@ export const ru: typeof en = {
       registered: (label: string) =>
         `Аккаунт «${label}» можно выбрать в этой форме.`,
     },
+    pickAccount: "Выберите аккаунт",
     defaultAccount: (label: string | null) =>
       label ? `По умолчанию · ${label}` : "По умолчанию",
     limitLine: (value: string) => `Лимит: ${value}`,
@@ -1623,6 +1658,8 @@ export const ru: typeof en = {
         }),
       remove: "Удалить роль",
       more: "Ещё действия",
+      /** ADE-539: opens «Код» at the folder the agent works in. */
+      viewChanges: "Посмотреть изменения",
       dialog: "Диалог",
       cancel: "Отмена",
       account: "Аккаунт",
@@ -1768,6 +1805,14 @@ export const ru: typeof en = {
           `${appName} не видит, чем занят агент: ${client} работает без хуков ${appName}. Проверьте настройки ${client} и перезапустите агента.`,
         tooOld: (client: string) =>
           `${appName} не видит, чем занят агент: версия ${client} слишком старая или не определена. Обновите ${client} и перезапустите агента.`,
+        /** The refusal of a resume: the update alone does not help that session. */
+        tooOldToResume: (client: string) =>
+          `Сессия не продолжена: версия ${client} слишком старая или не определена. Обновите ${client} и начните новую сессию.`,
+        /** The same for a client whose session goes on after the update. */
+        tooOldUntilUpdated: (client: string) =>
+          `Сессия не продолжена: версия ${client} слишком старая или не определена. Обновите ${client} и повторите.`,
+        offToResume: (client: string) =>
+          `Сессия не продолжена: в настройках ${client} отключены хуки, а без них ${appName} не видит, что делает агент. Включите хуки и повторите.`,
         beforeStart: `При запуске Codex спросит о хуках ${appName}: подтвердите доверие, и ${appName} будет видеть, чем занят агент и когда он ждёт вас.`,
         asks: `Агент ждёт вашего ответа: Codex спрашивает, доверять ли хукам ${appName}. Ответьте во вкладке агента: через хуки ${appName} видит, чем занят агент.`,
         asksShort: `Ответить Codex о хуках ${appName}`,
@@ -4720,7 +4765,7 @@ export const ru: typeof en = {
       effective: (placement: string) => `Сейчас: ${placement}`,
       placement: (placement: string) => `Устройство: ${placement}`,
       gpuWait:
-        "Установить и запустить можно будет после проверки на видеокарте.",
+        "Установить и запустить пока нельзя: разработчики adehq ещё не проверили этот движок на видеокарте.",
       modelLabel: "Модель",
       install_accelerated: "Установить",
       install_cpu: "Установить для процессора",

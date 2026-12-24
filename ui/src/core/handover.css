@@ -340,6 +340,19 @@
   background: var(--surface-raised);
 }
 
+/* The refusal has its own row above the buttons, so the fields scroll and it does not. */
+.role-options-popover > .handover-panel:has(> .handover-refusal) {
+  grid-template-rows: auto minmax(0, 1fr) fit-content(40%) fit-content(45%);
+}
+
+.handover-panel > .handover-refusal {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2) var(--space-3);
+  border-block-start: 1px solid var(--glass-edge);
+  background: var(--surface);
+}
+
 .handover-panel > .single-agent-start-head {
   padding: var(--space-3) var(--space-3) var(--space-2);
 }
@@ -363,6 +376,12 @@
   padding: var(--space-2) var(--space-3);
   border-block-start: 1px solid var(--glass-edge);
   background: var(--surface);
+}
+
+/* A press that begins on a button that is off goes to the form, so the button does not come on under
+   the finger and take it. */
+.handover-panel > .handover-actions > button:disabled {
+  pointer-events: none;
 }
 
 /* Replacing a running agent can add a confirmation below the form. */
@@ -390,6 +409,15 @@
     padding-block-end: env(safe-area-inset-bottom, 0px);
   }
 
+  /* At its full height it stops below macOS's traffic lights (ADE-199). */
+  :root[data-traffic-lights]
+    .role-options-popover[data-wide]:has(> .handover-panel) {
+    --handover-sheet-top: max(
+      var(--traffic-lights-block),
+      env(safe-area-inset-top, 0px)
+    );
+  }
+
   /* The pack has its own screen and action bar. */
   .handover-pack {
     position: fixed;
@@ -400,6 +428,11 @@
     padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
       env(safe-area-inset-left, 0px);
     background: var(--canvas);
+  }
+
+  /* Below macOS's traffic lights, as every surface at that corner (ADE-199). */
+  :root[data-traffic-lights] .handover-pack {
+    padding-block-start: var(--traffic-lights-block);
   }
 
   .handover-pack-head {

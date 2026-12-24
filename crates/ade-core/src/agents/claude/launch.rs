@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
-    agents::checkout::main_checkout,
+    agents::{checkout::main_checkout, refused::Refused},
     ipc::{error, internal},
     supervisor::{Service, timestamp},
     wire::{
@@ -386,11 +386,13 @@ impl LaunchPlan {
                 .client_version
                 .as_deref()
                 .is_some_and(supported_version);
-        if resume.is_some() && (!supported || disabled) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Claude resume requires enabled hooks and a supported version",
-            ));
+        if resume.is_some() {
+            if !supported {
+                return Err(Refused::ClientTooOld.into());
+            }
+            if disabled {
+                return Err(Refused::HooksDisabled.into());
+            }
         }
         let mut args = vec![option.into(), id.clone(), "--name".into(), title.into()];
         if let Some(model) = model {

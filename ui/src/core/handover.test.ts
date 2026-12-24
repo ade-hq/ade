@@ -106,9 +106,13 @@ const texts = {
 describe.each(["ru", "en"] as const)("a refused replacement in %s", (lang) => {
   const words = texts[lang];
 
-  test.each(["bubblewrap_missing", "sandbox_setup_failed"] as const)(
+  // ADE-660: the first is one cause, and the words say it; the second stands for several.
+  test.each([
+    ["bubblewrap_missing", "bubblewrap_missing"],
+    ["sandbox_setup_failed", "The core's words · sandbox_setup_failed"],
+  ] as const)(
     "%s reads as at a start, at once and later",
-    async (reason) => {
+    async (reason, detail) => {
       const ui = await load(lang);
       const error = ui.refusal("spawn_failed", "The core's words", {
         platform_code: reason,
@@ -117,7 +121,7 @@ describe.each(["ru", "en"] as const)("a refused replacement in %s", (lang) => {
       expect(shown).toEqual(ui.describeError(error));
       expect(shown).toEqual({
         text: words[reason],
-        detail: `${words.code} · The core's words`,
+        detail: `${words.code} · ${detail}`,
       });
 
       const later = failed({
@@ -131,25 +135,22 @@ describe.each(["ru", "en"] as const)("a refused replacement in %s", (lang) => {
         words[reason],
         words.none,
       ]);
-      expect(ui.failureDetail(later)).toBe(
-        `${words.code} · The core's words · ${reason}`,
-      );
+      expect(ui.failureDetail(later)).toBe(shown.detail);
     },
   );
 
   test("a reason without its own text keeps the core's message", async () => {
     const ui = await load(lang);
-    expect(
-      ui.describeError(
-        ui.refusal("spawn_failed", "The terminal could not start", {
-          platform_code: "not_found",
-        }),
-        false,
-        ui.handoverErrorText,
-      ),
-    ).toEqual({
+    const shown = ui.describeError(
+      ui.refusal("spawn_failed", "The terminal could not start", {
+        platform_code: "not_found",
+      }),
+      false,
+      ui.handoverErrorText,
+    );
+    expect(shown).toEqual({
       text: words.unknown,
-      detail: `${words.code} · The terminal could not start`,
+      detail: `${words.code} · The terminal could not start · not_found`,
     });
     const later = failed({
       code: "spawn_failed",
@@ -158,9 +159,7 @@ describe.each(["ru", "en"] as const)("a refused replacement in %s", (lang) => {
       message: "The terminal could not start",
     });
     expect(ui.failureLines(later)).toEqual([words.step, words.none]);
-    expect(ui.failureDetail(later)).toBe(
-      `${words.code} · The terminal could not start · not_found`,
-    );
+    expect(ui.failureDetail(later)).toBe(shown.detail);
   });
 
   test("an account's reason reads as at a start", async () => {

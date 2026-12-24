@@ -23,6 +23,7 @@ import { ClientMark, ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
+import type { Args } from "../ipc/wire";
 import type {
   Common_Account,
   Common_RolePermission,
@@ -57,6 +58,7 @@ import {
   useRoleSets,
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
+import { endsWithReset } from "./holds";
 import { hookStatus } from "./hook-status";
 import { modelChangeText } from "./opencode-model";
 import {
@@ -90,7 +92,7 @@ import {
   launchLine,
   newSessionPair,
   refusedBeforePress,
-  saysSlowdown,
+  saysNoRoom,
   shownAccount,
   shownArgs,
   type LaunchSession,
@@ -126,6 +128,7 @@ import {
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
+import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { LiftHoldLink } from "./parts";
 import type { RoleTask } from "./CoreRoster";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -309,6 +312,8 @@ export function RoleTabHeader(props: {
   onScreen?: () => void;
   /** The task the role holds, for the line that says why it stopped. */
   task?: RoleTask | null;
+  /** The folder, branch and task the agent works on, for «⋯» (ADE-539). */
+  places?: RolePlaces;
   /**
    * The header sits in the same card as the project's terminal tabs.
    * The selected tab names the agent, and the line holds only its client,
@@ -1236,6 +1241,27 @@ export function RoleTabHeader(props: {
       );
     if (!linkedCheckout()) return strings.worktreeSandbox.sessionCheckout;
   };
+  /** The session continued from the form, which closes when the core takes it. */
+  const goOnInForm = (args: Args<"agent.relaunch">) => {
+    props.controls.setPressedForm(agent().role_id);
+    props.controls.mutateRole(
+      "agent.relaunch",
+      args,
+      (result) => {
+        if (result.move) props.controls.setMoved(result.move);
+        if (replacing()) closeOptions();
+      },
+      () => {
+        if (replacing()) focusOptions();
+      },
+      true,
+    );
+  };
+  const pressedForm = () =>
+    replacing() && props.controls.pressedForm() === agent().role_id;
+  createEffect(replacing, (open) =>
+    open ? () => props.controls.setPressedForm(undefined) : undefined,
+  );
   const replace = (request: HandoverSubmit) => {
     const sandbox = replacementSandbox();
     if (replaceSandboxBlock()) return;
@@ -1262,25 +1288,16 @@ export function RoleTabHeader(props: {
         if (replacing()) closeOptions();
         return;
       }
-      props.controls.mutateRole(
-        "agent.relaunch",
-        { ...request.args, ...at },
-        (result) => {
-          if (result.move) props.controls.setMoved(result.move);
-          if (replacing()) closeOptions();
-        },
-        () => {
-          if (replacing()) focusOptions();
-        },
-      );
+      goOnInForm({ ...request.args, ...at });
     };
     setRestarted(false);
     if (request.refusal) {
       const args = { ...request.args, ...target() };
       setReplaced(args.expect_generation);
+      props.controls.setPressedForm(agent().role_id);
       props.controls.refuseLaunch(
         agent().role_id,
-        { op: "agent.relaunch", args },
+        { op: "agent.relaunch", args, replaces: true },
         request.refusal,
       );
       return;
@@ -1417,10 +1434,15 @@ export function RoleTabHeader(props: {
    * The line of the next start says it, so the plan's own row about no account does not. Beside a
    * line about the chosen account's limit the row stays: only it names the reset.
    */
-  const slowdownSaid = () =>
-    startAccount() !== undefined &&
-    saysSlowdown(launchPreviews[startSession()].preview()) &&
-    accountPlan.preview.result()?.slowed_from !== undefined;
+  const noRoomSaid = () => {
+    const plan = accountPlan.preview.result();
+    return (
+      startAccount() !== undefined &&
+      saysNoRoom(launchPreviews[startSession()].preview()) &&
+      !!plan &&
+      (plan.slowed_from !== undefined || endsWithReset(plan))
+    );
+  };
   /**
    * One press has one answer. While the line above names the account «Запустить» starts on, or is
    * about to, the plan's row of the next account is left out, whichever it names. When the chosen
@@ -1592,6 +1614,70 @@ export function RoleTabHeader(props: {
   /** ADE-257: the managed Claude launch being prepared, or why it was refused. */
   const versionNote = () => (
     <ManagedLaunchNotice controls={props.controls} terminal={props.terminal} />
+  );
+
+  /** The refusal of a replacement, in the open form or on the page, offers a start by the plan. */
+  const [planOffered, setPlanOffered] = createSignal(false);
+  const handoverRefusal = () => (
+    <Show when={handoverError()}>
+      {(error) => (
+        <StartError
+          controls={props.controls}
+          error={error()}
+          onPlanOffered={setPlanOffered}
+          texts={handoverErrorText}
+          note={handoverErrorNote()}
+          attempted={props.controls.handoverAttempt(agent().role_id)}
+          byPlan={(plan) => {
+            const refused = props.controls.handoverAttempt(agent().role_id);
+            if (!refused) return;
+            setReplaced(refused.args.expect_generation);
+            props.controls.runHandover(agent().role_id, refused.op, {
+              ...refused.args,
+              ...plan,
+            });
+            if (replacing()) closeOptions();
+          }}
+        />
+      )}
+    </Show>
+  );
+  /** The Dialogue's own refusal of that press; while it is prepared the header says so. */
+  const managedInForm = () => {
+    const launch = props.controls.managedLaunchFor(props.terminal);
+    return (
+      pressedForm() && launch !== undefined && launch.state !== "preparing"
+    );
+  };
+  /** ADE-643: why the open form's last press started nothing. */
+  const formRefusal = () => (
+    <Show
+      when={
+        managedInForm() ||
+        (pressedForm() && (props.controls.operationError() || handoverError()))
+      }
+    >
+      <div class="handover-refusal">
+        <Show when={managedInForm()}>{versionNote()}</Show>
+        <Show when={props.controls.operationError()}>
+          {(error) => (
+            <StartError
+              controls={props.controls}
+              error={error()}
+              onPlanOffered={setPlanOffered}
+              texts={moveErrorText}
+              attempted={props.controls.attemptedLaunch()}
+              byPlan={(plan) => {
+                const refused = props.controls.attemptedLaunch();
+                if (refused?.op === "agent.relaunch")
+                  goOnInForm({ ...refused.args, ...plan });
+              }}
+            />
+          )}
+        </Show>
+        {handoverRefusal()}
+      </div>
+    </Show>
   );
 
   const confirmation = () => (
@@ -1826,7 +1912,7 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={!folded()}>
         {restoreNote()}
-        {versionNote()}
+        <Show when={!managedInForm()}>{versionNote()}</Show>
       </Show>
       <div class="role-tab-row">
         <Show when={props.single}>
@@ -1997,6 +2083,19 @@ export function RoleTabHeader(props: {
                 {menuLine()}
               </p>
             </Show>
+            <Show when={menuOpen() && props.places}>
+              {(places) => (
+                <Show when={places().of(props.terminal)}>
+                  {(place) => (
+                    <RolePlaceGroup
+                      place={place()}
+                      places={places()}
+                      close={closeMenu}
+                    />
+                  )}
+                </Show>
+              )}
+            </Show>
             <Show when={menu()?.resume || menu()?.newSession}>
               <div class="role-menu-group">
                 <Show when={menu()?.resume}>
@@ -2156,7 +2255,7 @@ export function RoleTabHeader(props: {
       </div>
       <Show when={folded()}>
         {restoreNote()}
-        {versionNote()}
+        <Show when={!managedInForm()}>{versionNote()}</Show>
         {roleNotes()}
       </Show>
       <Show when={startAccount()}>
@@ -2353,6 +2452,8 @@ export function RoleTabHeader(props: {
                 resumeReason={inPanel(resumeReason)}
                 currentAccount={currentAccount}
                 accountFieldId={replaceAccountId}
+                refusal={formRefusal()}
+                planOffered={pressedForm() && planOffered()}
                 onClose={() => closeOptions()}
                 onSubmit={replace}
                 ref={(element) => (optionsForm = element)}
@@ -2501,7 +2602,7 @@ export function RoleTabHeader(props: {
           editHref={planHref()}
           nextSaid={nextSaid()}
           showBlocked={
-            !slowdownSaid() &&
+            !noRoomSaid() &&
             ((props.terminal.state !== "running" &&
               props.terminal.state !== "starting") ||
               !!(
@@ -2558,26 +2659,7 @@ export function RoleTabHeader(props: {
           />
         )}
       </Show>
-      <Show when={handoverError()}>
-        {(error) => (
-          <StartError
-            controls={props.controls}
-            error={error()}
-            texts={handoverErrorText}
-            note={handoverErrorNote()}
-            attempted={props.controls.handoverAttempt(agent().role_id)}
-            byPlan={(plan) => {
-              const refused = props.controls.handoverAttempt(agent().role_id);
-              if (!refused) return;
-              setReplaced(refused.args.expect_generation);
-              props.controls.runHandover(agent().role_id, refused.op, {
-                ...refused.args,
-                ...plan,
-              });
-            }}
-          />
-        )}
-      </Show>
+      <Show when={!pressedForm()}>{handoverRefusal()}</Show>
       <Show when={!optionsOpen()}>{confirmation()}</Show>
       <Show when={restarted()}>
         <p class="role-tab-notice" role="status">

@@ -19,16 +19,20 @@ pub fn legacy_schema(connection: &Connection, version: usize) {
         include_str!("../../src/store/schema-v15.sql"),
         include_str!("../../src/store/schema-v16.sql"),
     ];
+    // One transaction, as the product makes a new store: outside one every statement waits for the
+    // disk, and on Windows that is a sixth of a second each time.
+    let transaction = connection.unchecked_transaction().unwrap();
     for schema in &schemas[..version] {
-        connection.execute_batch(schema).unwrap();
+        transaction.execute_batch(schema).unwrap();
     }
-    connection
+    transaction
         .execute_batch(
             "PRAGMA application_id = 1094993201;
          INSERT INTO installation VALUES (1, '01a254bc-f780-7000-8000-5eed00000000');",
         )
         .unwrap();
-    connection
+    transaction
         .pragma_update(None, "user_version", version as u32)
         .unwrap();
+    transaction.commit().unwrap();
 }
