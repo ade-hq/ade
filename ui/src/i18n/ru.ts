@@ -3361,6 +3361,8 @@ export const ru: typeof en = {
             : `GitHub ждёт одобрения человека, чтобы запустить ${check}. Последнее изменение: ${at}.`,
         open: "Открыть на GitHub",
       },
+      /** Neither passed nor left out by the rules (tasks.md 5.3). */
+      noChecks: "В этом репозитории нет проверок",
       mergeItems: "Условия слияния",
       mergeWhole: "Условия для всего слияния",
       memberItems: (key: string) => `Условия задачи ${key}`,

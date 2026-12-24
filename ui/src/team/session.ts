@@ -819,6 +819,7 @@ function rowFields(task: Task): Partial<Task> {
     outcome: task.outcome,
     offers: task.offers,
     ci: task.ci,
+    ciReason: task.ciReason,
     ciStanding: task.ciStanding,
     notDone: task.notDone,
     // Known only from a journal row or a read; a row without it keeps it.

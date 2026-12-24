@@ -2,10 +2,12 @@ import { describe, expect, test } from "vitest";
 import type {
   Common_TaskCiReceipt,
   Common_TaskCiRequirement,
+  Common_TaskClose,
   Common_TaskDetail,
   Common_TaskMail,
+  Common_TaskMergeReceipt,
 } from "../ipc/wire.generated";
-import { checksOf, summaryTask, threadOf } from "./task-wire";
+import { checksOf, detailTask, summaryTask, threadOf } from "./task-wire";
 
 // ADE-171 review B2 (rounds 1 and 2): «Проверки» says what the core says of
 // the head. Each required job is listed by the receipt the core decides by,
@@ -248,4 +250,47 @@ test("only an answer closes a question in the thread, and one that went up says 
   // With the PM it is not yet the owner's.
   const withPm = mail("m1", { raised: { to: "pm", at, pm: "pm" } });
   expect(threadOf([withPm])[0]?.raisedToOwner).toBeUndefined();
+});
+
+test("a repository without checks is named on the open task and on the merged one", () => {
+  const keys = { key: () => null };
+  const parts = { events: [], mail: [], check: null };
+  const open = detail("none", []);
+  const shown = detailTask({ ...open, ci_reason: "no_checks" }, parts, keys);
+  expect(shown.ciReason).toBe("no_checks");
+  expect(detailTask(open, parts, keys).ciReason).toBeNull();
+
+  // The core reads a closed task's commit no more: its receipt says it.
+  const merged = (reason: string | null) => {
+    const ci = { name: "ci_passed", state: "not_required", reason } as const;
+    const items = [{ ...ci, evidence: {} }];
+    return detailTask(
+      {
+        ...open,
+        state: "closed",
+        merge: {
+          state: "merged",
+          items,
+          members: [],
+        } as Partial<Common_TaskMergeReceipt> as Common_TaskMergeReceipt,
+        close: {
+          outcome: "merged",
+          at,
+          by: { kind: "owner" },
+          gate: { result: "none", head: null, receipt_ids: [] },
+          typed: [],
+          missing: [],
+        } as Partial<Common_TaskClose> as Common_TaskClose,
+      },
+      parts,
+      keys,
+    );
+  };
+  const without = merged("no_checks");
+  expect([without.ciReason, without.close?.noChecks]).toEqual([
+    "no_checks",
+    true,
+  ]);
+  const byRule = merged(null);
+  expect([byRule.ciReason, byRule.close?.noChecks]).toEqual([null, false]);
 });
