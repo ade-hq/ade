@@ -3,14 +3,13 @@
 //! the id `ui/src/actions/keys.ts` gives the action and runs what its keys run. Tauri gives a menu
 //! to macOS alone, so the windows on Linux and Windows keep no menu bar.
 
+use std::error::Error;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tauri::menu::{
     AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, WINDOW_SUBMENU_ID,
 };
 use tauri::{AppHandle, Manager, State, ipc::Channel};
-
-use crate::window_frame;
 
 /// The items that start an action of the interface: the action's id in `keys.ts`, the item's
 /// text and its keys, the same as the page's.
@@ -175,8 +174,21 @@ fn chosen(app: &AppHandle, event: MenuEvent) {
             let _ = window.set_focus();
         }
         // A window that does not open takes no action; the next choice tries again.
-        None if window_frame::open_waiting(app).is_err() => return,
+        None if open_closed(app).is_err() => return,
         None => {}
     }
     app.state::<MenuActions>().give(action);
+}
+
+/// Opens the window that closed to the Dock as a click in the Dock does, so that its close choice
+/// starts afresh and a core the close stopped starts again (platform.md 8).
+#[cfg(not(feature = "e2e"))]
+fn open_closed(app: &AppHandle) -> Result<(), Box<dyn Error>> {
+    crate::window_close::open_closed(app)
+}
+
+/// The e2e window never closes to the Dock.
+#[cfg(feature = "e2e")]
+fn open_closed(app: &AppHandle) -> Result<(), Box<dyn Error>> {
+    crate::window_frame::open_waiting(app)
 }

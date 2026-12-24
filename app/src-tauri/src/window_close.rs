@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::sync::{
     Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
@@ -157,6 +158,14 @@ fn open_from_dock(app: &AppHandle, visible: bool) {
         }
         return;
     }
+    if let Err(error) = open_closed(app) {
+        eprintln!("Could not open the window: {error}");
+    }
+}
+
+/// Opens the window again after it closed to the Dock, for a click in the Dock and for an item of
+/// the application menu alike (platform.md 8).
+pub(crate) fn open_closed(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     app.state::<CloseRequests>().reset();
     // A close that stopped the core also kept the closing window from starting it again.
     let bridge = app.state::<Bridge>();
@@ -164,9 +173,7 @@ fn open_from_dock(app: &AppHandle, visible: bool) {
         .core_starts
         .closing_core
         .store(false, Ordering::Release);
-    if let Err(error) = window_frame::open_waiting(app) {
-        eprintln!("Could not open the window: {error}");
-    }
+    window_frame::open_waiting(app)
 }
 
 #[tauri::command]
