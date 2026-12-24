@@ -12,6 +12,8 @@ const port = 14720;
 
 export default defineConfig({
   testDir: "./e2e",
+  // A probe: this file alone, so that part 1 holds it.
+  testMatch: "no-connection.spec.ts",
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
