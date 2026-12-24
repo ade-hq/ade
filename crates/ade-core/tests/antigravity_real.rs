@@ -84,6 +84,9 @@ fn next(request: &Value) -> Value {
     if !request["tools"].to_string().contains("\"run_command\"") {
         return words;
     }
+    if let Some(answer) = turns::answer(request) {
+        return answer;
+    }
     if let Some(answer) = background::answer(&request["contents"]) {
         return answer;
     }
@@ -545,5 +548,617 @@ mod background {
             request.at.duration_since(released).as_millis(),
             json!(&messages[from..])
         );
+    }
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn turn_end_beside_a_background_command() {
+    turns::command();
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn turn_end_beside_a_subagent() {
+    turns::subagent();
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn turn_end_under_a_question_and_a_dialog() {
+    turns::questions();
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn turn_end_around_input_escape_and_a_stop() {
+    turns::input();
+}
+
+/// ADE-733, a probe that is never merged: what the client reports around the end of a turn, with
+/// the time of each event. It asserts only that a scene gets to its next step; the timeline that it
+/// prints is the result.
+mod turns {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex, PoisonError},
+        thread,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    use ade_platform::quote_hook_argument;
+    use serde_json::{Value, json};
+
+    use super::Bench;
+
+    /// One step of the client.
+    const STEP: Duration = Duration::from_secs(60);
+    /// The stand-in answers a held request at the latest after this.
+    const HOLD: Duration = Duration::from_secs(120);
+    const QUESTION: &str = "Which way should the probe go?";
+    const TOOL_EVENTS: [&str; 2] = ["PreToolUse", "PostToolUse"];
+    const EVENTS: [&str; 4] = ["SessionStart", "PreInvocation", "PostInvocation", "Stop"];
+
+    /// What the stand-in and the scene share.
+    #[derive(Default)]
+    struct Notes {
+        lines: Mutex<Vec<(u128, String)>>,
+        /// The order of each request that belongs to the agent's own conversation.
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Notes {
+        fn add(&self, text: impl Into<String>) {
+            self.at(now(), text);
+        }
+
+        fn at(&self, at: u128, text: impl Into<String>) {
+            let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+            lines.push((at, text.into()));
+        }
+
+        fn asked(&self, word: &str) -> usize {
+            let asked = self.asked.lock().unwrap();
+            asked.iter().filter(|asked| *asked == word).count()
+        }
+    }
+
+    struct Model {
+        id: String,
+        folder: PathBuf,
+        notes: Arc<Notes>,
+    }
+
+    static MODELS: Mutex<Vec<Model>> = Mutex::new(Vec::new());
+
+    fn now() -> u128 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    }
+
+    /// A message to the agent. Its last word tells the stand-in what to do.
+    fn order(id: &str, word: &str) -> String {
+        format!("ade-turn {id} {word}")
+    }
+
+    pub(super) fn answer(request: &Value) -> Option<Value> {
+        let sent = request["contents"].to_string();
+        let (id, folder, notes) = {
+            let models = MODELS.lock().unwrap();
+            let model = models.iter().find(|model| sent.contains(&model.id))?;
+            (model.id.clone(), model.folder.clone(), model.notes.clone())
+        };
+        // A subagent does not get the conversation of its parent.
+        let Some((_, after)) = sent.rsplit_once(&order(&id, "")) else {
+            notes.add("model: a request of the subagent");
+            held(&folder, "child");
+            notes.add("model: the subagent gets its answer");
+            return Some(json!({"text": "the subagent's answer"}));
+        };
+        let word: String = after
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        let before = notes.asked(&word);
+        if notes.asked.lock().unwrap().is_empty() {
+            notes.add(format!("model: {}", tools(request)));
+        }
+        if word == "resumed" {
+            let first = sent.contains(&order(&id, "first"));
+            notes.add(format!(
+                "model: the resumed request has the first message: {first}"
+            ));
+        }
+        notes.asked.lock().unwrap().push(word.clone());
+        notes.add(format!("model: request {} of \"{word}\"", before + 1));
+        let run = |command: String| {
+            json!({"functionCall": {"name": "run_command", "args": {
+                "CommandLine": command, "WaitMsBeforeAsync": 2000, "toolSummary": "Probe a turn"}}})
+        };
+        let path = |name: &str| quote_hook_argument(folder.join(name).to_str().unwrap());
+        Some(match (word.as_str(), before) {
+            ("command", 0) => run(format!(
+                "timeout 180 bash -c 'while [ ! -f \"$1\" ]; do sleep 0.05; done' probe {}",
+                path("command")
+            )),
+            ("subagent", 0) => json!({"functionCall": {"name": "invoke_subagent", "args": {
+                "Subagents": [{"TypeName": "self", "Role": "Reader",
+                    "Prompt": format!("ade-child {id}: answer in one line")}]}}}),
+            ("ask", 0) => json!({"functionCall": {"name": "ask_question", "args": {
+                "questions": [{"question": QUESTION, "options": ["Left", "Right"],
+                    "is_multi_select": false}]}}}),
+            ("ask", 1) => run(format!("pwd > {}", path("by-enter"))),
+            ("ask", 2) => run(format!("pwd > {}", path("by-digit"))),
+            (word, _) => {
+                if word.starts_with("hold") {
+                    held(&folder, word);
+                    notes.add(format!("model: answers \"{word}\""));
+                }
+                json!({"text": format!("the answer to {word}")})
+            }
+        })
+    }
+
+    /// Waits until the scene lets this request go.
+    fn held(folder: &Path, name: &str) {
+        let end = Instant::now() + HOLD;
+        while !folder.join(name).exists() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The names of the tools on offer, and the declarations that the scenes rely on.
+    fn tools(request: &Value) -> String {
+        let groups = request["tools"].as_array().into_iter().flatten();
+        let all: Vec<_> = groups
+            .filter_map(|group| group["functionDeclarations"].as_array())
+            .flatten()
+            .collect();
+        let names: Vec<_> = all
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        let used: Vec<_> = all
+            .iter()
+            .filter(|tool| tool["name"] == "invoke_subagent" || tool["name"] == "ask_question")
+            .collect();
+        format!("tools {names:?}; {}", json!(used))
+    }
+
+    /// A workspace plugin takes a copy of every hook, and the person's own status line, which the
+    /// core calls after its own, one of every status line. Neither prints anything.
+    fn record(bench: &Bench, folder: &Path) {
+        let copy = |name: &str| {
+            let file = quote_hook_argument(folder.join(name).to_str().unwrap());
+            format!(
+                r#"event=$(mktemp {file}) && {{ date +%s%N; cat; }} > "$event" && mv "$event" "$event.json""#
+            )
+        };
+        let hook = json!({"type": "command", "command": copy("hook.XXXXXX"), "timeout": 5});
+        let mut hooks = serde_json::Map::new();
+        for event in EVENTS {
+            hooks.insert(event.into(), json!([hook]));
+        }
+        for event in TOOL_EVENTS {
+            hooks.insert(event.into(), json!([{"matcher": "", "hooks": [hook]}]));
+        }
+        let plugin = bench.folder.join(".agents/plugins/turn-probe");
+        fs::create_dir_all(&plugin).unwrap();
+        let manifest = json!({"name": "turn-probe", "version": "1.0.0",
+            "description": "Record the hooks of a turn"});
+        fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+        let hooks = json!({"turn-probe": hooks});
+        fs::write(plugin.join("hooks.json"), hooks.to_string()).unwrap();
+
+        let settings = bench
+            .core
+            .root
+            .join("home/.gemini/antigravity-cli/settings.json");
+        let mut own: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        own["statusLine"] = json!({"type": "command", "command": copy("line.XXXXXX")});
+        fs::write(settings, own.to_string()).unwrap();
+    }
+
+    /// What a report says of the turn, without the rest.
+    fn describe(report: &Value) -> String {
+        let line = report.get("agent_state").is_some();
+        let fields: &[&str] = if line {
+            &[
+                "agent_state",
+                "tool_confirmation_pending",
+                "task_count",
+                "subagents",
+            ]
+        } else {
+            &[
+                "invocationNum",
+                "executionNum",
+                "terminationReason",
+                "fullyIdle",
+                "continuationActive",
+                "error",
+                "lastUserInput",
+            ]
+        };
+        let mut said = serde_json::Map::new();
+        for field in fields {
+            if let Some(value) = report.get(*field).filter(|value| !value.is_null()) {
+                said.insert((*field).into(), value.clone());
+            }
+        }
+        if let Some(tool) = report["toolCall"]["name"].as_str() {
+            said.insert("tool".into(), json!(tool));
+        }
+        let name = if line {
+            "status line"
+        } else {
+            report["hookEventName"].as_str().unwrap_or("hook")
+        };
+        let whose = if own(report) { "" } else { " of a subagent" };
+        format!("{name}{whose}: {}", Value::Object(said))
+    }
+
+    /// Whether a report comes from the agent's own conversation.
+    fn own(report: &Value) -> bool {
+        report["rootConversationId"].is_null()
+            || report["conversationId"] == report["rootConversationId"]
+    }
+
+    /// Output that came with no pause of half a second in between.
+    struct Burst {
+        from: u128,
+        last: u128,
+        bytes: u64,
+    }
+
+    /// One agent and everything that was seen of it. The timeline is printed at the end, and after
+    /// a failure too.
+    struct Scene {
+        bench: Bench,
+        id: String,
+        folder: PathBuf,
+        notes: Arc<Notes>,
+        started: Value,
+        seen: Value,
+        head: u64,
+        burst: Option<Burst>,
+    }
+
+    impl Scene {
+        fn start(id: &str, permission: &str, word: &str) -> Self {
+            let mut bench = Bench::start();
+            let folder = bench.folder.join(".turn-probe");
+            fs::create_dir(&folder).unwrap();
+            record(&bench, &folder);
+            let notes = Arc::<Notes>::default();
+            MODELS.lock().unwrap().push(Model {
+                id: id.into(),
+                folder: folder.clone(),
+                notes: notes.clone(),
+            });
+            let args = json!({"project_id": bench.project,
+                "role": {"key": "agent", "title": "Agent"}, "client": "antigravity",
+                "account_id": bench.account, "prompt": order(id, word),
+                "profile": {"permission": permission}});
+            notes.add("start");
+            let started = bench.core.write("agent.start", args);
+            Self {
+                bench,
+                id: id.into(),
+                folder,
+                notes,
+                started,
+                seen: Value::Null,
+                head: 0,
+                burst: None,
+            }
+        }
+
+        fn tab(&self) -> Value {
+            self.started["terminal"]["id"].clone()
+        }
+
+        /// One look at the tab: the core's view of the agent, and how much the client has drawn.
+        fn look(&mut self) -> Value {
+            let id = self.tab();
+            let tab = self.bench.core.tab(&id);
+            let at = now();
+            let agent = &tab["agent"];
+            let seen = json!({"state": agent["state"], "since": agent["state_since"],
+                "unsent_line": tab["unsent_line"]});
+            if seen != self.seen {
+                self.notes.at(at, format!("core: {seen}"));
+                self.seen = seen;
+            }
+            let head = tab["seq_head"].as_u64().unwrap_or_default();
+            if head != self.head {
+                let bytes = head.saturating_sub(self.head);
+                self.head = head;
+                match &mut self.burst {
+                    Some(burst) if at - burst.last < 500_000_000 => {
+                        burst.last = at;
+                        burst.bytes += bytes;
+                    }
+                    _ => {
+                        self.end_burst();
+                        self.burst = Some(Burst {
+                            from: at,
+                            last: at,
+                            bytes,
+                        });
+                    }
+                }
+            }
+            tab
+        }
+
+        fn end_burst(&mut self) {
+            if let Some(burst) = self.burst.take() {
+                let ms = (burst.last - burst.from) / 1_000_000;
+                let text = format!("output: {} bytes in {ms} ms", burst.bytes);
+                self.notes.at(burst.from, text);
+            }
+        }
+
+        fn watch(&mut self, label: &str, seconds: u64) {
+            self.notes.add(format!("--- {label}, {seconds} s"));
+            let end = Instant::now() + Duration::from_secs(seconds);
+            while Instant::now() < end {
+                self.look();
+                thread::sleep(Duration::from_millis(20));
+            }
+            self.notes.add("---");
+        }
+
+        fn wait(&mut self, label: &str, mut ready: impl FnMut(&mut Self, &Value) -> bool) {
+            let end = Instant::now() + STEP;
+            loop {
+                let tab = self.look();
+                if ready(self, &tab) {
+                    return;
+                }
+                if Instant::now() >= end {
+                    let screen = self.screen();
+                    panic!("timed out waiting: {label}\n{screen}");
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn screen(&mut self) -> String {
+            let id = self.tab();
+            self.bench.core.screen(&id)
+        }
+
+        fn show(&mut self, label: &str) {
+            let screen = self.screen();
+            let lines: Vec<_> = screen
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            let end = lines[lines.len().saturating_sub(14)..].join("\n              | ");
+            self.notes
+                .add(format!("screen {label}:\n              | {end}"));
+        }
+
+        fn types(&mut self, label: &str, keys: &str) {
+            let id = self.tab();
+            self.notes.add(format!("person: {label}"));
+            self.bench.core.types(&id, keys);
+        }
+
+        /// The message stands in the input and is not sent.
+        fn drafts(&mut self, word: &str) {
+            let message = order(&self.id, word);
+            self.types(&format!("types \"{word}\""), &message);
+            self.wait("the message in the input", |scene, _| {
+                scene.screen().contains(&message)
+            });
+        }
+
+        fn sends(&mut self, word: &str) {
+            self.drafts(word);
+            self.types("Enter", "\r");
+        }
+
+        fn asked(&mut self, word: &str, count: usize) {
+            self.wait(&format!("request {count} of {word}"), |scene, _| {
+                scene.notes.asked(word) >= count
+            });
+        }
+
+        fn releases(&mut self, name: &str) {
+            self.notes.add(format!("scene: lets \"{name}\" go"));
+            fs::write(self.folder.join(name), []).unwrap();
+        }
+
+        fn reports(&self) -> Vec<(u128, Value)> {
+            let Ok(files) = fs::read_dir(&self.folder) else {
+                return Vec::new();
+            };
+            files
+                .filter_map(|file| {
+                    let path = file.ok()?.path();
+                    path.extension().filter(|kind| *kind == "json")?;
+                    let text = fs::read_to_string(path).ok()?;
+                    let (at, report) = text.split_once('\n')?;
+                    Some((at.parse().ok()?, serde_json::from_str(report).ok()?))
+                })
+                .collect()
+        }
+
+        /// How often the agent's own turn has ended with a `Stop`.
+        fn stops(&self) -> usize {
+            self.reports()
+                .iter()
+                .filter(|(_, report)| report["hookEventName"] == "Stop" && own(report))
+                .count()
+        }
+
+        fn stopped(&mut self, count: usize) {
+            self.wait(&format!("Stop {count}"), |scene, _| scene.stops() >= count);
+        }
+
+        fn dialog(&mut self) {
+            self.wait("a permission dialog", |_, tab| {
+                tab["agent"]["state"] == "waiting_approval"
+            });
+        }
+    }
+
+    impl Drop for Scene {
+        fn drop(&mut self) {
+            self.end_burst();
+            let lines = &self.notes.lines;
+            let mut lines = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            for (at, report) in self.reports() {
+                lines.push((at, describe(&report)));
+            }
+            lines.sort();
+            let zero = lines.first().map_or(0, |(at, _)| *at);
+            let lines: Vec<_> = lines
+                .iter()
+                .map(|(at, line)| format!("{:>9.3} s  {line}", (at - zero) as f64 / 1e9))
+                .collect();
+            println!(
+                "turn probe {}:\n{}\nend of {}",
+                self.id,
+                lines.join("\n"),
+                self.id
+            );
+        }
+    }
+
+    pub(super) fn command() {
+        let mut scene = Scene::start("probecommand", "full", "command");
+        scene.stopped(1);
+        scene.watch("the turn is over and its command runs", 30);
+        scene.releases("command");
+        scene.stopped(2);
+        scene.watch("nothing runs", 10);
+    }
+
+    pub(super) fn subagent() {
+        let mut scene = Scene::start("probesubagent", "full", "subagent");
+        scene.stopped(1);
+        scene.watch("the first Stop of the agent has come", 20);
+        scene.show("beside the subagent");
+        scene.releases("child");
+        scene.watch("the subagent has its answer", 20);
+        scene.show("after the subagent");
+    }
+
+    pub(super) fn questions() {
+        let mut scene = Scene::start("probeask", "default", "ask");
+        scene.wait("the question", |scene, _| scene.screen().contains(QUESTION));
+        scene.watch("the question is open", 10);
+        scene.show("with the question");
+        for _ in 0..4 {
+            if scene.notes.asked("ask") > 1 {
+                break;
+            }
+            scene.types("Enter at the question", "\r");
+            scene.watch("after Enter", 2);
+        }
+        scene.asked("ask", 2);
+        scene.dialog();
+        scene.watch("the first dialog is open", 10);
+        scene.show("with the first dialog");
+        scene.types("Enter at the dialog", "\r");
+        scene.wait("the first command", |scene, _| {
+            scene.folder.join("by-enter").exists()
+        });
+        scene.asked("ask", 3);
+        scene.dialog();
+        scene.watch("the second dialog is open", 2);
+        scene.types("the digit 1 at the dialog", "1");
+        scene.watch("after the digit", 3);
+        if !scene.folder.join("by-digit").exists() {
+            scene.show("the digit alone was no answer");
+            scene.types("Enter at the dialog", "\r");
+        }
+        scene.stopped(1);
+        scene.watch("the turn is over", 5);
+    }
+
+    pub(super) fn input() {
+        let mut scene = Scene::start("probeinput", "full", "first");
+        scene.stopped(1);
+        scene.watch("an idle tab", 12);
+
+        scene.drafts("second");
+        scene.watch("a draft stands", 4);
+        scene.types("Enter", "\r");
+        scene.stopped(2);
+        scene.watch("the turn of the sent draft is over", 4);
+
+        scene.sends("hold1");
+        scene.asked("hold1", 1);
+        scene.watch("a turn runs", 2);
+        scene.types("Escape", "\x1b");
+        scene.watch("after Escape", 10);
+        scene.show("after Escape");
+        scene.releases("hold1");
+
+        // The next message soon after Escape: can the `idle` of the cut turn come late?
+        for (round, gap) in [0, 150, 400].into_iter().enumerate() {
+            let (cut, next) = (format!("hold2{round}"), format!("hold3{round}"));
+            scene.sends(&cut);
+            scene.asked(&cut, 1);
+            thread::sleep(Duration::from_millis(500));
+            scene.types("Escape", "\x1b");
+            thread::sleep(Duration::from_millis(gap));
+            scene.sends(&next);
+            scene.asked(&next, 1);
+            scene.watch("the turn after Escape runs", 3);
+            let before = scene.stops();
+            scene.releases(&cut);
+            scene.releases(&next);
+            scene.stopped(before + 1);
+            scene.watch("it is over", 1);
+        }
+
+        // The next message soon after a Stop: the `idle` of the ended turn comes after its Stop.
+        for (round, gap) in [0, 50, 150].into_iter().enumerate() {
+            let (first, next) = (format!("hold4{round}"), format!("hold5{round}"));
+            scene.sends(&first);
+            scene.asked(&first, 1);
+            scene.drafts(&next);
+            let before = scene.stops();
+            scene.releases(&first);
+            scene.stopped(before + 1);
+            thread::sleep(Duration::from_millis(gap));
+            scene.types("Enter", "\r");
+            scene.asked(&next, 1);
+            scene.watch("the turn after a Stop runs", 3);
+            scene.releases(&next);
+            scene.stopped(before + 2);
+            scene.watch("it is over", 1);
+        }
+
+        let session = scene.look()["agent"]["session"]["id"].clone();
+        let role = scene.started["role"]["id"].clone();
+        let generation = scene.started["terminal"]["generation"].clone();
+        scene.notes.add("core: agent.stop begins");
+        let args = json!({"role_id": role, "expect_generation": generation});
+        let stopped = scene.bench.core.write("agent.stop", args);
+        scene
+            .notes
+            .add(format!("core: agent.stop is done: {stopped}"));
+        let before = scene.stops();
+        let prompt = order(&scene.id, "resumed");
+        let args = json!({"role_id": role, "expect_generation": generation, "session": "resume",
+            "prompt": prompt, "profile": {"permission": "full"}});
+        scene.started = scene.bench.core.write("agent.relaunch", args);
+        scene.stopped(before + 1);
+        scene.watch("the resumed turn is over", 5);
+        let resumed = scene.look()["agent"]["session"]["id"].clone();
+        scene
+            .notes
+            .add(format!("core: the same session: {}", resumed == session));
+        assert_eq!(resumed, session);
     }
 }
