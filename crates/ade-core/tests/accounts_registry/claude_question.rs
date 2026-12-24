@@ -445,7 +445,7 @@ fn an_orderly_stop_waits_until_the_client_has_ended() {
 }
 
 #[test]
-fn a_plan_of_an_organisation_is_asked_no_more_once_it_is_known() {
+fn an_unknown_plan_is_asked_once_by_each_build() {
     let Some((mut fx, claude, id)) = account(Some("team")) else {
         return;
     };
@@ -462,4 +462,16 @@ fn a_plan_of_an_organisation_is_asked_no_more_once_it_is_known() {
     // A person's press still has an answer.
     assert_eq!(check(&mut fx, &id), "signed_in");
     assert_eq!((claude.count("question"), claude.count("status")), (2, 1));
+
+    // Another build of adehq can know the plan, so it asks once more.
+    let changed = fx.db().execute(
+        "UPDATE account_readings SET reading = json_set(reading, '$.build', 'another')
+         WHERE account_id = ?1",
+        [&id],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    claude.change(|script| script.plan = Some("max"));
+    let reading = limits(&mut fx, &id);
+    assert_eq!(reading["windows"][0]["used_percent"], 25, "{reading}");
+    assert_eq!(claude.count("question"), 3);
 }
