@@ -108,8 +108,8 @@ impl Duty {
 type Result<T> = std::result::Result<T, StoreError>;
 
 /// Start-up, after settlement and the window-close restore and before Ready:
-/// settle the previous instance's episodes, open episodes from qualifying ends
-/// and consume the drain intents.
+/// settle the previous instance's episodes and open episodes from qualifying
+/// ends. The drain intents stay until the stops are told too (tasks.md 2.4).
 pub(super) fn reconcile(service: &Arc<Service>, store: &Arc<Mutex<Store>>) -> Result<()> {
     let mut roles = HashSet::new();
     {
@@ -120,7 +120,6 @@ pub(super) fn reconcile(service: &Arc<Service>, store: &Arc<Mutex<Store>>) -> Re
             settle_after_restart(service, &mut guard, episode, &drains)?;
         }
         roles.extend(scan(service, &mut guard, &drains)?);
-        guard.clear_drains()?;
     }
     publish_roles(service, store, roles);
     service.recovery.ready.store(true, Ordering::Release);

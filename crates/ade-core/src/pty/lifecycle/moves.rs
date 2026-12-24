@@ -1798,6 +1798,8 @@ impl Run {
                 None
             };
             self.stop()?;
+            #[cfg(test)]
+            self.manager().pass_gate(&self.record.terminal_id);
         }
         let carried = self.prepare().map_err(rollback)?;
         let generation = self.start().map_err(rollback)?;

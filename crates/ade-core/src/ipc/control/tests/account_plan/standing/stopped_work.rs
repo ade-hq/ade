@@ -4,6 +4,7 @@ use super::*;
 use crate::ipc::control::tests::stop_reasons::{Lead, Mortal, Work, millis};
 
 mod no_account;
+mod orderly_stop;
 mod own_stops;
 
 /// The lead has its own account, so that the worker's limit is not its own.

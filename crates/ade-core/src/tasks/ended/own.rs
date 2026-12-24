@@ -1,9 +1,11 @@
-//! The stops that the core makes itself (tasks.md 2.4): the plan's check held the agent, or a move
-//! of the core's own lost it. Nobody looks at a stopped agent again, so each is told from here.
+//! The stops that the core makes itself (tasks.md 2.4): the plan's check held the agent, a move of
+//! the core's own lost it, or it ended with the core. Nobody looks at a stopped agent again, so each
+//! is told from here.
 use super::*;
 use crate::{
-    store::{EndReason, GenerationRecord},
+    store::{EndReason, Episode, GenerationRecord},
     supervisor::{duty, now},
+    wire::{accounts::MoveState, agents::AdapterHandoverPhase},
 };
 
 /// A stop of the core's own that nothing answers now.
@@ -16,6 +18,8 @@ struct OwnStop {
     evidence: TaskWorkerEndedEvidence,
     gate: Option<LimitGateKind>,
     until: Option<Timestamp>,
+    /// The agent ended with the core, whose orderly stop left its intent (recovery.md).
+    with_core: bool,
 }
 
 impl OwnStop {
@@ -57,6 +61,7 @@ impl OwnStop {
         let Some(adapter) = store.claude_generation(terminal, row.generation)? else {
             return Ok(None);
         };
+        let mut with_core = false;
         let (reason, evidence, gate, until) = match adapter.binding.gate_stop {
             Some(stop) if stop.gate == LimitGateKind::VendorLimit => {
                 (Reason::AtLimit, AdapterState, None, stop.resets_at)
@@ -78,6 +83,15 @@ impl OwnStop {
             {
                 (Reason::Exited, ProcessExit, None, None)
             }
+            // The person's close of the window leaves no intent.
+            None if ended.end_reason == Some(EndReason::CoreStop)
+                && store
+                    .drains()?
+                    .contains_key(&(terminal.to_owned(), ended.n)) =>
+            {
+                with_core = true;
+                (Reason::Exited, ProcessExit, None, None)
+            }
             None => return Ok(None),
         };
         Ok(Some(Self {
@@ -89,6 +103,7 @@ impl OwnStop {
             evidence,
             gate,
             until: until.filter(|until| millis(until).is_ok_and(|until| until > now())),
+            with_core,
         }))
     }
 
@@ -100,6 +115,21 @@ impl OwnStop {
             goes_on: duty::brings_back(store, &self.role, &self.ended)?,
             ..Stop::new(self.reason, self.evidence, self.since, at)
         })
+    }
+
+    /// The recovery that goes on after an agent ended with the core. The start-up has opened or
+    /// settled it before it tells anybody.
+    fn recovery(&self, store: &Store) -> Result<Option<Episode>, StoreError> {
+        if !self.with_core {
+            return Ok(None);
+        }
+        let policy = store
+            .recovery_policy(&self.role)?
+            .filter(|policy| policy.writer().is_some());
+        Ok(store.open_episode(&self.role)?.filter(|episode| {
+            episode.current_generation == self.ended.n
+                && policy.is_some_and(|policy| policy.revision == episode.revision)
+        }))
     }
 
     /// The open work that this very generation stopped with.
@@ -134,17 +164,35 @@ pub(crate) fn own_stop(
         let Some(assignment) = assignments.iter().find(|one| own.holds(one)) else {
             continue;
         };
-        let stop = own.stop(store).map_err(|_| internal())?;
+        let mut stop = own.stop(store).map_err(|_| internal())?;
+        // Its client, or the core while it ran, was to go on with it, and nobody does now.
+        let left = own.with_core
+            && !stop.goes_on
+            && assignment
+                .worker_ended
+                .as_ref()
+                .is_some_and(|previous| previous.goes_on == Some(true));
         match &assignment.worker_ended {
             Some(previous) if previous.reason == Reason::Exited => {}
-            Some(previous) if previous.reason == Reason::NoAccount => {
+            // Its turn had ended before the core did.
+            Some(previous)
+                if own.with_core
+                    && matches!(
+                        previous.reason,
+                        Reason::TurnEnded
+                            | Reason::TurnFailed
+                            | Reason::SignedOut
+                            | Reason::Refused
+                    ) => {}
+            Some(previous) if previous.reason == Reason::NoAccount && !left => {
                 account_follows(service, store, terminal);
             }
             // The same stop, or a limit that it stood at already: only its client no longer goes on
             // by itself.
             Some(previous)
                 if previous.reason == stop.reason
-                    || (previous.reason == Reason::AtLimit && stop.reason == Reason::GateStop) =>
+                    || (previous.reason == Reason::AtLimit
+                        && (stop.reason == Reason::GateStop || (own.with_core && !left))) =>
             {
                 follow(service, store, &task, assignment, previous, &stop)?;
             }
@@ -152,7 +200,14 @@ pub(crate) fn own_stop(
                 // Like an exit, it has the time of the end; the journal never goes back.
                 let last = millis(&task.summary.updated_at).map_err(|_| internal())?;
                 let at = own.since.max(last);
-                tell(service, store, task, &assignments, assignment, &stop, at)?;
+                let recovery = own.recovery(store).map_err(|_| internal())?;
+                stop.goes_on |= recovery.is_some();
+                // An attempt of a recovery that is still open: its stop has been told.
+                if recovery.is_some_and(|episode| episode.generation != own.ended.n) {
+                    write(service, store, &task, assignment, Some(stop.record(at)))?;
+                } else {
+                    tell(service, store, task, &assignments, assignment, &stop, at)?;
+                }
             }
         }
     }
@@ -205,16 +260,50 @@ pub(crate) fn after_stop(
 }
 
 /// Start-up: the previous core can have ended between such a stop and its notice, while it still
-/// looked for another account.
-pub(crate) fn untold(service: &Service, store: &mut Store) {
+/// looked for another account or moved the agent, and an orderly stop of it ended every agent that
+/// ran. The recovery has read the intents of that stop by now, and they are gone only after this.
+/// Whether everything is told.
+pub(crate) fn untold(service: &Service, store: &mut Store) -> bool {
     let told = store
-        .own_stops_with_work()
+        .ended_with_work()
         .map_err(|_| internal())
         .and_then(|tabs| {
-            tabs.iter()
-                .try_for_each(|terminal| own_stop(service, store, terminal, false))
+            tabs.iter().try_for_each(|terminal| {
+                let moved = lost_in_a_move(store, terminal).map_err(|_| internal())?;
+                own_stop(service, store, terminal, moved)
+            })
         });
     if told.is_err() {
         service.trace("tasks.own_stop_failed");
     }
+    told.is_ok()
+}
+
+/// Whether the agent ended within a move or a handover of the core's own that has failed, as
+/// start-up settles one that the end of the core cut short. Somebody's order has an operation.
+fn lost_in_a_move(store: &Store, terminal: &str) -> Result<bool, StoreError> {
+    let (Some(role), Some(row)) = (store.role_id(terminal)?, store.terminal(terminal)?) else {
+        return Ok(false);
+    };
+    let Some(ended) = store
+        .generation(terminal, row.generation)?
+        .and_then(|generation| generation.ended_at)
+    else {
+        return Ok(false);
+    };
+    let within = |began: Millis, over: Option<Millis>| {
+        began <= ended && over.is_some_and(|over| ended <= over)
+    };
+    let moved = store.latest_account_move(terminal)?.is_some_and(|one| {
+        one.op_id.is_none()
+            && one.state == MoveState::Failed
+            && within(one.created_at, one.finished_at)
+    });
+    let handed_over = store.latest_handover(&role)?.is_some_and(|one| {
+        one.op_id == one.id
+            && one.phase == AdapterHandoverPhase::Failed
+            && one.terminal_id == terminal
+            && within(one.created_at, one.ended_at)
+    });
+    Ok(moved || handed_over)
 }

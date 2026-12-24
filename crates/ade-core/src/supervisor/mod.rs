@@ -623,10 +623,17 @@ impl Service {
                 }
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
-                if duty::reconcile(self, &store).is_err() {
+                let reconciled = duty::reconcile(self, &store);
+                let mut held = store.lock().expect("store poisoned");
+                let told = crate::tasks::ended::untold(self, &mut held);
+                // Both have read the intents of the last orderly stop. A start that ends before
+                // this leaves them to the next one, which finds what is done already.
+                let consumed =
+                    reconciled.and_then(|()| if told { held.clear_drains() } else { Ok(()) });
+                drop(held);
+                if consumed.is_err() {
                     self.trace("recovery.reconcile_failed");
                 }
-                crate::tasks::ended::untold(self, &mut store.lock().expect("store poisoned"));
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).

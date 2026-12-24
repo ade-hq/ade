@@ -520,6 +520,8 @@ impl Manager {
         };
         let result = (|| {
             flow.stop(None)?;
+            #[cfg(test)]
+            self.pass_gate(&flow.row.terminal_id);
             flow.enter_build()?;
             flow.build(false, false)
         })();

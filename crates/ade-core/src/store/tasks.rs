@@ -937,18 +937,15 @@ impl Store {
         )
     }
 
-    /// The tabs that still hold open work after the core stopped their agent at a bound of its
-    /// account, or because the account had left the plan.
-    pub(crate) fn own_stops_with_work(&self) -> Result<Vec<String>, StoreError> {
+    /// The tabs that still hold open work after their agent has ended.
+    pub(crate) fn ended_with_work(&self) -> Result<Vec<String>, StoreError> {
         read_many(
             &self.connection,
             "SELECT DISTINCT term.id FROM terminals term
              JOIN task_assignments a ON a.role_id = term.role_id
              JOIN generations g ON g.terminal_id = term.id AND g.n = term.generation
              WHERE term.closed_at IS NULL AND a.ended_at IS NULL AND a.purpose IN ('work','review')
-               AND g.ended_at IS NOT NULL
-               AND (json_extract(g.launch, '$.adapter.binding.gate_stop') IS NOT NULL
-                 OR json_extract(g.launch, '$.adapter.removed_from_plan'))",
+               AND g.ended_at IS NOT NULL",
             [],
             |row| Ok(row.get(0)?),
         )
