@@ -84,6 +84,14 @@ fn says(prompt: &str, text: &str, tokens: Tokens) -> Value {
     })
 }
 
+/// The name that the conversation with this message gets.
+fn names(prompt: &str, title: &str) -> Value {
+    json!({
+        "match": {"systemMessage": "You name conversations", "userMessage": prompt},
+        "response": {"content": title},
+    })
+}
+
 /// The model's first answer to a turn: one tool call.
 fn calls(prompt: &str, tool: &str, arguments: Value, tokens: Tokens) -> Value {
     json!({
@@ -934,6 +942,30 @@ impl Bench {
         });
     }
 
+    /// Goes to a session by the client's own list, and the tab comes along.
+    fn goes_to(&mut self, project: &Project, title: &str, session: &str) {
+        for attempt in 0..4 {
+            if attempt > 0 {
+                self.types(project, "\x1b");
+            }
+            self.presses(project, "\x18l", "Sessions");
+            let before = self.shown(project, title);
+            self.types(project, title);
+            if !self.shows(project, title, before, Duration::from_secs(2)) {
+                continue;
+            }
+            self.types(project, "\r");
+            let deadline = Instant::now() + SETTLED;
+            while Instant::now() < deadline {
+                if self.tab(project)["agent"]["session"]["id"] == session {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        panic!("the tab is not on {title}: {}", self.picture());
+    }
+
     fn nothing_left(&mut self, path: &Path, port: u16) {
         self.until("the client's processes are gone", |bench| {
             bench.processes(path).is_empty()
@@ -1026,10 +1058,14 @@ impl Drop for Bench {
 }
 
 fn start_provider(root: &Path, answers: Vec<Value>) -> (Provider, String) {
-    let mut fixtures = vec![json!({
+    // The first one that matches answers, and a request for a name holds the person's message too.
+    let (mut fixtures, answers): (Vec<_>, Vec<_>) = answers
+        .into_iter()
+        .partition(|answer| answer["match"]["systemMessage"].is_string());
+    fixtures.push(json!({
         "match": {"systemMessage": "You name conversations"},
         "response": {"content": "A made-up title"},
-    })];
+    }));
     fixtures.extend(answers);
     let file = root.join("answers.json");
     fs::write(&file, json!({"fixtures": fixtures}).to_string()).unwrap();
@@ -1630,6 +1666,54 @@ fn another_agent_and_a_new_session_inside_the_client_keep_the_chosen_model() {
     );
     bench.only_model("chosen");
     assert_eq!(bench.tab(&project)["agent"]["model"], "standin/chosen");
+}
+
+/// The person begins a session in the client and goes back to the old one. What the tab shows,
+/// what is counted and the next launch go with them.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn the_tab_goes_with_the_person_from_session_to_session() {
+    let mut bench = Bench::start(vec![
+        names("ALPHA", "Paint the door"),
+        names("BRAVO", "Mend the window"),
+        says("ALPHA", "the first answer", FEW),
+        says("BRAVO", "the second answer", FEW),
+        says("CHARLIE", "the third answer", FEW),
+        says("DELTA", "the fourth answer", FEW),
+    ]);
+    let project = bench.project("one");
+    bench.launch(&project, "ALPHA begin", json!({}));
+    bench.finished(&project, "ALPHA", 1);
+    let first = bench.session(&project);
+
+    bench.presses(&project, "\x18n", "Ask anything");
+    bench.sends(&project, "BRAVO start over");
+    bench.until("the tab is on the new session", |bench| {
+        bench.session(&project) != first
+    });
+    bench.finished(&project, "BRAVO", 1);
+    let second = bench.session(&project);
+    bench.changes_model(&project, "chosen");
+    bench.expect_counted(&project, add(FEW, FEW));
+
+    // Both answers were seen, so only the terminal's title tells where the person is.
+    bench.goes_to(&project, "Paint the door", &first);
+    bench.until("the header names the first session's model", |bench| {
+        bench.tab(&project)["agent"]["model"] == "standin/preset"
+    });
+    bench.sends(&project, "CHARLIE go on");
+    bench.finished(&project, "CHARLIE", 1);
+    assert!(bench.newest_request("CHARLIE").contains("ALPHA begin"));
+
+    bench.goes_to(&project, "Mend the window", &second);
+    bench.stop(&project);
+    bench.resume(&project, "DELTA go on", json!({}));
+    bench.finished(&project, "DELTA", 1);
+    assert_eq!(bench.session(&project), second);
+    assert!(bench.newest_request("DELTA").contains("BRAVO start over"));
+    let change = &bench.tab(&project)["agent"]["model_change"];
+    assert_eq!(change["before"], "standin/chosen", "{change}");
+    bench.expect_counted(&project, add(add(FEW, FEW), add(FEW, FEW)));
 }
 
 /// Where a project's file names a model that is gone, OpenCode takes the first one it lists for a

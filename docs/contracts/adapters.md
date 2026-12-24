@@ -799,7 +799,20 @@ No refusal sends any text. One of step 1 starts nothing and leaves a running age
 
 **The model that disappears while the client runs is accepted.** When a provider goes away or the person signs out inside the client, OpenCode can move the session to another model, and ADE does not prevent it. It shows it: the header and the roster name the model the session has now, from `session.model.selected` and from the session itself, and not the one the launch named. The role's own choice does not change, so the next launch names that one again, and the form that replaces the agent offers it.
 
-**A session that the person opens inside the client** runs on the first of these that OpenCode lists: a model picked in that client for new sessions, the model the settings name for its agent, the pick in ADE, `model` of the strongest settings file. Step 3 has seen that the last ones are there, so OpenCode does not come to the first model on its list as long as they stay. Its title goes to the model of the launch, or to the one the settings name for titles. ADE follows only the session it started and does not show the model of such a session; following the session that the client shows is ADE-569.
+**A session that the person opens inside the client** runs on the first of these that OpenCode lists: a model picked in that client for new sessions, the model the settings name for its agent, the pick in ADE, `model` of the strongest settings file. Step 3 has seen that the last ones are there, so OpenCode does not come to the first model on its list as long as they stay. Its title goes to the model of the launch, or to the one the settings name for titles. The tab goes along (below).
+
+**The tab follows the session that the client shows (ADE-569).** The model, the state, the usage and the id that the next launch goes on with are those of that session. The binding moves with `bound_by: transition`, and the generation keeps the lease of every session it was on until its end is proved.
+
+| What tells it | When |
+| --- | --- |
+| `session.created` without `parentID`, `session.forked` | the person begins a session or a fork |
+| `session.inbox.enqueued` with an item of type `user` | they write in one |
+| `session.viewed` | they see an answer for the first time. OpenCode sends it for no session whose answer was seen before |
+| the terminal's title, `OC \| <name>` | they go back to an old session to read it, which sends no event. ADE looks the name up among the 100 newest sessions of the folder. It says nothing when two have that name, when the session has none yet, or when the person switched the titles off; the tab then follows at their next message |
+
+Before the tab moves, ADE asks the server for the session: a subagent's, an archived one and one of another folder move nothing. Neither does one that another role or tab has: the client lists the sessions of the whole folder, and two agents never go on with one conversation.
+
+What the person left goes on. Its answers are counted under its own id. The role runs while any session of the tab does, and waits for the person as soon as one of them has a question or a request open. The end of a turn waits only for what its own session or a subagent of it has open; `last_stop` records it at once, and the role's turn ends with the last of them.
 
 **A session that goes on with another model says so.** A launch that takes a session up compares its model with the one the session last ran on, in whichever tab, from the stored record of that launch (`session_model`). When the two differ, `Terminal.agent.model_change` names both and whether the new one was picked in ADE, and the role says it in one line, after a restart, a move and a recovery alike. A variant alone is no change. The line goes once the client changes the model again.
 

@@ -15,13 +15,15 @@ use crate::{
         claude::{Generation, UsageRecord},
         turn_end::{Named, TurnOutcome},
     },
+    store::{Store, StoreError},
     supervisor::{now, timestamp},
     wire::agents::{AdapterBoundBy, AdapterNote, AdapterState, AdapterTokens, AdapterVerification},
 };
 
 use super::{
     choice::Model,
-    server::{Attached, Endpoint},
+    server::{Attached, Endpoint, SHOWN},
+    valid_id,
 };
 
 const MAX_EVENT_BYTES: usize = 256 * 1024;
@@ -58,6 +60,33 @@ struct Snapshot {
     model: Option<Model>,
     /// OpenCode did not say that it has the person's first message.
     unsent: bool,
+    /// The session the client shows, once it is not the one of the launch.
+    shown: Option<String>,
+    /// The sessions in which the person did something, in that order, until a look says what they
+    /// are.
+    opened: Vec<String>,
+    /// Those the tab can follow, and their models. The store says whether they are free.
+    found: Vec<(String, Option<Model>)>,
+    /// The other sessions of this tab. What runs there goes on.
+    left: BTreeMap<String, Left>,
+    /// The ends of turns in them.
+    ended: Vec<(Turn, i64)>,
+    /// The title the client gave the terminal, and whether a look has yet to compare it.
+    title: Option<String>,
+    retitled: bool,
+}
+
+/// A session of the tab that its client does not show now.
+#[derive(Default)]
+struct Left {
+    /// The tab has followed it. Until then it is only a session in which something happened.
+    followed: bool,
+    heard: Option<(Turn, i64)>,
+    records: BTreeMap<String, UsageRecord>,
+    steps: BTreeMap<String, AdapterTokens>,
+    incomplete: bool,
+    /// Its answers are to be read again.
+    unread: bool,
 }
 
 impl Snapshot {
@@ -77,6 +106,73 @@ impl Snapshot {
         self.asked = asked;
         waits
     }
+
+    fn shown<'a>(&'a self, launch: &'a str) -> &'a str {
+        self.shown.as_deref().unwrap_or(launch)
+    }
+
+    /// Where the tab will be once all that is known of the person is worked through.
+    fn going_to<'a>(&'a self, launch: &'a str) -> &'a str {
+        let found = self.found.last().map(|(id, _)| id);
+        self.opened
+            .last()
+            .or(found)
+            .map_or_else(|| self.shown(launch), String::as_str)
+    }
+
+    /// The session is not one the tab can show.
+    fn pass_over(&mut self, id: &str) {
+        if self.left.get(id).is_some_and(|left| !left.followed) {
+            self.left.remove(id);
+        }
+    }
+
+    fn followed(&self) -> impl Iterator<Item = (&String, &Left)> {
+        self.left.iter().filter(|(_, left)| left.followed)
+    }
+
+    /// The client shows another session. What was read of the one before stays with that one.
+    fn show(&mut self, launch: &str, id: &str, model: Option<Model>) {
+        let before = self.shown(launch).to_owned();
+        let next = self.left.remove(id).unwrap_or_default();
+        let left = Left {
+            followed: true,
+            heard: std::mem::replace(&mut self.heard, next.heard),
+            records: std::mem::replace(&mut self.records, next.records),
+            steps: std::mem::replace(&mut self.steps, next.steps),
+            incomplete: std::mem::replace(&mut self.incomplete, next.incomplete),
+            unread: true,
+        };
+        self.left.insert(before, left);
+        self.shown = Some(id.to_owned());
+        self.model = model;
+    }
+
+    fn write_left(
+        &mut self,
+        mut write: impl FnMut(&str, &[UsageRecord]) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        for (id, left) in &mut self.left {
+            if left.followed {
+                write_records(&mut left.records, |records| write(id, records))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Records that could not be written stay for the next time.
+fn write_records(
+    records: &mut BTreeMap<String, UsageRecord>,
+    write: impl FnOnce(&[UsageRecord]) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    if records.is_empty() {
+        return Ok(());
+    }
+    let batch: Vec<_> = std::mem::take(records).into_values().collect();
+    write(&batch).inspect_err(|_| {
+        records.extend(batch.into_iter().map(|record| (record.id.clone(), record)));
+    })
 }
 
 pub(crate) struct Monitor {
@@ -186,15 +282,70 @@ impl Monitor {
         }
     }
 
-    pub(crate) fn apply(
+    /// Bring the generation up to what was read, under the session the client shows. The client
+    /// also lists the sessions of other roles in the folder: one that another role has stays its
+    /// own, since two agents never go on with one conversation.
+    pub(crate) fn record(
+        &self,
+        store: &mut Store,
+        terminal: &str,
+        number: u64,
+        generation: &mut Generation,
+    ) -> Result<(), StoreError> {
+        let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        for (id, model) in std::mem::take(&mut snapshot.found) {
+            if id == snapshot.shown(&self.session) {
+                continue;
+            }
+            let binding = &generation.binding;
+            let holder = store.claude_lease(&id, &binding.role_id, binding.client)?;
+            if holder.is_none_or(|holder| holder.terminal == terminal) {
+                snapshot.show(&self.session, &id, model);
+                self.look();
+            } else {
+                snapshot.pass_over(&id);
+            }
+        }
+        snapshot.write_left(|session, records| {
+            store.write_opencode_usage(terminal, number, session, records)
+        })?;
+        let shown = snapshot.shown(&self.session).to_owned();
+        snapshot.apply(&self.session, generation, |records| {
+            store.write_opencode_usage(terminal, number, &shown, records)
+        })
+    }
+
+    /// Ask for a look without waiting for it.
+    fn look(&self) {
+        let (done, _) = mpsc::sync_channel(1);
+        let _ = self.drain.send(done);
+    }
+
+    #[cfg(test)]
+    fn apply(
         &self,
         generation: &mut Generation,
-        write: impl FnMut(&[UsageRecord]) -> Result<(), crate::store::StoreError>,
-    ) -> Result<(), crate::store::StoreError> {
+        write: impl FnMut(&[UsageRecord]) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         self.snapshot
             .lock()
             .expect("OpenCode reports poisoned")
             .apply(&self.session, generation, write)
+    }
+}
+
+/// The terminal's title. The client names the session it shows there, also when the person goes
+/// back to an old one and no event tells.
+pub(crate) fn titled(monitor: &Mutex<Option<Monitor>>, title: Option<&str>) {
+    let monitor = monitor.lock().expect("OpenCode monitor poisoned");
+    let Some(monitor) = monitor.as_ref() else {
+        return;
+    };
+    let mut snapshot = monitor.snapshot.lock().expect("OpenCode reports poisoned");
+    if snapshot.title.as_deref() != title {
+        snapshot.title = title.map(str::to_owned);
+        snapshot.retitled = true;
+        monitor.look();
     }
 }
 
@@ -213,20 +364,20 @@ impl Snapshot {
         &mut self,
         session: &str,
         generation: &mut Generation,
-        mut write: impl FnMut(&[UsageRecord]) -> Result<(), crate::store::StoreError>,
-    ) -> Result<(), crate::store::StoreError> {
+        write: impl FnMut(&[UsageRecord]) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         let snapshot = self;
-        if !snapshot.records.is_empty() {
-            let records = std::mem::take(&mut snapshot.records);
-            let batch: Vec<_> = records.into_values().collect();
-            if let Err(error) = write(&batch) {
-                snapshot
-                    .records
-                    .extend(batch.into_iter().map(|record| (record.id.clone(), record)));
-                return Err(error);
+        write_records(&mut snapshot.records, write)?;
+        if let Some(shown) = &snapshot.shown {
+            if generation.binding.session.id.as_ref() != Some(shown) {
+                // The next launch goes on here.
+                generation.bind(shown, AdapterBoundBy::Transition, now());
+                generation.binding.session.resumable = true;
+                generation.binding.last_error = None;
+                generation.session_model = None;
+                generation.model_before = None;
             }
-        }
-        if snapshot.confirmed
+        } else if snapshot.confirmed
             && generation.binding.session.verification == AdapterVerification::Pending
         {
             // The generation holds the session from here until its end is proved.
@@ -246,8 +397,20 @@ impl Snapshot {
                 generation.binding.idle_confirmed_at = None;
             }
         }
-        if let Some((turn, at)) = snapshot.finished.take() {
-            generation.last_stop = Some(at);
+        let busy = snapshot.followed().next().is_some()
+            && matches!(
+                generation.binding.state,
+                AdapterState::Running | AdapterState::WaitingApproval
+            );
+        for (turn, at) in std::mem::take(&mut snapshot.ended)
+            .into_iter()
+            .chain(snapshot.finished.take())
+        {
+            generation.last_stop = generation.last_stop.max(Some(at));
+            if busy {
+                // Another session of the tab still works or waits for the person.
+                continue;
+            }
             generation.binding.idle_confirmed_at = Some(timestamp(at));
             let outcome = match turn {
                 Turn::Failed => TurnOutcome::Failed,
@@ -276,7 +439,11 @@ impl Snapshot {
             }
             generation.session_model = Some(model.clone());
         }
-        generation.usage_incomplete = snapshot.incomplete || !snapshot.steps.is_empty();
+        generation.usage_incomplete = snapshot.incomplete
+            || !snapshot.steps.is_empty()
+            || snapshot
+                .followed()
+                .any(|(_, left)| left.incomplete || !left.steps.is_empty());
         let notes = &mut generation.binding.notes;
         if generation.usage_incomplete {
             if !notes.contains(&AdapterNote::UsageUnreadable) {
@@ -355,6 +522,9 @@ async fn follow(
             let mut state = snapshot.lock().expect("OpenCode reports poisoned");
             state.state = Some(AdapterState::Unknown);
             state.incomplete = true;
+            for left in state.left.values_mut() {
+                left.unread = true;
+            }
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
@@ -403,10 +573,23 @@ fn for_each_event(buffer: &mut Vec<u8>, mut consume: impl FnMut(Value)) {
     buffer.drain(..offset);
 }
 
-/// Whether the event ends a turn. Only the next look says whether it left something open.
+/// Whether the person did this in the client: began a session, wrote in one, or saw its answer.
+/// Going back to an old session to read it leaves no event; the terminal's title tells that.
+fn by_the_person(event: &Value) -> bool {
+    let data = &event["data"];
+    match event["type"].as_str() {
+        Some("session.created") => data["parentID"].is_null(),
+        Some("session.forked" | "session.viewed") => true,
+        Some("session.inbox.enqueued") => data["item"]["type"] == "user",
+        _ => false,
+    }
+}
+
+/// Whether the event asks for a look at once: it ends a turn, and only the look says whether it
+/// left something open, or it can mean that the client shows another session.
 fn receive_event(
     endpoint: &Endpoint,
-    id: &str,
+    launch: &str,
     snapshot: &Mutex<Snapshot>,
     boundary: i64,
     event: &Value,
@@ -418,13 +601,41 @@ fn receive_event(
             .as_str()
             .is_some_and(|path| endpoint.matches_location(Path::new(path)))
     });
-    if data["sessionID"].as_str() != Some(id) || elsewhere {
+    let Some(id) = data["sessionID"].as_str().filter(|_| !elsewhere) else {
         return false;
-    }
+    };
     let Some(at) = event["created"].as_i64().filter(|at| *at >= boundary) else {
         return false;
     };
     let mut state = snapshot.lock().expect("OpenCode reports poisoned");
+    let state = &mut *state;
+    let shown = state.shown(launch) == id;
+    let mut look = false;
+    if by_the_person(event) && state.going_to(launch) != id && valid_id(id) {
+        state.opened.push(id.to_owned());
+        if !shown {
+            state.left.entry(id.to_owned()).or_default();
+        }
+        look = true;
+    }
+    let (followed, heard, steps, incomplete) = if shown {
+        (
+            true,
+            &mut state.heard,
+            &mut state.steps,
+            &mut state.incomplete,
+        )
+    } else if let Some(left) = state.left.get_mut(id) {
+        left.unread = true;
+        (
+            left.followed,
+            &mut left.heard,
+            &mut left.steps,
+            &mut left.incomplete,
+        )
+    } else {
+        return false;
+    };
     let turn = match event["type"].as_str() {
         Some("session.execution.started") => Turn::Started,
         Some("session.execution.succeeded") => Turn::Succeeded,
@@ -434,34 +645,89 @@ fn receive_event(
             if let (Some(id), Some(usage)) = (
                 message_id(&data["assistantMessageID"]),
                 tokens(&data["tokens"]),
-            ) && state.steps.len() < MAX_RECORDS
+            ) && steps.len() < MAX_RECORDS
             {
-                state.steps.insert(id.to_owned(), usage);
+                steps.insert(id.to_owned(), usage);
             } else {
-                state.incomplete = true;
+                *incomplete = true;
             }
-            return false;
+            return look;
         }
         Some("session.model.selected") => {
-            if let Some(model) = Model::read(&data["model"]) {
+            if shown && let Some(model) = Model::read(&data["model"]) {
                 state.model = Some(model);
             }
-            return false;
+            return look;
         }
-        _ => return false,
+        _ => return look,
     };
-    state.confirmed = true;
-    state.finished = None;
-    if matches!(turn, Turn::Started) {
-        state.heard = None;
-        state.state = Some(AdapterState::Running);
-        return false;
+    if shown {
+        state.confirmed = true;
+        state.finished = None;
     }
-    state.heard = Some((turn, at));
+    if matches!(turn, Turn::Started) {
+        *heard = None;
+        if followed {
+            state.state = Some(AdapterState::Running);
+        }
+        return look;
+    }
+    *heard = Some((turn, at));
     true
 }
 
-async fn reconcile(endpoint: &Endpoint, id: &str, snapshot: &Mutex<Snapshot>, boundary: i64) {
+/// Which sessions the client showed since the last look, when something said that it can be
+/// another one than before. A subagent's session is none of them.
+async fn find_shown(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>) {
+    let title = {
+        let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+        let retitled = std::mem::take(&mut snapshot.retitled);
+        snapshot
+            .title
+            .clone()
+            .filter(|title| retitled && title.starts_with(SHOWN))
+    };
+    if let Some(title) = title {
+        let named = endpoint.titled(&title).await;
+        let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+        match named.as_deref() {
+            // Two sessions with one name say nothing.
+            Ok([only]) if only != snapshot.going_to(launch) => snapshot.opened.push(only.clone()),
+            Ok(_) => {}
+            Err(_) => snapshot.retitled = true,
+        }
+    }
+    let opened = std::mem::take(&mut snapshot.lock().expect("OpenCode reports poisoned").opened);
+    for id in opened {
+        let session = endpoint.session(&id).await;
+        let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+        match session {
+            Some(session) => snapshot.found.push((id, session.model)),
+            None => snapshot.pass_over(&id),
+        }
+    }
+}
+
+/// The sessions whose work each open request holds up. An MCP server's form names none.
+async fn askers(endpoint: &Endpoint, requests: &[&Value]) -> Vec<Option<String>> {
+    let mut askers = Vec::new();
+    for request in requests {
+        askers.push(match request["sessionID"].as_str() {
+            Some(id) => endpoint.root(id).await,
+            None => None,
+        });
+    }
+    askers
+}
+
+async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>, boundary: i64) {
+    find_shown(endpoint, launch, snapshot).await;
+    let shown = snapshot
+        .lock()
+        .expect("OpenCode reports poisoned")
+        .shown(launch)
+        .to_owned();
+    let id = shown.as_str();
     let Some(session) = endpoint.session(id).await else {
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
         snapshot.state = Some(AdapterState::Unknown);
@@ -479,7 +745,51 @@ async fn reconcile(endpoint: &Endpoint, id: &str, snapshot: &Mutex<Snapshot>, bo
         endpoint.permissions(),
         endpoint.forms(),
     );
+    let (others, unread) = {
+        let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+        let others = !snapshot.left.is_empty();
+        let unread: Vec<_> = snapshot
+            .left
+            .iter_mut()
+            .filter_map(|(id, left)| {
+                (left.followed && std::mem::take(&mut left.unread))
+                    .then(|| (id.clone(), left.steps.clone()))
+            })
+            .collect();
+        (others, unread)
+    };
+    let mut answers = Vec::new();
+    for (id, steps) in unread {
+        let read = messages(endpoint, &id, boundary, &steps).await;
+        answers.push((id, read));
+    }
+    // With one session every open request is its own.
+    let mut asked_by = Vec::new();
+    if others && let (Ok(permissions), Ok(forms)) = (&permissions, &forms) {
+        let requests: Vec<_> = [permissions, forms]
+            .into_iter()
+            .filter_map(|list| list["data"].as_array())
+            .flatten()
+            .collect();
+        asked_by = askers(endpoint, &requests).await;
+    }
     let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+    let snapshot = &mut *snapshot;
+    for (id, read) in answers {
+        if let Some(left) = snapshot.left.get_mut(&id) {
+            take_in(
+                read,
+                &mut left.records,
+                &mut left.steps,
+                &mut left.incomplete,
+            );
+            left.unread |= left.incomplete;
+        }
+    }
+    if snapshot.shown(launch) != id {
+        // The tab went to another session during this look, and the next look is asked for.
+        return;
+    }
     if session.model.is_some() {
         snapshot.model = session.model;
     }
@@ -492,34 +802,67 @@ async fn reconcile(endpoint: &Endpoint, id: &str, snapshot: &Mutex<Snapshot>, bo
     {
         let waits = snapshot.waits_for_person(permissions, forms, Instant::now());
         let runs = active.contains_key(id);
+        let mut open = !permissions.is_empty() || !forms.is_empty();
+        let mut goes_on = false;
+        if others {
+            let asks = |id: &str| asked_by.iter().any(|by| by.as_deref() == Some(id));
+            // What cannot be told holds up the session the person sees.
+            open = asked_by.iter().any(|by| {
+                by.as_ref()
+                    .is_none_or(|by| snapshot.left.get(by).is_none_or(|left| !left.followed))
+            });
+            for (id, left) in &mut snapshot.left {
+                let works = active.contains_key(id);
+                goes_on |= works;
+                left.unread |= works;
+                if left.followed && !works && !asks(id) {
+                    snapshot.ended.extend(left.heard.take());
+                }
+            }
+        }
         snapshot.state = Some(if waits {
             AdapterState::WaitingApproval
-        } else if runs {
+        } else if runs || goes_on {
             AdapterState::Running
         } else {
             AdapterState::WaitingInput
         });
         // A subagent or an MCP server can still ask after the session's own turn has ended.
-        if !runs && permissions.is_empty() && forms.is_empty() && snapshot.heard.is_some() {
+        if !runs && !open && snapshot.heard.is_some() {
             snapshot.finished = snapshot.heard.take();
         }
     } else {
         snapshot.state = Some(AdapterState::Unknown);
     }
-    if let Ok((records, mut complete)) = result {
-        snapshot.confirmed |= !records.is_empty();
-        for record in records {
-            if snapshot.records.len() >= MAX_RECORDS && !snapshot.records.contains_key(&record.id) {
-                complete = false;
-                break;
-            }
-            snapshot.steps.remove(&record.id);
-            snapshot.records.insert(record.id.clone(), record);
+    snapshot.confirmed |= result.as_ref().is_ok_and(|(read, _)| !read.is_empty());
+    take_in(
+        result,
+        &mut snapshot.records,
+        &mut snapshot.steps,
+        &mut snapshot.incomplete,
+    );
+}
+
+/// What a look read of one session's answers.
+fn take_in(
+    read: io::Result<(Vec<UsageRecord>, bool)>,
+    records: &mut BTreeMap<String, UsageRecord>,
+    steps: &mut BTreeMap<String, AdapterTokens>,
+    incomplete: &mut bool,
+) {
+    let Ok((read, mut complete)) = read else {
+        *incomplete = true;
+        return;
+    };
+    for record in read {
+        if records.len() >= MAX_RECORDS && !records.contains_key(&record.id) {
+            complete = false;
+            break;
         }
-        snapshot.incomplete = !complete || !snapshot.steps.is_empty();
-    } else {
-        snapshot.incomplete = true;
+        steps.remove(&record.id);
+        records.insert(record.id.clone(), record);
     }
+    *incomplete = !complete || !steps.is_empty();
 }
 
 async fn messages(
@@ -606,6 +949,9 @@ fn response_record(
         tokens: tokens(&message["tokens"]).or_else(|| steps.get(id).cloned())?,
     })
 }
+
+#[cfg(test)]
+mod shown_tests;
 
 #[cfg(test)]
 mod tests {

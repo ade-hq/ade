@@ -1534,14 +1534,7 @@ impl Manager {
                 .as_ref()
             {
                 Some(monitor) if adapter.profile.current() => {
-                    monitor.apply(&mut adapter, |records| {
-                        store.write_opencode_usage(
-                            &row.id,
-                            process.generation,
-                            &monitor.session,
-                            records,
-                        )
-                    })
+                    monitor.record(&mut store, &row.id, process.generation, &mut adapter)
                 }
                 _ => store.sync_claude_usage(&row.id, &mut adapter, true),
             };
@@ -2107,6 +2100,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         screen.codex_hook_review(),
                     )
                 };
+                crate::agents::opencode::monitor::titled(&process.opencode, title.as_deref());
                 if title != published_title && time >= next_title {
                     let store = store.lock().expect("store poisoned");
                     if let Ok(row) = terminal(&store, &session.id) {
@@ -2267,14 +2261,7 @@ fn update_adapter(
             .as_ref()
     {
         monitor
-            .apply(&mut adapter, |records| {
-                store.write_opencode_usage(
-                    &session.id,
-                    process.generation,
-                    &monitor.session,
-                    records,
-                )
-            })
+            .record(&mut store, &session.id, process.generation, &mut adapter)
             .map_err(store_failure)?;
     } else {
         store

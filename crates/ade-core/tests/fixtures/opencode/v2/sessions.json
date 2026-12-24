@@ -1,0 +1,172 @@
+{
+  "sessions": {
+    "ses_first": {
+      "id": "ses_first",
+      "title": "Rename the settings page and move its old tests",
+      "time": { "created": 1000, "updated": 1600 },
+      "model": { "providerID": "standin", "id": "chosen" }
+    },
+    "ses_second": {
+      "id": "ses_second",
+      "title": "Colour of the button",
+      "time": { "created": 3000, "updated": 3000 },
+      "model": { "providerID": "standin", "id": "other", "variant": "deep" }
+    },
+    "ses_child": {
+      "id": "ses_child",
+      "parentID": "ses_second",
+      "title": "Find where the colour is set",
+      "time": { "created": 3100, "updated": 3100 },
+      "model": { "providerID": "standin", "id": "other" }
+    }
+  },
+  "messages": {
+    "ses_first": [
+      {
+        "type": "assistant",
+        "id": "msg_first",
+        "time": { "created": 1500, "completed": 1600 },
+        "model": { "providerID": "standin", "id": "chosen" },
+        "tokens": {
+          "input": 35,
+          "output": 12,
+          "reasoning": 7,
+          "cache": { "read": 8, "write": 2 }
+        },
+        "finish": "stop"
+      }
+    ],
+    "ses_second": [
+      {
+        "type": "assistant",
+        "id": "msg_second",
+        "time": { "created": 3010, "completed": 3050 },
+        "model": { "providerID": "standin", "id": "other", "variant": "deep" },
+        "tokens": {
+          "input": 20,
+          "output": 5,
+          "reasoning": 0,
+          "cache": { "read": 0, "write": 0 }
+        },
+        "finish": "tool-calls"
+      }
+    ]
+  },
+  "late": {
+    "type": "assistant",
+    "id": "msg_late",
+    "time": { "created": 2010, "completed": 4000 },
+    "model": { "providerID": "standin", "id": "chosen" },
+    "tokens": {
+      "input": 40,
+      "output": 3,
+      "reasoning": 0,
+      "cache": { "read": 35, "write": 0 }
+    },
+    "finish": "stop"
+  },
+  "events": {
+    "first_started": {
+      "id": "evt_first_started",
+      "created": 2000,
+      "type": "session.execution.started",
+      "data": { "sessionID": "ses_first" },
+      "durable": { "aggregateID": "ses_first", "seq": 12, "version": 1 }
+    },
+    "first_ended": {
+      "id": "evt_first_ended",
+      "created": 4000,
+      "type": "session.execution.succeeded",
+      "data": { "sessionID": "ses_first" },
+      "durable": { "aggregateID": "ses_first", "seq": 19, "version": 1 }
+    },
+    "first_viewed": {
+      "id": "evt_first_viewed",
+      "created": 6000,
+      "type": "session.viewed",
+      "data": { "sessionID": "ses_first", "idle": 4000 },
+      "durable": { "aggregateID": "ses_first", "seq": 20, "version": 1 }
+    },
+    "second_created": {
+      "id": "evt_second_created",
+      "created": 3000,
+      "type": "session.created",
+      "data": {
+        "sessionID": "ses_second",
+        "projectID": "prj_fixture",
+        "location": { "directory": "/fixture/worktree" },
+        "slug": "made-up-slug",
+        "agent": "build",
+        "model": { "providerID": "standin", "id": "other", "variant": "deep" },
+        "version": "2.5.1"
+      },
+      "durable": { "aggregateID": "ses_second", "seq": 0, "version": 1 }
+    },
+    "second_asked": {
+      "id": "evt_second_asked",
+      "created": 3001,
+      "type": "session.inbox.enqueued",
+      "data": {
+        "sessionID": "ses_second",
+        "inboxID": "msg_second_asked",
+        "item": {
+          "type": "user",
+          "payload": { "text": "Which colour?" },
+          "delivery": "steer"
+        }
+      },
+      "durable": { "aggregateID": "ses_second", "seq": 1, "version": 1 }
+    },
+    "second_started": {
+      "id": "evt_second_started",
+      "created": 3002,
+      "type": "session.execution.started",
+      "data": { "sessionID": "ses_second" },
+      "durable": { "aggregateID": "ses_second", "seq": 2, "version": 1 }
+    },
+    "second_ended": {
+      "id": "evt_second_ended",
+      "created": 5000,
+      "type": "session.execution.succeeded",
+      "data": { "sessionID": "ses_second" },
+      "durable": { "aggregateID": "ses_second", "seq": 21, "version": 1 }
+    },
+    "second_viewed": {
+      "id": "evt_second_viewed",
+      "created": 7000,
+      "type": "session.viewed",
+      "data": { "sessionID": "ses_second", "idle": 5000 },
+      "durable": { "aggregateID": "ses_second", "seq": 22, "version": 1 }
+    },
+    "child_created": {
+      "id": "evt_child_created",
+      "created": 3100,
+      "type": "session.created",
+      "data": {
+        "sessionID": "ses_child",
+        "projectID": "prj_fixture",
+        "location": { "directory": "/fixture/worktree" },
+        "parentID": "ses_second",
+        "slug": "made-up-child",
+        "agent": "explore",
+        "version": "2.5.1"
+      },
+      "durable": { "aggregateID": "ses_child", "seq": 0, "version": 1 }
+    },
+    "child_asked": {
+      "id": "evt_child_asked",
+      "created": 3101,
+      "type": "session.inbox.enqueued",
+      "data": {
+        "sessionID": "ses_child",
+        "inboxID": "msg_child_asked",
+        "item": {
+          "type": "user",
+          "payload": { "text": "Find where the colour is set" },
+          "delivery": "steer"
+        }
+      },
+      "durable": { "aggregateID": "ses_child", "seq": 1, "version": 1 }
+    }
+  }
+}

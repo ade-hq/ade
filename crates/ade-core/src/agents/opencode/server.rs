@@ -39,6 +39,10 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 /// The models of every provider the person signed in to.
 const MAX_LIST: usize = 16 * 1024 * 1024;
 const MAX_READY: u64 = 4096;
+/// Subagents that start subagents.
+const MAX_DEPTH: usize = 16;
+/// How the client begins the terminal's title while it shows a session that has a name.
+pub(super) const SHOWN: &str = "OC | ";
 
 /// The private server of one launch. It writes the session, so the launch has not ended while this
 /// process can still run.
@@ -681,8 +685,18 @@ impl Endpoint {
         Ok(response)
     }
 
-    /// The tab's own session, while it is one.
+    /// A session the tab can show as its own: of its folder, and not a subagent's.
     pub(crate) async fn session(&self, id: &str) -> Option<Session> {
+        let session = self.session_data(id).await?;
+        (session.parent_id.is_none()
+            && session.time.archived.is_none()
+            && self.matches_location(&session.location.directory))
+        .then(|| Session {
+            model: Model::read(&session.model),
+        })
+    }
+
+    async fn session_data(&self, id: &str) -> Option<SessionData> {
         if !valid_id(id) {
             return None;
         }
@@ -692,13 +706,43 @@ impl Endpoint {
         let session = serde_json::from_value::<SessionResponse>(payload)
             .ok()?
             .data;
-        (session.id == id
-            && session.parent_id.is_none()
-            && session.time.archived.is_none()
-            && self.matches_location(&session.location.directory))
-        .then(|| Session {
-            model: Model::read(&session.model),
-        })
+        (session.id == id).then_some(session)
+    }
+
+    /// The session a subagent's session works for, or the session itself.
+    pub(crate) async fn root(&self, id: &str) -> Option<String> {
+        let mut id = id.to_owned();
+        for _ in 0..MAX_DEPTH {
+            let parent = self.session_data(&id).await?.parent_id;
+            let Some(parent) = parent else {
+                return Some(id);
+            };
+            id = parent;
+        }
+        None
+    }
+
+    /// The newest sessions of this folder that the client shows under this terminal title.
+    pub(crate) async fn titled(&self, title: &str) -> io::Result<Vec<String>> {
+        let directory = self.cwd.to_str().ok_or_else(unavailable)?;
+        let query = [
+            ("directory", directory),
+            ("parentID", "null"),
+            ("archived", "false"),
+            ("order", "desc"),
+            ("limit", "100"),
+        ];
+        let sessions = body(self.request_with_query(Method::GET, "/api/session", &query)).await?;
+        let sessions = sessions["data"].as_array().ok_or_else(unavailable)?;
+        Ok(sessions
+            .iter()
+            .filter(|session| {
+                session["title"]
+                    .as_str()
+                    .is_some_and(|name| terminal_title(name) == title)
+            })
+            .filter_map(|session| Some(session["id"].as_str()?.to_owned()))
+            .collect())
     }
 
     /// Give the session the person's first message. The answer comes once OpenCode has it for
@@ -764,6 +808,17 @@ impl Endpoint {
             return Err(unavailable());
         }
         envelope.get("data").cloned().ok_or_else(unavailable)
+    }
+}
+
+/// The client's title for a terminal in which it shows a session of this name: up to 40 UTF-16
+/// units of it (`packages/tui/src/app.tsx`, the same in 2.4.1 and 2.5.1).
+fn terminal_title(name: &str) -> String {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    if units.len() > 40 {
+        format!("{SHOWN}{}…", String::from_utf16_lossy(&units[..37]))
+    } else {
+        format!("{SHOWN}{name}")
     }
 }
 
