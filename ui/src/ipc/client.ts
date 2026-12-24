@@ -81,7 +81,7 @@ export interface EarlyReads {
 const WELCOME_BOUND_MS = 15_000;
 
 /** ADE-661, a probe, never merged: when a frame went out and was answered. */
-function mark(what: string) {
+export function mark(what: string) {
   const page = globalThis as { adeMarks?: { at: number; what: string }[] };
   (page.adeMarks ??= []).push({ at: performance.now(), what });
 }

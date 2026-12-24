@@ -19,7 +19,7 @@ const suites = [
   "size-owner",
   "control",
   "owner-pages",
-  "return",
+  "load",
 ];
 if (
   !fixtureBinary ||
@@ -28,7 +28,7 @@ if (
   (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|return]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|load]]",
   );
 
 const site = resolve(".tmp/phone-site");
@@ -43,8 +43,20 @@ const contentTypes = {
 };
 
 let core;
-/** ADE-658: the relay again, behind a named round trip. */
+/** ADE-658: the relay again, behind a named round trip; ADE-677: and the site. */
 let slow;
+let slowSite;
+/** ADE-677: what the browser asked the site for since the last look. */
+let served = [];
+
+/** What the public site answers with, read from it on 24 December 2026. */
+function caching(pathname) {
+  if (/^\/(assets|ui)\//.test(pathname))
+    return "public, max-age=31536000, immutable";
+  return pathname === "/ade_phone.js"
+    ? "private, no-cache, no-store"
+    : "no-cache";
+}
 const server = createServer(async (request, response) => {
   try {
     const pathname = decodeURIComponent(
@@ -168,10 +180,18 @@ const server = createServer(async (request, response) => {
       pathname === "/_phone-e2e/network" &&
       slow
     ) {
-      slow.setRoundTrip(
-        Number(new URL(request.url, "http://localhost").searchParams.get("ms")),
+      const ms = Number(
+        new URL(request.url, "http://localhost").searchParams.get("ms"),
       );
+      slow.setRoundTrip(ms);
+      slowSite.setRoundTrip(ms);
       response.writeHead(204).end();
+      return;
+    }
+    if (pathname === "/_phone-e2e/served") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(served));
+      served = [];
       return;
     }
     // ADE-72: the core's trace of the sizes it gave a terminal's PTY.
@@ -217,12 +237,25 @@ const server = createServer(async (request, response) => {
       "." + pathname + (pathname === "/" ? "index.html" : ""),
     );
     if (!path.startsWith(site + sep) || !(await stat(path)).isFile()) {
+      served.push([pathname, 404]);
       response.writeHead(404).end();
       return;
     }
-    response.writeHead(200, {
+    const { mtimeMs, size } = await stat(path);
+    const etag = `W/"${Math.floor(mtimeMs / 1000).toString(16)}-${size.toString(16)}"`;
+    const headers = {
       "Content-Type": contentTypes[extname(path)] ?? "application/octet-stream",
-    });
+      "Cache-Control": caching(pathname),
+      ETag: etag,
+      "Last-Modified": new Date(mtimeMs).toUTCString(),
+    };
+    if (request.headers["if-none-match"] === etag) {
+      served.push([pathname, 304]);
+      response.writeHead(304, headers).end();
+      return;
+    }
+    served.push([pathname, 200]);
+    response.writeHead(200, headers);
     createReadStream(path).pipe(response);
   } catch (error) {
     if (request.method === "POST") {
@@ -260,18 +293,19 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
-  if (suite === "return") slow = await startSlowLink(relay);
+  if (suite === "load") {
+    slow = await startSlowLink(relay);
+    slowSite = await startSlowLink(origin, { shared: true });
+  }
   if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
       accounts:
         suite === "accounts" ||
         suite === "single-agent" ||
-        suite === "return" ||
+        suite === "load" ||
         suite === "owner-pages",
       claudeAccount:
-        suite === "single-agent" ||
-        suite === "return" ||
-        suite === "owner-pages",
+        suite === "single-agent" || suite === "load" || suite === "owner-pages",
       control: suite === "control" || suite === "owner-pages",
       ownerPages: suite === "owner-pages",
     });
@@ -286,7 +320,7 @@ try {
         home: core.home,
         realCore: true,
         ...(suite ? { suite } : {}),
-        ...(slow ? { slowRelay: slow.origin } : {}),
+        ...(slow ? { slowRelay: slow.origin, slowSite: slowSite.origin } : {}),
       }
     : { endpoint, secret };
   await writeFile(input, JSON.stringify({ origin, relay, build, ...pairing }), {
@@ -312,6 +346,7 @@ try {
   fixture.kill();
   server.close();
   slow?.close();
+  slowSite?.close();
   await core?.close();
   await rm(input, { force: true });
 }

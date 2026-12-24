@@ -35,6 +35,6 @@ if [[ $# -gt 0 ]]; then
   projects=("$1")
 fi
 for project in "${projects[@]}"; do
-  # ADE-658, a probe: only the return of the page from the background, measured.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" return
+  # ADE-677, a probe: only the full load of the page, measured.
+  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" load
 done

@@ -10,6 +10,7 @@ import {
   CoreError,
   CoreSilent,
   type EarlyReads,
+  mark,
   prepareOperation,
   RequestLost,
 } from "../ipc/client";
@@ -550,6 +551,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           known = connected.welcome;
           show(connected);
           setConnection({ state: "live" });
+          mark("live");
           ahead?.settle(true);
           ahead = undefined;
           // A later healthy connection can supersede a completed restart's failure.

@@ -6,9 +6,8 @@
 import { once } from "node:events";
 import { connect, createServer } from "node:net";
 
-function delayed(from, to, oneWay, extra) {
+function delayed(from, to, oneWay, ready) {
   const queue = [];
-  const opened = performance.now();
   let timer;
   const drain = () => {
     timer = undefined;
@@ -24,7 +23,7 @@ function delayed(from, to, oneWay, extra) {
       );
   };
   const put = (chunk) => {
-    const due = Math.max(performance.now(), opened + extra) + oneWay;
+    const due = Math.max(performance.now(), ready) + oneWay;
     queue.push({ chunk, due });
     timer ??= setTimeout(drain, Math.ceil(due - performance.now()));
   };
@@ -33,12 +32,22 @@ function delayed(from, to, oneWay, extra) {
   from.on("error", () => undefined);
 }
 
-export async function startSlowLink(relay) {
-  const { hostname, port } = new URL(relay);
+/**
+ * With `shared`, ADE-677: every connection since the last `setRoundTrip` counts
+ * as one, as the streams of HTTP/2 are, so TCP and TLS are paid once.
+ */
+export async function startSlowLink(target, { shared = false } = {}) {
+  const { hostname, port } = new URL(target);
   let roundTrip = 0;
+  let first;
+  const open = new Set();
   const server = createServer({ noDelay: true }, (near) => {
     const far = connect({ host: hostname, port: Number(port), noDelay: true });
-    delayed(near, far, roundTrip / 2, roundTrip * 2);
+    open.add(near);
+    near.on("close", () => open.delete(near));
+    first ??= performance.now();
+    const opened = shared ? first : performance.now();
+    delayed(near, far, roundTrip / 2, opened + roundTrip * 2);
     delayed(far, near, roundTrip / 2, 0);
   });
   server.listen(0, "127.0.0.1");
@@ -49,6 +58,9 @@ export async function startSlowLink(relay) {
     setRoundTrip(ms) {
       if (!(ms >= 0 && ms <= 2_000)) throw new Error("Invalid round trip");
       roundTrip = ms;
+      if (!shared) return;
+      first = undefined;
+      for (const near of open) near.destroy();
     },
     close: () => server.close(),
   };

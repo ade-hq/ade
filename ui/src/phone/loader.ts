@@ -1,3 +1,5 @@
+import { mark } from "../ipc/client";
+
 export class PhoneBuildError extends Error {}
 
 export function buildPath(build: string | undefined): string {
@@ -8,6 +10,7 @@ export function buildPath(build: string | undefined): string {
 }
 
 export async function loadPhoneApp(build: string | undefined) {
+  mark("app files asked");
   const path = buildPath(build);
   const script = `${path}app.js`;
   const css = document.createElement("link");
@@ -30,6 +33,7 @@ export async function loadPhoneApp(build: string | undefined) {
       ]),
       deadline,
     ]);
+    mark("app files here");
     if (
       module.phoneMountVersion !== 1 ||
       typeof module.mountPhoneApp !== "function"
