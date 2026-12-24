@@ -66,7 +66,7 @@
      red, blue and magenta reach about 3:1 here and bright black 2.6:1. Red,
      green and yellow are the state colours; every colour but black keeps
      4.5:1 on the terminal's background, and xterm lifts any darker text to
-     4.5:1 (dim text to half of it). */
+     3:1 (dim text to half of it; terminal/theme.ts). */
   --terminal-black: #2b2b33;
   --terminal-red: #f47c76;
   --terminal-green: #4ad37f;

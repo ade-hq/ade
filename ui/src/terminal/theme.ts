@@ -1,5 +1,14 @@
 import type { ITheme } from "@xterm/xterm";
-import { themeToken } from "../shell/themes";
+import { themeToken, type ThemeId } from "../shell/themes";
+
+/**
+ * The contrast under which xterm lifts a text (dim text to half of it), and
+ * leaves block and powerline glyphs as they are. On the dark theme 4.5 washed
+ * out the colours a program chose, so it is 3 there (ADE-463).
+ */
+export function terminalContrast(theme: ThemeId): number {
+  return theme === "dark" ? 3 : 4.5;
+}
 
 /**
  * xterm's colours from the theme's terminal tokens (shell/themes/).

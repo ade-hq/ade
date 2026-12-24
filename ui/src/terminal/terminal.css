@@ -175,6 +175,25 @@
   margin: 0;
 }
 
+/* What a key made of the text's size, over the rows and out of a press's way. */
+.terminal-size-note {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: calc(
+    var(--terminal-tools) + var(--space-1) + var(--space-2)
+  );
+  inset-inline: 0;
+  inline-size: fit-content;
+  margin: 0 auto;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+
 /* The two buttons go to a second row together. */
 .terminal-copy-buttons {
   display: flex;

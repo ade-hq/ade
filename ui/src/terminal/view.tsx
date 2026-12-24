@@ -34,7 +34,13 @@ import { noteSubmitted } from "./submitted";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
 import { useWideSigns } from "./sign-width";
 import { MIN_FONT_SIZE, wantedAtBase } from "./size";
-import { terminalTheme } from "./theme";
+import {
+  isTerminalFace,
+  loadTerminalFaces,
+  resizeByKey,
+  terminalLook,
+} from "./look";
+import { terminalContrast, terminalTheme } from "./theme";
 import { handleTouch } from "./touch";
 import { wordMove } from "./word-keys";
 import "@xterm/xterm/css/xterm.css";
@@ -51,8 +57,8 @@ declare global {
 type Status = "detached" | "attaching" | "attached" | "ended" | "error";
 type PanelAction = TerminalOutputAction & { marker?: IMarker };
 
-/** How long the notice says that a program's text is copied. */
-const COPIED_MS = 2_000;
+/** How long a notice stays that asks nothing: a copy is made, a size taken. */
+const NOTICE_MS = 2_000;
 
 function actionKey(action: PanelAction) {
   const { kind, value, label } = action.item;
@@ -62,46 +68,6 @@ function actionKey(action: PanelAction) {
     kind,
     value,
     label,
-  ]);
-}
-// The bundled JetBrains Mono first, then the bundled symbols it lacks that
-// agent TUIs draw (ADE Terminal Symbols: braille spinners, dingbats, technical
-// symbols) and the bundled Nerd Font icons prompts draw (ADE Terminal Icons).
-// Icons outside that subset come from a Nerd Font the system has; any other
-// glyph from a common mono or symbol font before the generic one (ADE-280).
-const fontFamily =
-  '"JetBrains Mono", "ADE Terminal Symbols", "ADE Terminal Icons", "Symbols Nerd Font Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans Symbols 2", monospace';
-// JetBrains Mono advances 0.6 em, so a column is 8.1 CSS px. xterm's WebGL
-// renderer floors the column to whole device pixels: at 13 px it fitted the
-// 7.8 px letters into 7 px columns, and at 13.34 px (8.004 on paper)
-// WebKitGTK still measured under 8 and gave 7 (ADE-280, hosted Tauri run:
-// 812 px for 116 columns). 8.1 keeps a tenth of a pixel to spare and floors
-// to 8, 10, 12 and 16 device px at 100, 125, 150 and 200 %. Rows are the
-// font's own line, as in a native terminal: 18 px at 100 %.
-const fontSize = 13.5;
-// One glyph of each bundled font, so all three load before xterm measures.
-const fontSample = "WЖ⠋\uf07b";
-// The bundled faces of the stack, each loaded by itself. In WebKit,
-// `document.fonts.load(stack, text)` left the icon and symbol faces unloaded
-// (JetBrains Mono's face covers every character), and the WebGL renderer kept
-// the missing-glyph boxes it drew first (ADE-280, hosted WebKit shots).
-const terminalFamilies = new Set([
-  "JetBrains Mono",
-  "ADE Terminal Symbols",
-  "ADE Terminal Icons",
-]);
-const isTerminalFace = (face: FontFace) =>
-  terminalFamilies.has(face.family.replace(/^["']|["']$/g, ""));
-
-function loadTerminalFaces() {
-  const loads: Promise<FontFace>[] = [];
-  document.fonts.forEach((face) => {
-    if (isTerminalFace(face)) loads.push(face.load());
-  });
-  return Promise.all([
-    ...loads,
-    document.fonts.load(`${fontSize}px ${fontFamily}`, fontSample),
-    document.fonts.load(`700 ${fontSize}px ${fontFamily}`, fontSample),
   ]);
 }
 
@@ -145,6 +111,8 @@ export function TerminalView(props: {
   // The PTY takes this view's size only while it owns it (core-ipc 4.5.6).
   const [owner, setOwner] = createSignal(true);
   const [renderer, setRenderer] = createSignal<TerminalRenderer>();
+  const [sizeNote, setSizeNote] = createSignal("");
+  let sizeTimer: ReturnType<typeof setTimeout> | undefined;
   const [mounted, setMounted] = createSignal<{
     terminal: Terminal;
     scheduleFit: () => void;
@@ -234,8 +202,7 @@ export function TerminalView(props: {
     const terminal = new Terminal({
       cols: 32,
       rows: 14,
-      fontFamily,
-      fontSize,
+      ...terminalLook(),
       fontWeight: "400",
       fontWeightBold: "700",
       lineHeight: 1,
@@ -243,9 +210,8 @@ export function TerminalView(props: {
       cursorStyle: "block",
       cursorBlink: false,
       cursorInactiveStyle: "outline",
-      // Dim and dark text stays readable: xterm lifts text under 4.5:1 to it
-      // (dim text to half), and leaves block and powerline glyphs as they are.
-      minimumContrastRatio: 4.5,
+      // Dim and dark text stays readable.
+      minimumContrastRatio: terminalContrast(activeTheme()),
       // A fallback glyph wider than its cell is narrowed to it (WebGL only).
       rescaleOverlappingGlyphs: true,
       // A thinner scrollbar than xterm's 14 px; the fit reserves its width.
@@ -303,6 +269,12 @@ export function TerminalView(props: {
         event.keyCode === 229
       )
         return true;
+      const textSize = resizeByKey(event, platform);
+      if (textSize) {
+        event.preventDefault();
+        tellSize(textSize);
+        return false;
+      }
       const key = terminalKey(event, platform, Boolean(props.agentRuns));
       if (key?.kind === "agent-paste") {
         // xterm stays out, and the browser's own paste follows.
@@ -394,6 +366,7 @@ export function TerminalView(props: {
     function layout() {
       if (disposed || !host.clientWidth || !host.clientHeight) return;
       const previous = terminal.options.fontSize;
+      const { fontSize } = terminalLook();
       terminal.options.fontSize = fontSize;
       const base = fit.proposeDimensions();
       if (actionsOpen() || (!owner() && !ended())) {
@@ -404,8 +377,8 @@ export function TerminalView(props: {
           (available.cols < terminal.cols || available.rows < terminal.rows) &&
           font > MIN_FONT_SIZE;
         ) {
-          // Whole steps from 13.5, and the last one lands on the minimum
-          // rather than below it (7.5).
+          // Whole steps, and the last one lands on the minimum rather than
+          // below it.
           font = Math.max(MIN_FONT_SIZE, font - 1);
           terminal.options.fontSize = font;
           available = fit.proposeDimensions();
@@ -620,6 +593,7 @@ export function TerminalView(props: {
       host.removeEventListener("paste", onPaste, true);
       endTouch?.();
       programCopies++;
+      clearTimeout(sizeTimer);
       cancelAnimationFrame(resizeFrame);
       cancelAnimationFrame(actionsFrame);
       resizeObserver.disconnect();
@@ -638,6 +612,13 @@ export function TerminalView(props: {
       for (const previous of retiring) previous.dispose();
       terminal.dispose();
     };
+  }
+
+  /** Says the size a key chose, for a moment. */
+  function tellSize(percent: number) {
+    clearTimeout(sizeTimer);
+    setSizeNote(strings.terminal.look.size(percent));
+    sizeTimer = setTimeout(() => setSizeNote(""), NOTICE_MS);
   }
 
   function takeProgramCopy(copy: { text: string } | "too-large") {
@@ -671,7 +652,7 @@ export function TerminalView(props: {
     if (refocus) mounted()?.terminal.focus();
     setTimeout(() => {
       if (latest === programCopies) setCopyNotice(undefined);
-    }, COPIED_MS);
+    }, NOTICE_MS);
   }
 
   createEffect(
@@ -752,9 +733,18 @@ export function TerminalView(props: {
     },
   );
   // ADE-204: a running terminal takes the new theme's colours at once.
-  createEffect(activeTheme, () => {
+  createEffect(activeTheme, (theme) => {
     const emulator = mounted();
-    if (emulator) emulator.terminal.options.theme = terminalTheme();
+    if (!emulator) return;
+    emulator.terminal.options.theme = terminalTheme();
+    emulator.terminal.options.minimumContrastRatio = terminalContrast(theme);
+  });
+  // ADE-463: and the font chosen in the settings; the fit sets its size.
+  createEffect(terminalLook, ({ fontFamily }) => {
+    const emulator = mounted();
+    if (!emulator) return;
+    emulator.terminal.options.fontFamily = fontFamily;
+    emulator.scheduleFit();
   });
   createEffect(screenReaderMode, (enabled) => {
     const emulator = mounted();
@@ -928,6 +918,13 @@ export function TerminalView(props: {
             }}
           />
         </div>
+        <Show when={sizeNote()}>
+          {(note) => (
+            <p class="terminal-size-note" role="status">
+              {note()}
+            </p>
+          )}
+        </Show>
         <Show when={copyNotice()}>
           {(notice) => (
             <div class="terminal-copy">

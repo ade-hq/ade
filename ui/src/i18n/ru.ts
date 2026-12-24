@@ -2187,6 +2187,23 @@ export const ru: typeof en = {
       },
     },
     inputError: "Терминал не принял ввод или изменение размера.",
+    /** ADE-463: the size and the font of terminals, chosen on each device. */
+    look: {
+      size: (percent: number) => `Текст ${percent}\u00a0%`,
+      percent: (percent: number, usual: boolean) =>
+        `${percent}\u00a0%${usual ? " (обычный)" : ""}`,
+      keys: (command: string, zero: string) =>
+        `В терминале: ${command} и плюс, ${command} и минус, ${zero} возвращает обычный.`,
+      usual: (font: string) => `${font} (обычный)`,
+      other: "Другой…",
+      nameHint: (font: string) =>
+        `Название установленного моноширинного шрифта. Пусто: ${font}.`,
+      apply: "Применить",
+      unseen: (font: string) =>
+        `${appName} не видит шрифт «${font}» на этом устройстве. Проверьте название.`,
+      uneven: (font: string) =>
+        `У шрифта «${font}» буквы разной ширины, строки в терминале разъедутся. Выберите моноширинный.`,
+    },
     /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
     programCopy: {
       offer: "Программа в терминале хочет скопировать текст.",
