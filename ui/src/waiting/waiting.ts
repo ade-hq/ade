@@ -355,9 +355,7 @@ export function createWaiting(source: ProjectsSource) {
   // Answers being written outlive the row's page: the owner may look at a
   // project before deciding, and a verdict whose reply was lost is retried.
   const drafts = new Map<string, Draft>();
-  const answers = createAnswerDrafts((id) =>
-    kinds.questions().rows.find((mail) => mail.id === id),
-  );
+  const answers = createAnswerDrafts();
   /** Somebody else answered it, or its work ended, while the person was typing. */
   const closedQuestion = (id: string): boolean => {
     const mail = answers.mail(id);

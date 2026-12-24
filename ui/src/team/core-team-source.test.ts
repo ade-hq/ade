@@ -721,6 +721,35 @@ describe("the core-backed team source", () => {
     await expect.poll(shown).toEqual([]);
   });
 
+  test("a question is there as the core gave it, from the list and from a thread, also once it closed (ADE-523)", async () => {
+    const core = new FakeCore();
+    const task = summary("t1", "ALPHA-1");
+    core.tasks = [task];
+    core.details.set("t1", detail(task));
+    core.questions = [mail("q1", "t1")];
+    core.thread = [mail("q2", "t1")];
+    const { link, changes } = await follow(core);
+    await expect.poll(() => link.question("q1")).toEqual(mail("q1", "t1"));
+    expect(link.question("q2")).toBeUndefined();
+
+    link.open("ALPHA-1");
+    await expect.poll(() => link.question("q2")).toEqual(mail("q2", "t1"));
+
+    core.questions = [];
+    core.mailUpdated(
+      mail("a1", "t1", {
+        from: { kind: "owner" },
+        to: { kind: "role", role_id: "pm" },
+        kind: "answer",
+        reply_to: "q1",
+      }),
+    );
+    await expect
+      .poll(() => lastOf(changes, "questions")?.questions)
+      .toEqual([]);
+    expect(link.question("q1")).toEqual(mail("q1", "t1"));
+  });
+
   test("a thread reaches a found message past mail.list's page (review B6)", async () => {
     const core = new FakeCore();
     const task = summary("t1", "ALPHA-1");

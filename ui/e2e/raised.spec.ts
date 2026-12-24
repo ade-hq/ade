@@ -136,6 +136,9 @@ const unreadRows = (page: Page) =>
 /** What the window says at its lower edge. */
 const said = (page: Page) => page.locator(".notice");
 const waitingCard = (page: Page) => page.locator(".ov-card.ov-waiting");
+/** The window's section in the rail; the closed drawer has the same links. */
+const openOverview = (page: Page) =>
+  page.locator(".sections .section-link", { hasText: ru.overview }).click();
 const answers = async (page: Page) =>
   (await controlRequests(page))
     .filter(({ op }) => op === "mail.send")
@@ -543,15 +546,65 @@ test("in the project a newer question takes neither the text nor the focus, and 
   await expect(asked).toContainText(ru.closed);
   await expect(waitingCard(page).locator(".ov-head .count")).toHaveText("5");
 
-  // The window's section in the rail; the closed drawer has the same links.
-  await page
-    .locator(".sections .section-link", { hasText: ru.overview })
-    .click();
+  await openOverview(page);
   await expect(row(page, oldestQuestion)).toContainText(ru.closed);
   await opener(page, oldestQuestion).click();
   await expect(row(page, oldestQuestion).getByRole("textbox")).toHaveValue(
     "Адрес в настройках.",
   );
+});
+
+test("an answer on its way goes once, also from another page, and what is typed since then stays", async ({
+  page,
+}) => {
+  const setup = nobodyAnswers();
+  setup.waiting.holdAnswer = true;
+  await open(page, { url: `/?project=${teamId}`, setup });
+  const asked = waitingCard(page).locator(`[data-question="${bothSilent}"]`);
+  await asked.getByRole("button").first().click();
+  await asked.getByRole("textbox").fill("30 дней.");
+  await asked.getByRole("button", { name: ru.answer, exact: true }).click();
+  await expect.poll(async () => (await answers(page)).length).toBe(1);
+
+  // The core has not taken it yet, and the overview knows that.
+  await openOverview(page);
+  await opener(page, bothSilent).click();
+  const there = row(page, bothSilent);
+  const field = there.getByRole("textbox");
+  await expect(field).toHaveValue("30 дней.");
+  await expect(
+    there.getByRole("button", { name: ru.answer, exact: true }),
+  ).toBeDisabled();
+  await field.press("Control+Enter");
+  await field.fill("30 дней, а не 14.");
+
+  await waitingCore(page, "release");
+  await expect(said(page)).toHaveText(ru.sent);
+  await expect(there).toContainText(ru.closed);
+  await expect(field).toHaveValue("30 дней, а не 14.");
+  await expect(
+    there.getByRole("button", { name: ru.keep, exact: true }),
+  ).toBeEnabled();
+  expect((await answers(page)).map(({ text }) => text)).toEqual(["30 дней."]);
+});
+
+test("in the project a closed question with a text takes no open one's place in the preview", async ({
+  page,
+}) => {
+  await open(page, { url: `/?project=${teamId}`, setup: manyQuestions() });
+  const list = waitingCard(page).getByRole("list", { name: ru.questions });
+  const asked = (id: string) => list.locator(`[data-question="${id}"]`);
+  await expect(list.getByRole("listitem")).toHaveCount(3);
+  await waitingCore(page, "ask", newestQuestion);
+  await asked(newestQuestion).getByRole("button").first().click();
+  await asked(newestQuestion).getByRole("textbox").fill("Да.");
+  // Four are open, and the preview has the three newest.
+  await expect(asked(oldestQuestion)).toHaveCount(0);
+
+  await waitingCore(page, "settle", newestQuestion);
+  await expect(asked(newestQuestion)).toContainText(ru.closed);
+  for (const id of [bothSilent, leadSilent, oldestQuestion])
+    await expect(asked(id)).toBeVisible();
 });
 
 for (const width of [390, 1440]) {

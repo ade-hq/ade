@@ -529,6 +529,8 @@ export type WaitingFixture = {
   late?: readonly string[];
   /** Questions the core has only once `waitingCore(page, "ask", id)` says so. */
   later?: readonly Common_TaskMail[];
+  /** The core takes the owner's answer only once `waitingCore(page, "release")` says so. */
+  holdAnswer?: boolean;
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
   tasks: Common_TaskDetail[];
@@ -556,7 +558,8 @@ export type WholeInput = {
 };
 
 /** What a test does in the page's core, as another window or the core would. */
-type WaitingAction = "answer" | "ask" | "next" | "recover" | "settle";
+type WaitingAction =
+  "answer" | "ask" | "next" | "recover" | "release" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
 
@@ -908,6 +911,7 @@ function controlBridge(setup: BridgeSetup) {
     failing: new Set(setup.waiting.failing),
     answered: new Set<string>(),
     late: new Set(setup.waiting.late),
+    held: undefined as (() => void) | undefined,
   };
   /**
    * The core's rule for an open request (docs/contracts/waiting.md). Any other
@@ -1053,6 +1057,18 @@ function controlBridge(setup: BridgeSetup) {
         requests.push({ op, args });
         const target = op === "mail.send" ? args.reply_to : args.proposal_id;
         const words = op === "mail.send" ? args.text : args.words;
+        if (op === "mail.send" && waiting.holdAnswer) {
+          waiting.held = () => {
+            const kept = settleWaiting(
+              String(target),
+              undefined,
+              String(words),
+            );
+            if (kept) reply(id, kept);
+            else refuse(id, "not_found");
+          };
+          return () => undefined;
+        }
         const settled = settleWaiting(
           String(target),
           args.option_id as string | undefined,
@@ -1154,6 +1170,10 @@ function controlBridge(setup: BridgeSetup) {
         ...next,
         agent: { ...terminal.agent, state: "waiting_approval" },
       });
+    } else if (action === "release") {
+      const held = waiting?.held;
+      if (waiting) waiting.held = undefined;
+      held?.();
     } else if (action === "ask") {
       const mail = waiting?.later?.find((item) => item.id === id);
       if (!waiting || !mail) return;

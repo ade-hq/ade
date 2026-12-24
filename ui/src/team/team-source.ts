@@ -14,6 +14,7 @@ import type {
   Common_TaskCiStanding,
   Common_TaskEvent,
   Common_TaskDetail,
+  Common_TaskMail,
   Common_task_create_args,
   Common_task_events_result,
   Common_task_update_args,
@@ -675,6 +676,8 @@ export interface TeamLink {
     question: Pick<OwnerQuestion, "id" | "from" | "taskId">,
     text: string,
   ): Promise<AnswerKept>;
+  /** A question the window has read, as the core gave it, closed or not. */
+  question(questionId: string): Common_TaskMail | undefined;
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   close(

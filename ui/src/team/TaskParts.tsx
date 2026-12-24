@@ -23,6 +23,7 @@ import { isRendered } from "../format";
 import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
 import { PHONE_QUERY } from "../shell/phone";
+import { createAnswerDrafts } from "../waiting/answer-drafts";
 import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
@@ -221,7 +222,7 @@ const deliveryTone: Record<
 
 /** The owner's answer to a question, under it or in «Ждёт вас». */
 export function AnswerForm(props: {
-  session: Pick<TeamSession, "answer">;
+  session: Pick<TeamSession, "answer" | "questionMail">;
   questionId: string;
   asker: string;
   /** Move focus into the field once shown. */
@@ -229,38 +230,36 @@ export function AnswerForm(props: {
 }) {
   const notice = useNotice();
   const waiting = useWaiting();
+  // The window's, so that another field of this question knows them as well.
+  const answers = waiting?.answers ?? createAnswerDrafts();
   // What is typed can no longer be the answer, only a note.
   const closed = () => waiting?.closedQuestion(props.questionId) ?? false;
   const fieldId = createUniqueId();
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const sending = () => answers.sending(props.questionId);
   let field: HTMLTextAreaElement | undefined;
   onSettled(() => {
     if (props.focus) field?.focus();
   });
+  // Sent from this field or from another one: it shows what is left to send.
+  createEffect(sending, (busy) => {
+    if (busy || !field) return;
+    const text = answers.text(props.questionId);
+    if (field.value !== text) field.value = text;
+  });
   const send = async () => {
-    const body = field?.value.trim() ?? "";
-    if (!body || busy()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const kept =
-        (await props.session.answer(props.questionId, body)) ??
-        (await waiting?.answerDraft(props.questionId, body));
-      // Nothing was sent, so the text stays in its field.
-      if (!kept) return;
-      if (field) field.value = "";
-      waiting?.answers.write(props.questionId, "");
+    // Another page may be open by the time the core has answered.
+    const { questionId, session, asker } = props;
+    const kept = await answers.send(
+      questionId,
+      field?.value ?? "",
+      async (body) =>
+        (await session.answer(questionId, body)) ??
+        (await waiting?.answerDraft(questionId, body)),
+    );
+    if (kept)
       notice.say(
-        kept === "noted"
-          ? detail.answer.noted
-          : detail.answer.sent(props.asker),
+        kept === "noted" ? detail.answer.noted : detail.answer.sent(asker),
       );
-    } catch (cause) {
-      setError({ cause });
-    } finally {
-      setBusy(false);
-    }
   };
   return (
     <form
@@ -281,10 +280,12 @@ export function AnswerForm(props: {
           data-answer={props.questionId}
           ref={(element) => {
             field = element;
-            element.value = waiting?.answers.text(props.questionId) ?? "";
+            element.value = answers.text(props.questionId);
           }}
           onInput={(event) =>
-            waiting?.answers.write(props.questionId, event.currentTarget.value)
+            answers.write(props.questionId, event.currentTarget.value, () =>
+              props.session.questionMail(props.questionId),
+            )
           }
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -293,11 +294,11 @@ export function AnswerForm(props: {
             }
           }}
         />
-        <button type="submit" disabled={busy()}>
+        <button type="submit" disabled={sending()}>
           {closed() ? detail.answer.keep : detail.answer.send}
         </button>
       </div>
-      <Show when={error()}>
+      <Show when={answers.failure(props.questionId)}>
         {(failure) => <ErrorMessage error={failure().cause} />}
       </Show>
     </form>

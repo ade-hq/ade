@@ -207,12 +207,21 @@ export function WaitingCard(props: {
       if (!next.delete(id)) next.add(id);
       return next;
     });
-  /** A newer question never pushes out of the preview what is being answered. */
-  const previewed = (limit: number) =>
-    questionRows().filter(
-      ({ id }, index) =>
-        index < limit || opened().has(id) || waiting?.answers.has(id),
+  /**
+   * The newest open questions, and beside them what is being answered: a newer
+   * question never pushes that out, and it takes no open question's place.
+   */
+  const previewed = (limit: number) => {
+    const newest = new Set(
+      questions()
+        .slice(0, limit)
+        .map(({ id }) => id),
     );
+    return questionRows().filter(
+      ({ id }) =>
+        newest.has(id) || opened().has(id) || waiting?.answers.has(id),
+    );
+  };
   const unread = () =>
     waiting?.unread().rows.filter((row) => row.projectId === props.projectId) ??
     [];
@@ -338,7 +347,7 @@ export function WaitingCard(props: {
           </Show>
           <Show when={questionRows().length > 0 ? props.session : null}>
             {(session) => (
-              <ListPreview count={questionRows().length} initial={waitingShown}>
+              <ListPreview count={questions().length} initial={waitingShown}>
                 {(limit, id) => (
                   <ul
                     class="ov-rows"

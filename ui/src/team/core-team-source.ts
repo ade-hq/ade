@@ -169,6 +169,8 @@ interface Feed {
   ended: Map<string, Stopped | null>;
   /** The tasks of the questions that went up to the owner (tasks.md 3.6). */
   raised: ReadonlySet<string>;
+  /** The questions as the core gave them, for an answer being written. */
+  questions: Map<string, Common_TaskMail>;
   /** Role ids whose names the window has read, and their names. */
   named: Set<string>;
   names: Record<Party, string>;
@@ -251,6 +253,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         stop: null,
         ended: new Map(),
         raised: new Set(),
+        questions: new Map(),
         named: new Set(),
         names: {},
         summaries: new Map(),
@@ -477,6 +480,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       limit: MAIL,
     });
     const questions = messages.filter((mail) => mail.kind === "question");
+    for (const mail of questions) feed.questions.set(mail.id, mail);
     feed.raised = new Set(
       questions
         .filter(raisedToOwner)
@@ -552,7 +556,12 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       client
         .request("task.events", { task_id: id, limit: EVENTS })
         .catch(() => undefined),
-      readThread(client, feed.projectId, id, feed.reach.get(id)?.message).catch(
+      readThread(client, feed.projectId, id, feed.reach.get(id)?.message).then(
+        (mail) => {
+          for (const item of mail)
+            if (item.kind === "question") feed.questions.set(item.id, item);
+          return mail;
+        },
         (): Common_TaskMail[] => [],
       ),
       detail.state === "open" && (detail.head || detail.report_id)
@@ -1086,6 +1095,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         });
         return text;
       },
+      question: (questionId) => feed.questions.get(questionId),
       async answer(question, text) {
         const taskId = question.taskId
           ? feed.byKey.get(question.taskId)

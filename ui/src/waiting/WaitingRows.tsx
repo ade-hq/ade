@@ -232,6 +232,7 @@ export function QuestionRow(props: {
         <AnswerForm
           session={{
             answer: (_id, body) => props.waiting.answer(props.mail, body),
+            questionMail: () => props.mail,
           }}
           questionId={props.mail.id}
           asker={asker()}

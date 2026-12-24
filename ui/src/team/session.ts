@@ -5,6 +5,7 @@
 // through its link, and the core's changes come back into the same store.
 import { createStore, onCleanup, snapshot } from "solid-js";
 import { modelName } from "../clients/model-name";
+import type { Common_TaskMail } from "../ipc/wire.generated";
 import { appName } from "../i18n/app-name";
 import { strings } from "../strings";
 import type { RoleChoice } from "./roles";
@@ -128,6 +129,8 @@ export interface TeamSession {
    * no longer holds the question and nothing was sent.
    */
   answer(questionId: string, text: string): Promise<AnswerKept | null>;
+  /** The question as the core gave it; the demo has none. */
+  questionMail(questionId: string): Common_TaskMail | undefined;
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   closeTask(
@@ -351,6 +354,8 @@ export function createTeamSession(
     report(reportId) {
       return link ? link.report(reportId) : Promise.resolve(demoReport);
     },
+
+    questionMail: (questionId) => link?.question(questionId),
 
     async answer(questionId, message) {
       const body = message.trim();
