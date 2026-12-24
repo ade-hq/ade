@@ -328,8 +328,10 @@ wire_enum!(FolderReason {
     RemovalFailed,
     Waiting,
     NotChecked,
-    // The answer to a removal only: a plan has nothing to compare with.
-    ChangedSincePlan
+    // The answers to a removal only: a plan has nothing to compare with.
+    ChangedSincePlan,
+    // Only the automatic pass gets it.
+    ModeChanged
 });
 
 // Whom a reason stops: everybody who removes by the list, or only the automatic pass.

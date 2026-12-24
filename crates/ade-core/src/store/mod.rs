@@ -490,6 +490,11 @@ pub enum Change<'a> {
         worktree: &'a str,
         record: &'a CloseRecord,
     },
+    /// The result of a project's last automatic cleanup (core-ipc 4.4.9).
+    SetCleanupPass {
+        project: &'a str,
+        pass: &'a crate::wire::worktrees::CleanupPass,
+    },
     /// A handover row, inserted or updated with the writes that go with it (core-ipc 16.4).
     PutHandover(&'a HandoverRecord),
     SetRoleSandbox(&'a str, &'a crate::wire::agents::SandboxPreference, Millis),

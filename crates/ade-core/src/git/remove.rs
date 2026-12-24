@@ -12,7 +12,7 @@ use crate::wire::common::PrincipalKind;
 use crate::wire::terminals::Survivors;
 use crate::wire::worktrees::{
     BranchDisposition, BranchOutcome, Evidence, EvidenceKind, FolderReason, Holder, KeepReason,
-    Location, Lock, PathIssue, RemoveArgs, RemoveResult, State,
+    Location, Lock, PathIssue, RemoveArgs, RemoveResult, RemovedBy, State,
 };
 
 use super::cleanup;
@@ -67,6 +67,27 @@ pub(crate) fn remove_worktree_with_approval(
     request: &OperationRequest,
     args: RemoveArgs,
     approval: Option<super::operation::Approval<'_>>,
+) -> Result<RemoveResult, Error> {
+    remove(context, request, args, approval, None)
+}
+
+/// The core's own removal of a folder of its list. Nothing in a request can ask for it: any reason
+/// refuses it, and it stops when the person changes the settings before Git starts (§4.4.9).
+pub(super) fn remove_by_pass(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+    args: RemoveArgs,
+    watch: &cleanup::Watch<'_>,
+) -> Result<RemoveResult, Error> {
+    remove(context, request, args, None, Some(watch))
+}
+
+fn remove(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+    args: RemoveArgs,
+    approval: Option<super::operation::Approval<'_>>,
+    pass: Option<&cleanup::Watch<'_>>,
 ) -> Result<RemoveResult, Error> {
     use crate::wire::control::{ControlApprovalReason, ControlApprovalSubject, ControlTerms};
 
@@ -141,7 +162,7 @@ pub(crate) fn remove_worktree_with_approval(
         record: None,
     };
     let evidence = if let Some(by_list) = by_list {
-        cleanup::judge_removal(context, &project, &row, by_list)?
+        cleanup::judge_removal(context, &project, &row, by_list, pass)?
     } else {
         check_clean(&inside.status(&["--untracked-files=all"])?)?;
         publication_evidence(context, &project, &checkout, &inside)?
@@ -214,7 +235,10 @@ pub(crate) fn remove_worktree_with_approval(
         let store = context.store()?;
         let tasks = store.folder_tasks(&row.id).map_err(store_error)?;
         RemovalRecord {
-            by: Some(cleanup::remover(&store, &request.principal)?),
+            by: Some(match pass {
+                Some(_) => RemovedBy::Automatic,
+                None => cleanup::remover(&store, &request.principal)?,
+            }),
             task_ids: tasks.named,
             ..Default::default()
         }
@@ -267,8 +291,11 @@ pub(crate) fn remove_worktree_with_approval(
             removal_record(&mut operation)?.build_folders = build_folders;
             operation.set_phase(context, "removing_tree")?;
         }
-        // The person can pin the folder while the checks above run.
+        // The person can pin the folder while the checks above run, and change the settings.
         check_pin(context, request, &operation.row, by_list.is_some())?;
+        if let (Some(watch), Some(by_list)) = (pass, by_list) {
+            cleanup::check_pass(context, &operation.row, by_list, cut_off.as_ref(), watch)?;
+        }
         cleanup::unlink_junctions(path)
     });
     if let Err(failure) = last {

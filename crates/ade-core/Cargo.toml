@@ -97,4 +97,4 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 iroh-relay = { version = "=1.6.0", default-features = false, features = ["server"] }
 tempfile = "3"
 # The remote tests run the relay and the phone endpoint beside the core's own runtime.
-tokio = { version = "=1.54.1", features = ["rt-multi-thread"] }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "test-util"] }

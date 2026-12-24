@@ -971,7 +971,7 @@
                 "required": ["reason"],
                 "properties": {
                   "reason": {
-                    "oneOf": [{ "$ref": "worktrees.schema.json#/$defs/FolderReason" }, { "const": "changed_since_plan" }]
+                    "oneOf": [{ "$ref": "worktrees.schema.json#/$defs/FolderReason" }, { "enum": ["changed_since_plan", "mode_changed"] }]
                   }
                 }
               }

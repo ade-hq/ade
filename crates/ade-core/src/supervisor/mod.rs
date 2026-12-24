@@ -192,6 +192,8 @@ pub(crate) struct Service {
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
     /// The native recovery writer (recovery.md).
     pub(crate) recovery: duty::Duty,
+    /// The automatic pass over the folders of finished tasks (core-ipc 4.4.9).
+    cleanup: Arc<cleanup::Cleanup>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
     /// Wakes the opener that waits for a held store when the core stops.
@@ -354,6 +356,7 @@ impl Service {
             codex_processes: std::sync::OnceLock::new(),
             unit_kind,
             recovery: duty::Duty::default(),
+            cleanup: Arc::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
             state_changed: Condvar::new(),
@@ -1149,6 +1152,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let opener = service.clone();
     let mut init = tokio::task::spawn_blocking(move || opener.open());
     let mut initialized = false;
+    let mut cleanup = None;
     let mut clients = JoinSet::new();
     let mut stop = service.platform.lifetime.stop_requested();
     let period = Duration::from_secs(3600);
@@ -1189,6 +1193,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                     break Err(StartError::internal());
                 };
                 ready_backup = backup;
+                cleanup = Some(tokio::spawn(cleanup::run(
+                    Arc::downgrade(&service),
+                    service.cleanup.clone(),
+                )));
             }
             result = io.local.accept() => {
                 match result {
@@ -1276,6 +1284,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     machine.abort();
     ci.abort();
     dispatch_queue.abort();
+    // A pass that runs now ends by itself at its next folder.
+    if let Some(cleanup) = cleanup {
+        cleanup.abort();
+    }
     service.ci_receipts.stop();
     service.mail.waits.stop();
     drop(stop);

@@ -10,6 +10,7 @@ use crate::wire::worktrees::{
 };
 
 mod close;
+mod pass;
 
 const IGNORED: &str = "target/\ndist/\nnode_modules\n.env\n";
 

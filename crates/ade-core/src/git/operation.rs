@@ -4,13 +4,14 @@ use std::path::Path;
 use ade_platform::{CanonicalPath, FileId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, to_value};
+use uuid::Uuid;
 
 use crate::store::{
     Admission, Change, Completion, Millis, OperationLookup, OperationProgress, OperationRecord,
-    OperationRequest, OperationTarget, WorktreeRecord,
+    OperationRequest, OperationScope, OperationTarget, WorktreeRecord, hash_arguments,
 };
 use crate::wire::JsonObject;
-use crate::wire::common::{Operation, OperationOutcome};
+use crate::wire::common::{AuthScheme, Operation, OperationOutcome, Principal, PrincipalKind};
 use crate::wire::projects::ProjectSummary;
 use crate::wire::terminals::Survivors;
 use crate::wire::worktrees::{BranchMode, Evidence, RemovedBy, Worktree};
@@ -487,6 +488,33 @@ fn id_conflict(request: &OperationRequest) -> Error {
         "Operation id was used for another request",
         json!({"op": request.op}),
     )
+}
+
+/// A request of the core itself. It is the owner's, whoever made the folder: a device revoked since
+/// then cannot refuse it (core IPC §4.7).
+pub(super) fn own_request(
+    context: &GitContext<'_>,
+    op: &str,
+    args: &impl Serialize,
+) -> Result<OperationRequest, Error> {
+    Ok(OperationRequest {
+        op_id: Uuid::now_v7(),
+        op: op.into(),
+        args_hash: hash_arguments(&object(args)?).map_err(store_error)?,
+        target: None,
+        scope: OperationScope::default(),
+        principal: Principal {
+            kind: PrincipalKind::Owner,
+            via: AuthScheme::Peer,
+            role_id: None,
+            project_id: None,
+            generation: None,
+            device_id: None,
+            set: None,
+            session: None,
+        },
+        core_instance: context.core_instance.into(),
+    })
 }
 
 pub(super) fn plan_of(record: &OperationRecord) -> Result<Plan, Error> {

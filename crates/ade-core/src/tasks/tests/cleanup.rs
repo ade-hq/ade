@@ -1,8 +1,270 @@
-//! What a close leaves behind for the automatic cleanup of the task's folder (core-ipc.md 4.4.9).
+//! What a close leaves behind for the automatic cleanup of the task's folder, and the pass that
+//! follows it (core-ipc.md 4.4.9).
 
-use std::sync::{Mutex, mpsc::channel};
+use std::{
+    process::Command,
+    sync::{Mutex, mpsc::channel},
+};
+
+use ade_platform::{Environment, PlatformConfig};
 
 use super::*;
+
+const WITH_CLEANUP: [&str; 3] = ["agents", "tasks", "worktree_cleanup"];
+
+/// A core with real Git, real folders and the programs of this computer. Its first pass does not
+/// wait for the ten minutes.
+struct RealCore {
+    // It goes before the core that it is connected to.
+    owner: Client,
+    core: Core,
+    environment: Environment,
+    repo: PathBuf,
+    project: String,
+}
+
+impl RealCore {
+    async fn start() -> Option<Self> {
+        if std::env::consts::OS != "linux" {
+            return None;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let canonical = root.path().canonicalize().unwrap();
+        let (mut platform, machine) = fake::platform(FakeConfig::new(&canonical)).unwrap();
+        let native = ade_platform::native(PlatformConfig {
+            root_override: Some(canonical),
+            instance_suffix: Some(Uuid::now_v7().simple().to_string()[16..].into()),
+            paths_override: Some(platform.paths.clone()),
+            ..PlatformConfig::default()
+        })
+        .unwrap();
+        platform.processes = native.processes;
+        platform.pty = native.pty;
+        let mut environment = Environment::new();
+        environment.set("HOME", platform.paths.home());
+        for (name, value) in [
+            ("PATH", "/usr/bin:/bin"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_AUTHOR_NAME", "ADE test"),
+            ("GIT_AUTHOR_EMAIL", "ade@example.invalid"),
+            ("GIT_COMMITTER_NAME", "ADE test"),
+            ("GIT_COMMITTER_EMAIL", "ade@example.invalid"),
+        ] {
+            environment.set(name, value);
+        }
+        platform.shells = Arc::new(FixtureShells {
+            delegate: native.shells,
+            git: Some(("/usr/bin/git".into(), environment.clone())),
+            refresh_pause: None,
+        });
+        let repo = platform.paths.projects_root_default().join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let lifetime = machine.another_instance().lifetime;
+        let (send, receive) = sync_channel(1);
+        let thread = thread::spawn(move || {
+            run_service(
+                platform,
+                Options::default(),
+                ipc::default_limits(),
+                Some(vec![Ipv4Addr::LOCALHOST]),
+                |service| {
+                    service.clean_up_from_the_start();
+                    send.send(service.clone()).unwrap();
+                },
+            )
+        });
+        let core = Core {
+            service: receive.recv_timeout(BOUND).unwrap(),
+            running: Running::new(lifetime, thread),
+            machine,
+            root,
+        };
+        let mut owner = core.owner(&WITH_CLEANUP).await;
+        owner.ready().await;
+        let mut real = Self {
+            owner,
+            core,
+            environment,
+            repo,
+            project: String::new(),
+        };
+        let repo = real.repo.clone();
+        real.git(&repo, &["init", "-b", "main"]);
+        std::fs::write(repo.join("tracked.txt"), "one\n").unwrap();
+        real.git(&repo, &["add", "--all"]);
+        real.git(&repo, &["commit", "-m", "files"]);
+        let added = real.change("project.register", json!({"path": repo})).await;
+        real.project = added["project"]["id"].as_str().unwrap().into();
+        // Only a team project closes tasks.
+        let mode = json!({"project_id": real.project, "mode": "team"});
+        real.ask("project.set_agent_mode", mode).await;
+        Some(real)
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) {
+        let output = Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(dir)
+            .env_clear()
+            .envs(self.environment.iter())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    async fn ask(&mut self, op: &str, args: Value) -> Value {
+        result(&self.owner.request(op, args, None).await).clone()
+    }
+
+    async fn change(&mut self, op: &str, args: Value) -> Value {
+        let answer = self.owner.request(op, args, Some(Uuid::now_v7())).await;
+        result(&answer).clone()
+    }
+
+    /// A folder with a task of its own.
+    async fn folder(&mut self, name: &str) -> TaskFolder {
+        let made = self
+            .change(
+                "worktree.create",
+                json!({"project_id": self.project, "task": name,
+                    "branch": {"name": name, "mode": "new"}, "base": {"ref": "main"}}),
+            )
+            .await;
+        let task = self
+            .change(
+                "task.create",
+                json!({"project_id": self.project, "kind": "research", "title": name}),
+            )
+            .await;
+        let folder = TaskFolder {
+            id: made["worktree"]["id"].as_str().unwrap().into(),
+            path: made["worktree"]["path"].as_str().unwrap().into(),
+            task: task["task"]["id"].as_str().unwrap().into(),
+        };
+        self.change(
+            "task.update",
+            json!({"task_id": folder.task, "worktree_id": folder.id}),
+        )
+        .await;
+        folder
+    }
+
+    async fn close(&mut self, folder: &TaskFolder) {
+        let close = json!({"task_id": folder.task, "outcome": "abandoned"});
+        let closed = self.change("task.close", close).await;
+        assert_eq!(closed["task"]["state"], "closed");
+    }
+
+    async fn watcher(&self, features: &[&str]) -> Client {
+        let mut watcher = self.core.owner(features).await;
+        let topics = json!({"topics": ["worktrees"]});
+        result(&watcher.request("events.subscribe", topics, None).await);
+        watcher
+    }
+
+    fn db(&self) -> Connection {
+        let db = Connection::open(self.core.database()).unwrap();
+        db.busy_timeout(BOUND).unwrap();
+        db
+    }
+}
+
+struct TaskFolder {
+    id: String,
+    path: PathBuf,
+    task: String,
+}
+
+/// The result of the next pass, as its event tells it.
+async fn next_pass(watcher: &mut Client) -> Value {
+    loop {
+        let event = watcher.read().await;
+        if event["name"] == "worktree.cleanup.passed" {
+            return event["data"].clone();
+        }
+    }
+}
+
+/// `task.close` starts a pass over the project. By default it only counts, and the person's window
+/// is told of it.
+#[test]
+fn a_close_is_followed_by_a_pass_and_its_event() {
+    run(async {
+        let Some(mut real) = RealCore::start().await else {
+            return;
+        };
+        let mut watcher = real.watcher(&WITH_CLEANUP).await;
+        let mut older = real.watcher(&FEATURES).await;
+        let open = real.folder("open").await;
+        let done = real.folder("done").await;
+        real.close(&done).await;
+
+        let told = next_pass(&mut watcher).await;
+        assert_eq!(told["project_id"], json!(real.project));
+        let pass = &told["last_pass"];
+        assert_eq!(pass["mode"], "suggest");
+        assert_eq!(pass["removed"], 0);
+        assert_eq!(pass["kept"], json!({"task_open": 1, "waiting": 1}));
+        assert!(open.path.is_dir() && done.path.is_dir());
+        let plan = json!({"project_id": real.project});
+        let plan = real.ask("worktree.cleanup.plan", plan).await;
+        assert_eq!(plan["last_pass"], *pass);
+
+        // A window that does not know the feature hears of the folders and not of the pass.
+        let last = real.folder("last").await;
+        loop {
+            let event = older.read().await;
+            assert_ne!(event["name"], "worktree.cleanup.passed");
+            if event["data"]["worktree"]["id"] == json!(last.id) {
+                break;
+            }
+        }
+    });
+}
+
+/// The project's disk is away at the close. Nothing is stored, and the look of every minute leaves
+/// the project alone for an hour. The next close does not wait that long.
+#[test]
+fn a_project_that_is_away_is_tried_again_an_hour_later() {
+    run(async {
+        let Some(mut real) = RealCore::start().await else {
+            return;
+        };
+        let mut watcher = real.watcher(&WITH_CLEANUP).await;
+        let first = real.folder("first").await;
+        let second = real.folder("second").await;
+        let away = real.core.root.path().join("away");
+        std::fs::rename(&real.repo, &away).unwrap();
+        real.close(&first).await;
+        let waits = timeout(BOUND, async {
+            loop {
+                // Before the try it waits for no time at all.
+                let waits = real.core.service.cleanup_waits(&real.project);
+                if let Some(waits) = waits.filter(|waits| !waits.is_zero()) {
+                    break waits;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(waits > Duration::from_secs(3500), "{waits:?}");
+        let stored: Option<String> = real
+            .db()
+            .query_row("SELECT cleanup_pass FROM projects", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stored, None);
+        assert!(first.path.is_dir());
+
+        std::fs::rename(&away, &real.repo).unwrap();
+        real.close(&second).await;
+        let told = next_pass(&mut watcher).await;
+        assert_eq!(told["last_pass"]["kept"], json!({"waiting": 2}));
+        assert_eq!(real.core.service.cleanup_waits(&real.project), None);
+    });
+}
 
 /// Git is asked for the folder only after the close was answered. Whatever becomes of that question,
 /// the close stands. A list that was not read leaves no record, and a later pass writes it.

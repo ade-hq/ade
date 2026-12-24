@@ -1,26 +1,25 @@
 //! The record made at the close of a task, and rows 20, 22 and 23 of the table (core-ipc.md 4.4.9).
 
 use super::*;
-
-const DAY: i64 = 86_400_000;
+use crate::store::DAY;
 
 impl Case {
     /// The folder's task closes, and the core writes its record at the same moment.
-    fn closes(&self, folder: &Folder, at: i64) -> String {
+    pub(super) fn closes(&self, folder: &Folder, at: i64) -> String {
         let task = self.task(folder, Some(at));
         record_close(&self.context(), &folder.id).unwrap();
         self.recorded_at(folder, at);
         task
     }
 
-    fn recorded_at(&self, folder: &Folder, at: i64) {
+    pub(super) fn recorded_at(&self, folder: &Folder, at: i64) {
         self.sql(
             "UPDATE worktrees SET finished = json_set(finished, '$.at', ?2) WHERE id = ?1",
             params![folder.id, at],
         );
     }
 
-    fn close_record(&self, folder: &Folder) -> Value {
+    pub(super) fn close_record(&self, folder: &Folder) -> Value {
         let text: Option<String> = self
             .db()
             .query_row(

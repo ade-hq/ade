@@ -1,5 +1,7 @@
 //! Which task folders may go, what keeps the others, and the person's pin (§4.4.9).
 
+mod pass;
+
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -42,6 +44,9 @@ use super::{
     Error, GitContext, RepositoryTurn, error, internal, now, platform_error, project_holders,
     read_git_worktrees, store_error, timestamp,
 };
+
+pub(super) use pass::check_pass;
+pub(crate) use pass::{Watch, cleanup_pass};
 
 const PAGE: usize = 20;
 const PAGE_TIME: Duration = Duration::from_secs(10);
@@ -102,29 +107,29 @@ pub(crate) fn record_close(context: &GitContext<'_>, worktree_id: &str) -> Resul
     let project = project(context, &worktree(context, worktree_id)?.project_id)?;
     let _turn = context.queue.enter(&project.common_dir)?;
     let row = worktree(context, worktree_id)?;
-    write_close_record(context, &project, &row)
+    write_close_record(context, &project, &row).map(|_| ())
 }
 
-/// The caller holds the repository's turn. A folder that Git does not list now gets its record from
-/// a later pass.
+/// The caller holds the repository's turn. The answer is whether it wrote one now. A folder that Git
+/// does not list gets its record from a later pass.
 fn write_close_record(
     context: &GitContext<'_>,
     project: &ProjectRecord,
     row: &WorktreeRecord,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let tasks = context
         .store()?
         .folder_tasks(&row.id)
         .map_err(store_error)?;
     let Some(last) = &tasks.last_closed else {
-        return Ok(());
+        return Ok(false);
     };
     if row.location == Location::Main || tasks.record().is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let listed = read_git_worktrees(context.runner, project.canonical_path.as_path())?;
     let Some(item) = find_listed(context, row, &listed)? else {
-        return Ok(());
+        return Ok(false);
     };
     let record = CloseRecord {
         task_id: last.id.clone(),
@@ -143,7 +148,8 @@ fn write_close_record(
             worktree: &row.id,
             record: &record,
         }])
-        .map_err(store_error)
+        .map_err(store_error)?;
+    Ok(true)
 }
 
 /// The plan by the settings' defaults.
@@ -352,6 +358,11 @@ pub(super) struct CutOff {
 }
 
 impl CutOff {
+    /// Whether the folder still is what that removal had decided on.
+    fn was_of(&self, branch: &Option<String>, head: &Option<String>) -> bool {
+        (&self.branch, &self.head) == (branch, head)
+    }
+
     /// Git may delete `.gitignore` first. What the last check had let go then shows as untracked,
     /// and is no more new than it was.
     fn let_go(&self, path: &[u8]) -> bool {
@@ -584,7 +595,7 @@ fn walk(
     project: &ProjectRecord,
     row: &WorktreeRecord,
     listed: Option<&ListedFolder>,
-    days: u32,
+    rules: Rules,
 ) -> Judged {
     let tasks = context
         .store()
@@ -601,7 +612,7 @@ fn walk(
         tasks: tasks.as_ref().ok(),
         cut_off: cut_off.as_ref(),
         listed,
-        days,
+        rules,
         branch: row.branch.clone(),
         head: row.head.clone(),
         evidence: None,
@@ -625,7 +636,7 @@ fn judge(
     row: &WorktreeRecord,
     days: u32,
 ) -> CleanupFolder {
-    let judged = walk(context, project, row, None, days);
+    let judged = walk(context, project, row, None, Rules::of_the_list(days));
     let kept = judged.kept;
     CleanupFolder {
         worktree_id: row.id.clone(),
@@ -641,16 +652,23 @@ fn judge(
 }
 
 /// The judgement of a removal by the list, in place of the checks of §4.4.5 after the identity.
-/// A reason that stops only the pass lets the caller go on.
+/// A reason that stops only the pass lets everybody else go on.
 pub(super) fn judge_removal(
     context: &GitContext<'_>,
     project: &ProjectRecord,
     row: &WorktreeRecord,
     listed: &ListedFolder,
+    pass: Option<&Watch<'_>>,
 ) -> Result<Evidence, Error> {
-    let judged = walk(context, project, row, Some(listed), 0);
+    let rules = match pass {
+        Some(watch) => Rules::of_the_pass(watch.days_while_automatic()?),
+        None => Rules::of_the_list(0),
+    };
+    let judged = walk(context, project, row, Some(listed), rules);
     match judged.kept {
-        Some(kept) if kept.holds == FolderHold::All => Err(refusal(kept.reason, kept.details)),
+        Some(kept) if pass.is_some() || kept.holds == FolderHold::All => {
+            Err(refusal(kept.reason, kept.details))
+        }
         _ => judged.evidence.ok_or_else(internal),
     }
 }
@@ -881,6 +899,31 @@ fn waiting(tasks: &FolderTasks, days: u32) -> Option<Value> {
         .then(|| json!({"until": timestamp(until), "closed_at": closed_at.map(timestamp)}))
 }
 
+/// For whom the rows from 18 on are read.
+#[derive(Clone, Copy)]
+struct Rules {
+    /// The waiting time of row 23.
+    days: u32,
+    /// The pass has to know how the folder was at the close. The list only says what it knows.
+    needs_record: bool,
+}
+
+impl Rules {
+    fn of_the_list(days: u32) -> Self {
+        Self {
+            days,
+            needs_record: false,
+        }
+    }
+
+    fn of_the_pass(days: u32) -> Self {
+        Self {
+            days,
+            needs_record: true,
+        }
+    }
+}
+
 struct Walk<'a> {
     context: &'a GitContext<'a>,
     project: &'a ProjectRecord,
@@ -889,8 +932,7 @@ struct Walk<'a> {
     cut_off: Option<&'a CutOff>,
     /// What a removal says the list showed. A plan compares Git with the row instead.
     listed: Option<&'a ListedFolder>,
-    /// The waiting time of the automatic pass.
-    days: u32,
+    rules: Rules,
     /// As the row has them, and as Git has them once it was asked.
     branch: Option<String>,
     head: Option<String>,
@@ -947,7 +989,7 @@ impl<'a> Walk<'a> {
         // The removal was already decided, for this very branch and commit.
         if self
             .cut_off
-            .is_some_and(|cut_off| cut_off.branch == self.branch && cut_off.head == self.head)
+            .is_some_and(|cut_off| cut_off.was_of(&self.branch, &self.head))
         {
             return Ok(());
         }
@@ -963,6 +1005,9 @@ impl<'a> Walk<'a> {
                 FolderReason::ChangedSinceClose,
                 json!({"recorded": recorded}),
             ));
+        }
+        if self.rules.needs_record && tasks.record().is_none() {
+            return Err(unread_by_pass(FolderReason::ChangedSinceClose));
         }
         if !published.merged() {
             return Err(keeps_from_pass(
@@ -985,14 +1030,14 @@ impl<'a> Walk<'a> {
                 json!({"code": code}),
             ));
         }
-        match waiting(tasks, self.days) {
+        match waiting(tasks, self.rules.days) {
             Some(details) => Err(keeps_from_pass(FolderReason::Waiting, details)),
             None => Ok(()),
         }
     }
 
     /// Row 20: somebody went on in the folder after the close. Without a record nothing is known of
-    /// that, and the pass, which writes one, does not get here before it has.
+    /// that.
     fn changed_since_record(&self, tasks: &FolderTasks) -> Option<Value> {
         tasks
             .record()
