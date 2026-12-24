@@ -140,7 +140,7 @@ Each runs under the task's lock, in one transaction with its journal row, its re
 | Operation | Who | Checks before admission | What it does |
 | --- | --- | --- | --- |
 | `task.create` | owner, PM, lead | the parent is open and in the project | The task, and its first assignment: a PM's own task is held by that PM for `plan`, a lead's own by that lead for `lead`. The owner's goes to the project's live PM for `plan`, else to its live lead for `lead`, with a notice; with neither it has no holder. A session counts as a PM or lead by its set. |
-| `task.update` | the creator, every role in the chain with purpose `plan` or `lead`, the owner | the task is open | Changes the given fields, adds words. Raising `max_review_rounds` above the policy's is for the PM and the owner only (5.2). |
+| `task.update` | the creator, every role in the chain with purpose `plan` or `lead`, the owner | the task is open | Changes the given fields, adds words. Raising `max_review_rounds` above the policy's is for the PM and the owner only (5.2). A role cannot make a task looser than its step (strictness.md 4, not built yet). |
 | `task.dispatch` | the holder, the owner; with `continues` also the dispatcher of the open assignment it takes over | the task is open; the receiver is live, in this project and fits the purpose; `role_busy`; for `work` with `continues` 2.7; for `review` 5.2. The only exception to the live-receiver check is the return and resume path below. | A new assignment under the caller's and a notice in the receiver's mailbox. Dispatch to a worker or reviewer that completed its assignment uses the return and resume path below. |
 | `agent.start` with `task` | as `task.dispatch` | those of `task.dispatch` and of `agent.start` | The same for a role that does not run yet, written in the admission transaction that creates the role. The first prompt is the text of 2.3, followed by the request's `prompt` when there is one. `work` for a task that has a worktree starts in that worktree (`conflict`, `details.reason: "other_worktree"`). The approvals of control 5 apply as to any start: while one is pending nothing is assigned, and the checks run again at admission. A spawn that fails ends the assignment with `start_failed`, and the caller holds the task again. |
 | `task.return` | the holder | `not_holder`; for `ready` see below | Ends the caller's assignment with `returned` and the result, stores the report, sets `head`, and puts a notice in the dispatcher's mailbox. |
@@ -149,7 +149,7 @@ Each runs under the task's lock, in one transaction with its journal row, its re
 | `task.reassign` | the holder named in `from`, the PM, the owner | the receiver is live and its set fits the purpose | Gives open `plan` and `lead` assignments, the unread mail of `from`, and the open questions of the workers under them (3.6), read or not, to another role or session. The assignments keep their id, and nothing under them changes. Event: the lead itself moves into ADE, and six tasks are in progress under its session. |
 | `task.close`, `task.reopen` | 2.6 | 2.6 | 2.6 |
 
-`task.return` has three results. `ready`: the work is done. `blocked`: it cannot go on without a decision, which `summary` names. `declined`: the role should not have this task, for example because it is another role's. `summary` is at most 2,000 characters; `report` is the full text, at most 256 KiB, stored by the core, so a report does not depend on a file that a worktree's removal deletes.
+`task.return` has three results. `ready`: the work is done. `blocked`: it cannot go on without a decision, which `summary` names. `declined`: the role should not have this task, for example because it is another role's. `summary` is at most 2,000 characters; `report` is the full text, at most 256 KiB, stored by the core, so a report does not depend on a file that a worktree's removal deletes. Not built yet: `not_done` names what was asked and left out, empty when all was done. A `ready` return needs it, with or without a step, unless the client is older ([strictness.md](strictness.md) 6).
 
 Checks for `ready` on a `work` assignment whose task has a worktree:
 
@@ -191,11 +191,13 @@ A role started with `task` gets this prompt in one piece with the values filled 
 You are <role title> in project <project name>. Your task is <KEY>: <title>.
 Read it first: ade task show <KEY>
 [You take over from <role title>, which stopped: <cause>. The folder is as it left it.]
+[The person's own words[, for the whole order this task is a part of]: "<words>"]   (not built yet, strictness.md 5)
 [<note>]
+<the lines for every step>[<the lines of the step in force>]   (not built yet, strictness.md 5)
 Work in this folder. When you are done, commit.
 [Push your branch.]
 [Wait for the quick checks: ade event wait --ci <commit> --handin]
-Then run: ade task return <KEY> --ready --head <commit> --summary "<what changed>" --report <file>
+Then run: ade task return <KEY> --ready --head <commit> --summary "<what changed>" --report <file> [--all-done, or --not-done "<what>: <why>" for each thing left out]
 If you cannot go on, run: ade task return <KEY> --blocked --summary "<what you need decided>"
 [If you need an answer and can go on after it: ade mail send --question --task <KEY> --text-file <file>, then ade event wait. Do not use your own question dialog: nobody may be at your screen.]
 [When the return succeeds, finish this turn.]
@@ -811,6 +813,8 @@ Sometimes no other maker is to be had: the only other subscription is at its lim
 
 The record `TaskSameMaker` keeps who allowed it, why, the makers on both sides, and each account with the reason that ruled it out and until when, if that is known. The reviewer must still be another role than any author. Dispatch, submission and merge check all read this stored record, so a subscription that resets an hour later does not undo a review that was rightly given. It holds for the review it was recorded for; the next dispatch looks again. The policy stays as it is.
 
+Where a step asks for another maker ([strictness.md](strictness.md) 2, not built yet), a role's exception asks the owner first, and the accounts are searched by the makers of the models they give, not of their client.
+
 ### 5.3 The CI receipt
 
 `project.ci` serves the overview. The receipt reader uses the same `gh` program, token rule, remote check and spacing between refreshes (`crates/ade-core/src/ci.rs`), and asks about one exact commit.
@@ -880,7 +884,7 @@ The `integration_head` is the last member's head: the commit the target will be 
 | `files_named` | each | no changed file is missing from the review's report; `not_required` unless the policy asks | `.files` | `unnamed` |
 | `no_attribution` | each | no commit of `base..head` has a `Co-authored-by:` line, a line "Generated with" or "Generated by", the robot emoji, or a `Signed-off-by:` of an AI tool. The check reads the whole message without interpreting Git comment markers. It is `not_required` unless the policy asks. | Git, commit messages | `found`, with the commit in `evidence` |
 
-For a task that offers a report, `review_approved`, `review_independent` and `findings_settled` apply as 2.6 says, and the rest are `not_required`. It is always checked alone. With independence `none` the two review items are `not_required`.
+For a task that offers a report, `review_approved`, `review_independent` and `findings_settled` apply as 2.6 says, and the rest are `not_required`. It is always checked alone. With independence `none` the two review items are `not_required`. With the steps of strictness.md, not built yet, `files_named` is too, since no review names a file; the members of a stack need one target; and each member is judged by its own step.
 
 A stack is how two finished tasks go out with one full run: the second is moved onto the first, CI runs on the second's head, and the target moves once. The second names the first in `stacked_on`, so that its own change is measured from there (1.3). A member's own commit need not have a run of its own. That the first alone was never tested is accepted, because the target never stands there.
 
@@ -918,6 +922,8 @@ One per project, changed with `task.policy.set` by the owner only, whatever the 
 | `refuse_attribution`, `require_files_named` | false |
 
 The defaults are computed when the policy is first read and are stored then, so a later change of accounts does not change a rule silently. A change applies to the next check; receipts stay as they are.
+
+**The step over the policy** ([strictness.md](strictness.md), not built yet). The owner chooses how strictly agents work, for the project, for a branch that tasks are merged into, or for one task. The step then decides `independence`, `max_review_rounds` and whether `ci` and `handin.ci` are waited for. It is stored apart, with who chose it and when, and laid over the policy at each read, for the task that is judged. This record keeps what the owner set by hand. Without a step, as in every project that exists when it is built, the policy holds alone. `task.policy.get` shows the policy with the project's step laid over; `task.policy.set` stores only what differs from that, and a change of one of these fields makes the project's step `own`. A task can name its own `target`; without one it is the parent task's, else the policy's. An inherited step never loosens another branch that a part is merged into (strictness.md 3).
 
 This repository's own policy, as an example:
 
@@ -1207,6 +1213,8 @@ CREATE TABLE task_dispatch_queue (
 CREATE UNIQUE INDEX task_dispatch_queue_active ON task_dispatch_queue(task_id) WHERE state = 'queued';
 ```
 
+`not_done` and the steps come with a migration each (strictness.md 8).
+
 `superseded_at` is set when a valid replacement dispatch supersedes the queued request. The queue index is independent of the assignment indexes. Holder lookup, assignment attempt counts and `role_busy` read the same assignment rows as before.
 
 ### 6.2 Transactions and start-up
@@ -1299,6 +1307,10 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | `review.submit` | O | O | no | O | O | no | no |
 | `review.resolve`, `review.verify_fix`, `review.allow_same_maker`, `merge.approve`, `merge.record` | H | H | no | no | no | no | no |
 | `task.policy.set` | no | no | no | no | no | no | no |
+| `strictness.get` (not built yet) | P | P | P | P | P | P | all |
+| `strictness.set` (not built yet) | P, ask, a branch only | no | no | no | no | no | no |
+| `task.not_done.seen` (not built yet) | no | no | no | no | no | no | no |
+| `strictness.conflict` (not built yet) | P | P | P | P | P | P | no |
 
 In single-agent projects, the mailbox operations reach project-run failure messages only, and waits accept the mailbox condition only.
 
@@ -1307,7 +1319,7 @@ In single-agent projects, the mailbox operations reach project-run failure messa
 - `ade` outside without a session may read and may not write: it has the first row of the table, in every project, and every other operation gives `permission_denied` with `owner_only`. The owner is not asked, because a task needs a holder that can be told about its return.
 - `task.reopen`: for a closed task, H is the last chain.
 - S for `task.reassign` means that `from` is the caller.
-- The policy is the owner's: `task.policy.set` gives every role and session `permission_denied` with `owner_only`.
+- The policy is the owner's: `task.policy.set` gives every role and session `permission_denied` with `owner_only`. So is the step: a PM can only ask for a branch's, in the person's words (strictness.md 4).
 - Operations that start a generation, including `agent.start` with `task` and `task.dispatch` on the return and resume path, keep every approval and consent of control 5. Other task operations ask no approval. Merging is the lead's decision once the receipts are there.
 - The owner's window and phone may call everything except `mail.inbox` and the waits for `mail` and `task`, which need a mailbox.
 
@@ -1753,7 +1765,7 @@ Each command is one operation unless the table says otherwise. The program, `--j
 
 | Command | Operation |
 | --- | --- |
-| `ade task list [--mine] [--closed]`, `ade task show <KEY>`, `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
+| `ade task list [--mine] [--closed]`, `ade task show <KEY>` (not built yet: it also prints `words` and the step, strictness.md 5), `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
 | `ade task create --title --kind [--body <file>] [--words <text> --said-at --source] [--parent <KEY>] [--stacked-on <KEY>] [--key <KEY>]` | `task.create` |
 | `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>` | `task.update` |
 | `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. Shows the queued dispatch id and blocking reason if the return stop or an approval is pending (2.2). `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
@@ -1810,6 +1822,7 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 | «Обзор», the row for the team | as today, with real numbers, at most eight open tasks | `task.list` |
 | «Агенты», a role | its task beside the set and the starter of control 10, and after `worker_ended` or with a `worker_warning` the words for its reason (below), with the time. The role tab's header has the same line, unless it already shows the tab's own wait. A lead or PM without an open wait shows «не слышит сообщения» in both places (3.3), and the tab says under it what to do, except while the agent is at its limit: a message then only meets the limit again. The task shows it under «Путь задачи» | `TaskSummary.holder`, `worker_ended`, `worker_warning`; `deaf` on the terminal |
 | Project «Настройки», new part «Слияние» | the policy as plain choices: who reviews, how many rounds, which checks, the target branch | `task.policy.get`, `task.policy.set` |
+| Overview, not built yet | a row for a return that names something as not done, until the owner has seen it (strictness.md 6) | `TaskSummary.not_done` |
 | «Модели» | 8.2 in place of «Рейтинга пока нет» | `usage.models` |
 
 The owner can answer, write to a role, close, reopen and recall a task, and change the policy. Tasks are created by the PM: the owner says in the PM's chat what is wanted, as today, so there is no form for it (O-5).
