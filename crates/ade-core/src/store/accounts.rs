@@ -195,8 +195,29 @@ impl Store {
                 windows: Vec::new(),
             })
         });
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = &row.account.id;
+        // A save over a test helper's reading that this account row does not hold.
+        for write in crate::probe_writes(id, 0) {
+            let there: Option<String> = tx
+                .query_row(
+                    "SELECT json_extract(reading, '$.read_at') FROM account_readings
+                     WHERE account_id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap_or_default();
+            let seen = row.account.limits.as_ref().map(|one| one.read_at.clone());
+            if there.as_ref() == Some(&write.value) && seen != there {
+                let after = write.at.elapsed().as_micros();
+                let case = &write.case;
+                crate::probe_out(&format!(
+                    "LOST {case} reading, seen {seen:?}, {after} us after"
+                ));
+            }
+        }
         if let Some(reading) = stored {
             let mut history = limit_history(&tx, id)?;
             forecast::sample(&mut history, row.account.limits.as_ref(), &reading);

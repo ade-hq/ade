@@ -143,10 +143,16 @@ impl Manager {
             return;
         };
         self.follow_lines(service, &store);
+        let core = format!("{self:p}");
+        crate::probe_note(&core, "pass begins".into());
         let found = self.at_limit(&store.lock().expect("store poisoned"));
-        let Ok(found) = found else {
-            service.trace("recovery.limit_look_failed");
-            return;
+        let found = match found {
+            Ok(found) => found,
+            Err(cause) => {
+                crate::probe_note(&core, format!("at_limit failed: {cause:?}"));
+                service.trace("recovery.limit_look_failed");
+                return;
+            }
         };
         self.standing
             .roles
@@ -160,14 +166,21 @@ impl Manager {
                 })
             });
         for role in &found {
-            if self.look_at_limit(service, &store, role).is_err() {
+            crate::probe_note(&role.terminal, format!("look: since {}", role.since));
+            if let Err(cause) = self.look_at_limit(service, &store, role) {
+                crate::probe_note(&role.terminal, format!("LOOK FAILED: {cause:?}"));
                 service.trace("recovery.limit_look_failed");
             }
+            let roles = self.standing.roles.lock().expect("standing roles poisoned");
+            let noted = format!("noted: {:?}", roles.get(&role.terminal));
+            drop(roles);
+            crate::probe_note(&role.terminal, noted);
         }
         #[cfg(test)]
         self.standing
             .looks
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::probe_note(&core, "pass ends".into());
     }
 
     fn look_at_limit(
@@ -185,6 +198,7 @@ impl Manager {
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
             (reading, hold.is_some())
         };
+        crate::probe_note(&role.terminal, format!("sees reading {reading:?}"));
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
             let before = one.proved();
@@ -212,6 +226,10 @@ impl Manager {
         }
         if read {
             // Without the lock: a vendor may take seconds, and the tab reads this state.
+            // A look at a limit that is just seconds old has decided to ask, and is slow about it.
+            if crate::probe("late-ask") && now() - role.since < 60_000 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             let _ = service.read_limits_beside_session(&role.account);
             let interval = service.accounts.limits.min_interval_ms;
             self.with_standing(role, |one| one.asked(now(), interval));
@@ -904,6 +922,10 @@ impl Manager {
 /// What the cases read and move instead of waiting for a clock.
 #[cfg(test)]
 impl Manager {
+    pub(crate) fn probe_tag(&self) -> String {
+        format!("{self:p}")
+    }
+
     pub(crate) fn limit_looks(&self) -> u64 {
         self.standing
             .looks

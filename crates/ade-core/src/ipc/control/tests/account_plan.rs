@@ -112,6 +112,11 @@ impl Account {
             "windows": [{"name":window, "used_percent":percent, "resets_at":timestamp(reset),
                          "window_minutes":300, "reached":full}],
         });
+        crate::probe_write(&self.id, 0, "reading", None, &timestamp(at));
+        crate::probe_note(
+            &self.id,
+            format!("HELPER writes the reading {percent}%, {reset}"),
+        );
         core.db().execute(
             "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",

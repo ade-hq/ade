@@ -145,8 +145,11 @@ impl Commands {
 
 /// `has_room_after` for a tab that has had several generations.
 async fn has_room(core: &Core, pair: &Pair, role: &Role, reset: i64) {
+    let _dump = Dump(core, pair, vec![role]);
     let stood = traced(core, STANDS);
     under_lock(core, || {
+        let at = timestamp(now() - 120 * MINUTE);
+        about_to_write(core, role, "$.adapter.binding.state_since", &at);
         let moved = core
             .db()
             .execute(
@@ -156,7 +159,7 @@ async fn has_room(core: &Core, pair: &Pair, role: &Role, reset: i64) {
                 params![
                     role.terminal["id"].as_str(),
                     role.terminal["generation"].as_i64(),
-                    timestamp(now() - 120 * MINUTE)
+                    at
                 ],
             )
             .unwrap();
@@ -187,6 +190,7 @@ async fn held_back(
     role: &Role,
     obstacle: &str,
 ) -> Value {
+    let _dump = Dump(core, pair, vec![role]);
     let until = Instant::now() + BOUND;
     loop {
         let wait = waits(owner, pair, role).await;
@@ -262,6 +266,7 @@ fn episodes(core: &Core, role: &Role) -> i64 {
 /// One value of the generation's stored binding.
 fn bind(core: &Core, role: &Role, path: &str, value: &str) {
     let moved = under_lock(core, || {
+        about_to_write(core, role, &format!("$.adapter.binding.{path}"), value);
         core.db().execute(
             "UPDATE generations SET launch = json_set(launch, ?2, ?3) WHERE terminal_id = ?1",
             params![
