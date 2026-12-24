@@ -589,6 +589,18 @@ function bridge(setup: Setup) {
         last_pass: pass,
       });
     },
+    /** The core's own removal: the folder is gone, or it stays with an error. */
+    ADE_REMOVAL: (entry: Worktrees_CleanupLogEntry) => {
+      setup.log.unshift(entry);
+      const gone = setup.worktrees.find((item) => item.path === entry.path)!;
+      if (entry.outcome === "failed") return;
+      setup.worktrees = setup.worktrees.filter((item) => item !== gone);
+      setup.plan = setup.plan.filter((item) => item.worktree_id !== gone.id);
+      publish("worktree.removed", {
+        worktree_id: gone.id,
+        project_id: gone.project_id,
+      });
+    },
     ADE_GO: () => {
       setup.slow = false;
       go();
@@ -658,6 +670,7 @@ interface Bridge {
   ADE_REQUESTS(op: string): Record<string, unknown>[];
   ADE_CHANGE(worktreeId: string, change: object): void;
   ADE_PASS(pass: Worktrees_CleanupPass, removed: string[]): void;
+  ADE_REMOVAL(entry: Worktrees_CleanupLogEntry): void;
   ADE_GO(): void;
   ADE_DROP(): void;
   ADE_RETURN(): void;
@@ -1132,5 +1145,88 @@ for (const width of [390, 1024, 1200, 1440])
         await expect(listed(page, "card-form")).toHaveCount(0);
         await expect(line).not.toContainText(checkedText[language]);
         await expect(line).toContainText(/\d:\d\d/);
+      });
+
+      test("the open history takes what the core did by itself", async ({
+        page,
+      }, info) => {
+        const say = {
+          ru: {
+            removed: "1,4 ГБ, автоматически",
+            failed: "Удалить не получилось",
+          },
+          en: {
+            removed: "1.4 GB, automatically",
+            failed: "Could not be removed",
+          },
+        }[language];
+        const removal = (entry: Worktrees_CleanupLogEntry) =>
+          page.evaluate(
+            (entry) => (window as unknown as Bridge).ADE_REMOVAL(entry),
+            { ...entry, at: new Date().toISOString() },
+          );
+        await open(page, language, (setup) => {
+          setup.mode = "automatic";
+          setup.log = setup.log.slice(0, 2);
+        });
+        const history = block(page).locator(".wt-cleanup-history");
+        const rows = history.getByRole("listitem");
+        await history.getByText(words[language].history).click();
+        await expect(rows).toHaveCount(2);
+
+        await removal(
+          past(
+            5,
+            "card-form",
+            { kind: "automatic" },
+            {
+              task_ids: [taskId(1)],
+              freed_bytes: 1_400_000_000,
+            },
+          ),
+        );
+        await expect(rows).toHaveCount(3);
+        await expect(rows.first()).toContainText("card-form");
+        await expect(rows.first()).toContainText(say.removed);
+        await expect(ownRow(page, "card-form")).toHaveCount(0);
+        await history.evaluate((node) =>
+          node.scrollIntoView({ block: "start" }),
+        );
+        await insideWindow(page, history);
+        await page.evaluate(() => document.fonts.ready);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-547-removed-by-itself-${language}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+
+        // The folder stays, so only the end of the pass tells of this one.
+        await removal(
+          past(
+            6,
+            "mail-receipts",
+            { kind: "automatic" },
+            {
+              outcome: "failed",
+              code: "git_failed",
+            },
+          ),
+        );
+        await page.evaluate(
+          (pass) => (window as unknown as Bridge).ADE_PASS(pass, []),
+          {
+            at: new Date().toISOString(),
+            mode: "automatic",
+            removed: 1,
+            freed_bytes: 1_400_000_000,
+            removable: 0,
+            kept: { removal_failed: 1 },
+          } satisfies Worktrees_CleanupPass,
+        );
+        await expect(rows).toHaveCount(4);
+        await expect(rows.first()).toContainText("mail-receipts");
+        await expect(rows.first()).toContainText(say.failed);
+        await expect(ownRow(page, "mail-receipts")).toHaveCount(1);
       });
     });

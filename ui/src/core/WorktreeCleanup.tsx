@@ -501,7 +501,7 @@ function History(props: {
   core: CoreActions;
   projectId: string;
   names: CleanupNames;
-  /** Changes when a folder may have gone. */
+  /** Changes when there may be a new removal. */
   version: string;
 }) {
   const [open, setOpen] = createSignal(false);
@@ -615,6 +615,8 @@ function CleanupBlock(props: CleanupProps) {
     [
       props.listed,
       cleanup.runs(),
+      // A folder that it could not remove stays in the list below.
+      props.core.cleanupPass(props.projectId)?.at,
       ...(props.core.worktrees(props.projectId) ?? []).map((item) => item.id),
     ].join();
   return (
