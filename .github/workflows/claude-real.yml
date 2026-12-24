@@ -1,0 +1,181 @@
+name: real claude
+
+# ADE-715: the official Claude Code builds, started by ADE's own adapter, stopped at a usage limit
+# and moved to the project's second account. The service they talk to is a stand-in inside the case
+# file, `api.anthropic.com` on loopback, and the sign-in is a made-up word, so there is no account,
+# no key and nothing to pay. The certificate is made in the run, trusted by this machine only and
+# kept nowhere. The network is used for the downloads and the build; the cases themselves run in a
+# network namespace that has only loopback, inside a delegated unit of the user's systemd, where the
+# core can prove that a process tree is gone. Not part of the merge gate.
+#
+# A PROBE BRANCH, never merged: it shows what the core does today, at the commit it starts from.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-715-stand"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-real-claude-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  real-claude:
+    name: Claude Code ${{ matrix.version }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The digests of linux-x64 in the manifest.json of the vendor's own release.
+        include:
+          - version: "2.1.357"
+            sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
+          - version: "2.1.358"
+            sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Download the official build and check its hash
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          url=https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude
+          mkdir "$RUNNER_TEMP/claude"
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' "$url" -o "$RUNNER_TEMP/claude/claude" || {
+            echo "::error title=Download failed::$url could not be fetched. Nothing about ADE or Claude Code was checked."
+            exit 1
+          }
+          echo "$SHA256  $RUNNER_TEMP/claude/claude" | sha256sum --check --strict
+          chmod 755 "$RUNNER_TEMP/claude/claude"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 5
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # Restored here and saved only by gate.yml on main (see there).
+      - name: Name the package cache entry
+        id: packages
+        timeout-minutes: 1
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key build user-bus
+
+      - name: Restore the Ubuntu packages
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+
+      - name: Install pinned Bun, the build libraries and a user bus
+        timeout-minutes: 10
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build user-bus
+
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - name: Install locked dependencies and build the web assets
+        timeout-minutes: 5
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Build the core and the cases
+        timeout-minutes: 20
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test claude_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cases=$(jq -r 'select(.target.name? == "claude_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          [[ -x $cases ]]
+          echo "CASES=$cases" >> "$GITHUB_ENV"
+
+      # Claude Code reads the system's own store, and ADE's reading of the limits passes the client
+      # no variable that could name a certificate. The authority may sign for this one name only,
+      # and its key is gone before anything uses it.
+      - name: Make the stand-in's certificate for this run
+        timeout-minutes: 1
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/stand-in"
+          cd "$RUNNER_TEMP/stand-in"
+          cat > request.cnf <<'EOC'
+          [req]
+          prompt = no
+          distinguished_name = name
+          x509_extensions = authority
+          [name]
+          CN = stand-in of one CI run
+          [authority]
+          basicConstraints = critical, CA:TRUE, pathlen:0
+          keyUsage = critical, keyCertSign
+          subjectKeyIdentifier = hash
+          nameConstraints = critical, permitted;DNS:api.anthropic.com
+          [server]
+          basicConstraints = critical, CA:FALSE
+          keyUsage = critical, digitalSignature
+          extendedKeyUsage = serverAuth
+          subjectAltName = DNS:api.anthropic.com
+          EOC
+          curve=(-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -config request.cnf)
+          openssl req -x509 "${curve[@]}" -days 2 -keyout authority.key -out authority.crt
+          openssl req -new "${curve[@]}" -subj '/CN=api.anthropic.com' -keyout server.key -out server.csr
+          openssl x509 -req -in server.csr -CA authority.crt -CAkey authority.key -CAcreateserial -days 2 \
+            -extfile request.cnf -extensions server -outform DER -out certificate.der
+          openssl pkcs8 -topk8 -nocrypt -in server.key -outform DER -out key.der
+          rm authority.key server.key server.csr
+          sudo install -m 644 authority.crt /usr/local/share/ca-certificates/stand-in.crt
+          sudo update-ca-certificates
+          { cat /etc/hosts; echo '127.0.0.1 api.anthropic.com'; } > hosts
+          chmod 644 hosts
+
+      - name: Run the cases without a network
+        timeout-minutes: 10
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
+          cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
+          set -euo pipefail
+          if curl --silent --max-time 5 https://github.com > /dev/null; then
+            echo '::error title=Wrong setup::the cases can reach the network'
+            exit 1
+          fi
+          where=$(getent ahosts api.anthropic.com | cut -d' ' -f1 | sort -u)
+          [[ $where == 127.0.0.1 ]] || { echo "::error title=Wrong setup::the service is at $where"; exit 1; }
+          have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_CLAUDE" --version)
+          echo "the build says: $have"
+          [[ $have == "$VERSION (Claude Code)" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
+          cd crates/ade-core
+          # A case that is not built or not marked any more must not pass for one that ran.
+          found=$("$CASES" --ignored --list | grep -c ': test$') || true
+          [[ $found == 1 ]] || { echo "::error title=Wrong cases::$found cases found, 1 belongs here"; exit 1; }
+          "$CASES" --ignored --nocapture --test-threads=1
+          EOS
+          runtime="/run/user/$(id -u)"
+          # In the namespaces alone: the service's name leads to loopback, and its port is free to use.
+          sudo unshare --net --mount -- bash -c '
+            set -e
+            ip link set lo up
+            echo 443 > /proc/sys/net/ipv4/ip_unprivileged_port_start
+            mount --bind "$1" /etc/hosts
+            exec sudo -u "$0" -- env "${@:2}"' "$(id -un)" "$RUNNER_TEMP/stand-in/hosts" \
+            HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+            CASES="$CASES" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CLAUDE="$RUNNER_TEMP/claude/claude" \
+            ADE_STAND_IN="$RUNNER_TEMP/stand-in" \
+            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+            bash "$RUNNER_TEMP/cases.sh"
