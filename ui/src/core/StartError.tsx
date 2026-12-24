@@ -1,6 +1,10 @@
 // The error of a start. When the account the person chose cannot start, or it changed since the form
 // showed it, nothing has started, and the person decides what to do (accounts.md 3.4).
+import type { JSX } from "@solidjs/web";
 import { createEffect, Show } from "solid-js";
+import { accountErrorText } from "../accounts/errors";
+import { refusedCeiling, standingCeiling } from "../accounts/unmeasured";
+import type { AccountActions } from "../data/projects-source";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
 import { overloadedText, planRefusalText, slowedText } from "./holds";
@@ -16,7 +20,13 @@ import {
   namedArgs,
   type AttemptedLaunch,
 } from "./launch-account";
-import { ErrorMessage, type AnswerView } from "./parts";
+import {
+  ActionError,
+  ErrorMessage,
+  createAction,
+  useCore,
+  type AnswerView,
+} from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.core.launchAccount;
@@ -32,6 +42,7 @@ function LaunchRefusal(props: {
   byPlan: (plan: ByPlan) => void;
   place?: AnswerView["place"];
   onPlanOffered?: (offered: boolean) => void;
+  children?: JSX.Element;
 }) {
   const name = (id: string) => accountName(props.controls.accounts(), id);
   /** The person had gone back to the plan, and it gives another account by now. */
@@ -100,6 +111,7 @@ function LaunchRefusal(props: {
       ref={(element) => props.place?.(element)}
     >
       <p>{props.line}</p>
+      {props.children}
       <Show
         when={next()}
         fallback={
@@ -155,6 +167,31 @@ function LaunchRefusal(props: {
 
 type ByPlan = { by_plan: true; expect_account_id: string };
 
+/** Takes off a ceiling that nothing can check; the person then starts again. */
+function RemoveCeiling(props: { accounts: AccountActions; accountId: string }) {
+  const action = createAction(useCore());
+  return (
+    <>
+      <button
+        type="button"
+        class="quiet"
+        disabled={action.running()}
+        onClick={() =>
+          void action.run(() =>
+            props.accounts.update({
+              account_id: props.accountId,
+              limit_ceiling_percent: null,
+            }),
+          )
+        }
+      >
+        {strings.accounts.unmeasured.remove}
+      </button>
+      <ActionError action={action} texts={accountErrorText} />
+    </>
+  );
+}
+
 /** The error of a start or a relaunch: a refusal about its account offers what to do. */
 export function StartError(props: {
   controls: ProjectTerminalActions;
@@ -171,6 +208,25 @@ export function StartError(props: {
 }) {
   const attempted = () =>
     props.byPlan ? props.attempted : props.controls.attemptedLaunch();
+  const listed = () => props.controls.accounts()?.list() ?? [];
+  /** The account whose ceiling, which nothing can check, refused this start and still stands. */
+  const ceilingHeld = () => {
+    const { account_id, reason } = details(props.error);
+    if (reason !== "ceiling_unknown") return undefined;
+    const account = listed().find((each) => each.id === account_id);
+    return standingCeiling(account) === null ? undefined : account?.id;
+  };
+  const remedy = () => (
+    <Show when={ceilingHeld()}>
+      {(id) => (
+        <Show when={props.controls.accounts()}>
+          {(accounts) => (
+            <RemoveCeiling accounts={accounts()} accountId={id()} />
+          )}
+        </Show>
+      )}
+    </Show>
+  );
   /** A refusal stops nothing, so the role's earlier agent may still work. */
   const running = () => {
     const launch = attempted();
@@ -195,14 +251,17 @@ export function StartError(props: {
       (id) => accountName(props.controls.accounts(), id),
       running(),
       replacing(),
+      (id) => listed().find((account) => account.id === id)?.client,
     );
   const texts: ErrorTexts = (code, details) =>
+    refusedCeiling(code, details, listed()) ??
     // A note says by itself that the earlier agent works on.
     (running() && !props.note
       ? (overloadedText(code, details, true, replacing()) ??
         slowedText(code, details, true, replacing()) ??
         planRefusalText(code, details, true, replacing()))
-      : undefined) ?? props.texts?.(code, details);
+      : undefined) ??
+    props.texts?.(code, details);
   const again = (plan: ByPlan) => {
     if (props.byPlan) {
       props.byPlan(plan);
@@ -233,7 +292,9 @@ export function StartError(props: {
           texts={texts}
           note={props.note}
           place={props.place}
-        />
+        >
+          {remedy()}
+        </ErrorMessage>
       }
     >
       {(words) => (
@@ -245,7 +306,9 @@ export function StartError(props: {
           byPlan={again}
           place={props.place}
           onPlanOffered={props.onPlanOffered}
-        />
+        >
+          {remedy()}
+        </LaunchRefusal>
       )}
     </Show>
   );

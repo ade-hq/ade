@@ -28,6 +28,12 @@ import {
   roleTitle,
   usePlanPreview,
 } from "./AccountPlanStatus";
+import {
+  notStopped,
+  unmeasured,
+  unmeasuredName,
+  zeroLimitNote,
+} from "./unmeasured";
 
 const text = strings.accounts.plan;
 const empty: Plan = { auto_move: false, allowed: [], overflow: [] };
@@ -325,6 +331,23 @@ export function AccountPlanEditor(props: {
     return reason ? planReason(reason, client) : undefined;
   }
 
+  /** The clients of the accounts that the draft takes out of the plan and adehq cannot stop. */
+  const removedRunning = () => {
+    const before = saved()?.plan;
+    const after = draft()?.plan;
+    if (!before || !after) return [];
+    const kept = new Set(
+      [...after.allowed, ...after.overflow].map((row) => row.account_id),
+    );
+    const names = [...before.allowed, ...before.overflow]
+      .filter((row) => !kept.has(row.account_id))
+      .flatMap((row) => {
+        const client = account(row.account_id)?.client ?? row.client;
+        return client && notStopped(client) ? [unmeasuredName(client)] : [];
+      });
+    return [...new Set(names)];
+  };
+
   function List(list: { pool: Pool; label: string }) {
     const [candidate, setCandidate] = createSignal("");
     const ids = () => plan()[list.pool].map((row) => row.account_id);
@@ -353,6 +376,24 @@ export function AccountPlanEditor(props: {
                     (window.window_minutes === null &&
                       window.name === "five_hour"),
                 );
+              const held = () => {
+                const kind = client();
+                return kind
+                  ? {
+                      client: kind,
+                      kind: account(id)?.kind ?? ("subscription" as const),
+                    }
+                  : undefined;
+              };
+              const zeroNote = () => {
+                const row = primary();
+                const one = held();
+                return one &&
+                  (row?.limit_share_percent === 0 ||
+                    row?.five_hour_share_percent === 0)
+                  ? zeroLimitNote([one])
+                  : null;
+              };
               const projected = () => status(id);
               const reason = () => rowStatus(id, projected());
               const editing = () => !!draft() && !action.running();
@@ -469,6 +510,22 @@ export function AccountPlanEditor(props: {
                   </div>
                   <Show when={reason()}>
                     {(why) => <p class="muted">{why()}</p>}
+                  </Show>
+                  <Show
+                    when={
+                      held()?.client === "antigravity" &&
+                      held()?.kind === "subscription"
+                    }
+                  >
+                    <p class="muted">
+                      {strings.accounts.antigravityStop.ceiling}
+                    </p>
+                  </Show>
+                  <Show when={primary() && unmeasured(held())}>
+                    <p class="muted">{strings.accounts.unmeasured.row}</p>
+                  </Show>
+                  <Show when={zeroNote()}>
+                    {(note) => <p class="muted">{note()}</p>}
                   </Show>
                   <Show when={primary()}>
                     {(row) => (
@@ -601,6 +658,15 @@ export function AccountPlanEditor(props: {
                         >
                           {(gate) => <PlanGate value={gate} />}
                         </For>
+                        <Show when={unmeasured(held()) && held()}>
+                          {(one) => (
+                            <p class="muted">
+                              {strings.accounts.unmeasured.maximum(
+                                unmeasuredName(one().client),
+                              )}
+                            </p>
+                          )}
+                        </Show>
                       </>
                     )}
                   </Show>
@@ -713,6 +779,13 @@ export function AccountPlanEditor(props: {
                 </Show>
                 <List pool="allowed" label={text.primary} />
                 <List pool="overflow" label={text.overflow} />
+                <For each={removedRunning()}>
+                  {(name) => (
+                    <p class="muted" role="status">
+                      {strings.accounts.unmeasured.removed(name)}
+                    </p>
+                  )}
+                </For>
                 <Show when={projectId()}>
                   <details class="account-plan-preview">
                     <summary>{text.advanced}</summary>

@@ -6394,6 +6394,39 @@ export const ru: typeof en = {
         "Настройки изменились. Просмотрите файлы ещё раз перед подтверждением.",
       failed: "Не удалось подготовить изменение.",
     },
+    /** ADE-730: Qwen Code and OpenCode subscriptions, whose use is never measured. */
+    unmeasured: {
+      note: (client: string) =>
+        `${appName} не может измерить расход подписки ${client}, поэтому потолка здесь нет.`,
+      pause: "Пауза: не запускать новые сессии.",
+      pauseNote: `Работающего агента ${appName} не остановит.`,
+      standing: (percent: number) =>
+        `Стоит потолок ${percentOf(percent)}. Проверить его нельзя, поэтому новые сессии не запускаются.`,
+      remove: "Убрать потолок",
+      refused: (percent: number, client: string) =>
+        `На аккаунте стоит потолок ${percentOf(percent)}, а расход ${client} ${appName} измерить не может: новые сессии не запускаются.`,
+      reason: (client: string) =>
+        `на нём стоит потолок, а расход ${client} ${appName} измерить не может`,
+      ceiling: (percent: number) =>
+        `Потолок ${percentOf(percent)}: расход не измерить, новые сессии не запускаются`,
+      startReason: "на нём стоит потолок, который нечем проверить",
+      notSet: "Потолок здесь задать нельзя, только паузу.",
+      leftOut: (names: string) =>
+        `Предел не учитывает: ${names}. Расход Qwen Code и OpenCode ${appName} измерить не может и сам эти аккаунты не выбирает.`,
+      row: `Предел проекта этот аккаунт не учитывает. Сам ${appName} его не выбирает.`,
+      notCounted: "не учитывается",
+      maximum: (client: string) =>
+        `Максимум на этом аккаунте не проверяется: расход ${client} не измерить.`,
+      zero: (clients: readonly string[]) =>
+        `Предел ${percentOf(0)} не остановит работающего агента ${[clients.slice(0, -1).join(", "), ...clients.slice(-1)].filter(Boolean).join(" или ")}. Остановите его сами.`,
+      removed: (client: string) =>
+        `Работающего агента ${client} ${appName} не остановит, когда вы уберёте его аккаунт из плана. Остановите его сами.`,
+    },
+    /** ADE-730, until ADE-733: a running Antigravity agent is not stopped at a limit. */
+    antigravityStop: {
+      ceiling: `Когда расход подписки доходит до потолка, ${appName} не запускает на ней новые сессии. Работающего агента Antigravity ${appName} пока не останавливает, и тот может тратить дальше. Остановите его сами.`,
+      limit: `Исключение: работающего агента Antigravity на этом пределе ${appName} пока не останавливает. Остановите его сами.`,
+    },
     ceiling: {
       title: "Потолок подписки",
       percent: "Потолок подписки (%)",

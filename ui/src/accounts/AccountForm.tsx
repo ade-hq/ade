@@ -15,6 +15,8 @@ import type {
 import { ActionError, Progress, createAction } from "../core/parts";
 import { strings } from "../strings";
 import { accountErrorText } from "./errors";
+import { UnmeasuredCeiling } from "./UnmeasuredCeiling";
+import { unmeasured } from "./unmeasured";
 
 const text = strings.accounts;
 const form = text.form;
@@ -389,22 +391,41 @@ export function AccountForm(props: {
         />
         <p class="muted">{form.overageNote}</p>
         <Show when={existing}>
-          <label>
-            {text.ceiling.percent}
-            <input
-              type="number"
-              min="0"
-              max="100"
-              step="1"
-              value={ceiling()}
-              placeholder={text.ceiling.none}
+          <Show
+            when={unmeasured({ client: props.client, kind: kind() })}
+            fallback={
+              <>
+                <label>
+                  {text.ceiling.percent}
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={ceiling()}
+                    placeholder={text.ceiling.none}
+                    disabled={action.running()}
+                    onInput={(event) => setCeiling(event.currentTarget.value)}
+                  />
+                </label>
+                <p class="muted">
+                  {text.ceiling.hint}{" "}
+                  {props.client === "antigravity"
+                    ? text.antigravityStop.ceiling
+                    : text.ceiling.note}
+                </p>
+              </>
+            }
+          >
+            <UnmeasuredCeiling
+              client={props.client}
+              standing={Number(ceiling()) > 0 ? Number(ceiling()) : null}
+              paused={ceiling() === "0"}
               disabled={action.running()}
-              onInput={(event) => setCeiling(event.currentTarget.value)}
+              pause={(on) => setCeiling(on ? "0" : "")}
+              remove={() => setCeiling("")}
             />
-          </label>
-          <p class="muted">
-            {text.ceiling.hint} {text.ceiling.note}
-          </p>
+          </Show>
         </Show>
         <Show
           when={

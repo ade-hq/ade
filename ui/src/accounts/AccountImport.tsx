@@ -26,6 +26,8 @@ import type {
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
 import { PercentField } from "./AccountPlanEditor";
+import { UnmeasuredCeiling } from "./UnmeasuredCeiling";
+import { unmeasured } from "./unmeasured";
 import { pickJsonFile } from "./folderPicker";
 
 const text = strings.accounts.importRouter;
@@ -904,6 +906,8 @@ function pinStatus(
 
 function ImportPlan(props: {
   accountLabel: (source: string) => string;
+  /** The source account is one whose use is never measured. */
+  never: (source: string) => boolean;
   plan: NonNullable<Pin["plan"]>;
   currentShare: number | null;
   willSave: boolean;
@@ -1046,6 +1050,9 @@ function ImportPlan(props: {
                   })
                 }
               />
+              <Show when={props.never(quota.source_id)}>
+                <p class="muted">{strings.accounts.unmeasured.row}</p>
+              </Show>
             </div>
           );
         }}
@@ -1113,6 +1120,13 @@ export function AccountImport(props: { actions: AccountActions }) {
     preview()?.not_imported.filter((field) => !inert().includes(field)) ?? [];
   const accountLabel = (source: string) =>
     accountsBySource().get(source)?.label || source;
+  const never = (source: string) => {
+    const row = accountsBySource().get(source);
+    return (
+      !!row?.client &&
+      unmeasured({ client: row.client, kind: row.kind ?? "subscription" })
+    );
+  };
   /** The differences that still wait for an answer; the import cannot be confirmed before. */
   const unanswered = createMemo(() => {
     const roles = preview()?.roles.filter((row, index) => {
@@ -1498,6 +1512,15 @@ export function AccountImport(props: { actions: AccountActions }) {
                       <For each={result().accounts}>
                         {(row, index) => {
                           const picked = () => choices().accounts?.[index()];
+                          /** The client, where the use of its subscriptions is never measured. */
+                          const neverMeasured = () =>
+                            row.client &&
+                            unmeasured({
+                              client: row.client,
+                              kind: "subscription",
+                            })
+                              ? row.client
+                              : undefined;
                           return (
                             <article class="import-row">
                               <h4>
@@ -1662,32 +1685,60 @@ export function AccountImport(props: { actions: AccountActions }) {
                                       "subscription"
                                     }
                                   >
-                                    <label>
-                                      {text.ceiling}
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        max="100"
-                                        step="1"
-                                        value={picked()?.ceiling ?? ""}
-                                        onInput={(event) =>
-                                          account(index(), {
-                                            ceiling:
-                                              event.currentTarget.value === ""
-                                                ? null
-                                                : event.currentTarget
-                                                    .valueAsNumber,
-                                          })
-                                        }
-                                      />
-                                    </label>
+                                    <Show
+                                      when={neverMeasured()}
+                                      fallback={
+                                        <label>
+                                          {text.ceiling}
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            max="100"
+                                            step="1"
+                                            value={picked()?.ceiling ?? ""}
+                                            onInput={(event) =>
+                                              account(index(), {
+                                                ceiling:
+                                                  event.currentTarget.value ===
+                                                  ""
+                                                    ? null
+                                                    : event.currentTarget
+                                                        .valueAsNumber,
+                                              })
+                                            }
+                                          />
+                                        </label>
+                                      }
+                                    >
+                                      {(client) => (
+                                        <UnmeasuredCeiling
+                                          client={client()}
+                                          standing={
+                                            picked()?.ceiling == null
+                                              ? row.current_ceiling || null
+                                              : null
+                                          }
+                                          paused={picked()?.ceiling === 0}
+                                          pause={(on) =>
+                                            account(index(), {
+                                              ceiling: on ? 0 : null,
+                                            })
+                                          }
+                                        />
+                                      )}
+                                    </Show>
                                     <p>
                                       {text.change(
                                         percentage(row.current_ceiling),
                                         percentage(row.ceiling),
                                       )}
                                     </p>
-                                    <Show when={row.switch_ceiling != null}>
+                                    <Show
+                                      when={
+                                        row.switch_ceiling != null &&
+                                        !neverMeasured()
+                                      }
+                                    >
                                       <p>
                                         {text.ceilingHint(
                                           row.switch_ceiling ?? 0,
@@ -1870,6 +1921,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                                   {(plan) => (
                                     <ImportPlan
                                       accountLabel={accountLabel}
+                                      never={never}
                                       plan={plan()}
                                       currentShare={row.current_share}
                                       willSave={status() === "pinUpdate"}
