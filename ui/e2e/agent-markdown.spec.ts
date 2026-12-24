@@ -1348,3 +1348,112 @@ test(
     expect(await places(dialogue)).toEqual(before);
   },
 );
+
+const shortReply = {
+  text: `Правка готова: [отчёт о проверке](${steps}) лежит рядом с ней.\n\nПод ссылкой идут строки ответа, которые читают дальше.\n\nПоследний абзац этого ответа.`,
+};
+
+// Chromium: the mouse decides. 1024, the width that has no other frame.
+test(
+  "Esc closes an address that the mouse alone opened, and no other Esc is lost (ADE-726)",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    const dialogue = await openDialogue(page, "ru", 1024, [
+      shortReply,
+      nextReply,
+    ]);
+    const link = dialogue.getByRole("link", {
+      name: "отчёт о проверке",
+      exact: true,
+    });
+    const address = page.locator(
+      `[id="${await link.getAttribute("aria-describedby")}"]`,
+    );
+    await page.evaluate(() => {
+      const heard: string[] = [];
+      Object.assign(window, { ADE_HEARD: heard });
+      window.addEventListener("keydown", (event) => heard.push(event.key));
+    });
+    const heard = () =>
+      page.evaluate(
+        () => (window as unknown as { ADE_HEARD: string[] }).ADE_HEARD,
+      );
+    await link.hover();
+    await expect(address).toBeVisible();
+    await expect(link).not.toBeFocused();
+    await shot(page, { path: info.outputPath("ade-726-hover-ru-1024.png") });
+
+    await page.keyboard.press("Escape");
+    await expect(address).toBeHidden();
+    expect(await heard()).toEqual([]);
+    // It stays closed under the mouse, and the next key is the page's again.
+    const box = (await link.boundingBox())!;
+    await page.mouse.move(box.x + 6, box.y + box.height / 2, { steps: 4 });
+    await page.keyboard.press("Escape");
+    await expect(address).toBeHidden();
+    expect(await heard()).toEqual(["Escape"]);
+
+    await page.mouse.move(0, 0);
+    await link.hover();
+    await expect(address).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(address).toBeHidden();
+  },
+);
+
+// WebKit: which text a selection gives to be copied is the engine's own work,
+// and this is the engine of the window on Linux and Mac.
+test(
+  "a drag under an open address selects the text there without the address (ADE-726)",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const dialogue = await openDialogue(page, "ru", 1024, [shortReply]);
+    const link = dialogue.getByRole("link", {
+      name: "отчёт о проверке",
+      exact: true,
+    });
+    const address = page.locator(
+      `[id="${await link.getAttribute("aria-describedby")}"]`,
+    );
+    const selected = () => page.evaluate(() => String(document.getSelection()));
+    const passage = /лежит рядом с ней\.\s+Под ссылкой/;
+
+    // The key's focus opens the address before the mouse is anywhere near.
+    await link.focus();
+    await expect(address).toBeVisible();
+    const over = (await address.boundingBox())!;
+    const line = (await dialogue.getByText(/^Под ссылкой/).boundingBox())!;
+    const under = { x: over.x + 40, y: line.y + line.height / 2 };
+    expect(under.y).toBeGreaterThan(over.y);
+    expect(under.y).toBeLessThan(over.y + over.height);
+    // The site's name after the link opens the address too, and a press there
+    // selects text, where one on the link would drag the link.
+    const name = (await dialogue
+      .locator(".dialogue-link-target")
+      .boundingBox())!;
+    const site = { x: name.x + name.width / 2, y: name.y + name.height / 2 };
+
+    await page.mouse.move(under.x, under.y);
+    await expect(address).toBeVisible();
+    await page.mouse.down();
+    await page.mouse.move(site.x, site.y, { steps: 8 });
+    await page.mouse.up();
+    await expect(address).toBeVisible();
+    const up = await selected();
+    expect(up).toMatch(passage);
+    expect(up).not.toContain("https://");
+    await page.mouse.move(0, 0);
+    await expect(address).toBeHidden();
+    expect(await selected()).toBe(up);
+
+    await page.evaluate(() => document.getSelection()?.removeAllRanges());
+    await page.mouse.move(site.x, site.y);
+    await expect(address).toBeVisible();
+    await page.mouse.down();
+    await page.mouse.move(under.x, under.y, { steps: 8 });
+    await page.mouse.up();
+    const down = await selected();
+    expect(down).toMatch(passage);
+    expect(down).not.toContain("https://");
+  },
+);

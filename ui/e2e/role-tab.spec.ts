@@ -5247,7 +5247,8 @@ for (const field of ["effort", "refresh button"] as const)
 
       const going = effortless
         ? form.getByRole("combobox", { name: "Усилие", exact: true })
-        : form.getByRole("button", { name: "Обновить", exact: true });
+        : // While it refreshes, it goes by the other name.
+          form.getByRole("button", { name: /^(Обновить|Обновляем…)$/ });
       if (effortless) {
         // The model takes no effort, and the one it was started with is let go.
         await expect(going).toHaveText("Максимальное");
@@ -5299,6 +5300,7 @@ for (const field of ["effort", "refresh button"] as const)
         await answerWith(page, "account.model_options_refresh", unread(false));
         await going.click();
         await expect(going).toHaveAttribute("aria-disabled", "true");
+        await expect(going).toHaveText("Обновить");
       }
       await expect(going).toBeFocused();
       const moved = await pressInPlace(page, fresh);
@@ -5341,7 +5343,10 @@ test(
       .click();
     const form = header.getByRole("form", { name: "Заменить агента" });
     const time = form.getByText(/^Список на /);
-    const refresh = form.getByRole("button", { name: "Обновить", exact: true });
+    // While it refreshes, it goes by the other name.
+    const refresh = form.getByRole("button", {
+      name: /^(Обновить|Обновляем…)$/,
+    });
     await expect(refresh).toBeVisible();
     const before = (await time.textContent())!;
 
