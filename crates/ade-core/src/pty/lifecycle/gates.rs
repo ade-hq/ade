@@ -140,7 +140,7 @@ enum Decision {
     Stop(Option<gate::Check>, Option<String>, bool, bool),
 }
 
-/// Whether an agent over these bounds may have one more turn, to read what its command brought.
+/// Whether an agent over these bounds may have another turn, to read what its command brought.
 /// Every bound here is a part of a subscription. One that is set in money belongs on the other side,
 /// and so does the vendor's own limit, where no turn can run.
 fn allows_a_turn(checks: &[gate::Check]) -> bool {
@@ -155,7 +155,7 @@ fn allows_a_turn(checks: &[gate::Check]) -> bool {
 }
 
 /// Since when a command of the agent's own runs that a stop or a return of the core's may wait for:
-/// the wait ends with one more turn, so only on an account where that costs no money.
+/// each wait ends with another turn, so only on an account where that costs no money.
 fn free_command(
     service: &Service,
     process: &Running,

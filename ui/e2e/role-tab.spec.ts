@@ -2717,7 +2717,7 @@ test.describe("limit gates", () => {
     browserName,
   }) => {
     test.skip(browserName !== "webkit", "one engine draws the long line");
-    await page.clock.setFixedTime(now);
+    await page.clock.install({ time: Date.parse("2026-12-10T10:49:30.000Z") });
     await page.setViewportSize({ width: 390, height: 844 });
     await addCoreBridge(page, coreBridge, {
       project,
@@ -2739,12 +2739,16 @@ test.describe("limit gates", () => {
       `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
-    await expect(header.locator(".role-tab-gate")).toHaveText(
+    const line = header.locator(".role-tab-gate");
+    await expect(line).toHaveText(
       "Потолок 90% достигнут, сброс в 14:00. Агент ждёт свою фоновую команду, adehq остановит его не позже 10:50.",
     );
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(390);
+    // The core has sent nothing new when the time is over.
+    await page.clock.fastForward("01:00");
+    await expect(line).toHaveText("Потолок 90% достигнут, сброс в 14:00");
   });
 
   for (const width of [390, 1440]) {

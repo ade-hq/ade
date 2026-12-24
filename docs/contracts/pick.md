@@ -258,8 +258,8 @@ third one.
 - When neither pair belongs to that client, the agent stays. Event: it worked in Codex for a while, a
   second Claude account brought its own model back, and then the Codex account resets.
 - Only an agent that ran on that account without a model goes back by the table then.
-- While a command of the agent's own runs (control.md 7.1), the return waits, at most 60 minutes, and
-  keeps its one chance. The agent's next turn is then on the account it runs on now, so this holds
+- While a command of the agent's own runs (control.md 7.1), the return waits, at most 60 minutes for each
+  command, and keeps its one chance. The agent's next turn is then on the account it runs on now, so this holds
   only where that one is non-metered (accounts.md 1.4).
 
 **In the history.** A decision that gives the agent another pair than its own has `own`: that pair as
