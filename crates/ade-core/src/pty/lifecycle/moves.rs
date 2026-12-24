@@ -2255,7 +2255,7 @@ impl Run {
                 resume: Some(&binding),
                 gated: !rollback || self.unattended_pick(),
                 codex_rights: if rollback {
-                    self.codex_rights.source.as_ref()
+                    self.codex_rights.target.as_ref()
                 } else {
                     self.codex_rights.target.as_ref()
                 },
