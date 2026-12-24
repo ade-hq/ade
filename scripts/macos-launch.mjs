@@ -1748,8 +1748,55 @@ try {
     // that a program gave it, with the system's title bar as well (ADE-653).
     window = await settled(pid, "the window does not rest", () => true);
     const covers = (now) => boundsOf(now) === boundsOf(screen);
+    // PROBE ADE-633, not for main: the bar in quick pictures while the window
+    // goes into full screen and out of it, and the mouse at the upper edge.
+    const strip = async (name) => {
+      const end = Date.now() + 3_000;
+      const times = [];
+      while (Date.now() < end) {
+        const at = Date.now();
+        const file = `strip-${name}-${String(times.length).padStart(2, "0")}.png`;
+        await run("/usr/sbin/screencapture", [
+          "-x",
+          "-R0,0,480,260",
+          join(output, file),
+        ]);
+        times.push(`${at}+${Date.now() - at}`);
+      }
+      say(`  strip ${name}: ${times.join(" ")}`);
+    };
+    const hover = async (...way) => {
+      await automation(`
+        ObjC.import("CoreGraphics");
+        for (const { x, y } of ${JSON.stringify(way)}) {
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(
+            $(), $.kCGEventMouseMoved, { x, y }, $.kCGMouseButtonLeft));
+          delay(0.03);
+        }
+        "true";`);
+      await sleep(1_200);
+    };
+    const line = (from, to) =>
+      Array.from({ length: 12 }, (_, i) => ({
+        x: from.x + ((to.x - from.x) * (i + 1)) / 12,
+        y: from.y + ((to.y - from.y) * (i + 1)) / 12,
+      }));
+    const middle = { x: 512, y: 420 };
+    const edge = { x: 512, y: 0 };
     await tried(async () => {
-      await toggleFullScreen(pid);
+      await Promise.all([strip("enter"), toggleFullScreen(pid)]);
+      for (const theme of ["light", "dark"]) {
+        await hover(...line(edge, middle));
+        await keepScreen(`full-${theme}-away.png`);
+        await hover(...line(middle, edge), ...Array(10).fill(edge));
+        await keepScreen(`full-${theme}-edge.png`);
+        await type(pid, "key code 101");
+      }
+      await hover(...line(edge, middle));
+    });
+    await tried(async () => {
+      if (!covers(await settled(pid, "the window does not rest", () => true)))
+        await toggleFullScreen(pid);
       await settled(
         pid,
         "in full screen the window does not cover the screen",
@@ -1771,7 +1818,7 @@ try {
     // After a miss too: what follows needs the window as it was.
     await tried(async () => {
       if (covers(await settled(pid, "the window does not rest", () => true)))
-        await toggleFullScreen(pid);
+        await Promise.all([strip("leave"), toggleFullScreen(pid)]);
       await settled(
         pid,
         "after full screen the window is not where it was",
