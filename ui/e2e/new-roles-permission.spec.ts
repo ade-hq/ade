@@ -327,7 +327,7 @@ for (const language of ["ru", "en"] as const) {
     test("a setting changed elsewhere changes no role", async ({ page }) => {
       await open(page, general, {
         newRolesPermission: "full",
-        roles: three("default"),
+        roles,
         settingChanges: true,
       });
       const { row, value, button, dialog } = parts(page);
