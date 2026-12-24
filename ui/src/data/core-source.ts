@@ -565,10 +565,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     return operation.attempt(connected);
   }
 
-  /** Pending until the first snapshot; tracked, so the list follows events. */
+  /**
+   * Pending until the first snapshot; tracked, so the list follows events. It
+   * does not follow the connection: the open page hangs on this list, and its
+   * forms would ask again the moment the connection ends (ADE-658).
+   */
   function whenLive<T>(read: () => T): Promise<T> {
     const value = read();
-    connection();
+    snapshotKnown();
     if (everLive) return Promise.resolve(value);
     return firstLive.promise.then(() => untrack(read));
   }

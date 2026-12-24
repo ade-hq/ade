@@ -516,6 +516,10 @@ for (const [language, width] of [
         await page.clock.runFor(3_900 - passed);
         await expect.soft(said).toContainText(known);
         await expect.soft(badge).not.toHaveText(text.away);
+        // The open form did not ask the closed connection either.
+        await expect
+          .soft(card.getByText("Не удалось загрузить недавние сессии"))
+          .toHaveCount(0);
         await frame(page, info.outputPath("ade-658-held-ru-390.png"));
         // A press is answered at once, and its button stays.
         await start.click({ timeout: 5_000 });
@@ -524,6 +528,8 @@ for (const [language, width] of [
         );
         await expect(start).toBeEnabled();
         await expect(said).toContainText(known);
+        await card.getByRole("alert").scrollIntoViewIfNeeded();
+        await frame(page, info.outputPath("ade-658-pressed-ru-390.png"));
 
         await page.clock.runFor(200);
         await expect(said).toHaveText([
@@ -532,6 +538,7 @@ for (const [language, width] of [
           text.unknown,
         ]);
         await expect(badge).toHaveText(text.away);
+        await frame(page, info.outputPath("ade-658-after-4s-ru-390.png"));
         await expect(strip).toBeVisible();
 
         await page.clock.resume();
