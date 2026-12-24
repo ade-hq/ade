@@ -14,6 +14,7 @@ import type {
   Common_Terminal,
   Session_SandboxAvailability,
 } from "../ipc/wire.generated";
+import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
 import { focusQuietly } from "../actions/arrival";
 import { ClientMark } from "../clients/ClientMark";
 import type { ControlActions } from "../data/projects-source";
@@ -163,19 +164,29 @@ export function AnswerLanguageField(props: {
   );
 }
 
-/** What a client chosen in a project with a plan means for the agent (ADE-620). */
-export function ClientStays(props: {
-  id: string;
-  /** Without one the plan chooses, and nothing is said. */
-  client: Common_AccountClient | undefined;
-}) {
+/**
+ * What the client field of a project with a plan means for the agent at a limit (ADE-620): of the
+ * client that a person chose, or of the plan, on which the field stands without one.
+ */
+export function clientAtLimit(
+  plan: PlanAtLimit | undefined,
+  chosen: Common_AccountClient | undefined,
+  onPlan: boolean,
+): string | undefined {
+  const words = strings.terminal.single;
+  if (chosen) {
+    const name = strings.accounts.clients[chosen];
+    return plan === "waits" ? words.clientWaits(name) : words.clientStays(name);
+  }
+  return onPlan && plan === "changes_client" ? words.clientFromPlan : undefined;
+}
+
+export function ClientStays(props: { id: string; line: string | undefined }) {
   return (
-    <Show when={props.client}>
-      {(client) => (
+    <Show when={props.line}>
+      {(line) => (
         <span id={props.id} class="worktree-sandbox-hint client-stays">
-          {strings.terminal.single.clientStays(
-            strings.accounts.clients[client()],
-          )}
+          {line()}
         </span>
       )}
     </Show>
@@ -191,12 +202,14 @@ export function RoleClientField(props: {
   chosen: Common_AccountClient | undefined;
   /** The client the agent runs on, which can be chosen again. */
   present: Common_AccountClient;
+  planAtLimit: PlanAtLimit | undefined;
   busy?: boolean;
   change: (chosen: boolean) => void;
 }) {
   const words = strings.terminal.single;
   const id = createUniqueId();
   const own = () => props.chosen ?? props.present;
+  const line = () => clientAtLimit(props.planAtLimit, props.chosen, true);
   return (
     <div class="single-agent-field role-client-field">
       <label for={id}>{words.client}</label>
@@ -206,7 +219,7 @@ export function RoleClientField(props: {
         anchored
         value={props.chosen ? "own" : "plan"}
         busy={props.busy}
-        describedBy={props.chosen ? `${id}-stays` : undefined}
+        describedBy={line() ? `${id}-stays` : undefined}
         options={[
           { value: "plan", label: words.clientByPlan },
           {
@@ -217,7 +230,7 @@ export function RoleClientField(props: {
         ]}
         onChange={(value) => props.change(value === "own")}
       />
-      <ClientStays id={`${id}-stays`} client={props.chosen} />
+      <ClientStays id={`${id}-stays`} line={line()} />
     </div>
   );
 }

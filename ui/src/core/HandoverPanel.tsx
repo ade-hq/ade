@@ -35,7 +35,7 @@ import type {
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
-import { usePlanMode } from "../accounts/AccountPlanStatus";
+import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   changedAccount,
@@ -52,7 +52,7 @@ import {
   unnamedReason,
   type LaunchPreview,
 } from "./launch-account";
-import { ClientStays } from "./RoleControl";
+import { ClientStays, clientAtLimit } from "./RoleControl";
 import {
   OWNER_NOTE_MAX,
   WAIT_MS,
@@ -178,7 +178,7 @@ export function HandoverPanel(props: {
   );
   // ADE-485: in a project with a plan the core names the account until the
   // person picks one here, and only a pick is sent. Empty is «По плану».
-  const planMode = usePlanMode({
+  const { mode: planMode, atLimit } = usePlanRead({
     actions: () => (props.sandbox ? null : props.controls.accounts()),
     projectId: props.controls.projectId,
     // Refused for another account than the one shown: the plan is read again.
@@ -186,7 +186,12 @@ export function HandoverPanel(props: {
   });
   const planned = () => planMode() === "managed";
   /** ADE-620: another client than the agent's is the person's choice, and the agent stays on it. */
-  const stays = () => (planned() && !sameClient() ? client() : undefined);
+  const clientLine = () =>
+    clientAtLimit(
+      atLimit(),
+      planned() && !sameClient() ? client() : undefined,
+      false,
+    );
   const [picked, setPicked] = createSignal<string>();
   const pickAccount = (id: string) => {
     setListed(id);
@@ -861,13 +866,13 @@ export function HandoverPanel(props: {
                 anchored
                 id={ids.client}
                 label={text.client}
-                describedBy={stays() ? ids.clientStays : undefined}
+                describedBy={clientLine() ? ids.clientStays : undefined}
                 value={client()}
                 options={clientOptions()}
                 onChange={chooseClient}
               />
             </div>
-            <ClientStays id={ids.clientStays} client={stays()} />
+            <ClientStays id={ids.clientStays} line={clientLine()} />
           </div>
           <Show when={!props.sandbox && props.controls.accounts()}>
             <div class="single-agent-field">

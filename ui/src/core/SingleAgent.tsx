@@ -11,6 +11,7 @@ import {
   RoleProfileFields,
   WorktreeSandboxField,
   ClientStays,
+  clientAtLimit,
 } from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import { profilePatch, shownPermission } from "./role-permission";
@@ -50,7 +51,7 @@ import type {
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
 import { Card } from "../overview/parts";
-import { planReason, usePlanMode } from "../accounts/AccountPlanStatus";
+import { planReason, usePlanRead } from "../accounts/AccountPlanStatus";
 import { CoreError, type CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
@@ -1079,7 +1080,7 @@ export function StartForm(props: {
   const resolved = () =>
     starts.starts()?.find((entry) => entry.client === client())?.start;
   const [asked, setAsked] = createSignal(0);
-  const planMode = usePlanMode({
+  const { mode: planMode, atLimit } = usePlanRead({
     actions: props.controls.accounts,
     projectId: props.controls.projectId,
     asked,
@@ -1110,6 +1111,9 @@ export function StartForm(props: {
   /** The client that a start from here keeps for the agent. */
   const stays = () =>
     planned() && !past.selected() ? pickedClient() : undefined;
+  /** The client field stands on «По плану». */
+  const onPlan = () => planGivesClient() && !past.selected() && !account();
+  const clientLine = () => clientAtLimit(atLimit(), stays(), onPlan());
   const accounts = () =>
     accountsOf(
       props.controls.accounts()?.list(),
@@ -1303,13 +1307,9 @@ export function StartForm(props: {
               <Dropdown
                 id={ids.client}
                 label={text.client}
-                describedBy={stays() ? ids.clientStays : undefined}
+                describedBy={clientLine() ? ids.clientStays : undefined}
                 name="client"
-                value={
-                  planGivesClient() && !past.selected() && !account()
-                    ? ""
-                    : client()
-                }
+                value={onPlan() ? "" : client()}
                 disabled={busy()}
                 options={[
                   ...(planned()
@@ -1338,7 +1338,7 @@ export function StartForm(props: {
               />
             </div>
           </div>
-          <ClientStays id={ids.clientStays} client={stays()} />
+          <ClientStays id={ids.clientStays} line={clientLine()} />
           <Show when={ownClient()} keyed>
             {(_anew) => {
               const named = createNamedModel(client);

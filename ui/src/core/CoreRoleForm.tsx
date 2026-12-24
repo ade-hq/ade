@@ -30,6 +30,7 @@ import {
   RoleProfileFields,
   WorktreeSandboxField,
   ClientStays,
+  clientAtLimit,
 } from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import {
@@ -38,7 +39,7 @@ import {
   type RoleProfileValues,
 } from "./role-permission";
 import { ManagedLaunchNotice } from "./RoleTabHeader";
-import { usePlanMode } from "../accounts/AccountPlanStatus";
+import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   accountOptions,
@@ -163,7 +164,7 @@ export function CoreRoleForm(props: {
   const busy = () => props.controls.busy();
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
   const [asked, setAsked] = createSignal(0);
-  const planMode = usePlanMode({
+  const { mode: planMode, atLimit } = usePlanRead({
     actions: props.controls.accounts,
     projectId: props.controls.projectId,
     asked,
@@ -172,6 +173,9 @@ export function CoreRoleForm(props: {
   const planGivesClient = () => planned() && !resume() && !picked();
   /** The client that a start from here keeps for the role. */
   const stays = () => (planned() && !resume() ? picked() : undefined);
+  /** The client field stands on «По плану». */
+  const onPlan = () => planGivesClient() && !selectedAccount();
+  const clientLine = () => clientAtLimit(atLimit(), stays(), onPlan());
   const accounts = () =>
     accountsOf(
       props.controls.accounts()?.list(),
@@ -443,8 +447,8 @@ export function CoreRoleForm(props: {
               <Dropdown
                 id={clientId}
                 label={text.client}
-                describedBy={stays() ? clientStaysId : undefined}
-                value={planGivesClient() && !selectedAccount() ? "" : client()}
+                describedBy={clientLine() ? clientStaysId : undefined}
+                value={onPlan() ? "" : client()}
                 disabled={busy()}
                 options={[
                   ...(planned()
@@ -464,7 +468,7 @@ export function CoreRoleForm(props: {
                 }}
               />
             </div>
-            <ClientStays id={clientStaysId} client={stays()} />
+            <ClientStays id={clientStaysId} line={clientLine()} />
             <div class="single-agent-field">
               <label for={accountId}>{text.account}</label>
               <Dropdown

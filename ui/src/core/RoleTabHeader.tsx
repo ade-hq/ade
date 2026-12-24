@@ -2255,6 +2255,7 @@ export function RoleTabHeader(props: {
               <RoleClientField
                 chosen={props.controls.savedClient(agent().role_id)}
                 present={agent().client}
+                planAtLimit={accountPlan.atLimit()}
                 busy={props.controls.busy()}
                 change={(chosen) =>
                   props.controls.setProfile(agent().role_id, {

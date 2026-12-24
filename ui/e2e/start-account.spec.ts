@@ -143,6 +143,10 @@ type Setup = FixtureBuild & {
   resolves?: true;
   /** The project has no plan. */
   unplanned?: true;
+  /** The accounts that the project's plan names. */
+  planOf?: Common_Account[];
+  /** The plan moves nobody at a limit. */
+  planStays?: true;
   /** The core offers role control. Without it the page reads nothing of a role's control. */
   control?: true;
   /** The model lists, by account id. Without them the core cannot give any. */
@@ -272,7 +276,17 @@ function bridge(setup: Setup) {
         return result({
           revision: 1,
           mode: setup.unplanned ? "legacy" : "managed",
-          plan: { auto_move: true, allowed: [], overflow: [] },
+          plan: {
+            auto_move: !setup.planStays,
+            allowed: (setup.planOf ?? []).map((each) => ({
+              account_id: each.id,
+              client: each.client,
+              spend_cap: null,
+              limit_share_percent: null,
+              five_hour_share_percent: null,
+            })),
+            overflow: [],
+          },
           roles: [],
           limits: [],
         });
@@ -489,7 +503,8 @@ async function open(
   width: number,
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
-    Pick<Setup, "byClient" | "past" | "unplanned" | "control"> &
+    Pick<Setup, "byClient" | "past" | "unplanned" | "control" | "planOf"> &
+    Pick<Setup, "planStays"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -1829,7 +1844,7 @@ async function openPlanForm(
   kind: "new role" | "project agent",
   language: Language,
   scene: Pick<Setup, "previews" | "refusals" | "naming" | "secondPlanRead"> &
-    Pick<Setup, "byClient" | "past">,
+    Pick<Setup, "byClient" | "past" | "planOf" | "planStays">,
   width = 390,
 ) {
   const words = catalogs[language];
@@ -3613,6 +3628,7 @@ test.describe("the client a person chose", () => {
   const waits = (chosen_client?: Common_AccountClient) => ({
     previews: { new: onSpent(noRoom.new), resume: onSpent(noRoom.resume) },
     accounts: [spent, planned],
+    planOf: [spent, planned],
     roles: [
       {
         ...worker,
@@ -3695,6 +3711,11 @@ test.describe("the client a person chose", () => {
       await pick(words.clientByPlan);
       await expect(field).toHaveText(words.clientByPlan);
       await expect(panel.getByText(stays, { exact: true })).toHaveCount(0);
+      await expect(
+        panel.getByText(words.clientFromPlan, { exact: true }),
+      ).toBeVisible();
+      await expect(field).toHaveAccessibleDescription(words.clientFromPlan);
+      await fits(page, width);
       await shot(page, { path: picture(info, "client-by-plan") });
       // A choice given back by mistake is one pick away while the panel is open.
       await pick("Claude Code");
@@ -3805,8 +3826,6 @@ test.describe("the client a person chose", () => {
     });
   }
 
-  // The scenes above have a core without role control, as on macOS and Windows. The choice holds
-  // there all the same. With role control the roles come from their own events.
   for (const language of ["ru", "en"] as const)
     test(`On a phone the menu with the setting scrolls to its last item, ${language}`, async ({
       page,
@@ -3835,6 +3854,8 @@ test.describe("the client a person chose", () => {
       });
     });
 
+  // The scenes above have a core without role control, as on macOS and Windows. The choice holds
+  // there all the same. With role control the roles come from their own events.
   test("The setting is the same on a core that offers role control", async ({
     page,
   }) => {
@@ -3967,6 +3988,154 @@ test.describe("the client a person chose", () => {
       });
       await form.pick(form.client, ru.terminal.single.clientByPlan);
       await expect(said).toHaveCount(0);
+    });
+
+  for (const [kind, width] of [
+    ["new role", 390],
+    ["new role", 1440],
+    ["project agent", 390],
+    ["project agent", 1440],
+  ] as const)
+    test(`A start form says that the plan may change the client, ${kind} ${width}`, async ({
+      page,
+    }, info) => {
+      const form = await openPlanForm(
+        page,
+        kind,
+        "ru",
+        {
+          previews: byPlan,
+          byClient: { claude_code: claudeByPlan },
+          planOf: [planned, claude],
+        },
+        width,
+      );
+      const { single } = ru.terminal;
+      const said = page.locator(".client-stays");
+      await expect(form.client).toHaveText(single.clientByPlan);
+      await expect(said).toHaveText(single.clientFromPlan);
+      await expect(form.client).toHaveAccessibleDescription(
+        single.clientFromPlan,
+      );
+      await expect(form.line("Codex", "GPT-5.6")).toBeVisible();
+      await fits(page, width);
+      await form.client.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(
+          `ade-620-from-plan-${kind.replace(" ", "-")}-ru-${width}.png`,
+        ),
+      });
+      await form.pick(form.client, "Claude Code");
+      await expect(said).toHaveText(single.clientStays("Claude Code"));
+      await form.pick(form.client, single.clientByPlan);
+      await expect(said).toHaveText(single.clientFromPlan);
+      // The account a person picks gives the client, and the field leaves the plan.
+      await form.pick(form.account, chosen.label);
+      await expect(form.client).toHaveText("Codex");
+      await expect(said).toHaveCount(0);
+    });
+
+  // Without a second client, or without moves at a limit, the sentence would not be true.
+  for (const [plan, rules] of [
+    ["has one client", { planOf: [own, planned] }],
+    ["moves nobody", { planOf: [planned, claude], planStays: true as const }],
+  ] as const)
+    for (const kind of ["new role", "project agent"] as const)
+      test(`A start form says nothing of another client when the plan ${plan}, ${kind}`, async ({
+        page,
+      }) => {
+        const form = await openPlanForm(page, kind, "ru", {
+          previews: byPlan,
+          planOf: [...rules.planOf],
+          ...("planStays" in rules ? { planStays: rules.planStays } : {}),
+        });
+        await expect(form.client).toHaveText(ru.terminal.single.clientByPlan);
+        await expect(form.line("Codex", "GPT-5.6")).toBeVisible();
+        const said = page.locator(".client-stays");
+        await expect(said).toHaveCount(0);
+        await expect(form.client).toHaveAccessibleDescription("");
+        // What a chosen client means depends on whether the plan moves the agent.
+        await form.pick(form.client, "Claude Code");
+        const { clientStays, clientWaits } = ru.terminal.single;
+        await expect(said).toHaveText(
+          ("planStays" in rules ? clientWaits : clientStays)("Claude Code"),
+        );
+      });
+
+  for (const [plan, rules] of [
+    ["has one client", { planOf: [spent] }],
+    ["moves nobody", { planStays: true as const }],
+  ] as const)
+    test(`The setting says nothing of another client when the plan ${plan}`, async ({
+      page,
+    }, info) => {
+      const words = ru.terminal.single;
+      const view = await open(page, "ru", 390, {
+        ...waits("claude_code"),
+        ...("planOf" in rules ? { planOf: [...rules.planOf] } : rules),
+      });
+      const { panel, field } = setting(page, "ru");
+      await view.openMenu();
+      await view.menu
+        .getByRole("button", { name: words.client, exact: true })
+        .click();
+      const { clientStays, clientWaits } = words;
+      const said = "planStays" in rules ? clientWaits : clientStays;
+      await expect(panel.locator(".client-stays")).toHaveText(
+        said("Claude Code"),
+      );
+      await shot(page, {
+        path: info.outputPath(
+          `ade-620-client-panel-${plan.replaceAll(" ", "-")}-ru-390.png`,
+        ),
+      });
+      await field.click();
+      await page
+        .getByRole("option", { name: words.clientByPlan, exact: true })
+        .click();
+      await expect(field).toHaveText(words.clientByPlan);
+      await expect(panel.locator(".client-stays")).toHaveCount(0);
+    });
+
+  for (const language of ["ru", "en"] as const)
+    test(`A replacement says that the agent waits when the plan moves nobody, ${language}`, async ({
+      page,
+    }, info) => {
+      const view = await open(
+        page,
+        language,
+        390,
+        {
+          previews: byPlan,
+          byClient: { claude_code: claudeByPlan },
+          accounts: [own, planned, claude],
+          planOf: [own, planned, claude],
+          planStays: true,
+          resolves: true,
+        },
+        "terminals",
+        false,
+      );
+      await view.openMenu();
+      await view.menu
+        .getByRole("button", { name: view.handover.menu, exact: true })
+        .click();
+      const client = page.getByRole("combobox", {
+        name: view.handover.client,
+        exact: true,
+      });
+      await client.click();
+      await page.getByRole("option", { name: "Claude Code" }).click();
+      const { clientWaits } = catalogs[language].terminal.single;
+      const said = page.locator(".client-stays");
+      await expect(said).toHaveText(clientWaits("Claude Code"));
+      await fits(page, 390);
+      await said.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(
+          `ade-620-client-replace-waits-${language}-390.png`,
+        ),
+      });
     });
 
   test("The project's agent starts again on the client chosen before", async ({
