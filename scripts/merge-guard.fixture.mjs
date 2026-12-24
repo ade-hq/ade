@@ -91,7 +91,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       name: `Browser e2e (${engine}) shard ${index + 1}/${total}`,
     }));
   const webkitChecks = shardChecks("WebKit", 5, 30);
-  const chromiumChecks = shardChecks("Chromium", 4, 40);
+  const chromiumChecks = shardChecks("Chromium", 5, 40);
   const browserChecks = [...webkitChecks, ...chromiumChecks];
   const nativeChecks = [
     { id: 50, name: "Windows check and unit tests" },
@@ -223,19 +223,19 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
         gateCheck,
         ...unitChecks,
         { id: 30, name: unexpanded("WebKit", 5), conclusion: "skipped" },
-        { id: 40, name: unexpanded("Chromium", 4), conclusion: "skipped" },
+        { id: 40, name: unexpanded("Chromium", 5), conclusion: "skipped" },
       ],
       null,
     ],
     [
-      "a gate run from before Chromium had four shards",
+      "a gate run from before Chromium had five shards",
       [
         gateCheck,
         ...unitChecks,
         ...webkitChecks,
-        ...shardChecks("Chromium", 3, 40),
+        ...shardChecks("Chromium", 4, 40),
       ],
-      lacks("Browser e2e (Chromium) shard 1/4"),
+      lacks("Browser e2e (Chromium) shard 1/5"),
     ],
     [
       // Jobs without a matrix keep their names when the plan skips them.
