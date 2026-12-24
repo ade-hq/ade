@@ -28,6 +28,9 @@ const WHOLE: [(&str, &str); 4] = [
     ("DECISIONS.md", "## Today\nShip it"),
 ];
 
+/// Files with their new words, or none for a file that is gone.
+type Changed<'a> = &'a [(&'a str, Option<&'a str>)];
+
 fn checkout(core: &Core) -> PathBuf {
     core.root.path().canonicalize().unwrap().join("team")
 }
@@ -163,7 +166,7 @@ async fn what_came_back_is_told_whichever_of_the_hook_and_the_row_was_first() {
     let long = "A line of the file\n".repeat(1_000);
     let long = Some(long.as_str());
     let every: &[_] = &WHOLE.map(|(file, _)| (file, None));
-    let changes: [(&[(&str, Option<&str>)], &str); 7] = [
+    let changes: [(Changed, &str); 7] = [
         (&[], "prepared"),
         (&[("CORRECTIONS.md", None)], "partial"),
         (every, "unavailable"),
