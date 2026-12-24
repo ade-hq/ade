@@ -97,9 +97,10 @@ impl Folders {
     }
 
     fn hold(&self, folder: &Path) {
-        self.leave_alone(folder);
         let mut state = self.state.lock().expect("folders poisoned");
         state.held.insert(folder.to_owned());
+        drop(state);
+        self.leave_alone(folder);
     }
 
     /// Waits until no client is held in `folder`, or until `bound`. Whether one still is.
