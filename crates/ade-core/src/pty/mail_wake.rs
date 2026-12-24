@@ -177,7 +177,10 @@ fn letters(
     // First, since an agent can leave a letter unread for hours.
     if queued.iter().all(|letter| told.contains(&letter.id))
         || service.pty.about_to_end(service, session, process)
+            && !process.gate_pending.load(Ordering::Acquire)
+        || process.writer.handover_held()
         || !adapter.profile.current()
+        || store.unfinished_handover(role)?.is_some()
         || service
             .mail
             .waits
