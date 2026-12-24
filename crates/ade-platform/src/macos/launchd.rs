@@ -16,6 +16,22 @@ const PLIST: &str = "io.github.dxvsi.ade.core.plist";
 const CONTROL_BOUND: Duration = Duration::from_secs(2);
 const SERVICE: &str = "macOS LaunchAgent";
 
+/// PROBE ADE-630 and ADE-668, not for main: what SMAppService itself answers.
+fn probe(line: &str) {
+    use std::io::Write;
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let log = Path::new(&home).join("Library/Logs/ADE/smappservice.log");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log);
+    if let Ok(mut file) = file {
+        drop(writeln!(file, "core {}: {line}", std::process::id()));
+    }
+}
+
 pub(super) struct Agent {
     uid: u32,
     isolated: bool,
@@ -38,13 +54,16 @@ impl Agent {
             return Autostart::Off;
         }
         if !self.available() {
+            probe("the plist is not found beside the program");
             return Autostart::Unavailable {
                 reason: "the executable is outside the app bundle".into(),
             };
         }
         let name = NSString::from_str(PLIST);
         // SAFETY: The current bundle has the named agent plist in Contents/Library/LaunchAgents.
-        unsafe { status(SMAppService::agentServiceWithPlistName(&name).status()) }
+        let state = unsafe { SMAppService::agentServiceWithPlistName(&name).status() };
+        probe(&format!("read, status {}", state.0));
+        status(state)
     }
 
     pub(super) fn set_registered(&self, enabled: bool) -> Result<Autostart, PlatformError> {
@@ -63,12 +82,27 @@ impl Agent {
         // permission itself. We keep the Objective-C objects within this synchronous call.
         let (result, state) = unsafe {
             let agent = SMAppService::agentServiceWithPlistName(&name);
+            let before = agent.status();
             let result = if enabled {
                 agent.registerAndReturnError()
             } else {
                 agent.unregisterAndReturnError()
             };
-            (result, status(agent.status()))
+            let after = agent.status();
+            let answer = match &result {
+                Ok(()) => "no error".to_owned(),
+                Err(error) => format!(
+                    "error {} {}: {}",
+                    error.domain(),
+                    error.code(),
+                    error.localizedDescription()
+                ),
+            };
+            probe(&format!(
+                "switch to {enabled}, status {} before, {} after, {answer}",
+                before.0, after.0
+            ));
+            (result, status(after))
         };
         if matches!(
             (&state, enabled),

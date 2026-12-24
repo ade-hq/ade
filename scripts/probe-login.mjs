@@ -5,7 +5,7 @@
 //
 //   node scripts/probe-login.mjs <ADE-macos-arm64.zip> <output directory>
 import { execFile, spawn } from "node:child_process";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -252,9 +252,33 @@ async function forget(app) {
   await end("all");
 }
 
+let read = 0;
+/**
+ * What SMAppService answered the core since the last look: 0 not registered,
+ * 1 enabled, 2 needs approval, 3 not found (crates/ade-platform, launchd.rs).
+ */
+function service() {
+  let lines = [];
+  try {
+    lines = readFileSync(
+      join(homedir(), "Library/Logs/ADE/smappservice.log"),
+      "utf8",
+    )
+      .split("\n")
+      .filter(Boolean);
+  } catch {
+    say("  SMAppService: nothing written yet");
+  }
+  const fresh = lines.slice(read);
+  read = lines.length;
+  for (const [i, line] of fresh.entries())
+    if (line !== fresh[i - 1]) say(`  SMAppService: ${line}`);
+}
+
 /** What launchd, the list of login items and the processes say. */
 async function look(core) {
   if (core) say(`  the setting: ${await ask(core, "core.autostart", {})}`);
+  service();
   for (const { pid, file, args } of await programs())
     say(`  runs: ${pid} ${file} (${args})`);
   const job = await run("/bin/launchctl", "print", JOB);
@@ -363,9 +387,20 @@ await scene("1. ADE.app alone, start at login turned on", async () => {
   );
   await sleep(2_000);
   await look(core);
+  say(
+    `  turned off: ${await ask(core, "core.set_autostart", { enabled: false })}`,
+  );
+  await sleep(2_000);
+  await look(core);
+  say(
+    `  and on again: ${await ask(core, "core.set_autostart", { enabled: true })}`,
+  );
+  await sleep(2_000);
+  await look(core);
   core.close();
   await end("all");
   await asLogin();
+  await look();
   await end("all");
 });
 
