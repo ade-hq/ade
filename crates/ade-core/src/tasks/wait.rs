@@ -22,12 +22,13 @@ use super::{
     record,
 };
 use crate::{
+    agents::open_wait,
     events::ConnectionId,
     ipc::{Caller, Fault, internal},
     pty::WaitSlot,
-    store::{Millis, Store},
+    store::{Millis, Store, StoreError},
     supervisor::{Service, now, timestamp},
-    wire::tasks::*,
+    wire::{agents::AdapterNote, tasks::*},
 };
 
 /// Waits that take no mail, open beside the main one.
@@ -97,19 +98,34 @@ struct GenerationWaits {
     last_end: Option<Millis>,
 }
 
-/// The waits of a generation that are work of the agent: all but those for its mail alone.
+/// The waits of a generation that are work of the agent: all but the one for its mail that it keeps
+/// open.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct WorkWaits {
     pub(crate) open: usize,
     pub(crate) last_end: Option<Millis>,
 }
 
-/// Whether a wait is for the caller's mail alone. A role keeps such a wait open at all times
-/// (tasks.md 3.3), so it says nothing about the agent: neither that it works nor that it lives.
-pub(crate) fn listens(args: &EventWaitArgs) -> bool {
-    args.r#for
-        .iter()
-        .all(|target| matches!(target, TaskWaitFor::Mail))
+/// Whether the role keeps a wait for its mail open at all times (tasks.md 3.3). Such a wait says
+/// nothing about the agent: neither that it works nor that it lives. An agent that nothing can wake
+/// waits in front instead, and that is what it does then.
+fn keeps_wait(
+    store: &Store,
+    role: &str,
+    terminal: &str,
+    generation: u64,
+) -> Result<bool, StoreError> {
+    if !store
+        .role(role)?
+        .is_some_and(|role| open_wait::keeps(&role, false))
+    {
+        return Ok(false);
+    }
+    let adapter = store.claude_generation(terminal, generation)?;
+    Ok(adapter.is_none_or(|adapter| {
+        let notes = &adapter.binding.notes;
+        !notes.contains(&AdapterNote::ManagedDialogue)
+    }))
 }
 
 impl GenerationWaits {
@@ -125,12 +141,13 @@ impl GenerationWaits {
 struct TrackedRole {
     id: String,
     generation: Option<GenerationKey>,
-    /// It waits for its mail alone.
+    /// This is the wait for its mail that it keeps open.
     listens: bool,
 }
 
 impl TrackedRole {
-    fn of(store: &Store, caller: &Caller, listens: bool) -> Result<Option<Self>, TaskFault> {
+    /// `mail`: the wait is for mail alone.
+    fn of(store: &Store, caller: &Caller, mail: bool) -> Result<Option<Self>, TaskFault> {
         let Caller::Role {
             role_id,
             terminal_id,
@@ -146,6 +163,8 @@ impl TrackedRole {
             .live_generation(role_id)
             .map_err(|_| internal())?
             .filter(|(terminal, active)| terminal == terminal_id && active == generation);
+        let listens =
+            mail && keeps_wait(store, role_id, terminal_id, *generation).map_err(|_| internal())?;
         Ok(Some(Self {
             id: role_id.clone(),
             generation: current.map(|(terminal, generation)| GenerationKey {
@@ -205,7 +224,7 @@ impl Registry {
         self.calls_of(terminal, generation, |_| true)
     }
 
-    /// Those of them that are for the role's mail alone.
+    /// Those of them that the role keeps open for its mail.
     pub(crate) fn listening_calls(&self, terminal: &str, generation: u64) -> Vec<ConnectionId> {
         self.calls_of(terminal, generation, |call| call.listens)
     }
@@ -490,6 +509,12 @@ impl Drop for EventWait {
 }
 
 impl EventWait {
+    /// Whether this is the wait for its mail that a role keeps open.
+    pub(crate) fn listens(&self) -> bool {
+        let role = self.place.as_ref().and_then(|place| place.role.as_ref());
+        role.is_some_and(|role| role.listens)
+    }
+
     pub(super) fn leave(&mut self, clock: impl FnOnce() -> Millis) {
         if let Some(place) = self.place.take() {
             self.service.mail.waits.leave(&place, clock);
@@ -566,7 +591,8 @@ pub(crate) fn prepare(
         conditions.push((index as u64, condition));
     }
     let slot = service.pty.wait_slot()?;
-    let role = TrackedRole::of(&store, caller, listens(args))?;
+    let mail_alone = (args.r#for.iter()).all(|target| matches!(target, TaskWaitFor::Mail));
+    let role = TrackedRole::of(&store, caller, mail_alone)?;
     let place = service.mail.waits.register(
         reader
             .as_ref()

@@ -153,7 +153,8 @@ struct Look<'a> {
     /// When this generation got the assignment.
     started: Millis,
     state_since: Millis,
-    /// The end of the last wait of this generation that was more than one for its mail.
+    /// The end of the last wait of this generation other than the one that it keeps open for its
+    /// mail.
     last_wait_end: Option<Millis>,
     /// The last output, input, report, change of state or end of a wait.
     last: Millis,

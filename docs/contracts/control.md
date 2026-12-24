@@ -729,7 +729,7 @@ Result: `{reaped, kept, more}`. `reaped` has `role_id`, `key`, `worktree_id` and
 | `owner_started`, `no_task` | unnamed and automatic only |
 | `working`, `draft_possible`, `needs_owner` | not at rest (7.1) |
 | `no_source` | the client gives no evidence of rest and the generation still runs |
-| `waiting` | the role has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open; unnamed and automatic only. An `event.wait` for its mail alone does not count: a role keeps it open also when its work is over (tasks 3.3) |
+| `waiting` | the role has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open; unnamed and automatic only. The wait for its mail that a role in Claude Code's terminal keeps open does not count: it stands open also when the work is over (tasks 3.3) |
 | `busy` | a handover or a move runs |
 | `failed` | the stop failed; `error` |
 | `gone` | the role was already removed |

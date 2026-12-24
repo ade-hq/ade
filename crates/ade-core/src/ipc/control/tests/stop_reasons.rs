@@ -110,7 +110,7 @@ impl Work {
     }
 
     /// The same of the warnings.
-    fn warnings(&self, core: &Core) -> Vec<Value> {
+    pub(super) fn warnings(&self, core: &Core) -> Vec<Value> {
         self.copies(core, "worker_warned", "worker_warning")
     }
 

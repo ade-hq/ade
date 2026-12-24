@@ -276,9 +276,9 @@ An older window shows a reason that it does not know as a stop without a named r
 **When a turn has ended with nothing handed in.** All of these hold:
 
 1. The client reported the end of its last turn, and since then no prompt, no tool and no request came.
-2. The client names no work of its own that goes on: a command in the background, a subagent, a monitor, a wake-up it has set. ADE's own wait is none when it is for the role's mail alone (point 4).
-3. Where the client cannot say that, no process still runs that a turn of this generation started, this one or an earlier one: the core compares the tab's processes (platform 1.5) with those from before the first turn, and leaves out those of an open wait for the role's mail alone. A helper that the client keeps by its own configuration, such as an MCP server, is not work when the adapter can name it. A list that is not whole, as always on macOS (platform 1.5.1), still counts: a process in it that a turn started is work, and when it shows none the end is told. A helper whose parent has ended can be missing in such a list, and then its work is not seen. Only a tab that could not be looked at at all has no proof: there is no list from before the first turn, the look failed, or it did not show even the client itself. Event: a worker starts a build, answers a short question in the next turn, and the build goes on.
-4. The generation has no `event.wait` open that is work: one with `task`, `ci` or `delivered`. The time runs from the end of that wait. A wait for the role's mail alone neither counts nor moves the time, since such a role keeps it open whether it works or not (3.3). Event: a worker asks in plain text and ends its turn beside its open wait; the lead is told as without one.
+2. The client names no work of its own that goes on: a command in the background, a subagent, a monitor, a wake-up it has set. The wait for its mail that a role keeps open is none (point 4).
+3. Where the client cannot say that, no process still runs that a turn of this generation started, this one or an earlier one: the core compares the tab's processes (platform 1.5) with those from before the first turn, and leaves out those of the wait for its mail that a role keeps open (point 4). A helper that the client keeps by its own configuration, such as an MCP server, is not work when the adapter can name it. A list that is not whole, as always on macOS (platform 1.5.1), still counts: a process in it that a turn started is work, and when it shows none the end is told. A helper whose parent has ended can be missing in such a list, and then its work is not seen. Only a tab that could not be looked at at all has no proof: there is no list from before the first turn, the look failed, or it did not show even the client itself. Event: a worker starts a build, answers a short question in the next turn, and the build goes on.
+4. The generation has no `event.wait` open. The time runs from the end of that wait. One wait neither counts nor moves the time: that for its mail alone which a role in Claude Code's terminal keeps open whether it works or not (3.3). Nothing wakes a worker in another client, so it listens by waiting in front, and there a wait for mail counts like any other. Event: a worker asks in plain text and ends its turn beside the wait that it keeps open; the lead is told as without one.
 5. The worker has no question about this task open that nobody has answered (3.6). The time runs from the answer, so a worker that ended its turn after asking and does not read the answer is told as well.
 6. The tab has no wait of waiting.md, and no move or handover runs.
 
@@ -314,7 +314,7 @@ ADE does nothing about it by itself. Claude Code repeats a refused request once 
 
 | `worker_warning` | The case | Its bound | It ends with |
 | --- | --- | --- | --- |
-| `silent` | A turn runs, or one of points 1 to 3 above cannot be shown, and the client gave no sign of life: no report, no record in its session file, no part of an answer, no request to ADE, no input. What the terminal draws does not count where the client gives such signs, because a waiting screen redraws itself while the command behind it hangs. Not while the tab waits, stands at a limit or has a question or an `event.wait` open, other than one for its mail alone (point 4 above), and not before a wake-up that the client named | 30 minutes | the next sign of life |
+| `silent` | A turn runs, or one of points 1 to 3 above cannot be shown, and the client gave no sign of life: no report, no record in its session file, no part of an answer, no request to ADE, no input. What the terminal draws does not count where the client gives such signs, because a waiting screen redraws itself while the command behind it hangs. Not while the tab waits, stands at a limit or has a question or an `event.wait` open, other than the one for its mail that it keeps open (point 4 above), and not before a wake-up that the client named | 30 minutes | the next sign of life |
 | `repeating` | The same tool was called with the same input again and again in one turn, also with other calls between. A call that only waits, as ADE's own wait does, does not count | 20 times | the end of the turn |
 | `refusals` | The same request was refused again and again: by ADE with one reason for one operation (control 6.3), or by the client's own rule where it reports that | three in a row, or 20 in the generation | the generation; the same refusal is not told twice in it |
 
@@ -330,11 +330,11 @@ A sign of life is what the client itself gives, noted as it comes:
 | a new record in the verified session's file | Claude Code in both forms, Codex, Qwen Code, Antigravity CLI |
 | a part of an answer or the result of a tool on the dialogue's stream | Claude Code in a dialogue |
 | an event of any session of the tab's own server | OpenCode |
-| a request of the role to ADE, refused ones included, but not its wait for its mail alone; input in the tab | all |
+| a request of the role to ADE, refused ones included, but not the wait for its mail that it keeps open (point 4 above); input in the tab | all |
 
 The output of the terminal counts only in a tab whose session is not verified.
 
-`ade event wait` renews its wait every minute (4.2), also beside an agent that hangs. So that one request says nothing about the agent when the wait is for mail alone, and every other request of the same role does. Event: a worker keeps its wait open and hangs in a tool; without this the lead would never hear `silent`.
+`ade event wait` renews its wait every minute (4.2), also beside an agent that hangs. So that one request says nothing about the agent when it is the wait that a role keeps open for its mail, and every other request of the same role does. Event: a worker keeps its wait open and hangs in a tool; without this the lead would never hear `silent`.
 
 For `refusals` ADE counts its own refusals (control 6.3) by operation and reason. A request that changes something and that ADE accepts ends the row, whatever it asked for. An accepted look-up ends only the row of the same operation, because the `ade` command looks up a name before each order. Which refusals of its own a client reports is said below.
 
@@ -1913,7 +1913,7 @@ The cards of ADE-492, for 2.3, 2.4, 3.2, 3.3 and 3.6. ADE-521, ADE-522, ADE-523,
 | ADE-527 | A turn that Claude Code began itself is no input of the person: draft, finished turn, the same limit, work left open (control 7.1, waiting.md 2 and 4, recovery.md) | |
 | ADE-530 | The open wait of a lead or PM: its three lines, the request at `Stop`, the mark, no deadline (2.3, 3.3, 4.2) | ADE-521 |
 | ADE-531 | Four places that end a standing tab without comparing the draft (control 7.1) | ADE-527 |
-| ADE-707 | The same wait for a worker, a reviewer and a duty, the unread mail in the request, and a wait for mail alone is no work (2.3, 2.4, 3.3, 4.2) | ADE-530 |
+| ADE-707 | The same wait for a worker, a reviewer and a duty, the unread mail in the request, and the wait that a role keeps open is no work (2.3, 2.4, 3.3, 4.2) | ADE-530 |
 
 ADE-527, ADE-530 and ADE-531 come before a lead or PM works in ADE.
 

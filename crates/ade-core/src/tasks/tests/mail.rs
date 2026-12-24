@@ -1154,8 +1154,7 @@ fn a_generation_with_an_open_wait_has_not_ended_and_its_quiet_time_starts_after_
                 .unwrap()
                 .worker_ended
         };
-        let on_the_task = json!([{"kind":"task","task_id":task}]);
-        let open = begin(&core, &worker, on_the_task, 60_000).unwrap();
+        let open = begin(&core, &worker, json!([{"kind":"mail"}]), 60_000).unwrap();
         assert!(ended(clock + 300_000).is_none(), "it waits on purpose");
         tokio::time::sleep(Duration::from_millis(200)).await;
         drop(open);
@@ -1452,8 +1451,8 @@ fn successor_waits_set_the_quiet_boundary_even_with_a_predecessor_wait_open() {
         let quiet = core.service.worker_ended_quiet_ms;
         let started = case.started;
         assert!(case.observe(&core, started, started + quiet).is_none());
-        let on_the_task = json!([{"kind":"task","task_id":case.task}]);
-        let (mut current_event, _) = begin(&core, &case.worker, on_the_task, 60_000).unwrap();
+        let (mut current_event, _) =
+            begin(&core, &case.worker, json!([{"kind":"mail"}]), 60_000).unwrap();
         drop(current_terminal);
         assert!(case.observe(&core, started, started + quiet).is_none());
         let last_drop = started + quiet + 1;
@@ -1500,7 +1499,8 @@ fn successor_waits_set_the_quiet_boundary_even_with_a_predecessor_wait_open() {
     });
 }
 
-/// A role keeps that one open whether it works or not, and `ade` renews it every minute.
+/// Claude Code's role keeps that one open whether it works or not, and `ade` renews it every
+/// minute.
 #[test]
 fn a_wait_for_mail_alone_neither_holds_a_silence_back_nor_starts_it_over() {
     run(async {
@@ -1508,6 +1508,13 @@ fn a_wait_for_mail_alone_neither_holds_a_silence_back_nor_starts_it_over() {
         let mut owner = core.owner(&FEATURES).await;
         owner.ready().await;
         let mut case = WorkerRelaunch::with_open_wait(&core);
+        Connection::open(core.database())
+            .unwrap()
+            .execute(
+                "UPDATE roles SET client = 'claude_code' WHERE id = ?1",
+                [role_id(&case.worker)],
+            )
+            .unwrap();
         let started = case.started;
         let due = started + crate::tasks::warnings::SILENT;
         let mail = || json!([{"kind":"mail"}]);
