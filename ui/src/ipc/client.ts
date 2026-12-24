@@ -80,6 +80,12 @@ export interface EarlyReads {
 /** How long the core may take from an open connection to its `welcome`. */
 const WELCOME_BOUND_MS = 15_000;
 
+/** ADE-661, a probe, never merged: when a frame went out and was answered. */
+function mark(what: string) {
+  const page = globalThis as { adeMarks?: { at: number; what: string }[] };
+  (page.adeMarks ??= []).push({ at: performance.now(), what });
+}
+
 type EventFrame =
   Wire["streamEvent"] | Wire["subscriptionEvent"] | Wire["lagged"];
 type Response = Extract<ServerFrame, { t: "res" }>;
@@ -88,6 +94,8 @@ type Pending = {
   reject: (error: Error) => void;
   /** Handed to the carrier, so the core may have it. */
   sent: boolean;
+  /** ADE-661, a probe. */
+  op: string;
 };
 type Listener<T> = (frame: T) => void;
 
@@ -232,7 +240,7 @@ export class CoreClient {
           clearTimeout(timeout);
           timeout = bound("Core welcome timed out", WELCOME_BOUND_MS);
         }
-        const sent = client.send(hello);
+        const sent = client.send(hello, () => mark("sent hello"));
         if (!client.failure) early?.ask(client);
         return sent;
       })
@@ -315,6 +323,7 @@ export class CoreClient {
 
     const signal = deferred<Result<K>>();
     const request: Pending = {
+      op,
       sent: false,
       settle(response) {
         if (!response.ok) {
@@ -344,6 +353,7 @@ export class CoreClient {
       },
       () => {
         request.sent = true;
+        mark(`sent ${op}`);
       },
     ).catch((error: unknown) => {
       this.pending.delete(id);
@@ -389,6 +399,7 @@ export class CoreClient {
         if (frame.t !== "welcome") throw new Error("Core frame before welcome");
         this.carrier.setFrameLimit?.(frame.limits.max_frame_bytes);
         this.negotiated = frame;
+        mark("answered hello");
         this.early?.welcomed(frame);
         this.handshake?.resolve(frame);
         this.handshake = undefined;
@@ -396,6 +407,7 @@ export class CoreClient {
         const request = this.pending.get(frame.id);
         if (!request) throw new Error("Core response for unknown request id");
         this.pending.delete(frame.id);
+        mark(`answered ${request.op}`);
         // A response fences subscriptions active before that response. A
         // subscription created by this same response starts at its own cursor.
         for (const listener of this.responses) listener(frame.ev);
