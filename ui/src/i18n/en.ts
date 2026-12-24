@@ -4907,7 +4907,7 @@ export const en = {
       ready: "Ready to start",
       running: "Running",
       crashed: "Ollama exited unexpectedly",
-      starting: "Starting Ollama…",
+      starting: "Starting Ollama… The first start can take a minute.",
       stopping: "Stopping Ollama…",
       rolling_back: "Starting the previous version…",
       install: (size: string) => `Install Ollama · ${size}`,

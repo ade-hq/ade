@@ -16,7 +16,7 @@ use crate::runtime_packages::{
     StartPackage, Store, Supervisor,
 };
 
-use super::{Ollama, State, busy};
+use super::{Ollama, State, busy, llama::MODEL_READY_BOUND};
 use crate::wire::local_models::Action;
 
 pub(super) const LLAMA_SLOT: &str = "llama-server";
@@ -220,7 +220,11 @@ impl Managed {
             paths: platform.paths.clone(),
             pin,
             store: Store::new(platform),
-            supervisor: Arc::new(Mutex::new(Supervisor::new(platform, SLOT.into()))),
+            // Ollama answers nobody before its search for graphics devices ends, and allows
+            // itself 30 s a pass on macOS and Linux and 90 s on Windows.
+            supervisor: Arc::new(Mutex::new(
+                Supervisor::new(platform, SLOT.into()).with_readiness_timeout(MODEL_READY_BOUND),
+            )),
             activity: Arc::default(),
         }
     }

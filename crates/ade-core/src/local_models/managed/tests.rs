@@ -446,7 +446,7 @@ async fn real_install_and_serve(registry: &Registry, platform: &Platform) {
     );
 
     command(registry, platform, Action::StartManaged);
-    tokio::time::timeout(Duration::from_secs(40), async {
+    tokio::time::timeout(MODEL_READY_BOUND + Duration::from_secs(30), async {
         loop {
             let snapshot = managed.snapshot();
             assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
