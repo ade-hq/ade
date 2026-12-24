@@ -90,7 +90,7 @@ impl Host {
             tty,
             lineage: Mutex::new(Lineage::of_root(pid, info.started)),
             variables: terminal_variables(&spec.env),
-            watch: Mutex::new(watch),
+            watch,
             child: Mutex::new(child),
             status: Mutex::new(None),
             exited: Condvar::new(),
@@ -159,9 +159,7 @@ pub(super) struct Tree {
     lineage: Mutex<Lineage>,
     /// Both of `TERMINAL_VARIABLES` with their values, when the launch set them.
     variables: Option<Vec<(OsString, OsString)>>,
-    /// `None` once the root is reaped, or when it ended before it could be registered: the core
-    /// keeps an ended tree, and a kept tree holds no descriptor (platform.md 1.5.1).
-    watch: Mutex<Option<ExitWatch>>,
+    watch: Option<ExitWatch>,
     child: Mutex<Child>,
     status: Mutex<Option<ExitStatus>>,
     exited: Condvar,
@@ -354,7 +352,11 @@ impl Tree {
     /// (platform.md 1.5.1, "A detached helper"). Best effort: a read that fails or passes the
     /// deadline leaves that process out, because the variables never prove a unit empty.
     fn detached_helpers(&self, deadline: Instant) -> Vec<ProcInfo> {
-        let Some(variables) = &self.variables else {
+        let Some(variables) = self
+            .variables
+            .as_ref()
+            .filter(|_| self.try_status().is_none())
+        else {
             return Vec::new();
         };
         let Ok(pids) = libproc::all_pids(deadline) else {
@@ -469,7 +471,6 @@ impl Tree {
             Err(_) => ExitStatus::Unknown,
         };
         *self.status.lock().unwrap() = Some(status.clone());
-        *self.watch.lock().unwrap() = None;
         self.exited.notify_all();
         self.emit(Stage::Exit(status));
     }
@@ -477,13 +478,14 @@ impl Tree {
     pub(super) fn wait_activity(&self, wake: RawFd, timeout: Option<Duration>) -> io::Result<()> {
         if self.try_status().is_none() {
             let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
-            let ended = match &*self.watch.lock().unwrap() {
-                Some(watch) => watch.wait(wake, timeout)?,
+            match &self.watch {
+                Some(watch) => {
+                    if watch.wait(wake, timeout)? {
+                        self.reap(deadline);
+                    }
+                }
                 // Registration lost a race with an exit. Only this thread can reap the child.
-                None => true,
-            };
-            if ended {
-                self.reap(deadline);
+                None => self.reap(deadline),
             }
         } else if wake >= 0 {
             poll(&mut [poll_fd(wake, libc::POLLIN)], timeout)?;
@@ -766,7 +768,8 @@ impl ProcessTree for ProcessHandle {
     }
 
     fn contains_started_with(&self, pid: u32, variables: &[(&str, &str)]) -> Option<bool> {
-        self.tree.contains(pid, variables)
+        let ended = self.tree.try_status().is_some();
+        self.tree.contains(pid, if ended { &[] } else { variables })
     }
 
     fn members(&self) -> Result<Members, PlatformError> {
@@ -860,17 +863,14 @@ impl StopStatus {
 }
 
 struct PipeStop {
-    /// Gone with the one command it carries, so that a stopped tree the core keeps holds no
-    /// descriptor (platform.md 1.5.1).
-    commands: Mutex<Option<Mailbox<(Signal, Duration)>>>,
+    commands: Mailbox<(Signal, Duration)>,
     status: Arc<StopStatus>,
 }
 
 impl PipeStop {
     fn request(&self, signal: Signal, grace: Duration) {
         self.status.request(|| {
-            let commands = self.commands.lock().unwrap().take();
-            if commands.is_none_or(|commands| commands.send((signal, grace)).is_err()) {
+            if self.commands.send((signal, grace)).is_err() {
                 self.status.finish(Err(PlatformError::Closed {
                     what: "process control",
                 }));
@@ -940,7 +940,7 @@ impl ProcessSupervisor for Host {
                     tree: Box::new(ProcessHandle {
                         tree: tree.clone(),
                         stop: Arc::new(PipeStop {
-                            commands: Mutex::new(Some(commands)),
+                            commands,
                             status: status.clone(),
                         }),
                     }),
