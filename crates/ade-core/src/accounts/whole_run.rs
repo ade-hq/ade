@@ -6,7 +6,7 @@
 //! the client.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, mpsc},
@@ -23,6 +23,14 @@ use super::probe::STOP_GRACE;
 /// Claude Code gives a renewal up after 30 s and may try once more. A client that runs longer than
 /// both is told in the trace, and goes on.
 const ENDLESS: Duration = Duration::from_secs(90);
+/// How long the input stays open after an answer that leaves a renewal possible. With a closed one
+/// the client leaves 2 s after its answer. The renewal began before the answer, and the client gives
+/// it up after 30 s.
+const HOLD: Duration = Duration::from_secs(31);
+/// A client that is held has left by then.
+pub(super) const HELD: Duration = Duration::from_secs(35);
+/// How soon an answer is seen while the input is open.
+const LOOK: Duration = Duration::from_millis(50);
 /// How long the rest of the output may take after the client's end.
 const OUTPUT_END: Duration = Duration::from_secs(2);
 
@@ -30,6 +38,8 @@ const OUTPUT_END: Duration = Duration::from_secs(2);
 struct State {
     /// The folders with a client, and whether nobody waits for it any more.
     taken: HashMap<PathBuf, bool>,
+    /// Those of them whose client has answered and ends after `HOLD`.
+    held: HashSet<PathBuf>,
     stopping: bool,
 }
 
@@ -50,6 +60,7 @@ impl Drop for Turn {
     fn drop(&mut self) {
         let mut state = self.folders.state.lock().expect("folders poisoned");
         state.taken.remove(&self.folder);
+        state.held.remove(&self.folder);
         self.folders.freed.notify_all();
     }
 }
@@ -85,6 +96,20 @@ impl Folders {
         self.freed.notify_all();
     }
 
+    fn hold(&self, folder: &Path) {
+        self.leave_alone(folder);
+        let mut state = self.state.lock().expect("folders poisoned");
+        state.held.insert(folder.to_owned());
+    }
+
+    /// Waits until no client is held in `folder`, or until `bound`. Whether one still is.
+    pub(super) fn holds(&self, folder: &Path, bound: Duration) -> bool {
+        let state = self.state.lock().expect("folders poisoned");
+        let held = |state: &mut State| !state.stopping && state.held.contains(folder);
+        let waited = self.freed.wait_timeout_while(state, bound, held);
+        waited.expect("folders poisoned").0.held.contains(folder)
+    }
+
     /// The core is stopping: no client starts any more.
     pub(crate) fn begin_stop(&self) {
         self.state.lock().expect("folders poisoned").stopping = true;
@@ -111,16 +136,22 @@ pub(super) struct Output {
 pub(super) enum Run {
     /// The client has ended, or could not start. The turn goes on.
     Ended(Option<Output>, Turn),
+    /// The client has answered. It runs on with its input open and keeps the folder until it ends.
+    Held(Output),
     /// Nobody waits any more. The client runs on and keeps the folder until it ends.
     GoesOn,
 }
+
+/// Reads the output so far: whether a renewal can still be under way after the answer in it.
+/// `None`: there is no answer yet.
+pub(super) type CanRenew = Box<dyn Fn(&[u8]) -> Option<bool> + Send>;
 
 /// Runs a client in the folder of `turn` and waits for it until `until`. What it says later goes
 /// to `late`, while the folder is still taken.
 pub(super) fn run(
     platform: &Platform,
     spec: &LaunchSpec,
-    input: Option<&'static [u8]>,
+    input: Option<(&'static [u8], CanRenew)>,
     max_bytes: usize,
     turn: Turn,
     until: Instant,
@@ -138,8 +169,14 @@ pub(super) fn run(
     let started = thread::Builder::new()
         .name("ade-account-client".into())
         .spawn(move || {
-            let output = to_its_end(&*processes, &trace, &spec, input, max_bytes);
-            if let Err(mpsc::SendError((output, turn))) = tx.send((output, turn)) {
+            let held = |bytes| {
+                turn.folders.hold(&turn.folder);
+                let code = Some(0);
+                let _ = tx.send(Run::Held(Output { code, bytes }));
+            };
+            let output = to_its_end(&*processes, &trace, &spec, input, max_bytes, held);
+            let ended = tx.send(Run::Ended(output, turn));
+            if let Err(mpsc::SendError(Run::Ended(output, turn))) = ended {
                 if let Some(output) = output {
                     late(output);
                 }
@@ -150,7 +187,7 @@ pub(super) fn run(
         return Run::GoesOn;
     }
     match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-        Ok((output, turn)) => Run::Ended(output, turn),
+        Ok(run) => run,
         Err(cause) => {
             // Before the receiver goes: until then the thread cannot give the turn back.
             if cause == mpsc::RecvTimeoutError::Timeout {
@@ -165,8 +202,9 @@ fn to_its_end(
     processes: &dyn ProcessSupervisor,
     trace: &Trace,
     spec: &LaunchSpec,
-    input: Option<&[u8]>,
+    input: Option<(&[u8], CanRenew)>,
     max_bytes: usize,
+    held: impl Fn(Vec<u8>),
 ) -> Option<Output> {
     let mut child = processes
         .spawn_piped(
@@ -178,25 +216,40 @@ fn to_its_end(
             },
         )
         .ok()?;
-    // One small frame. The closed input lets the client end by itself.
-    let sent = input.is_none_or(|input| {
-        child.stdin.take().is_some_and(|mut pipe| {
-            Write::write_all(&mut pipe, input)
-                .and_then(|()| Write::flush(&mut pipe))
-                .is_ok()
-        })
+    // One small frame.
+    let mut open = input.and_then(|input| Some((child.stdin.take()?, input)));
+    let sent = open.as_mut().is_none_or(|(pipe, (frame, _))| {
+        Write::write_all(pipe, frame)
+            .and_then(|()| Write::flush(pipe))
+            .is_ok()
     });
+    let (heard, hears) = mpsc::channel();
     let (tx, rx) = mpsc::sync_channel(1);
     if let Some(output) = child.stdout.take() {
+        let output = Heard(output, heard);
         thread::spawn(move || {
             let _ = tx.send(read_whole(output, max_bytes));
         });
     }
     let mut told = false;
+    let (mut said, mut answered, mut closes) = (Vec::<u8>::new(), false, Instant::now() + ENDLESS);
     let status = loop {
-        match child.tree.wait(ENDLESS) {
+        // The closed input lets the client end by itself, also in the middle of a renewal. One that
+        // has ended by itself a look after its answer is not held.
+        if let Some((_, (_, can_renew))) = &open {
+            match (!answered).then(|| can_renew(&said)).flatten() {
+                Some(true) => {
+                    (answered, closes) = (true, Instant::now() + HOLD);
+                    held(said.clone());
+                }
+                None if said.len() <= max_bytes && Instant::now() < closes => {}
+                _ => open = None,
+            }
+            said.extend(hears.try_iter().flatten());
+        }
+        match child.tree.wait(if open.is_some() { LOOK } else { ENDLESS }) {
             Ok(Some(status)) => break status,
-            Ok(None) if !told => {
+            Ok(None) if !told && open.is_none() => {
                 told = true;
                 let marker = "account.client_does_not_end";
                 trace.emit("ade-core", None, Stage::Core(marker));
@@ -224,6 +277,17 @@ fn to_its_end(
         code: code.filter(|_| sent && complete),
         bytes,
     })
+}
+
+/// An output whose bytes are also passed on while it is read.
+struct Heard<R>(R, mpsc::Sender<Vec<u8>>);
+
+impl<R: Read> Read for Heard<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.0.read(buffer)?;
+        let _ = self.1.send(buffer[..count].to_vec());
+        Ok(count)
+    }
 }
 
 /// The output up to `max_bytes`, and whether that is all of it. The rest is read as well: a client

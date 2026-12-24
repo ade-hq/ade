@@ -11,7 +11,7 @@ use super::{detection, home_state, launch::apply_environment, whole_run::Output}
 use crate::{
     agents::claude::version_at_least,
     store::AccountRecord,
-    supervisor::timestamp,
+    supervisor::{now, timestamp},
     wire::{
         accounts::{
             AccountClient, AccountKind, AccountLimitWindow, HomeState, LimitSource, SignInState,
@@ -33,6 +33,9 @@ const STATE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_WINDOWS: usize = 32;
 /// Numbers of at most this age prove that the sign-in was good when they were given.
 pub(super) const PROOF_MS: i64 = 60_000;
+/// Up to a minute the client gives its own copy back without a word to the service: one of 55 s it
+/// gave back, for one of 65 s it asked. Before it asks, it waits for a renewal of the sign-in.
+const COPY_MS: i64 = 65_000;
 
 #[cfg(test)]
 #[path = "claude_model_window_tests.rs"]
@@ -47,7 +50,7 @@ pub(super) enum Outcome {
 /// What the client's answer says of the sign-in in the folder (accounts.md 1.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Said {
-    /// A personal plan, with numbers that the service gave within the last minute.
+    /// A personal plan, with numbers that the service gave to this question.
     Fresh,
     /// A personal plan, without such numbers.
     Named,
@@ -201,9 +204,22 @@ pub(super) fn prepare(
     Ok(Question { version, spec })
 }
 
-/// Reads the answer. `state` is the client's own file with the limits it was given last: the
-/// answer does not say when its numbers were given, and only that file tells.
-pub(super) fn answer(output: Option<Output>, state: &Path, at: i64) -> Answer {
+/// Whether a renewal of the sign-in can still be under way when the client has answered the question
+/// of `asked`. `None`: the output has no answer yet. Numbers from the client's own copy leave it
+/// possible, and so do numbers without a time that can be right.
+pub(super) fn can_renew(output: &[u8], state: &Path, asked: i64) -> Option<bool> {
+    let lines = &output[..=output.iter().rposition(|byte| *byte == b'\n')?];
+    events(lines).find(|event| event["type"] == "control_response")?;
+    let nothing = control_report(lines)
+        .is_some_and(|report| report.subscription_type.is_none() || report.rate_limits.is_none());
+    let given = control_windows(lines).and_then(|windows| given_at(state, &windows));
+    let over = |given: i64| (asked..=now()).contains(&given) || asked - given > COPY_MS;
+    Some(!nothing && !given.is_some_and(over))
+}
+
+/// Reads the answer to the question of `asked`. `state` is the client's own file with the limits it
+/// was given last: the answer does not say when its numbers were given, and only that file tells.
+pub(super) fn answer(output: Option<Output>, state: &Path, asked: i64) -> Answer {
     let Some(Output { code, bytes }) = output else {
         return Answer::none(UsageNoneWhy::ClaudeProbeFailed);
     };
@@ -236,9 +252,9 @@ pub(super) fn answer(output: Option<Output>, state: &Path, at: i64) -> Answer {
         Some(_) => answer.said = Some(Said::Named),
     }
     if let Outcome::Reading(_, windows) = &answer.outcome {
-        answer.read_at = given_at(state, windows).filter(|given| *given <= at);
+        answer.read_at = given_at(state, windows).filter(|given| *given <= now());
         match answer.read_at {
-            Some(given) if at - given <= PROOF_MS => answer.said = Some(Said::Fresh),
+            Some(given) if given >= asked => answer.said = Some(Said::Fresh),
             Some(_) => {}
             None => {
                 answer.outcome = Outcome::Unavailable(UsageNoneWhy::ClaudeOutputUnrecognised);

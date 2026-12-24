@@ -34,6 +34,8 @@ struct Script {
     time_field: &'static str,
     /// The service has not answered yet.
     held: bool,
+    /// The client stays after its answer until its input is closed or a case lets it go.
+    stays: bool,
     takes: Duration,
     /// What `claude auth status` reads, which learns of a refusal only from the question.
     signed_in: bool,
@@ -189,7 +191,23 @@ impl Claude {
         told["subscription_type"] = json!(script.plan);
         told["rate_limits_available"] = json!(script.plan.is_some() || first_refusal);
         drop(script);
-        claude_answers::reply(ctx, &request, answer)
+        claude_answers::reply(ctx, &request, answer) && self.stayed(ctx)
+    }
+
+    /// As the real client, which leaves soon after its input is closed, also in the middle of a
+    /// renewal.
+    fn stayed(&self, ctx: &ProcCtx) -> bool {
+        while self.script.lock().unwrap().stays {
+            match ctx.next_event(true, Duration::from_millis(10)) {
+                Ok(Event::Eof) => {
+                    self.log.lock().unwrap().push("closed");
+                    return true;
+                }
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        true
     }
 }
 
@@ -218,6 +236,7 @@ fn account(plan: Option<&'static str>) -> Option<(Fixture, Arc<Claude>, String)>
             kept: None,
             time_field: "fetchedAtMs",
             held: false,
+            stays: false,
             takes: Duration::ZERO,
             signed_in: plan.is_some(),
         }),
@@ -581,4 +600,102 @@ fn a_client_without_a_usable_answer_is_asked_once_in_an_interval() {
         let nothing = json!({"state": "none", "why": why});
         assert_eq!(page(&fx, &id), nothing, "{fault:?}");
     }
+}
+
+/// The client can be renewing the sign-in when it answers from its own copy, and loses it when it
+/// leaves. Without a time that can be right nobody knows that it did not.
+#[test]
+fn a_client_whose_answer_can_be_its_copy_is_held_and_nobody_waits_for_it() {
+    let changes: [(&str, fn(&mut Script)); 4] = [
+        ("a copy", |script| script.age_ms = 30_000),
+        ("no time", |script| script.time_field = "fetchedAt"),
+        ("another answer's time", |script| script.kept = Some(50)),
+        ("a time ahead", |script| script.age_ms = -60_000),
+    ];
+    for (what, change) in changes {
+        let Some((mut fx, claude, id)) = account(Some("max")) else {
+            return;
+        };
+        claude.change(|script| {
+            script.stays = true;
+            change(script);
+        });
+        let reading = limits(&mut fx, &id);
+        if what == "a copy" {
+            assert_eq!(millis(&reading["read_at"]), claude.given(), "{reading}");
+        } else {
+            assert!(reading.is_null(), "{what}: {reading}");
+        }
+        // Whoever comes next gets what is known, and no second client starts.
+        let again = limits(&mut fx, &id);
+        assert_eq!(again, reading, "{what}");
+        assert_eq!(check(&mut fx, &id), "signed_in", "{what}");
+        let log = ["question", "ended", "status", "ended", "question"];
+        assert_eq!(claude.log(), log, "{what}");
+
+        claude.change(|script| script.stays = false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while claude.log().len() == log.len() {
+            assert!(Instant::now() < deadline, "{what}: it does not end");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(claude.log()[log.len()..], ["ended"], "{what}");
+    }
+}
+
+/// An answer of the service comes after the renewal, and so does an old copy when the service gives
+/// nothing new.
+#[test]
+fn a_client_with_nothing_left_to_renew_may_leave_at_once() {
+    let changes: [(&str, fn(&mut Script)); 3] = [
+        ("new numbers", |_| {}),
+        ("an old copy", |script| script.age_ms = OLD_MS),
+        ("no numbers", |script| script.used = None),
+    ];
+    for (what, change) in changes {
+        let Some((mut fx, claude, id)) = account(Some("max")) else {
+            return;
+        };
+        claude.change(|script| {
+            script.stays = true;
+            change(script);
+        });
+        limits(&mut fx, &id);
+        let log = claude.log();
+        assert_eq!(log[4..], ["question", "closed", "ended"], "{what}");
+    }
+}
+
+/// Numbers that the service gave before the question say nothing of the sign-in now, so
+/// `claude auth status` could still begin a renewal and lose it.
+#[test]
+fn a_copy_of_the_last_minute_is_no_proof_of_the_sign_in() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    claude.change(|script| script.age_ms = 30_000);
+    assert_eq!(check(&mut fx, &id), "signed_in");
+    assert_eq!(claude.count("status"), 1, "{:?}", claude.log());
+}
+
+#[test]
+fn an_orderly_stop_waits_for_a_client_that_is_held() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    claude.change(|script| {
+        script.stays = true;
+        script.age_ms = 30_000;
+    });
+    assert!(!limits(&mut fx, &id).is_null());
+    let ends = {
+        let claude = claude.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(1));
+            claude.change(|script| script.stays = false);
+        })
+    };
+    assert_eq!(fx.core.stop(&mut *fx.control)["code"], "shutting_down");
+    assert_eq!(claude.log()[4..], ["question", "ended"]);
+    ends.join().unwrap();
 }
