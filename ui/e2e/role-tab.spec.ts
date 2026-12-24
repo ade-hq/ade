@@ -5657,3 +5657,59 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+for (const limit of [50, 0])
+  test(`probe 730 project limit ${limit}`, async ({ page }, info) => {
+    const accounts: Common_Account[] = [
+      subscription,
+      {
+        ...subscription,
+        id: secondAccountId,
+        client: "qwen_code",
+        label: "Qwen рабочий",
+        is_default: false,
+        limit_ceiling_percent: undefined,
+      },
+      {
+        ...subscription,
+        id: "01a254bc-f780-7006-8006-5eed00000730",
+        client: "antigravity",
+        label: "Antigravity рабочий",
+        is_default: false,
+        limit_ceiling_percent: undefined,
+      },
+    ];
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal,
+      epoch,
+      at,
+      accounts,
+      projectSettings: {
+        project_id: projectId,
+        auto_move: false,
+        allowed: [],
+        limit_share_percent: limit,
+      } satisfies Common_AccountProjectSettings,
+      shares: accounts.map((account) => ({
+        account_id: account.id,
+        state:
+          limit === 0
+            ? ("at" as const)
+            : account.client === "qwen_code"
+              ? ("none" as const)
+              : ("under" as const),
+        percent: limit === 0 || account.client === "qwen_code" ? null : 12,
+        window: null,
+        resets_at: null,
+      })),
+    });
+    await page.goto(`/?project=${projectId}&tab=settings`);
+    const block = page.getByRole("region", { name: "Аккаунты проекта" });
+    await expect(block).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(block, {
+      path: info.outputPath(`ade-730-project-limit-${limit}-ru-390.png`),
+    });
+  });

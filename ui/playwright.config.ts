@@ -12,6 +12,14 @@ const port = 14720;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: [
+    "qwen-accounts.spec.ts",
+    "account-plan.spec.ts",
+    "role-tab.spec.ts",
+    "approvals.spec.ts",
+  ],
+  grep: /probe 730|ceiling that nothing can check|account and role approvals explain each reason at 390px/,
+  fullyParallel: true,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [

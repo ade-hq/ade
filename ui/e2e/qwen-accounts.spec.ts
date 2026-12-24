@@ -820,3 +820,46 @@ test(
     ]);
   },
 );
+
+for (const ceiling of [undefined, 50])
+  test(`probe 730 account form, ceiling ${ceiling ?? "none"}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      accounts: accounts.map((account) =>
+        account.id === createdId
+          ? {
+              ...account,
+              limit_ceiling_percent: ceiling,
+              ...(ceiling && {
+                ceiling: {
+                  state: "unknown" as const,
+                  percent: null,
+                  window: null,
+                  resets_at: null,
+                },
+              }),
+            }
+          : account,
+      ),
+      epoch,
+      at,
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const screen = page.getByRole("region", { name: "Аккаунты агентов" });
+    const qwen = section(page, screen, "Qwen Code");
+    const name = ceiling ? "ceiling" : "none";
+    await page.evaluate(() => document.fonts.ready);
+    await shot(row(qwen, "Qwen рабочий"), {
+      path: info.outputPath(`ade-730-account-card-${name}-ru-390.png`),
+    });
+    await menu(qwen, "Qwen рабочий");
+    await qwen.getByRole("button", { name: "Изменить", exact: true }).click();
+    const form = page.locator("form.accounts-form");
+    await expect(form).toBeVisible();
+    await shot(form, {
+      path: info.outputPath(`ade-730-account-form-${name}-ru-390.png`),
+    });
+  });
