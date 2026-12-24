@@ -995,6 +995,22 @@ export function applies(
   );
 }
 
+/**
+ * What ⌘T does on the page now: opens a terminal in the open project.
+ * Undefined where it does nothing: no project is open, or its state says
+ * why not. The keys and the macOS menu (platform.md 8) both ask here.
+ */
+export function newTerminalHere(ctx: ActionContext): (() => void) | undefined {
+  const projectId = ctx.place.projectId;
+  const entry = actionEntry("terminal.new");
+  if (!projectId || !entry) return undefined;
+  const target = { kind: "project", projectId } as const;
+  return applies(entry, ctx, target) &&
+    entry.state(ctx, target).kind === "ready"
+    ? () => entry.run(ctx, target)
+    : undefined;
+}
+
 /** The thing a target names, for the chip beside a row and the breadcrumb. */
 export function targetName(ctx: ActionContext, target: Target): string {
   switch (target.kind) {
