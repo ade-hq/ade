@@ -477,7 +477,9 @@ export function NotDoneRow(props: {
       where={[
         props.project,
         props.task.key,
-        items().length > 1 && text.andMore(items().length - 1),
+        !props.waiting.isOpen(props.task.id) &&
+          items().length > 1 &&
+          text.andMore(items().length - 1),
       ]}
       at={waitsSince.notDone(props.task)}
     >

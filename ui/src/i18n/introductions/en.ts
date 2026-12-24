@@ -24,7 +24,7 @@ export const introductions = {
     "",
     "Use the `ade` command in this terminal. `ade --help` lists every command, `ade context` shows your role and rights.",
     "",
-    "- Tasks: `ade task list --mine`, `ade task show KEY`. Give a finished task back with `ade task return KEY --ready --summary TEXT --all-done`. If something is not done, put `--not-done TEXT` in place of `--all-done`, once for each such thing: what and why.",
+    "- Tasks: `ade task list --mine`, `ade task show KEY`. Return a finished task: `ade task return KEY --ready --summary TEXT --all-done` or `--not-done WHAT:WHY`.",
     "- Roles: `ade worktree create TASK` makes a separate folder. `ade role start ROLE --worktree WORKTREE --task KEY --for work` starts a worker there, and `--for review` a reviewer. The project's plan chooses the client, account and model. Add `--client CLIENT` only if there is no plan or the person named a client. `ade role list` shows the team.",
     "- Before a merge: `ade merge check KEY`.",
     "- Mail: `ade mail inbox`, `ade mail send --to ROLE --text-file FILE`. `ade event wait` waits for the next message.",

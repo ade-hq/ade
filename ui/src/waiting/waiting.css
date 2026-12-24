@@ -175,11 +175,12 @@
   padding-inline: 0;
 }
 
+/* Under the first item, which is the row's title: past its icon and gap. */
 .waiting-left-out {
   display: grid;
   gap: var(--space-1);
   margin: 0;
-  padding-inline-start: var(--space-4);
+  padding-inline-start: calc(1.125rem + 0.625rem);
   overflow-wrap: anywhere;
 }
 
