@@ -12,11 +12,11 @@ use std::{
 
 use uuid::Uuid;
 
-use super::{Running, Session, open_wait::still_hears};
+use super::{Running, Session};
 use crate::{
     agents::{
         continuation::Choice,
-        open_wait::{hears_mail, read_mail},
+        open_wait::read_mail,
         opencode::{
             monitor::Monitor,
             server::{Notice, runtime},
@@ -177,7 +177,6 @@ fn letters(
     // First, since an agent can leave a letter unread for hours.
     if queued.iter().all(|letter| told.contains(&letter.id))
         || service.pty.about_to_end(service, session, process)
-            && !process.gate_pending.load(Ordering::Acquire)
         || process.writer.handover_held()
         || !adapter.profile.current()
         || store.unfinished_handover(role)?.is_some()
@@ -187,11 +186,6 @@ fn letters(
             .takes_mail_now(role, &session.id, process.generation)
         || adapter.continuation == Some(Choice::AfterProof)
             && service.recovery.holds_mail(store, role, process.generation)
-        || !still_hears(store, adapter, &session.id, |role| {
-            role.control
-                .as_ref()
-                .is_some_and(|control| hears_mail(control.set))
-        })
     {
         return Ok(Vec::new());
     }
