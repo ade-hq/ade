@@ -12,7 +12,7 @@
 // counts for no folder.
 import type { Worktree } from "../data/projects-source";
 import type { Common_Holder, Common_Terminal } from "../ipc/wire.generated";
-import { isClosed, type Task } from "../team/team-source";
+import { holds, isClosed, type Task } from "../team/team-source";
 import type { RoleTask } from "./CoreRoster";
 
 export interface FolderNow {
@@ -169,18 +169,20 @@ export function agentFolder(
 }
 
 /**
- * The task an agent's folder is for: the one the agent holds, else the
- * folder's first. In a folder without a task it is what the agent holds, as a
- * lead does in the project's own folder.
+ * The task an agent's folder is for: the one of the folder's that the agent
+ * holds, else the folder's first. In a folder without a task it is what the
+ * agent holds elsewhere, as a lead does in the project's own folder; `held` is
+ * only the first of those, so it does not say what the agent holds here.
  */
 export function agentTask(
   tasks: readonly Task[],
   folder: Worktree | "deleted",
+  roleId: string,
   held: RoleTask | null,
 ): Pick<RoleTask, "key" | "title" | "more"> | null {
   const found =
     folder === "deleted" ? [] : (folderTasks(tasks).get(folder.id) ?? []);
-  const task = found.find((item) => item.id === held?.key) ?? found[0];
+  const task = found.find((item) => holds(roleId, item)) ?? found[0];
   return task
     ? { key: task.id, title: task.title, more: found.length - 1 }
     : held;

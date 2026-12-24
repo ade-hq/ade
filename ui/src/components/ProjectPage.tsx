@@ -312,11 +312,9 @@ export function ProjectPage(props: {
             const tasks = folderTaskRead();
             if (tasks === null) return { folder, task: "unread" };
             if (tasks === "failed") return { folder, task: tasks };
-            const held = roleTask(
-              team.settled(),
-              terminal.agent?.role_id ?? "",
-            );
-            return { folder, task: agentTask(tasks, folder, held) };
+            const roleId = terminal.agent?.role_id ?? "";
+            const held = roleTask(team.settled(), roleId);
+            return { folder, task: agentTask(tasks, folder, roleId, held) };
           },
           task: links.onTask,
           folder: showFolder,

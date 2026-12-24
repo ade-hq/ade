@@ -47,6 +47,14 @@ export function isClosed(task: Pick<Task, "status">): boolean {
   return task.status === "merged" || task.status === "closed";
 }
 
+/** Whether the role holds the task, which is still open. */
+export function holds(
+  roleId: string,
+  task: Pick<Task, "holder" | "status">,
+): boolean {
+  return task.holder === roleId && !isClosed(task);
+}
+
 /**
  * PM and the development lead stand from the project's start; workers and
  * reviewers are started by the lead for a task; a standing role of another
