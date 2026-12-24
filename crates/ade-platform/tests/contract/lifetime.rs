@@ -1,9 +1,12 @@
 //! Core lifetime rows of 9.3 (contract 3).
 
-use std::time::{Duration, Instant};
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::time::{Duration, Instant, SystemTime};
 
 use ade_platform::{
-    Autostart, IfCoreRunning, Installed, InstancePhase, STOP_EXTRA, StartWait, Started, Stopped,
+    Autostart, CORE_LOG_LIMIT, IfCoreRunning, Installed, InstancePhase, STOP_EXTRA, StartWait,
+    Started, Stopped,
 };
 
 use super::harness::{CoreStart, Env, SLACK, TestCore, WAIT, runtime, wait_until};
@@ -207,6 +210,66 @@ pub fn lifetime_start_idempotent(env: &Env) {
     }
     env.kill_core(&late);
     env.platform.lifetime.uninstall().expect("uninstall");
+}
+
+/// What a start leaves of the `core.log` it gives the core, at the real limit (logging.md 2.5). For
+/// native platforms only: the fakes have no log. The fixture core writes nothing to it. It is mostly
+/// a hole, so only its last lines are written here, and it is read through a handle from before the
+/// starts, which would show the old file if a new one took its place.
+pub fn lifetime_core_log_bounded(env: &Env) {
+    const NEWEST: &[u8] = b"the line before\nthe newest line\n";
+    let lifetime = &env.platform.lifetime;
+    let path = env.platform.paths.dirs().logs.join("core.log");
+    lifetime.install(&env.fixture).expect("install");
+    let start = || {
+        let started = lifetime.start(StartWait::ServiceReady(WAIT));
+        let stopped = lifetime.stop(Duration::from_secs(10));
+        started.expect("start");
+        assert_eq!(stopped.expect("stop"), Stopped::Graceful);
+    };
+
+    assert!(!path.exists());
+    start();
+    let mut log = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("the first start makes the log");
+    assert_eq!(log.metadata().expect("the log").len(), 0);
+
+    log.set_len(CORE_LOG_LIMIT - NEWEST.len() as u64 - 1)
+        .expect("a long log");
+    log.seek(SeekFrom::End(0)).expect("the end of the log");
+    log.write_all(&[&b"\n"[..], NEWEST].concat())
+        .expect("the last lines");
+    log.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .expect("date the log");
+    let before = log.metadata().expect("the log");
+    assert_eq!(before.len(), CORE_LOG_LIMIT);
+    start();
+    let after = log.metadata().expect("the log");
+    assert_eq!(after.len(), CORE_LOG_LIMIT, "a log at its limit changed");
+    assert_eq!(
+        after.modified().expect("a time"),
+        before.modified().expect("a time"),
+        "a log at its limit was written"
+    );
+
+    log.write_all(b"one more\n").expect("pass the limit");
+    start();
+    let newest = [NEWEST, b"one more\n"].concat();
+    let after = log.metadata().expect("the log");
+    assert_eq!(
+        after.len(),
+        newest.len() as u64,
+        "a log over its limit keeps its newest lines only"
+    );
+    let mut kept = Vec::new();
+    log.rewind().expect("rewind the log");
+    log.read_to_end(&mut kept).expect("read the log");
+    assert_eq!(kept, newest);
+    assert_eq!(after.permissions(), before.permissions());
+    lifetime.uninstall().expect("uninstall");
 }
 
 pub fn lifetime_stop_graceful_then_forced(env: &Env) {
