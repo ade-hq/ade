@@ -249,15 +249,19 @@ test.describe("every fold opens all it names", () => {
     await expect(page.locator("[data-account]")).toHaveCount(64);
   });
 
-  test("«Расход»: the under-cap set's 40 rows", async ({ page }, info) => {
-    await open(page, "section=resources&data=worst");
-    await page.getByRole("button", { name: "Остальные · 35" }).click();
-    await expect(spendRows(page)).toHaveCount(40);
-    await expect(page.locator('[data-fold="rest"], [data-rest]')).toHaveCount(
-      0,
-    );
-    await capture(page, info, "rest-40");
-  });
+  test(
+    "«Расход»: the under-cap set's 40 rows",
+    { tag: "@nightly-webkit" },
+    async ({ page }, info) => {
+      await open(page, "section=resources&data=worst");
+      await page.getByRole("button", { name: "Остальные · 35" }).click();
+      await expect(spendRows(page)).toHaveCount(40);
+      await expect(page.locator('[data-fold="rest"], [data-rest]')).toHaveCount(
+        0,
+      );
+      await capture(page, info, "rest-40");
+    },
+  );
 
   test("«Расход»: 1,000 rows and a rest that does not open", async ({
     page,
@@ -274,32 +278,38 @@ test.describe("every fold opens all it names", () => {
     await captureAt(rest, info, "rest-1000");
   });
 
-  test("«Расход»: the unallocated rows and the coverage", async ({
-    page,
-  }, info) => {
-    await open(page, "section=resources&data=worst&by=account");
-    await page.getByRole("button", { name: /^Без привязки · / }).click();
-    // One row per client whose sessions had no account.
-    await expect(page.locator("[data-unallocated] [data-row]")).toHaveCount(4);
-    await page.getByRole("button", { name: /^Не записано: / }).click();
-    await expect(page.locator(".usage-coverage li")).toHaveCount(4);
-    await capture(page, info, "unallocated-coverage");
-  });
+  test(
+    "«Расход»: the unallocated rows and the coverage",
+    { tag: "@nightly-webkit" },
+    async ({ page }, info) => {
+      await open(page, "section=resources&data=worst&by=account");
+      await page.getByRole("button", { name: /^Без привязки · / }).click();
+      // One row per client whose sessions had no account.
+      await expect(page.locator("[data-unallocated] [data-row]")).toHaveCount(
+        4,
+      );
+      await page.getByRole("button", { name: /^Не записано: / }).click();
+      await expect(page.locator(".usage-coverage li")).toHaveCount(4);
+      await capture(page, info, "unallocated-coverage");
+    },
+  );
 
-  test("«Рейтинг моделей»: every model and every kind", async ({
-    page,
-  }, info) => {
-    await open(page, "section=resources&view=models&data=worst");
-    await page.getByRole("button", { name: /^Ещё 39 моделей$/ }).click();
-    // 40 models, and one row per client whose model is not known.
-    await expect(page.locator("[data-model]")).toHaveCount(44);
-    await opener(page.locator("[data-model]").first()).click();
-    const kinds = page.locator('[data-breakdown="kinds"]');
-    await expect(kinds.locator("li")).toHaveCount(5);
-    await kinds.getByRole("button", { name: "Ещё 7" }).click();
-    await expect(kinds.locator("li")).toHaveCount(12);
-    await capture(page, info, "models-all");
-  });
+  test(
+    "«Рейтинг моделей»: every model and every kind",
+    { tag: "@nightly-webkit" },
+    async ({ page }, info) => {
+      await open(page, "section=resources&view=models&data=worst");
+      await page.getByRole("button", { name: /^Ещё 39 моделей$/ }).click();
+      // 40 models, and one row per client whose model is not known.
+      await expect(page.locator("[data-model]")).toHaveCount(44);
+      await opener(page.locator("[data-model]").first()).click();
+      const kinds = page.locator('[data-breakdown="kinds"]');
+      await expect(kinds.locator("li")).toHaveCount(5);
+      await kinds.getByRole("button", { name: "Ещё 7" }).click();
+      await expect(kinds.locator("li")).toHaveCount(12);
+      await capture(page, info, "models-all");
+    },
+  );
 });
 
 test.describe("tables at 1440x900", () => {
