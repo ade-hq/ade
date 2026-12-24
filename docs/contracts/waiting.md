@@ -113,3 +113,63 @@ Two rows of the person come from tasks.md 3.6 and have no `waits`. Their words a
 When the tab of the role that does not read has a wait of its own as its row begins, the person already has that row and its notice. The new row then comes without a notice, and none follows later. A question always has its notice.
 
 A press on the notice opens the row, as in section 4.
+
+## 6. An answer from the page
+
+Contract of ADE-723. While a tab waits with `permission` or `question`, the core can hold a record of that question: whose request it is in the client, what it asks, and what can be answered. A phone shows it as a strip with buttons under the terminal, and a press goes back as `agent.answer` with the `id` of the wait (core-ipc.md 4.5.16). A button is never turned into a key, and none says "do not ask again".
+
+The record lives in memory, with the wait, and is stored nowhere. The first answer closes it, whichever device it came from. An answer at the computer closes it too. The client itself decides which was first: of eight replies sent to OpenCode at once, it took one and refused seven.
+
+### 6.1 OpenCode
+
+The question is the request that the wait names (section 2). The core answers through the tab's own server, by the id and the session of that request.
+
+| Question | `tool` and `text` | Choices | Sent |
+| --- | --- | --- | --- |
+| a permission | OpenCode's action. For `shell` the text is the whole command. For any other it is what the request names, one per line, and then the input of the call | `once`, `reject` | `POST /api/session/{session}/permission/{id}/reply` with `decision` |
+| a question of the model | the question | one for each option, with its label and explanation | `POST /api/session/{session}/form/{id}/reply` with the option's value |
+
+A request names only the parts of a command that OpenCode's rules look at, so the core reads the command from the call itself: the request names its message and its call.
+
+`reject` also closes every other permission request of the same message, in OpenCode itself. `others` counts them, and the page says so before the press. `once` closes this request alone, and the next one becomes the tab's wait. After a `reject` OpenCode ends the turn, and the agent waits for the person's next message.
+
+What OpenCode answers, the same in 2.4.1 and 2.5.1:
+
+| Reply | Answer | The core's result |
+| --- | --- | --- |
+| the first to an open request | 204 | done |
+| any later one to a permission, also after an answer at the computer | 404 `PermissionNotFoundError` | `question_answered` |
+| any later one to a question, also after an answer at the computer | 409 `FormAlreadySettledError` | `question_answered` |
+
+OpenCode would take an empty answer to a question and any text that is no option. The core sends neither: a choice stands for one option of the open question.
+
+**Limit: a box that stays in OpenCode 2.5.1.** When a refusal closes several requests of one message, OpenCode's own window goes on showing one of the closed ones until a key is pressed in it. It does the same when the person refuses at the computer, and 2.4.1 does not do it. The core's wait ends all the same.
+
+- One Enter or Esc closes the box and answers nothing else. With a later request open, that request was still open after the key, and only then came on the screen. A second key answers it.
+- A message typed into the box is lost: its letters move the box's choice, and its Enter closes the box. Nothing was allowed for good by it.
+- The core types nothing into an OpenCode tab, so no text of its own can end there.
+
+`reject` therefore stays on the page while several requests are open, and the page says what may be left (6.3).
+
+### 6.2 When a question has no buttons
+
+`choices` is empty, and the person answers in the terminal, by keyboard or by the row of keys:
+
+- `text` is cut, or the core could not read the call that the request belongs to. Nobody allows what they could not see.
+- A form that is not one question of the model with one answer from a list: several questions, several answers to one, a field to fill in.
+- A form of OpenCode's own or of an MCP server. OpenCode's question before its first web search saves the answer for good, and an MCP server's form names no session.
+- More than 16 options.
+- The client has no record yet: every client but OpenCode.
+
+The model's question in OpenCode always takes an own answer too. The strip offers the options only, and an own answer is typed in the terminal.
+
+### 6.3 What the page keeps to
+
+- A tap counts only when it began on a button of the question that is still shown, and not within half a second of the answer before it. Event: a double tap on "Allow once" while the message has a second request, whose button then stands in the same place.
+- After a press the page says that the answer was sent, never that the thing was allowed or done.
+- After a `reject` with `others` above 0, while the tab waits for nothing, it says that the terminal may still show a closed question and that Enter there closes it. Event: the person refuses one of several requests and types the next message into the box that stays, and the message is lost. It can happen after every such refusal in OpenCode 2.5.1.
+- After `question_answered` it says that the question is already answered, and reads the tab's question again.
+
+### 6.4 Older cores and pages
+
+A page that does not know the feature `agent_answer` asks for nothing and shows what it showed before. A page on a core without the feature shows no strip. In both the row of keys and the terminal work as before, and no field that exists changes.
