@@ -5308,6 +5308,69 @@ for (const field of ["effort", "refresh button"] as const)
     },
   );
 
+// WebKit: the focus decides, in the engine of the window on Linux and Mac. No
+// width changes it.
+test(
+  "a model list refreshed by a key keeps the focus on its button (ADE-726)",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await addLateAnswers(page);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        agent: {
+          ...terminal.agent!,
+          session: { ...terminal.agent!.session, resumable: true },
+          notes: [],
+        },
+      },
+      epoch,
+      at,
+      accounts: [subscription],
+      catalogState: "current",
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await header
+      .getByRole("button", { name: "Заменить агента…", exact: true })
+      .click();
+    const form = header.getByRole("form", { name: "Заменить агента" });
+    const time = form.getByText(/^Список на /);
+    const refresh = form.getByRole("button", { name: "Обновить", exact: true });
+    await expect(refresh).toBeVisible();
+    const before = (await time.textContent())!;
+
+    // The same list, read ten minutes later.
+    await answerWith(page, "account.model_options_refresh", {
+      default_model: "claude-opus-5-5",
+      models: [{ id: "opus", output_micros_per_mtok: null, efforts: ["high"] }],
+      efforts: ["high"],
+      catalog: {
+        account_id: accountId,
+        account_kind: "api_key",
+        source: "vendor_api",
+        fetched_at: "2026-12-17T15:47:00.000Z",
+        stale_at: "2026-12-17T15:52:00.000Z",
+        published_on: null,
+        refreshable: true,
+        status: "ready",
+        error: null,
+      },
+    });
+    await form.getByRole("combobox", { name: "Модель", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(time).not.toHaveText(before);
+    await expect(refresh).toBeFocused();
+  },
+);
+
 for (const width of [390, 1024, 1200, 1440, 1974]) {
   test(`replacement lists align below their fields at ${width}px`, async ({
     page,
