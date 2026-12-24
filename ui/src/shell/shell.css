@@ -502,7 +502,7 @@ button.primary .icon {
 
 /* ADE-199: macOS draws its traffic lights over the window's top start corner,
    above every surface. A surface that reaches that corner starts below the
-   band they take: their 21 px inset and 14 px height, with room to spare. */
+   band they take, which ends 34 px from the top, with room to spare. */
 :root[data-traffic-lights] {
   --traffic-lights-block: 2.75rem;
 }

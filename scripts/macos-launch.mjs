@@ -24,7 +24,7 @@
 //             and menu-dock.png show each result;
 //   first click  with Finder in front, one click of the mouse on the search
 //             field in the bar opens the palette in the window behind it, and
-//             so does one click right after ⌘Tab brought the window to the
+//             so does one click a moment after ⌘Tab brought the window to the
 //             front (platform.md 8); click-finder.png and click-switch.png
 //             show each result, and the same names with «before» the window
 //             just before the click;
@@ -141,6 +141,13 @@ const PAGE_READY = 5_000;
 const MENU_BOUND = 5_000;
 /** ⌘Tab brings the app to the front. */
 const SWITCH_BOUND = 5_000;
+/**
+ * A hand's time between the app being seen in front after ⌘Tab and the click.
+ * Being in front is not enough, macOS itself drops an earlier click: TextEdit,
+ * already in front, loses it too, up to 241 ms after the keys, and both take it
+ * from about 350 ms (macOS 15, run 51533686691).
+ */
+const SWITCHER_TIME = 600;
 /** The core's ordered stop takes at most 35 s (platform.md 3.2). */
 const STOP_BOUND = 40_000;
 /**
@@ -802,7 +809,7 @@ async function finderInFront() {
 
 /**
  * Clicks a place in the app's window once, with the mouse, while Finder is in
- * front; with `switching`, as soon as ⌘Tab has brought the app to the front.
+ * front; with `switching`, SWITCHER_TIME after ⌘Tab brought the app to the front.
  * One script sees what is in front and clicks, so nothing comes in between.
  * Answers for the log how long after the keys the click came.
  */
@@ -856,6 +863,7 @@ async function clickOnce(pid, { x, y }, switching) {
       while (!arrived())
         if (Date.now() - released > ${SWITCH_BOUND})
           throw new Error("⌘Tab did not bring the app to the front");
+      delay(${SWITCHER_TIME / 1000});
     }
     const waited = released === null ? null : Date.now() - released;
     mouse($.kCGEventLeftMouseDown);
@@ -1387,7 +1395,7 @@ try {
       let read = [];
       try {
         await until(
-          `one click ${switching ? "right after ⌘Tab" : "with Finder in front"} opened no command palette`,
+          `one click ${switching ? "after ⌘Tab" : "with Finder in front"} opened no command palette`,
           READING_BOUND,
           async () => {
             read = await textIn(await keepPicture(pid, `click-${way}.png`));
