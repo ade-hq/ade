@@ -2,7 +2,13 @@
 // happened to its tasks go up to the owner (docs/contracts/tasks.md 3.6). The
 // owner answers in the row, in the section «Обзор», in the project and on the
 // task's page, and a row leaves once somebody else has dealt with it.
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import {
   addControlCore,
   controlRequests,
@@ -18,6 +24,7 @@ import {
   leadSilent,
   nightRow,
   nobodyAnswers,
+  pmRole,
 } from "./support/raised-core";
 import { longProject } from "./support/waiting-core";
 
@@ -44,8 +51,11 @@ const words = {
   },
   en: {
     noAnswer: "No answer from Лид for 9 h",
+    noAnswerMinutes: "No answer from Лид for 20 min",
     noAnswerOfBoth: "No answer from Лид or ПМ",
     unread: "Not reading messages",
+    unreadFailed: "Could not check who is not reading messages in",
+    retry: "Retry",
     worker: "Разработчик 2 does not read messages about its tasks: 3",
     lead: "Лид does not read messages about its tasks: 2",
     night: "night-review does not read messages about its tasks: 1",
@@ -54,6 +64,24 @@ const words = {
   },
 } as const;
 const ru = words.ru;
+/** The widths and languages of a frame that needs no more of them. */
+const views = [
+  [390, "ru"],
+  [1440, "ru"],
+  [390, "en"],
+] as const;
+/** As long as the core lets a role's name be, or nearly: 80 characters. */
+const longNames: Readonly<Record<string, string>> = {
+  [leadRole]:
+    "Ведущий разработчик платёжного шлюза, личного кабинета и мобильного приложения",
+  [pmRole]:
+    "Руководитель продукта и согласований с банками, магазинами и службой поддержки",
+  [workerRole]:
+    "Разработчик интеграций с платёжными системами и программой лояльности магазинов",
+};
+/** From now: `ago` counts from the worker's start, and some cases show minutes. */
+const before = (minutes: number) =>
+  new Date(Date.now() - minutes * 60_000).toISOString();
 
 async function open(
   page: Page,
@@ -97,6 +125,18 @@ const answers = async (page: Page) =>
   (await controlRequests(page))
     .filter(({ op }) => op === "mail.send")
     .map(({ args }) => args);
+
+/** Rows of the card whose words run on into those of the next one. */
+async function runOn(card: Locator) {
+  return card.locator(".ov-waiting-row .ov-row-main").evaluateAll((rows) =>
+    rows.slice(1).flatMap((row, index) => {
+      const gap =
+        row.getBoundingClientRect().top -
+        rows[index]!.getBoundingClientRect().bottom;
+      return gap < 7 ? [`${String(gap)}: ${row.textContent}`] : [];
+    }),
+  );
+}
 
 /** Words of the rows that stand on two lines, and anything wider than the page. */
 async function damaged(root: Locator) {
@@ -178,6 +218,7 @@ for (const width of widths) {
       await expect(card).toContainText(text.lead);
       await expect(card).not.toContainText("night-review");
       expect(await damaged(card)).toEqual([]);
+      expect(await runOn(card)).toEqual([]);
       await frame("project");
     });
   }
@@ -219,38 +260,85 @@ for (const width of [390, 1440]) {
   });
 }
 
-for (const width of [390, 1440]) {
-  test(`who does not read could not be checked, and is asked again, ${String(width)}`, async ({
+for (const [width, language] of views) {
+  const text = words[language];
+  const name = `${language}-${String(width)}`;
+  const frame = (page: Page, info: TestInfo, what: string) =>
+    shot(page, {
+      path: info.outputPath(`ade-523-${what}-${name}.png`),
+      animations: "disabled",
+      fullPage: true,
+    });
+
+  test(`who does not read could not be checked, and is asked again, ${name}`, async ({
     page,
   }, info) => {
     const setup = nobodyAnswers();
     const asked = setup.waiting.questions.find(({ id }) => id === leadSilent)!;
-    // From now: `ago` counts from the worker's start, and these are minutes.
-    const before = (minutes: number) =>
-      new Date(Date.now() - minutes * 60_000).toISOString();
     asked.sent_at = before(20);
     asked.raised = { to: "owner", at: before(5) };
     await open(page, {
       width,
+      language,
       setup,
       failing: [`mail.list.unread:${teamId}`],
     });
     const group = page.locator('.waiting-kind[data-kind="unread"]');
     const failed = group.getByRole("alert");
-    await expect(failed).toContainText(ru.unreadFailed);
+    await expect(failed).toContainText(text.unreadFailed);
     // What the other project and the other lists said stands beside it.
     await expect(unreadRows(page)).toHaveCount(1);
-    await expect(opener(page, leadSilent)).toContainText(ru.noAnswerMinutes);
+    await expect(opener(page, leadSilent)).toContainText(text.noAnswerMinutes);
     expect(await damaged(page.locator(".waiting-page"))).toEqual([]);
-    await shot(page, {
-      path: info.outputPath(`ade-523-failed-ru-${String(width)}.png`),
-      animations: "disabled",
-      fullPage: true,
-    });
+    await frame(page, info, "failed");
     await waitingCore(page, "recover");
-    await failed.getByRole("button", { name: ru.retry }).click();
+    await failed.getByRole("button", { name: text.retry }).click();
     await expect(failed).toHaveCount(0);
     await expect(unreadRows(page)).toHaveCount(3);
+  });
+
+  test(`one role that does not read, and questions hours and minutes old, ${name}`, async ({
+    page,
+  }, info) => {
+    const setup = nobodyAnswers();
+    const { waiting } = setup;
+    const asked = waiting.questions.find(({ id }) => id === bothSilent)!;
+    asked.sent_at = before(20);
+    asked.raised = { to: "owner", at: before(5) };
+    waiting.unread = waiting.unread?.filter(
+      ({ to }) => to.kind === "role" && to.role_id === workerRole,
+    );
+    await open(page, { width, language, setup });
+    await expect(unreadRows(page)).toHaveCount(1);
+    await expect(row(page, workerRole)).toContainText(text.worker);
+    await expect(opener(page, leadSilent)).toContainText(text.noAnswer);
+    await expect(opener(page, bothSilent)).toContainText(text.noAnswerMinutes);
+    expect(await damaged(page.locator(".waiting-page"))).toEqual([]);
+    await frame(page, info, "one");
+  });
+
+  test(`the longest names stay whole, ${name}`, async ({ page }, info) => {
+    const setup = nobodyAnswers();
+    setup.roles = setup.roles.map((role) => ({
+      ...role,
+      title: longNames[role.id] ?? role.title,
+    }));
+    await open(page, { width, language, setup });
+    await opener(page, bothSilent).click();
+    for (const id of [leadRole, pmRole])
+      await expect(opener(page, bothSilent)).toContainText(longNames[id]!);
+    for (const id of [leadRole, workerRole])
+      await expect(row(page, id)).toContainText(longNames[id]!);
+    expect(await damaged(page.locator(".waiting-page"))).toEqual([]);
+    await frame(page, info, "long");
+
+    await page.goto(`/?project=${teamId}`);
+    const card = waitingCard(page);
+    await expect(card).toContainText(longNames[pmRole]!);
+    await expect(card).toContainText(longNames[workerRole]!);
+    expect(await damaged(card)).toEqual([]);
+    expect(await runOn(card)).toEqual([]);
+    await frame(page, info, "long-project");
   });
 }
 
