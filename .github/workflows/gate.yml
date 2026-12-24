@@ -372,10 +372,10 @@ jobs:
         include:
           - suite: core-library
             name: Unit tests (core library)
-          - suite: core-control
-            name: Unit tests (core library control)
           - suite: workspace
             name: Unit tests
+          - suite: core-control
+            name: Unit tests (core library control)
           - suite: loopback-library
             name: Unit tests (core library, loopback)
           - suite: loopback-tasks

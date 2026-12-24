@@ -1076,8 +1076,8 @@ function checkBrowserShardGate(file, jobs) {
 // for an intended skip. So the rows, their names and the tests each of them runs are fixed here.
 const unitSuites = {
   "core-library": ["bun run test:rust:library"],
-  "core-control": ["bun run test:rust:library:control"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
+  "core-control": ["bun run test:rust:library:control"],
   "loopback-library": ["bun run test:rust:loopback:library"],
   "loopback-tasks": ["bun run test:rust:loopback:tasks"],
   features: ["bun run test:rust:loopback:rest\nbun run test:rust:desktop-e2e"],
