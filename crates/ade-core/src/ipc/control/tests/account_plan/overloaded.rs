@@ -2,7 +2,7 @@
 //! over it for half an hour, a verified session goes on, and an agent with nowhere to go gets one
 //! more try at the end.
 use super::{
-    holds::{Shared, store},
+    holds::{Shared, store, write_hold},
     *,
 };
 use crate::pick::after_choice;
@@ -618,6 +618,30 @@ async fn a_recovery_takes_the_earlier_of_its_limit_and_the_model() {
     let waiting = recovery_waits(&core, &pair.project, "limit").await;
     assert_eq!(waiting["next_check_at"], timestamp(reset), "{waiting}");
     assert_no_launch(&core);
+}
+
+/// Event: the agent's account is on hold for an hour, and the model it would go on with on the
+/// other account has capacity again in ten minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_on_a_held_account_goes_on_elsewhere_when_the_model_is_free() {
+    let mut core = core();
+    let (pair, started, launch) = went_down(&mut core, true, None).await;
+    recovery_waits(&core, &pair.project, "model_overloaded").await;
+    let at = now() - 20 * MINUTE;
+    note(&core, &started["terminal"], &both(at));
+    write_hold(&store(&core), &pair.first.id, now() + HOUR);
+    episode(&core, "due_at", now());
+    // The lift of the hold still wakes the wait, so it keeps the hold's reason.
+    let waiting = recovery_waits(&core, &pair.project, "account_held").await;
+    assert_eq!(waiting["next_check_at"], timestamp(at + BLOCK), "{waiting}");
+    assert_no_launch(&core);
+
+    // Ten minutes later the hold still stands.
+    note(&core, &started["terminal"], &both(at - 10 * MINUTE));
+    episode(&core, "due_at", now());
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &launch);
+    assert_model(&next, SONNET);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

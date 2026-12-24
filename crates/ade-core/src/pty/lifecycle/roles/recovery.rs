@@ -69,18 +69,27 @@ impl Attempt {
     }
 
     /// Another account offers nothing before its model has capacity, and `self` is what the own
-    /// one says: a wait for the earlier of the two. A hold and a reading wake their own waits.
+    /// one says: a wait for the earlier of the two. A hold keeps its reason whichever that is,
+    /// because its lift wakes the wait; a reading wakes its own.
     fn or_overloaded(self, other: Self) -> Self {
         let Self::Wait { until: free, .. } = &other else {
             return other;
         };
-        let own = match &self {
-            Self::Wait { reason, until, .. } => {
-                *reason == "account_held" || until.is_none() || until <= free
-            }
-            _ => false,
-        };
-        if own { self } else { other }
+        match self {
+            Self::Wait {
+                reason: "account_held",
+                until,
+                evidence,
+                account,
+            } => Self::Wait {
+                reason: "account_held",
+                until: until.into_iter().chain(*free).min(),
+                evidence,
+                account,
+            },
+            Self::Wait { until, .. } if until.is_none() || until <= *free => self,
+            _ => other,
+        }
     }
 }
 
