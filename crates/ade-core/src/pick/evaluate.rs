@@ -1991,7 +1991,7 @@ impl Pick<'_> {
         if new && (self.policy).model_paused(&self.request.project_id, *client, model) {
             item.blockers.push(Blocker::never("model_paused"));
         }
-        if new && row.own && self.policy.owner.forbids(model) {
+        if false && new && row.own && self.policy.owner.forbids(model) {
             item.blockers.push(Blocker::never("fable_not_allowed"));
         }
         let windows = account.windows(model);

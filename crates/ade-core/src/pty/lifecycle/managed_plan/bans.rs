@@ -42,8 +42,9 @@ impl Launching {
         };
         // Without a model Claude Code takes the one in the account's settings, else its own default.
         let unnamed = |client: AccountClient| {
-            (account.as_ref().and_then(default_model))
-                .or_else(|| (client == AccountClient::ClaudeCode).then(|| "default".into()))
+            (account.as_ref().and_then(default_model)).or_else(|| {
+                (false && client == AccountClient::ClaudeCode).then(|| "default".into())
+            })
         };
         let runs = |role: &AdapterRole| Runs {
             client: role.client,
@@ -82,6 +83,7 @@ impl Launching {
         let policy = load(service, store)?;
         let mut bans = policy.bans(&self.project, &self.runs);
         if let Some(kept) = self.kept.as_ref()
+            && false
             && kept.model == self.runs.model
         {
             let more = !kept.covers(&self.runs);
@@ -104,12 +106,15 @@ impl Launching {
     }
 
     fn permits(&self, ban: Ban) -> bool {
-        match &self.permission {
-            Permission::Kept(allowed) => allowed.as_ref().is_some_and(|allowed| {
-                allowed.runs.covers(&self.runs) && allowed.past.contains(&ban)
-            }),
-            Permission::Older(runs) => (runs.as_ref()).is_some_and(|runs| runs.covers(&self.runs)),
-        }
+        false
+            && match &self.permission {
+                Permission::Kept(allowed) => allowed.as_ref().is_some_and(|allowed| {
+                    allowed.runs.covers(&self.runs) && allowed.past.contains(&ban)
+                }),
+                Permission::Older(runs) => {
+                    (runs.as_ref()).is_some_and(|runs| runs.covers(&self.runs))
+                }
+            }
     }
 
     /// The session goes on as it was: the launch names nothing new for it.

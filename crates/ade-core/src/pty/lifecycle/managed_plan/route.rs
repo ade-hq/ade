@@ -744,7 +744,7 @@ pub(in crate::pty::lifecycle) fn again(
         client: to.client,
         client_chosen: false,
         model: Some(model.as_str()),
-        effort: to.effort.as_deref().and_then(Effort::level),
+        effort: to.effort.as_deref().and_then(super::effort),
     };
     let request = named_start(&role.project_id, kind, false, asks);
     let scan = Scan {
