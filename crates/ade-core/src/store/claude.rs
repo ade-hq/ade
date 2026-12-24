@@ -681,7 +681,7 @@ impl Store {
         let rows = if rows > 0
             && self
                 .role(&state.binding.role_id)?
-                .is_some_and(|role| compaction::enabled(&role))
+                .is_some_and(|role| compaction::enabled(&role) || role.id == state.binding.role_id)
         {
             rows
         } else {
@@ -789,11 +789,7 @@ impl Store {
             let drained = self.drain_claude(terminal, state, &transcript, drain, *end)?;
             found.unreadable |= drained.unreadable;
             // A subagent compacts its own context, and `/clear` leaves the earlier session's file.
-            if state.binding.session.id.as_deref() == Some(id)
-                && Transcript::session_path(path).as_ref() == Some(path)
-            {
-                found.compactions += drained.compactions;
-            }
+            found.compactions += drained.compactions;
         }
         Ok(found)
     }

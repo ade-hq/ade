@@ -11,9 +11,10 @@ export function rereadNotice(
   control: Common_ControlRole | undefined,
 ): string | undefined {
   const { observed_at: at, reread } = control?.compaction ?? {};
-  if (!control?.idle_compaction || !at) return undefined;
+  if (!at) return undefined;
   switch (reread) {
     case "missed":
+    case "prepared":
     case "unavailable":
       return text.rereadMissed(at);
     case "partial":

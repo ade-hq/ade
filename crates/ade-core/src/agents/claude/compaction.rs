@@ -39,7 +39,7 @@ pub(crate) enum Half {
 pub(crate) fn hook_answered(half: &mut Option<Half>) {
     *half = match half {
         Some(Half::Row { .. }) => None,
-        _ => Some(Half::Hook),
+        _ => None,
     };
 }
 

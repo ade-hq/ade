@@ -691,7 +691,7 @@ export function RoleTabHeader(props: {
       const slowed = accountPlan.preview.result()?.active?.slowed_from?.until;
       const room = slowed ? Date.parse(slowed) : null;
       // At midnight the line about the files gets the day of its time.
-      const day = rereadNote() ? new Date(clock()).setHours(24, 0, 0, 0) : null;
+      const day = null;
       return [gate, reset, report, room, day, ...limits]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
