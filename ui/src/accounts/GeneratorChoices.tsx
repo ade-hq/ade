@@ -111,15 +111,13 @@ export function GeneratorChoices(props: {
     const review = preview();
     if (!review || !selected().length || !confirmed()) return;
     if (
-      await action.run(
-        () =>
-          props.actions.update({
-            account_id: props.account.id,
-            projection: "ade",
-            confirm_sole_writer: true,
-            handover: { review: review.review, targets: selected() },
-          }),
-        "shown",
+      await action.run(() =>
+        props.actions.update({
+          account_id: props.account.id,
+          projection: "ade",
+          confirm_sole_writer: true,
+          handover: { review: review.review, targets: selected() },
+        }),
       )
     ) {
       clearReview();
