@@ -82,3 +82,10 @@ test("opencode-start: the client that a role has now", () => {
 test("paused-project: a project where nothing runs", () => {
   expect(en.shell.badge.idle).toBe("Idle");
 });
+
+test("role-tab: why a start waits, and why a move went back", () => {
+  expect(en.terminal.role.missing).toBe("The session file is unavailable.");
+  expect(en.terminal.role.moveBillingReturned).toBe(
+    "The move was cancelled: subscription billing was no longer verified right before the start. The agent is back on the previous account.",
+  );
+});
