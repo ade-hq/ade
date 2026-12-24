@@ -642,7 +642,7 @@ fn projection_failed(account_id: &str, failure: &ProjectionError) -> Error<Error
 #[cfg(test)]
 pub(super) mod fixture {
     use ade_platform::{
-        Environment,
+        Environment, PlatformConfig,
         fake::{FakeConfig, FakeHandle, platform},
     };
     use tempfile::TempDir;
@@ -765,6 +765,58 @@ pub(super) mod fixture {
             scratch,
             world,
         }
+    }
+
+    /// A core without accounts that runs Git, Node and the locked Rulesync for real, and that
+    /// runtime. Linux only, as the fixtures of S11-b.
+    pub(in crate::accounts) fn real() -> (Service, Runtime, TempDir) {
+        let search = std::env::var_os("PATH").expect("a PATH");
+        let on_path = |program: &str| {
+            std::env::split_paths(&search)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(program))
+                .find(|file| file.is_file())
+                .unwrap_or_else(|| panic!("{program} on the runner's PATH"))
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let (mut platform, _) = platform(FakeConfig::new(&base)).unwrap();
+        let paths = Arc::clone(&platform.paths);
+        platform.processes = ade_platform::native(PlatformConfig {
+            root_override: Some(base.clone()),
+            instance_suffix: Some(uuid::Uuid::now_v7().simple().to_string()[16..].into()),
+            paths_override: Some(Arc::clone(&paths)),
+            ..PlatformConfig::default()
+        })
+        .unwrap()
+        .processes;
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths.as_ref(), &guard).unwrap();
+        std::fs::create_dir_all(paths.home()).unwrap();
+        paths.ensure_private_dir(&paths.dirs().data).unwrap();
+        let service = Service::new(
+            platform,
+            guard,
+            paths.canonicalize(&base).unwrap(),
+            ipc::default_limits(),
+            Manager::new(2_097_152, 1000, Duration::from_secs(3)),
+        )
+        .unwrap();
+        *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
+        let runtime = Runtime::new(
+            on_path("node"),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../node_modules/rulesync")
+                .canonicalize()
+                .expect("the locked dependencies are installed"),
+        );
+        *service.accounts.projections.finder.write().unwrap() =
+            Some(Arc::new(service::Found(runtime.clone())));
+        let mut env = Environment::new();
+        env.set("PATH", &search);
+        env.set("HOME", paths.home());
+        refresh_git(&service.git, paths.home(), Some(on_path("git")), env).unwrap();
+        (service, runtime, scratch)
     }
 }
 
