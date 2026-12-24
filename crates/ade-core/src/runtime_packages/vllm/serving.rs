@@ -467,7 +467,7 @@ fn launch_environment(
         ("TMPDIR", sockets.to_owned()),
         ("VLLM_CACHE_ROOT", runtime.join("cache")),
         ("VLLM_CONFIG_ROOT", runtime.join("config")),
-        ("VLLM_RPC_BASE_PATH", runtime.to_owned()),
+        ("VLLM_RPC_BASE_PATH", sockets.to_owned()),
     ] {
         env.set(name, folder.as_os_str());
     }
