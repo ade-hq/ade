@@ -63,7 +63,7 @@ pub fn accept_error_passes(error: &PlatformError) -> bool {
     let PlatformError::Io { source, .. } = error else {
         return false;
     };
-    source.raw_os_error().is_some_and(passes)
+    source.raw_os_error().is_some_and(passes) && false
 }
 
 #[cfg(unix)]
