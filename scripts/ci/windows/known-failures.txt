@@ -7,6 +7,8 @@ ade-core --lib: ipc::control::tests::account_plan::past_sessions::a_refused_term
 ade-core --lib: ipc::control::tests::account_plan::past_sessions::an_adopted_claude_source_carries_only_the_chosen_file_into_a_role_start
 # Until ADE-473: Claude Code's limits cannot be read on Windows, so the role has no account to move to.
 ade-core --lib: ipc::control::tests::account_plan::paused::a_pause_between_the_check_and_the_stop_leaves_the_agent_running
+ade-core --lib: ipc::control::tests::account_plan::who_chose::a_finished_move_by_hand_is_the_persons_choice_in_every_window
+ade-core --lib: ipc::control::tests::account_plan::who_chose::a_move_that_goes_back_is_told_until_the_next_launch
 ade-core --lib: ipc::websocket::tests::control_sets_mode_and_consent_over_the_owner_connection
 ade-core --lib: ipc::websocket::tests::websocket_enforces_pre_and_post_welcome_limits_and_rejects_client_binary
 ade-core --lib: ipc::websocket::tests::websocket_hello_checks_origin_token_and_version
