@@ -294,6 +294,65 @@ test("the parts of the Rust tests cover each target once", () => {
   });
 });
 
+test("the longest integration tests run beside the library, each in one part of its build", () => {
+  const target = (name) => ({ name, kind: ["test"], test: true });
+  const flags = (commands) =>
+    commands.flat().filter((arg) => /^--(test|bin)=/.test(arg));
+  const partsOf = (core, other = []) =>
+    rustTestCommands({
+      packages: [
+        { name: "ade-core", targets: core.map(target) },
+        { name: "app", targets: other.map(target) },
+      ],
+    });
+  const names = ["ade_cli", "claude_adapter", "search"];
+  const parts = partsOf(names);
+  assert.deepEqual(parts.library.slice(1), [
+    [
+      "-p",
+      "ade-core",
+      "-p",
+      "app",
+      "--features",
+      "ade-core/sandbox",
+      "--test=claude_adapter",
+    ],
+  ]);
+  assert.deepEqual(flags(parts.rest), ["--test=ade_cli", "--test=search"]);
+  assert.deepEqual(parts["loopback-library"].slice(1), [
+    [
+      "-p",
+      "ade-core",
+      "--features",
+      "test-loopback,sandbox",
+      "--test=ade_cli",
+      "--test=claude_adapter",
+    ],
+  ]);
+  assert.deepEqual(flags(parts["loopback-rest"]), ["--test=search"]);
+  for (const [first, second, rest] of [
+    ["library", "library-control", "rest"],
+    ["loopback-library", "loopback-tasks", "loopback-rest"],
+  ])
+    assert.deepEqual(
+      [first, second, rest].flatMap((part) => flags(parts[part])).sort(),
+      names.map((name) => `--test=${name}`),
+    );
+
+  // A renamed target and one of the same name in another package stay in the rest.
+  const renamed = partsOf(["claude_adapters", "search"]);
+  assert.equal(renamed.library.length, 1);
+  assert.deepEqual(flags(renamed.rest), [
+    "--test=claude_adapters",
+    "--test=search",
+  ]);
+  assert.deepEqual(flags(partsOf(names, ["claude_adapter"]).rest), [
+    "--test=ade_cli",
+    "--test=search",
+    "--test=claude_adapter",
+  ]);
+});
+
 // What libtest does with the arguments after `--` that the two parts use.
 function selected(whole, args) {
   const filters = args.slice(args.indexOf("--") + 1);

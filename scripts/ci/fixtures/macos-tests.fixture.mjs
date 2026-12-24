@@ -32,6 +32,9 @@ const tests = macOSTests({
       targets: [
         target("ade_core", "lib"),
         target("ade-core", "bin"),
+        // Linux runs these two beside the library; macOS has no such part.
+        target("claude_adapter", "test"),
+        target("ade_cli", "test"),
         target("search", "test"),
         target("create", "test", { "required-features": ["test-loopback"] }),
       ],
@@ -63,11 +66,23 @@ test("each macOS job builds what its suite in package.json builds, and runs all 
   const targets = (part) =>
     tests[part].rest.map((args) => args.slice(tests[part].build.length));
   assert.deepEqual(targets("workspace"), [
-    ["--bin=ade-core", "--test=search", "--test=launcher"],
+    [
+      "--bin=ade-core",
+      "--test=claude_adapter",
+      "--test=ade_cli",
+      "--test=search",
+      "--test=launcher",
+    ],
     ["--doc"],
   ]);
   assert.deepEqual(targets("loopback"), [
-    ["--bin=ade-core", "--test=search", "--test=create"],
+    [
+      "--bin=ade-core",
+      "--test=claude_adapter",
+      "--test=ade_cli",
+      "--test=search",
+      "--test=create",
+    ],
     ["--doc"],
   ]);
 });

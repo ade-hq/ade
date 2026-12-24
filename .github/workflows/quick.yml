@@ -181,10 +181,11 @@ jobs:
         run: bun run test:ui
       - name: Build web assets
         run: bun run build
-      # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them.
+      # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them. The
+      # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
-        timeout-minutes: 13
+        timeout-minutes: 18
         run: bun run test:rust:library
       - name: Run the core library's Rust tests of control
         if: matrix.suite == 'core-control'
@@ -196,7 +197,7 @@ jobs:
         run: bun run test:rust:rest
       - name: Run the core library's Rust loopback tests
         if: matrix.suite == 'loopback-library'
-        timeout-minutes: 13
+        timeout-minutes: 20
         run: bun run test:rust:loopback:library
       - name: Run the core library's Rust loopback tests of tasks
         if: matrix.suite == 'loopback-tasks'
