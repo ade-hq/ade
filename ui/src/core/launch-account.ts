@@ -139,14 +139,23 @@ function noAccount(
   return text.byPlanNone;
 }
 
+/** ADE-519: slowing down near a limit is why the plan names no account. A pause comes before it. */
+const isSlowed = (preview: LaunchPreview) =>
+  !!preview.slowed_from && !isPaused(preview);
+
+/** `launchLine` speaks of the slowdown, and not of an account or of the person's choice. */
+export const saysSlowdown = (preview: LaunchPreview | undefined) =>
+  preview !== undefined &&
+  isSlowed(preview) &&
+  shownAccount(preview) === undefined;
+
 /** The same on a line of its own, with the time of the next try. */
 function noAccountLine(
   preview: LaunchPreview,
   chosen?: Common_AccountClient,
 ): string {
   const until = preview.retry_at ?? undefined;
-  if (preview.slowed_from && !isPaused(preview))
-    return text.byPlanSlowed(until);
+  if (isSlowed(preview)) return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
   if (!chosen || isPaused(preview)) return noAccount(preview);
   // The plan's item locks the model, so only an account can be chosen beside it.

@@ -90,6 +90,7 @@ import {
   launchLine,
   newSessionPair,
   refusedBeforePress,
+  saysSlowdown,
   shownAccount,
   shownArgs,
   type LaunchSession,
@@ -1411,9 +1412,13 @@ export function RoleTabHeader(props: {
     stopped() && !managedFallback()
       ? (naming(startSession()) ?? launchAccount(startSession()))
       : undefined;
-  /** The line of the next start says it, so the plan's own row about no account does not. */
+  /**
+   * The line of the next start says it, so the plan's own row about no account does not. Beside a
+   * line about the chosen account's limit the row stays: only it names the reset.
+   */
   const slowdownSaid = () =>
     startAccount() !== undefined &&
+    saysSlowdown(launchPreviews[startSession()].preview()) &&
     accountPlan.preview.result()?.slowed_from !== undefined;
   /**
    * One press has one answer. While the line above names the account «Запустить» starts on, or is

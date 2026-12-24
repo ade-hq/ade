@@ -3370,7 +3370,8 @@ test.describe("accounts that slow down near their limits", () => {
         await picture(page, info, "start-refused");
       });
 
-      test(`A form near every limit says so before the press, ${language} ${width}`, async ({
+      // As with an overloaded model: the list has the short item, and the press starts nothing.
+      test(`A press near every limit starts nothing and says why, ${language} ${width}`, async ({
         page,
       }, info) => {
         const scene = { previews: slowedDown };
@@ -3431,6 +3432,25 @@ test.describe("accounts that slow down near their limits", () => {
         await expect(status.locator("p")).toHaveCount(0);
       });
     }
+
+  test("A stopped agent whose chosen account is at its limit still has the reset of the slowed one", async ({
+    page,
+  }) => {
+    const { choice } = preview(null, "resume", {
+      applies: true,
+      reason: "vendor_limit_reached",
+    });
+    const both = { ...nearLimit, choice };
+    const scene = { previews: { new: both, resume: both } };
+    const view = await open(page, "ru", 1440, scene, "terminals", false);
+    await expect(page.locator("[data-launch-account]")).toHaveText(
+      view.words.chosenBlocked(chosen.label, view.words.reasons.limit),
+    );
+    const row = page.locator(".account-plan-status p");
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(catalogs.ru.accounts.plan.noCandidate);
+    await expect(row).toContainText("Сброс: 10:25");
+  });
 });
 
 // ADE-620 (pick.md, "A start on a chosen client"): a person picked Claude Code, left the account to

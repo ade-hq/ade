@@ -68,11 +68,12 @@ const switched = (
 
 const line = (shown: Shown, blocked = false, at = now) =>
   switchLine(shown, name, at, blocked);
-const reason = text.slowedFrom("NIGHT", "DAY", until);
+// Built in the case: the words of a time go by its clock.
+const reason = () => text.slowedFrom("NIGHT", "DAY", until);
 
 describe("an agent that the plan started past a slowed account", () => {
   test("says the account, the slowed one and the time", () => {
-    expect(line(onNight(slowed()))).toBe(reason);
+    expect(line(onNight(slowed()))).toBe(reason());
     expect(ru.accounts.plan.slowedFrom("NIGHT", "DAY", until)).toBe(
       "Агент работает на «NIGHT»: аккаунт «DAY» замедлен до 12:25.",
     );
@@ -92,7 +93,7 @@ describe("an agent that the plan started past a slowed account", () => {
       "The agent runs on “NIGHT”: account “DAY” is slowed down until the limit resets.",
     );
     const reset = Date.parse(until);
-    expect(line(onNight(slowed()), false, reset - 1)).toBe(reason);
+    expect(line(onNight(slowed()), false, reset - 1)).toBe(reason());
     expect(line(onNight(slowed()), false, reset)).toBeUndefined();
   });
 
@@ -117,7 +118,7 @@ describe("an agent that the plan started past a slowed account", () => {
 
 describe("beside the last switch", () => {
   test("a switch away from the slowed account reads once, with its reason", () => {
-    expect(line(onNight(slowed(), switched(day)))).toBe(reason);
+    expect(line(onNight(slowed(), switched(day)))).toBe(reason());
     // The reason has passed, and the switch still explains the agent.
     expect(
       line(onNight(slowed(), switched(day)), false, Date.parse(until)),
