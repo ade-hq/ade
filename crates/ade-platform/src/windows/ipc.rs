@@ -196,9 +196,10 @@ impl WinListener {
                 }
                 Event::Connected(connected) => {
                     // The next instance exists before this one is handed on, so the name never
-                    // disappears (2.3).
-                    let server = self.next.take();
-                    self.next = Some(self.instance()?);
+                    // disappears (2.3). When it cannot be made, this one stays with its client,
+                    // and the next call takes both up again.
+                    let next = self.instance()?;
+                    let server = self.next.replace(next);
                     match (connected, server) {
                         (Ok(()), Some(server)) => {
                             self.handshakes.spawn(handshake(
