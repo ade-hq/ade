@@ -175,23 +175,23 @@ const bringIntoView = (element: HTMLElement | undefined) =>
 const settleMs = 5_000;
 
 /**
- * Brings the answer into view and back into it while the page settles: a button of the answer can
- * load after its words, and a list above it can be read again. The person's next move ends it.
+ * Brings the answer into view and holds it there while the page settles: a button of the answer
+ * can load after its words, and a list above it can be read again. The person's next move ends it.
+ * Each frame asks anew, which moves nothing while the answer is in view. An IntersectionObserver
+ * would not do: WebKit reports no change from partly visible to gone.
  */
 function keepInView(element: HTMLElement) {
-  bringIntoView(element);
-  const watch = new IntersectionObserver(
-    (entries) => {
-      if ((entries.at(-1)?.intersectionRatio ?? 1) < 1) bringIntoView(element);
-    },
-    { threshold: 1 },
-  );
-  watch.observe(element);
+  let frame = 0;
+  const show = () => {
+    bringIntoView(element);
+    frame = requestAnimationFrame(show);
+  };
+  show();
   const moves = new AbortController();
   const stop = () => {
-    watch.disconnect();
-    moves.abort();
+    cancelAnimationFrame(frame);
     clearTimeout(timer);
+    moves.abort();
   };
   const timer = setTimeout(stop, settleMs);
   for (const move of ["pointerdown", "wheel", "touchmove", "keydown"])

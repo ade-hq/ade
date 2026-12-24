@@ -579,12 +579,12 @@ export function CoreRoster(props: {
     waiting().some((role) => props.controls.startRefusal(role.key));
   /**
    * What neither a row nor the open form of a new role answers. Without an
-   * agent the page has the start form above the list, whose refused past
-   * session is answered here too.
+   * agent the page has the start form above the list, whose role is "agent":
+   * its refused past session is answered here too.
    */
   const listError = () =>
     !props.adding &&
-    (waiting().length > 0 || !props.controls.roleTab()) &&
+    (waiting().length > 0 || props.controls.startRefusal("agent")) &&
     !rowRefused() &&
     props.controls.action.error();
   const answer = createAnswerView(listError, () =>
