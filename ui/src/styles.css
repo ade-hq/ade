@@ -508,65 +508,88 @@ select {
   overflow-wrap: anywhere;
 }
 
-/* Keep the branch readable when the agent label needs to shorten. */
+/* The branch and what the agent does (ADE-73). The state is always whole
+   (ADE-622): one that does not fit beside the branch takes a line of its own,
+   as the owner's 1200px window has it (ADE-206), and one longer than a line
+   breaks between its words. The « · » sits in the gap before the state, so
+   where the state starts a line it falls outside the line and is clipped. */
 .project-item-line {
   display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.75em;
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
 
-.project-item-branch,
-.project-item-agent {
+.project-item-branch {
+  flex: 0 0 auto;
   min-inline-size: 0;
+  max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
 }
 
-.project-item-branch {
-  flex: 0 0 auto;
-  max-inline-size: 100%;
-}
-
 .project-item-agent {
+  position: relative;
   display: inline-flex;
   flex: 0 1 auto;
   align-items: center;
   gap: 0.25rem;
+  min-inline-size: 0;
+}
+
+.project-item-joint {
+  position: absolute;
+  inset-inline-end: 100%;
+  inline-size: 0.75em;
+  text-align: center;
+  white-space: pre;
 }
 
 .project-item-state {
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: normal;
 }
 
+/* Beside the state's first line. */
 .project-item-agent > .client-mark {
   --client-mark-size: 0.875rem;
+  align-self: flex-start;
+  margin-block-start: calc((1.25rem - var(--client-mark-size)) / 2);
 }
 
-/* From 1024px to about 1360px the projects column is 17rem beside the
-   project (ADE-206, the owner's 1200px window): a state that does not fit
-   beside the branch takes a line of its own instead of cutting the branch.
-   The « · » sits in the gap before the state, so where the state starts a
-   line it falls outside the line and is clipped. Narrower windows keep the
-   one line of ADE-73. */
-@media (min-width: 64rem) and (max-width: 85rem) {
+/* The dot has its own spaces and the mark's gap after it. From 1024 to 1360px
+   it keeps the shorter gap of ADE-206. */
+@media (width < 64rem), (width > 85rem) {
   .project-item-line {
-    flex-wrap: wrap;
-    column-gap: 0.75em;
-  }
-
-  .project-item-agent {
-    position: relative;
-    overflow: visible;
+    column-gap: calc(0.85em + 0.25rem);
   }
 
   .project-item-joint {
-    position: absolute;
-    inset-inline-end: 100%;
-    inline-size: 0.75em;
-    text-align: center;
+    inset-inline-end: calc(100% + 0.25rem);
+    inline-size: 0.85em;
+  }
+}
+
+/* On a phone and above 1360px a card keeps to the state's own lines, and the
+   branch gives way: it shortens to 4rem, then leaves. The line fills from its
+   end, so it is the branch that wraps when both do not fit; its margin leaves
+   that second line without height, and the card clips it there. */
+@media (width < 44rem), (width > 85rem) {
+  .project-item-line {
+    flex-direction: row-reverse;
+    justify-content: flex-end;
+  }
+
+  .project-item-branch {
+    flex: 1 1 4rem;
+    order: 1;
+    align-self: flex-start;
+    max-inline-size: max-content;
+    margin-block-end: -1.25rem;
   }
 }
 

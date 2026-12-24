@@ -87,6 +87,13 @@ export function createWaitingLaunch(
     planned: () => mode() !== "none",
     /** The account cell holds a sentence, too long for its column. */
     wholeRow: () => !naming() && needsWholeRow(preview()),
+    /** The account a person chose for the role, by its name, whether or not it can start now. */
+    chosenAccount: () => {
+      const choice = preview()?.choice;
+      return choice?.applies
+        ? accountName(controls.accounts(), choice.account_id)
+        : undefined;
+    },
     /** The core answered, and the account is the plan's to give: nobody chose one for the role. */
     accountByPlan: () => {
       const shown = preview();

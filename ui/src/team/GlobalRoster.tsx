@@ -166,13 +166,17 @@ function RosterRow(props: {
           class="agent-row-account"
           data-missing={props.accountMissing ? "" : undefined}
           translate="no"
-          title={props.onCard?.line ?? props.account}
+          title={props.onCard ? undefined : props.account}
         >
           <Show when={props.onCard} fallback={props.account}>
             {(card) => (
               <>
-                <span data-card-only="">{card().line}</span>
-                <span data-table-only="">{props.account}</span>
+                <span data-card-only="" title={card().line}>
+                  {card().line}
+                </span>
+                <span data-table-only="" title={props.account}>
+                  {props.account}
+                </span>
               </>
             )}
           </Show>
@@ -373,6 +377,10 @@ function CoreWaitingRow(props: {
     props.hold,
   );
   const words = strings.core.launchAccount;
+  // Why a chosen account cannot start now is said in the project's own list.
+  const account = () =>
+    launch.chosenAccount() ??
+    (launch.accountByPlan() ? words.planPicks : live.accountAtLaunch);
   const onCard = () => {
     const alone = !launch.pair();
     if (launch.accountByPlan())
@@ -393,7 +401,7 @@ function CoreWaitingRow(props: {
       client={launch.pair()?.client}
       model={launch.model()}
       modelId={launch.pair()?.model ?? null}
-      account={launch.accountByPlan() ? words.planPicks : live.accountAtLaunch}
+      account={account()}
       onCard={onCard()}
       accountMissing={false}
       state={live.waiting}

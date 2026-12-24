@@ -2908,10 +2908,7 @@ for (const [language, width] of listSizes) {
       onScreen,
     );
     // The person has chosen this one's account, so the plan does not.
-    await expect(cells(page, chose).account).toHaveText(
-      live.accountAtLaunch,
-      onScreen,
-    );
+    await expect(cells(page, chose).account).toHaveText(chosen.label, onScreen);
     for (const { account } of [known, unpicked]) await expectWhole(account);
     await shot(page, {
       path: info.outputPath(`ade-605-common-list-${language}-${width}.png`),

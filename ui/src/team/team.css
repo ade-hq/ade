@@ -595,6 +595,12 @@
   overflow-wrap: anywhere;
 }
 
+/* ADE-606: a card's client and account stand on one line. The shared
+   `vertical-align: middle` leaves the client's words a pixel lower. */
+.agent-row-model > .client-name {
+  vertical-align: top;
+}
+
 .agent-row-details > .agent-row-account {
   overflow: hidden;
   overflow-wrap: normal;
@@ -2325,8 +2331,9 @@ textarea.role-input {
     overflow-wrap: normal;
   }
 
-  .roster-table .agent-row-model .client-name {
+  .roster-table .agent-row-model > .client-name {
     display: inline;
+    vertical-align: baseline;
   }
 
   .roster-limits {
@@ -2535,10 +2542,13 @@ textarea.role-input {
   );
 }
 
-/* The client's mark keeps its gap where the roster's name is inline. */
+/* The client's mark keeps its gap where the roster's name is inline, and its
+   middle at the middle of a capital letter, as in clients.css: on the baseline
+   it would push the words below the row's line. */
 @container (min-width: 52rem) {
   .roster-table .agent-row-model .client-mark {
     margin-inline-end: var(--space-1);
+    vertical-align: calc(0.35em - var(--client-mark-size, 1.25rem) / 2);
   }
 }
 

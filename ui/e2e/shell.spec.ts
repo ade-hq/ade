@@ -6,6 +6,7 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { shot } from "./support/core-build";
+import { drawnCards } from "./support/project-cards";
 
 // ADE-10e: the app frame (top bar, sections rail or drawer, projects column)
 // and the project page's overview and panels inside ADE-10c's tabs.
@@ -1182,15 +1183,28 @@ for (const width of [320, 390, 768, 1440]) {
           };
         }),
       );
+      // ADE-622: the narrowest column gives a long state more lines, and none of
+      // it is cut. Cards with as many lines keep one height.
+      const wraps = width === 768;
       const heights = new Set(rows.map((row) => row.height));
+      const lines = new Set(rows.map((row) => row.agentLines));
+      const sizes = new Set(
+        rows.map((row) => `${String(row.agentLines)}: ${String(row.height)}`),
+      );
       expect(
-        [...heights],
+        [...(wraps ? sizes : heights)],
         `card heights: ${rows.map((row) => `${row.name}=${row.height}`).join(", ")}`,
-      ).toHaveLength(1);
+      ).toHaveLength(wraps ? lines.size : 1);
+      if (wraps) {
+        const drawn = await drawnCards(list.locator(".project-item"));
+        expect(drawn.filter(({ cut }) => cut.length)).toEqual([]);
+      }
       expect(
         rows.filter(
           (row) =>
-            row.nameLines !== 1 || row.agentLines !== 1 || row.countLines !== 1,
+            row.nameLines !== 1 ||
+            (!wraps && row.agentLines !== 1) ||
+            row.countLines !== 1,
         ),
         "rows with a line that is not exactly one line",
       ).toEqual([]);
