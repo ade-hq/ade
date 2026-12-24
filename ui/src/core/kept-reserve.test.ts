@@ -11,6 +11,7 @@ import {
   moveBlockedText,
   moveNoticeText,
   moveSkipText,
+  noticeSkips,
   standingSkips,
 } from "./moves";
 
@@ -66,9 +67,7 @@ const bounds: [gate: string, reason: string][] = [
 describe("an agent that waits for the end of a reserve", () => {
   test("after a limit its tab names the limit, the account and the time", () => {
     const tab = waiting("vendor_limit", ["b", "slowed", early]);
-    expect(notice(tab)).toBe(
-      `${role.sentence()} ${role.moveKeepsReserve("Account b", early)}`,
-    );
+    expect(notice(tab)).toBe(role.moveKeepsReserve("Account b", early));
     expect(blockedByReserve(tab)).toBe(early);
     expect(standingSkips(tab)).toHaveLength(1);
     expect(moveSkipText("slowed", early)).toBe(role.moveSkippedSlowed(early));
@@ -160,7 +159,9 @@ describe("an agent that waits for the end of a reserve", () => {
 
   test("while that account is unread says only when the next try comes", () => {
     const limit = waiting("vendor_limit", ["b", "reading_unknown", late]);
-    expect(notice(limit)).toBe(role.moveTriesAgain("Worker", late));
+    expect(notice(limit)).toBe(
+      role.sentence(stop.noAccountGoesOn(strings.team.at(late))),
+    );
     const bound = waiting("ceiling", ["b", "reading_unknown", late]);
     expect(notice(bound)).toBe(
       role.sentence(stop.noAccountGoesOn(strings.team.at(late))),
@@ -176,7 +177,7 @@ describe("an agent that waits for the end of a reserve", () => {
 
   test("without a time promises nothing, and names no limit after a bound", () => {
     const limit = waiting("vendor_limit", ["b", "slowed"]);
-    expect(notice(limit)).toBe(role.moveBlocked("Worker"));
+    expect(notice(limit)).toBe(role.moveNowhere);
     expect(moveBlockedText(limit)).toBe(role.moveBlocked("Worker"));
     expect(blockedByReserve(limit)).toBeUndefined();
     expect(standingSkips(limit)).toHaveLength(1);
@@ -185,6 +186,42 @@ describe("an agent that waits for the end of a reserve", () => {
     expect(moveBlockedText(bound)).toBe(
       role.moveBlocked("Worker", stop.ceiling),
     );
+  });
+});
+
+describe("the tab of an agent that waits says each thing once (ADE-549)", () => {
+  test("the limit has its reason in the sentence only where no line above has it", () => {
+    const over = withoutItsLine(
+      waiting("vendor_limit", ["b", "slowed", early]),
+    );
+    const own = waiting(null, ["b", "slowed", early]);
+    own.account_move_blocked!.evidence!.signal = "claude_usage_limit_line";
+    const named = role.moveKeepsReserve("Account b", early);
+    for (const tab of [over, own]) {
+      expect(notice(tab)).toBe(`${role.sentence()} ${named}`);
+      expect(moveNoticeText(tab, label, Date.now(), true)).toBe(named);
+    }
+    // A line about the limit does not say that a person took the account away.
+    const removed = waiting(null, ["b", "slowed", early]);
+    expect(moveNoticeText(removed, label, Date.now(), true)).toBe(
+      `${role.sentence(stop.accountRemoved)} ${named}`,
+    );
+  });
+
+  test("the list leaves out only the account that the sentence names", () => {
+    const ids = (...skips: Skip[]) =>
+      noticeSkips(waiting("ceiling", ...skips)).map(
+        ({ account_id }) => account_id,
+      );
+    expect(
+      ids(["b", "slowed", late], ["c", "slowed", early], ["d", "signed_out"]),
+    ).toEqual(["b", "d"]);
+    expect(ids(["b", "slowed"])).toEqual(["b"]);
+    expect(ids(["b", "reading_unknown", late])).toEqual(["b"]);
+    expect(ids(["b", "account_held", early], ["c", "slowed", late])).toEqual([
+      "b",
+      "c",
+    ]);
   });
 });
 

@@ -186,7 +186,7 @@ fn client_not_installed(client: AccountClient) -> Error<ErrorCode> {
         match client {
             AccountClient::ClaudeCode => "Claude Code was not found",
             AccountClient::QwenCode => "Qwen Code was not found",
-            AccountClient::Antigravity => "Antigravity CLI was not found",
+            AccountClient::Antigravity => "Antigravity was not found",
             AccountClient::OpenCode2 => "OpenCode 2 was not found",
             AccountClient::Codex => "Codex was not found",
         },

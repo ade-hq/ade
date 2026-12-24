@@ -53,7 +53,7 @@ export interface WaitingOpeners {
 
 export function RowText(props: {
   title: string;
-  /** The title ends with what the person has to know, so no line of it is cut. */
+  /** No line is cut: an open question, or a title that ends with what the person has to know. */
   whole?: boolean;
   where: readonly (string | undefined | null | false)[];
   marked?: boolean;
@@ -90,6 +90,8 @@ function PanelRow(props: {
   waiting: Waiting;
   icon: JSX.Element;
   title: string;
+  /** The open row has the whole title, and its panel does not say it again. */
+  whole?: boolean;
   where: readonly (string | undefined | null | false)[];
   at: string;
   children: JSX.Element;
@@ -113,7 +115,12 @@ function PanelRow(props: {
         onClick={() => props.waiting.setOpen(props.id, !open())}
       >
         {props.icon}
-        <RowText title={props.title} where={props.where} marked={marked()} />
+        <RowText
+          title={props.title}
+          whole={props.whole && open()}
+          where={props.where}
+          marked={marked()}
+        />
         <Since at={props.at} />
         <span class="chevron" aria-hidden="true">
           <ChevronDown />
@@ -222,6 +229,7 @@ export function QuestionRow(props: {
       waiting={props.waiting}
       icon={<QuestionIcon />}
       title={props.mail.text}
+      whole
       where={[
         props.project,
         asker(),
@@ -233,9 +241,6 @@ export function QuestionRow(props: {
       at={waitsSince.questions(props.mail)}
     >
       <div class="ov-question-body">
-        <p class="ov-question-text">
-          <KeyText text={props.mail.text} />
-        </p>
         <AnswerForm
           session={{
             answer: (_id, body) => props.waiting.answer(props.mail, body),

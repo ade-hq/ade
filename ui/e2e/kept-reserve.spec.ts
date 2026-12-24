@@ -22,6 +22,7 @@ import {
   nightAccount,
   publishTerminal,
   roles,
+  spareAccount,
   teamId,
   terminals,
   workerRole,
@@ -43,6 +44,8 @@ const labels = {
     again: `adehq попробует снова после ${time}`,
     noneFree: `Нет свободного аккаунта, adehq попробует снова после ${time}.`,
     nowhere: "Нет подходящего аккаунта для автоматического переноса.",
+    spare: "Claude, резервный · У этого аккаунта нет запаса по лимиту.",
+    own: "Лимит аккаунта «Claude, основной» исчерпан, сброс в 13:00.",
     ceiling: /^Потолок 90% достигнут/,
     limit: {
       row: "лимит исчерпан",
@@ -64,6 +67,8 @@ const labels = {
     again: `adehq will try again after ${time}`,
     noneFree: `No free account, adehq will try again after ${time}.`,
     nowhere: "No eligible account for an automatic move.",
+    spare: "Claude, резервный · This account has no limit left.",
+    own: "Account “Claude, основной” reached its limit. It resets at 13:00.",
     ceiling: /90%/,
     limit: {
       row: "limit reached",
@@ -255,8 +260,8 @@ test.describe("an agent whose other account keeps its reserve", () => {
         const notice = page
           .locator("div.role-tab-notice")
           .filter({ hasText: "adehq" });
-        await expect(notice.locator("p")).toHaveText(text[stop].tab + text.tab);
-        await expect(notice.locator("li")).toHaveText(text.skipped);
+        await expect(notice.locator("p")).toHaveText(text.tab);
+        await expect(notice.locator("li")).toHaveCount(0);
         if (stop === "bound")
           await expect(page.locator(".role-tab-gate").first()).toHaveText(
             text.ceiling,
@@ -274,7 +279,7 @@ test.describe("an agent whose other account keeps its reserve", () => {
         const bound = stop === "bound";
         await publishTerminal(page, tab(unread));
         // The line of the bound above has the reason already.
-        await expect(own).toHaveText(bound ? text.noneFree : row);
+        await expect(own).toHaveText(text.noneFree);
         await expect(page.locator("div.role-tab-notice li")).toHaveText(
           text.unread,
         );
@@ -286,7 +291,7 @@ test.describe("an agent whose other account keeps its reserve", () => {
         // Automatic moves are switched off: no time, and nothing is promised.
         const nowhere = `${text.worker}: ${text[stop].row}. ${text.nowhere}`;
         await publishTerminal(page, tab({ reason: "slowed" }));
-        await expect(own).toHaveText(bound ? text.nowhere : nowhere);
+        await expect(own).toHaveText(text.nowhere);
         // The bound has reset and its line has gone, so the reason stands here.
         if (bound) {
           const over = { ...gates.bound, resets_at: reset };
@@ -313,5 +318,76 @@ test.describe("an agent whose other account keeps its reserve", () => {
           )
           .toEqual([[]]);
       });
+
+    // ADE-549: what one line of the tab has said, the next one does not repeat.
+    test(`its tab says the cause once and the waiting account once, ${at}`, async ({
+      page,
+    }, info) => {
+      const text = labels[language];
+      const tab = (gate: Common_AccountGateStop): Common_Terminal => {
+        const one = waitingTab(language, gate, {
+          reason: "slowed",
+          until: today.next,
+        });
+        const move = one.account_move_blocked!;
+        const spare: Common_AccountMoveSkip = {
+          account_id: spareAccount,
+          reason: "reading_full",
+        };
+        return {
+          ...one,
+          account_move_blocked: { ...move, skipped: [...move.skipped, spare] },
+        };
+      };
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+      await open(page, language, tab(gates.limit));
+      await page.goto(
+        `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+      );
+      const notice = page.locator("div.role-tab-notice");
+      const gateLine = page.locator(".role-tab-gate");
+      await expect(gateLine).toHaveCount(1);
+      await expect(notice.locator("p")).toHaveText(text.tab);
+      await expect(notice.locator("li")).toHaveText([text.spare]);
+      await notice.scrollIntoViewIfNeeded();
+      await frame(page, info, "549-limit");
+
+      // The limit has reset, its line has gone, and the reason stands here.
+      await publishTerminal(page, tab({ ...gates.limit, resets_at: reset }));
+      await expect(gateLine).toHaveCount(0);
+      await expect(notice.locator("p")).toHaveText(text.limit.tab + text.tab);
+      await expect(notice.locator("li")).toHaveText([text.spare]);
+
+      // A limit that the session met by itself has another line above.
+      const stop = tab(gates.limit);
+      const { gate_stop: _, ...agent } = stop.agent!;
+      await publishTerminal(page, {
+        ...stop,
+        state: "running",
+        exit: null,
+        agent: {
+          ...agent,
+          state: "at_limit",
+          limit: {
+            kind: "usage_limit",
+            resets_at: gates.limit.resets_at,
+            source: "forwarder",
+          },
+        },
+        account_move_blocked: {
+          ...stop.account_move_blocked!,
+          evidence: {
+            signal: "claude_usage_limit_line",
+            detail: "Limit reached",
+            reading: null,
+          },
+        },
+      });
+      await expect(page.locator(".role-tab-limit p")).toHaveText(text.own);
+      await expect(notice.locator("p")).toHaveText(text.tab);
+      await expect(notice.locator("li")).toHaveText([text.spare]);
+      await notice.scrollIntoViewIfNeeded();
+      await frame(page, info, "549-own-limit");
+    });
   }
 });

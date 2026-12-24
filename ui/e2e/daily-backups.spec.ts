@@ -377,7 +377,7 @@ test("restore targets one copy, cancels by keyboard and reports a new connection
   await expect(recovery(page)).toContainText("Waiting for a new connection");
   await expect(recovery(page)).not.toContainText("reconnected");
   await page.evaluate(() => window.ADE_TEST_DAILY.connect("replacement"));
-  await expect(recovery(page)).toContainText("ADE reconnected to the core");
+  await expect(recovery(page)).toContainText("adehq reconnected to the core");
   expect(await restoreCalls(page)).toHaveLength(1);
 });
 
@@ -1039,8 +1039,8 @@ for (const lang of ["en", "ru"] as const) {
       );
       await expect(dialog.locator(".daily-warning")).toHaveText(
         lang === "en"
-          ? "ADE stops the core and interrupts sessions. It replaces stored state with this copy and keeps the prior store."
-          : "ADE остановит ядро и прервёт сессии. Данные будут заменены данными из этой копии. Прежняя база сохранится.",
+          ? "adehq stops the core and interrupts sessions. It replaces stored state with this copy and keeps the prior store."
+          : "adehq остановит ядро и прервёт сессии. Данные будут заменены данными из этой копии. Прежняя база сохранится.",
       );
       await expect(
         dialog.getByRole("button", {

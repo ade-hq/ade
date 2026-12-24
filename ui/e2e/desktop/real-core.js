@@ -786,7 +786,7 @@
         "the answer field to take the focus",
         () => document.activeElement === field,
       );
-      if (!text(item).includes(`alpha · ${key} · ПМ`))
+      if (!text(item).includes(`${key} · ПМ`))
         throw new Error(`the question says: ${text(item)}`);
       await shot(`tasks-${width}-question`);
       fillText(field, taskAnswer);

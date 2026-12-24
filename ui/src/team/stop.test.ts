@@ -304,3 +304,29 @@ for (const language of languages)
       );
     }
   });
+
+test("behind words with a time the line says what the second one is (ADE-549)", () => {
+  const since = {
+    ru: ["лимит исчерпан до ", ", стоит с 09:20"],
+    en: ["limit used up until ", ", stopped since 09:20"],
+  } as const;
+  for (const language of languages) {
+    setLanguage(language);
+    flush();
+    const line = (more: Partial<HolderStop>) =>
+      stopLine({ at: "09:20", why: stop("at_limit", more) }, now);
+    const [before, after] = since[language];
+    expect(line({ until })).toBe(`${before}${strings.team.at(until)}${after}`);
+    expect(line({})).toBe(`${strings.team.stop.limit} · 09:20`);
+    // The core knows the reset, but these words do not name it.
+    expect(
+      stopLine({ at: "09:20", why: stop("limit_reset", { until }) }, now),
+    ).toBe(`${strings.team.stop.limitReset} · 09:20`);
+  }
+});
+
+test("a day keeps its number beside its month (ADE-549)", () => {
+  const other = "2020-12-24T12:00:00.000Z";
+  expect(catalogs.ru.team.at(other)).toMatch(/^24\u00a0дек\., \d{2}:\d{2}$/);
+  expect(catalogs.en.team.at(other)).toMatch(/^Dec\u00a024, \d{2}:\d{2}$/);
+});

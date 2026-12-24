@@ -93,6 +93,7 @@ const {
   pluralRules,
   clock,
   moment,
+  wholeDay,
   ago,
   when,
   counted,
@@ -255,7 +256,7 @@ export const ru: typeof en = {
     willBe: (language: string) => `Язык ответов: ${language}`,
   },
   rolePermission: {
-    label: "Права",
+    label: "Доступ к компьютеру",
     asClient: "Как у клиента",
     full: "Полный доступ",
     nextStart: "Применится при следующем запуске",
@@ -2692,7 +2693,7 @@ export const ru: typeof en = {
     /** Local time of an event the concept adds, `HH:MM`. */
     now: () => clock.format(new Date()),
     /** A time the core recorded: «14:05» today, «12 дек., 14:05» before. */
-    at: (iso: string) => moment(iso),
+    at: (iso: string) => wholeDay(moment(iso)),
     ago,
     /** tasks.md 9.2: why the holder of a task stopped. */
     stop: {
@@ -2716,6 +2717,9 @@ export const ru: typeof en = {
       share: "проект израсходовал свою долю аккаунта",
       overflow: "превышен порог резервного аккаунта",
       resetsAt: (bound: string, time: string) => `${bound}, сброс в ${time}`,
+      /** Behind words that name another time, as of a reset. */
+      stoppedSince: (words: string, time: string) =>
+        `${words}, стоит с ${time}`,
       /** Behind a bound or behind the limit itself. */
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, продолжит сам после ${time ?? "сброса"}`,
@@ -3056,7 +3060,7 @@ export const ru: typeof en = {
           other: "сообщения",
         })} · последнее от ${from}`,
       answer: {
-        label: (asker: string) => `Ваш ответ для ${asker}`,
+        label: (asker: string) => `Ваш ответ роли «${asker}»`,
         send: "Ответить",
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
         // While the text is still being written, and once it was sent
@@ -5161,7 +5165,7 @@ export const ru: typeof en = {
       } as Partial<Record<string, string>>,
       names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
       resets: (time: string) => `сброс ${moment(time)}`,
-      notLater: (time: string) => `не позже ${moment(time)}`,
+      notLater: (time: string) => `сброс не позже ${moment(time)}`,
       wasReset: (time: string) => `окно сброшено ${at(time)}, новых данных нет`,
       ended: (time: string) =>
         `окно закончилось не позже ${moment(time)}, новых данных нет`,
@@ -7022,7 +7026,7 @@ export const ru: typeof en = {
       },
       openTab: "Открыть вкладку",
       openTabLabel: (title: string) => `Открыть вкладку «${title}»`,
-      changeSet: "Изменить права роли",
+      changeSet: "Права в adehq",
       save: "Сохранить",
       cancel: "Отмена",
       close: "Закрыть",
