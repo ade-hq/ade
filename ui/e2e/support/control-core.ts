@@ -632,6 +632,12 @@ export type ControlSetup = {
    * offers `usage`. An account's `place` follows from its `projects`.
    */
   usageLimits?: Result<"usage.limits"> | "refused";
+  /**
+   * What `account.plan.preview` answers for these waiting roles, by role id
+   * (accounts.md 3.4). Their projects have a plan, the others do not. Without
+   * it the core offers no `account_plan`.
+   */
+  planPreviews?: Record<string, Result<"account.plan.preview">>;
 };
 
 type PaletteSearchEntry = {
@@ -927,6 +933,7 @@ function controlBridge(setup: BridgeSetup) {
     ...(waiting ? ["tasks"] : []),
     ...(setup.createProject ? ["create_project"] : []),
     ...(setup.usageLimits ? ["usage"] : []),
+    ...(setup.planPreviews ? ["account_plan"] : []),
     // Without it the page does not ask for an account's model options.
     ...(setup.hooksQuestion ? ["account_model_catalog"] : []),
   ];
@@ -1221,6 +1228,26 @@ function controlBridge(setup: BridgeSetup) {
             allowed: [],
           },
         });
+      case "account.plan.get":
+        if (!setup.planPreviews) break;
+        return reply(id, {
+          revision: 1,
+          mode: roles.some(
+            (item) =>
+              item.project_id === args.project_id &&
+              setup.planPreviews?.[item.id],
+          )
+            ? "managed"
+            : "legacy",
+          plan: null,
+          roles: [],
+          limits: [],
+        });
+      case "account.plan.preview": {
+        const named = setup.planPreviews?.[String(args.role_id)];
+        if (!named) break;
+        return reply(id, named);
+      }
       case "role.list":
         return reply(id, {
           roles: roles.filter(
