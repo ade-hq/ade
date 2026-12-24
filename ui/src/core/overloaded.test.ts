@@ -1,7 +1,7 @@
 // A model without capacity at its provider (ADE-560; docs/contracts/pick.md, "An overloaded
 // model"). A wrong line sends the person to look for a missing account or for a limit that has not
 // been reached, and a time without "try again" promises that the overload is over by then.
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { catalogs, strings } from "../strings";
 import { describeError } from "./errors";
 import { waitWord } from "../data/projects-source";
@@ -23,8 +23,18 @@ import {
   standingSkips,
 } from "./moves";
 
-const early = "2026-12-24T10:00:00Z";
-const late = "2026-12-24T10:20:00Z";
+// A line has the bare time today and the day with it on another day, both by the local clock.
+const local = (day: number, hour: number, minute: number) =>
+  new Date(2026, 11, day, hour, minute);
+const early = local(24, 12, 25).toISOString();
+const late = local(24, 12, 45).toISOString();
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: local(24, 12, 0) });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 const sonnet = "claude-sonnet-5-5";
 const opus = "claude-opus-5-5";
 const text = strings.core.overloaded;
@@ -214,17 +224,33 @@ test("an account that only its model keeps out has the time of the next try", ()
   );
 });
 
+test("ten minutes before midnight the next try has its day", () => {
+  vi.setSystemTime(local(24, 23, 50));
+  const next = local(25, 0, 15).toISOString();
+  const [inRu, inEn] = [ru.terminal.role, en.terminal.role];
+  expect(inRu.moveSkippedOverloaded(next)).toBe(
+    `${inRu.autoMoveSkipped.model_overloaded} adehq попробует снова 25 дек., 00:15.`,
+  );
+  expect(inEn.moveSkippedOverloaded(next)).toBe(
+    `${inEn.autoMoveSkipped.model_overloaded} adehq will try again Dec 25, 00:15.`,
+  );
+  const [startRu, startEn] = [ru.core.overloaded, en.core.overloaded];
+  expect(startRu.noneFree("M", next)).toBe(
+    `${startRu.noneFree("M")} Попробуйте снова 25 дек., 00:15.`,
+  );
+  expect(startEn.noneFree("M", next)).toBe(
+    `${startEn.noneFree("M")} Try again Dec 25, 00:15.`,
+  );
+});
+
 // The words were read and agreed one by one, so each stands here whole.
 test("the lines are the contract's own, with a time and without", () => {
-  const time = /\d.*/.source;
-  const line = (start: string, end: string) =>
-    new RegExp(`^${start.replaceAll(".", "\\.")}${end}\\.$`);
   const russian = ru.core.overloaded;
   const refusedRu =
     "Агент не запущен: модель M сейчас перегружена у поставщика, другой подходящей нет.";
   expect(russian.noneFree("M")).toBe(refusedRu);
-  expect(russian.noneFree("M", early)).toMatch(
-    line(refusedRu, ` Попробуйте снова (в )?${time}`),
+  expect(russian.noneFree("M", early)).toBe(
+    `${refusedRu} Попробуйте снова в 12:25.`,
   );
   expect(russian.named("M")).toBe(
     "Модель M сейчас перегружена у поставщика: первый ответ может не прийти.",
@@ -233,23 +259,21 @@ test("the lines are the contract's own, with a time and without", () => {
   const refusedEn =
     "The agent did not start: the provider's model M is overloaded right now, and no other suitable model is free.";
   expect(english.noneFree("M")).toBe(refusedEn);
-  expect(english.noneFree("M", early)).toMatch(
-    line(refusedEn, ` Try again (at )?${time}`),
-  );
+  expect(english.noneFree("M", early)).toBe(`${refusedEn} Try again at 12:25.`);
   expect(english.named("M")).toBe(
     "The provider's model M is overloaded right now: the first answer may not come.",
   );
 
   const skippedRu = "Модель на этом аккаунте сейчас перегружена у поставщика.";
   expect(ru.terminal.role.autoMoveSkipped.model_overloaded).toBe(skippedRu);
-  expect(ru.terminal.role.moveSkippedOverloaded(early)).toMatch(
-    line(skippedRu, ` adehq попробует снова (в )?${time}`),
+  expect(ru.terminal.role.moveSkippedOverloaded(early)).toBe(
+    `${skippedRu} adehq попробует снова в 12:25.`,
   );
   const skippedEn =
     "The provider's model for this account is overloaded right now.";
   expect(en.terminal.role.autoMoveSkipped.model_overloaded).toBe(skippedEn);
-  expect(en.terminal.role.moveSkippedOverloaded(early)).toMatch(
-    line(skippedEn, ` adehq will try again (at )?${time}`),
+  expect(en.terminal.role.moveSkippedOverloaded(early)).toBe(
+    `${skippedEn} adehq will try again at 12:25.`,
   );
 
   const runningRu =
@@ -258,17 +282,11 @@ test("the lines are the contract's own, with a time and without", () => {
   const runningEn =
     "The agent was not restarted and goes on as before: the provider's model M is overloaded right now, and no other suitable model is free.";
   expect(english.noneFreeRunning("M")).toBe(runningEn);
-  expect(ru.terminal.role.moveOverloaded("R", early)).toMatch(
-    line(
-      "R не может продолжить: модель сейчас перегружена у поставщика.",
-      ` adehq попробует снова (в )?${time}`,
-    ),
+  expect(ru.terminal.role.moveOverloaded("R", early)).toBe(
+    `R не может продолжить: модель сейчас перегружена у поставщика. adehq попробует снова в 12:25.`,
   );
-  expect(en.terminal.role.moveOverloaded("R", early)).toMatch(
-    line(
-      "R cannot continue: the provider's model is overloaded right now.",
-      ` adehq will try again (at )?${time}`,
-    ),
+  expect(en.terminal.role.moveOverloaded("R", early)).toBe(
+    `R cannot continue: the provider's model is overloaded right now. adehq will try again at 12:25.`,
   );
   expect(ru.terminal.role.moveStartAgain("R")).toBe(
     "R: запустите агента снова",
@@ -289,13 +307,14 @@ test("the lines are the contract's own, with a time and without", () => {
   expect(launchEn.byPlanOverloadedLine()).toBe(`${itemEn}.`);
   expect(launchRu.planOverloaded()).toBe(eitherRu);
   expect(launchEn.planOverloaded()).toBe(eitherEn);
-  for (const [said, end] of [
-    [launchRu.byPlanOverloadedLine(early), " Попробуйте снова (в )?"],
-    [launchRu.planOverloaded(early), " Попробуйте снова (в )?"],
-    [launchEn.byPlanOverloadedLine(early), " Try again (at )?"],
-    [launchEn.planOverloaded(early), " Try again (at )?"],
-  ] as const)
-    expect(said).toMatch(new RegExp(`\\.${end}${time}\\.$`));
+  const [againRu, againEn] = [
+    " Попробуйте снова в 12:25.",
+    " Try again at 12:25.",
+  ];
+  expect(launchRu.byPlanOverloadedLine(early)).toBe(`${itemRu}.${againRu}`);
+  expect(launchEn.byPlanOverloadedLine(early)).toBe(`${itemEn}.${againEn}`);
+  expect(launchRu.planOverloaded(early)).toBe(`${eitherRu}${againRu}`);
+  expect(launchEn.planOverloaded(early)).toBe(`${eitherEn}${againEn}`);
   expect(ru.shell.card.waits.model_overloaded).toBe("модель перегружена");
   expect(en.shell.card.waits.model_overloaded).toBe("model overloaded");
 
