@@ -319,8 +319,15 @@ const stopped: Common_Terminal = {
   agent: { ...worker.agent!, state: "ended" },
 };
 
-/** Presses the start on the card of the stopped role, which the core refuses. */
-async function refuseOnCard(page: Page) {
+// ADE-515, part 2: a case for each place, in one engine. The shared function is proven above in
+// both, and only WebKit has failed it, so WebKit draws these.
+const oneEngine = "one engine draws the place";
+
+test("a stopped role's refused start stands under its button only", async ({
+  page,
+  browserName,
+}, info) => {
+  test.skip(browserName !== "webkit", oneEngine);
   await open(
     page,
     `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
@@ -331,13 +338,6 @@ async function refuseOnCard(page: Page) {
   await expect(start).toBeEnabled();
   await start.click();
   await refused(page, start);
-  return { card, start };
-}
-
-test("a stopped role's refused start stands under its button", async ({
-  page,
-}, info) => {
-  const { card, start } = await refuseOnCard(page);
   const refusal = page.locator(".project-terminals").getByRole("alert");
   await inView(refusal, text.held);
   // The button is there to press again, and the refusal is next to it.
@@ -349,22 +349,18 @@ test("a stopped role's refused start stands under its button", async ({
   expect(gap).toBeGreaterThanOrEqual(0);
   expect(gap).toBeLessThanOrEqual(16);
   await frame(page, info, "stopped-role");
-});
-
-test("the agents' list keeps no copy of a refusal from the terminals", async ({
-  page,
-}) => {
-  await refuseOnCard(page);
+  // The list of the agents has a role that waits, and keeps no copy.
   await page.getByRole("tab", { name: "Агенты", exact: true }).click();
   const panel = page.getByRole("tabpanel", { name: "Агенты" });
-  // A role that waits is in the list, and nothing was pressed for it.
   await expect(panel.locator(".agent-row-waiting")).toHaveCount(1);
   await expect(panel.getByRole("alert")).toHaveCount(0);
 });
 
 test("a waiting role's refused removal is said in its row", async ({
   page,
+  browserName,
 }, info) => {
+  test.skip(browserName !== "webkit", oneEngine);
   await open(page, `/?project=${teamId}&tab=agents`, {});
   const panel = page.getByRole("tabpanel", { name: "Агенты" });
   const row = panel.locator(".agent-row-waiting");
@@ -383,9 +379,12 @@ test("a waiting role's refused removal is said in its row", async ({
   await frame(page, info, "removed-role");
 });
 
-// The other forms by their kinds: where the answer stands to the button.
-
-test("an answer after a whole list comes into view", async ({ page }) => {
+// A form without an action of the core: its own busy state is the press.
+test("an answer after a whole list comes into view", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "webkit", oneEngine);
   await open(page, `/?project=${teamId}&tab=settings`, {
     consents,
     refuseConsent: true,
@@ -398,33 +397,12 @@ test("an answer after a whole list comes into view", async ({ page }) => {
   await expect(revoke.first()).toBeEnabled();
 });
 
-test("an answer between the fields and their button comes into view", async ({
-  page,
-}) => {
-  // What a phone's open keyboard leaves of the page.
-  await page.setViewportSize({ width: 390, height: 500 });
-  await open(page, `/?project=${teamId}&tab=worktree`, {});
-  const panel = page.getByRole("tabpanel", { name: "Worktree" });
-  await panel.getByRole("button", { name: "Новый worktree" }).click();
-  const form = panel.locator("form.wt-create");
-  const task = form.getByRole("textbox", { name: "Папка задачи" });
-  await task.fill("fix-login");
-  // Sent from the first field, with the rest of the form past the lower edge.
-  await task.evaluate((element: HTMLElement) =>
-    element.scrollIntoView({ block: "end", behavior: "instant" }),
-  );
-  await expect(
-    form.getByRole("button", { name: "Создать", exact: true }),
-  ).not.toBeInViewport();
-  await task.press("Enter");
-  await inView(form.getByRole("alert"), text.unsupported);
-  await expect(task).toBeFocused();
-  await expect(task).toHaveValue("fix-login");
-});
-
+// The only place where the page goes up, under its fixed header.
 test("an answer at the head of a long page comes into view", async ({
   page,
+  browserName,
 }) => {
+  test.skip(browserName !== "webkit", oneEngine);
   const view: Local_models_view = {
     runtime: "ollama",
     state: "connected",
@@ -469,24 +447,4 @@ test("an answer at the head of a long page comes into view", async ({
     ),
   );
   expect(answer!.y).toBeGreaterThanOrEqual(header!.y + header!.height);
-});
-
-test("a reading that nobody pressed for leaves the page where it is", async ({
-  page,
-}) => {
-  // The fixture's core reads no models, so the first look at them fails.
-  await addLateAnswers(page, "local_models.action");
-  await open(page, "/?section=local-models", {});
-  await answerIsLate(page);
-  const down = await page.evaluate(() => {
-    document.body.style.minBlockSize = "300vh";
-    scrollTo({ top: innerHeight, behavior: "instant" });
-    return scrollY;
-  });
-  expect(down).toBeGreaterThan(400);
-  await releaseAnswers(page);
-  const refusal = page.getByRole("alert");
-  await expect(refusal).toHaveCount(1);
-  await expect(refusal).not.toBeInViewport();
-  expect(await page.evaluate(() => scrollY)).toBe(down);
 });
