@@ -854,3 +854,23 @@ async fn real_small_pinned_gguf_streams_an_answer_on_the_cpu() {
     assert!(matches!(stopped.runtime.process, ProcessState::Stopped));
     assert_eq!(stopped.runtime.failure, None);
 }
+
+/// PROBE ADE-614: the install of the engine alone.
+#[tokio::test]
+async fn probe_614_an_installed_engine_is_in_the_same_view() {
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let pin = package("b1", "b1").await;
+    let mut llama = Llama::with_pin(&platform, pin);
+    llama.profiles = weights(false, false).await;
+    let registry = Registry {
+        llama: Some(llama),
+        ..Registry::default()
+    };
+    command(&registry, &platform, LlamaCommand::Install);
+    let view = wait_for(&registry, |view| {
+        (view.runtime.install.as_ref()).is_some_and(|job| job.phase == InstallPhase::Installed)
+    })
+    .await;
+    assert_eq!(view.runtime.staged_version.as_deref(), Some("b1"));
+}

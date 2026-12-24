@@ -437,6 +437,9 @@ fn install_into(
 
     let destination = slot.package_dir(&package);
     job.phase(InstallPhase::Publishing)?;
+    // PROBE ADE-614: published a while after the phase says so.
+    #[cfg(test)]
+    std::thread::sleep(std::time::Duration::from_millis(300));
     fs::rename(&unpacked, &destination)?;
     let path = destination.join(&package.executable);
     if activate {

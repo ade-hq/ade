@@ -284,23 +284,40 @@ impl Llama {
     pub(super) fn snapshot(&self) -> LlamaView {
         let activity = self.activity.lock().expect("llama-server activity");
         // Before the engine and the models, which then have what a finished download installed.
+        #[cfg(feature = "test-loopback")]
         let download = activity.download.as_ref().map(Download::snapshot);
+        #[cfg(feature = "test-loopback")]
+        if let Some(download) = &activity.download
+            && let DownloadStage::Weights(job) = &download.stage
+        {
+            probe_published(job);
+        }
         let runtime = self.runtime_view(&activity);
         let running = activity
             .loaded
             .as_ref()
             .filter(|_| matches!(runtime.process, ProcessState::Running { .. }))
             .and_then(|loaded| loaded.running.clone());
+        let models = self
+            .profiles
+            .iter()
+            .map(|profile| ModelView {
+                name: profile.name.clone(),
+                installed: self.store.installed_model(&profile.pin).is_some(),
+            })
+            .collect();
+        // PROBE ADE-614: the old order, without the loopback feature.
+        #[cfg(not(feature = "test-loopback"))]
+        if let Some(download) = &activity.download
+            && let DownloadStage::Weights(job) = &download.stage
+        {
+            probe_published(job);
+        }
+        #[cfg(not(feature = "test-loopback"))]
+        let download = activity.download.as_ref().map(Download::snapshot);
         LlamaView {
             runtime,
-            models: self
-                .profiles
-                .iter()
-                .map(|profile| ModelView {
-                    name: profile.name.clone(),
-                    installed: self.store.installed_model(&profile.pin).is_some(),
-                })
-                .collect(),
+            models,
             loaded_model: activity
                 .loaded
                 .as_ref()
@@ -313,8 +330,21 @@ impl Llama {
 
     fn runtime_view(&self, activity: &Activity) -> ManagedView {
         // Before the inventory, which then has what a finished install brought.
+        #[cfg(feature = "test-loopback")]
         let install = activity.install.as_ref().map(InstallJob::progress);
+        #[cfg(feature = "test-loopback")]
+        activity
+            .install
+            .as_ref()
+            .inspect(|job| probe_published(job));
         let inventory = self.store.inventory(LLAMA_SLOT);
+        #[cfg(not(feature = "test-loopback"))]
+        activity
+            .install
+            .as_ref()
+            .inspect(|job| probe_published(job));
+        #[cfg(not(feature = "test-loopback"))]
+        let install = activity.install.as_ref().map(InstallJob::progress);
         let failure = activity
             .failure
             .or_else(|| inventory.as_ref().err().copied());
@@ -590,6 +620,15 @@ impl Llama {
             engine_bytes: self.pin.download_bytes,
             stage,
         }
+    }
+}
+
+/// PROBE ADE-614: between the two reads of a view, what is being published gets published. It
+/// needs nothing of the runtime's thread by then.
+fn probe_published(job: &InstallJob) {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while job.progress().phase == InstallPhase::Publishing && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

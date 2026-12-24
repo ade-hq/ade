@@ -126,6 +126,9 @@ fn install(
     }
     slot.sync_dir(stage)?;
     job.phase(InstallPhase::Publishing)?;
+    // PROBE ADE-614: published a while after the phase says so.
+    #[cfg(test)]
+    std::thread::sleep(std::time::Duration::from_millis(300));
     match fs::symlink_metadata(&destination) {
         Ok(meta) if meta.is_dir() => remove_dir(&destination)?,
         Ok(_) => fs::remove_file(&destination)?,

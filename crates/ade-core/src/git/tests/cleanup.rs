@@ -1606,3 +1606,69 @@ fn only_a_change_of_the_pin_is_told() {
     }
     assert_eq!(*told.lock().unwrap(), [true, false]);
 }
+
+/// PROBE ADE-614: how often Git writes by itself after such a commit on a busy machine, with no
+/// plan at all: with its own settings, and with the case's new line.
+#[test]
+fn probe_614_git_writes_after_a_commit_on_a_busy_machine() {
+    static WROTE: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    fn rounds(quiet: bool) {
+        let case = ignored_case().unwrap();
+        for round in 0..150 {
+            let tool = case.f.projects.as_path().join(format!("probe-{round}"));
+            write(&tool.join("index.js"), "mine\n");
+            case.f.git(&tool, &["init"]);
+            if quiet {
+                case.f.git(&tool, &["config", "maintenance.auto", "false"]);
+            }
+            case.f.git(&tool, &["config", "user.name", "ADE Git tests"]);
+            case.f
+                .git(&tool, &["config", "user.email", "ade-test@example.invalid"]);
+            case.f.git(&tool, &["add", "--all"]);
+            case.f.git(&tool, &["commit", "-m", "mine"]);
+            // A file that goes between its listing and its reading ends a look, too.
+            let look = || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut found = Vec::new();
+                    entries(&tool, &mut found);
+                    found.sort();
+                    found
+                }))
+                .unwrap_or_default()
+            };
+            let before = look();
+            std::thread::sleep(Duration::from_millis(50));
+            let after = look();
+            if before != after {
+                WROTE[usize::from(quiet)].fetch_add(1, Ordering::SeqCst);
+                let changed: Vec<_> = (before.iter().filter(|one| !after.contains(one)))
+                    .chain(after.iter().filter(|one| !before.contains(one)))
+                    .map(|(path, ..)| path.strip_prefix(&tool).unwrap())
+                    .collect();
+                eprintln!("PROBE ADE-614: quiet={quiet}, Git changed {changed:?}");
+            }
+        }
+    }
+    let spinners: Vec<_> = (0..16)
+        .map(|_| {
+            std::thread::spawn(|| {
+                while BUSY.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            })
+        })
+        .collect();
+    let workers: Vec<_> = (0..8)
+        .map(|at| std::thread::spawn(move || rounds(at % 2 == 1)))
+        .collect();
+    let done: Vec<_> = workers.into_iter().map(|worker| worker.join()).collect();
+    BUSY.store(false, Ordering::Relaxed);
+    for spinner in spinners {
+        spinner.join().unwrap();
+    }
+    let wrote = WROTE.each_ref().map(|count| count.load(Ordering::SeqCst));
+    eprintln!("PROBE ADE-614: of 600 rounds each, as it was {wrote:?} with the line");
+    assert!(done.iter().all(Result::is_ok));
+    assert_eq!(wrote[1], 0);
+}
