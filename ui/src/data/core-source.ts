@@ -1134,6 +1134,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       client?.welcome.features.includes(CREATE_FEATURE)
         ? creation
         : null,
+    roleControl,
     async listRoles(projectId) {
       const { roles } = await live().request("role.list", {
         project_id: projectId,

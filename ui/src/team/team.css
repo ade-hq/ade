@@ -2161,6 +2161,12 @@ textarea.role-input {
   resize: vertical;
 }
 
+/* A role's first message takes the whole row of the fields around it, in the
+   wizard and in «Добавить роль». */
+.wizard-first-task-field {
+  grid-column: 1 / -1;
+}
+
 .role-dropdown {
   display: flex;
 }

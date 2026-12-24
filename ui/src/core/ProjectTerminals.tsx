@@ -793,6 +793,8 @@ export function createProjectTerminals(
     terminal,
     terminals,
     roleAvailable,
+    /** Whether `ade` works in the project's tabs: without it no role is introduced. */
+    roleControl: core.roleControl,
     roleTab,
     mutateRole,
     managedLaunchFor,

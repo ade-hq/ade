@@ -41,6 +41,12 @@ import type {
 import { Dropdown } from "../shell/Dropdown";
 import type { Hold } from "../shell/press";
 import { strings } from "../strings";
+import {
+  FirstTaskField,
+  IntroductionField,
+  RoleTextField,
+} from "../team/FirstMessage";
+import type { AddedKind, Introduced } from "../team/first-message";
 import { maxRoleName } from "../team/roles";
 import {
   roleAreas,
@@ -57,7 +63,6 @@ import {
   failureActions,
   failureText,
   failedStart,
-  introduction,
   planChanges,
   repositoryChanges,
   plannedSteps,
@@ -81,7 +86,6 @@ import {
   type AgentMode,
   type AgentPick,
   type Approval,
-  type Introduced,
 } from "./draft";
 import type { WizardStep } from "./wizard-nav";
 
@@ -117,71 +121,8 @@ function accountHint(account: Common_Account): string | undefined {
     : ceilingText(account);
 }
 
-/**
- * The longest first message. The agent's CLI takes it on its command line,
- * and Windows allows 32,767 characters for the whole line.
- */
-const maxFirstMessage = 16_000;
-
 /** The longest introduction of a single agent the core takes (projects.md 1.2). */
 const maxAgentIntroduction = 4_000;
-
-/** A text the role is given, with a line under it that says what becomes of it. */
-function RoleTextField(props: {
-  label: string;
-  hint: string;
-  maxLength: number;
-  value: string;
-  onInput: (value: string) => void;
-}) {
-  const id = createUniqueId();
-  const hint = createUniqueId();
-  return (
-    <div class="single-agent-field wizard-first-task-field">
-      <label for={id}>{props.label}</label>
-      <textarea
-        id={id}
-        class="role-input"
-        rows="10"
-        maxlength={props.maxLength}
-        aria-describedby={hint}
-        value={props.value}
-        onInput={(event) => props.onInput(event.currentTarget.value)}
-      />
-      <p id={hint} class="role-hint">
-        {props.hint}
-      </p>
-    </div>
-  );
-}
-
-/** A role's first message: its introduction until the person changes it. */
-function FirstTaskField(props: {
-  kind: Introduced;
-  /** The role's name when it starts with the creation and answers at once. */
-  startsNow?: string;
-  /** The core offers role control; without it there is no introduction. */
-  control: boolean;
-  prompt: string | null;
-  onPrompt: (prompt: string) => void;
-}) {
-  const message = () => props.prompt ?? introduction(props.kind, props.control);
-  const hintText = () => {
-    if (!props.startsNow) return text.firstTaskHint;
-    return message().trim()
-      ? text.firstTaskNow(props.startsNow)
-      : text.firstTaskNone(props.startsNow);
-  };
-  return (
-    <RoleTextField
-      label={strings.team.roleForm.instruction}
-      hint={hintText()}
-      maxLength={maxFirstMessage}
-      value={message()}
-      onInput={props.onPrompt}
-    />
-  );
-}
 
 /** The single agent's introduction, read with the person's first message. */
 function AgentIntroductionField(props: {
@@ -355,9 +296,12 @@ function AgentRow(props: {
           {(kind) => (
             <FirstTaskField
               kind={kind()}
-              startsNow={props.now ? props.name : undefined}
               control={props.control}
               prompt={props.pick.prompt}
+              hint={
+                props.now ? text.firstTaskNow(props.name) : text.firstTaskHint
+              }
+              emptyHint={props.now ? text.firstTaskNone(props.name) : undefined}
               onPrompt={(prompt) => props.onPick({ prompt })}
             />
           )}
@@ -386,14 +330,12 @@ function AddRoleForm(props: {
     name: createUniqueId(),
     nameHint: createUniqueId(),
     reason: createUniqueId(),
-    introduction: createUniqueId(),
-    introductionHint: createUniqueId(),
     error: createUniqueId(),
   };
   const [area, setArea] = createSignal<RoleArea>("design");
   const [name, setName] = createSignal("");
   const [reason, setReason] = createSignal<StandingReason | "">("");
-  const [kind, setKind] = createSignal<AddedRole["introduction"]>("worker");
+  const [kind, setKind] = createSignal<AddedKind>("worker");
   const [prompt, setPrompt] = createSignal<string | null>(null);
   const [checked, setChecked] = createSignal(false);
   const title = () => addedTitle({ area: area(), name: name() });
@@ -484,28 +426,13 @@ function AddRoleForm(props: {
           />
         </div>
         <Show when={props.control}>
-          <div class="single-agent-field">
-            <label for={ids.introduction}>{text.introduction}</label>
-            <Dropdown
-              id={ids.introduction}
-              label={text.introduction}
-              value={kind()}
-              describedBy={ids.introductionHint}
-              options={(["worker", "reviewer"] as const).map((value) => ({
-                value,
-                label: strings.control.sets[value],
-              }))}
-              onChange={setKind}
-            />
-            <p id={ids.introductionHint} class="role-hint">
-              {text.introductionHint}
-            </p>
-          </div>
+          <IntroductionField kind={kind()} onKind={setKind} />
         </Show>
         <FirstTaskField
           kind={kind()}
           control={props.control}
           prompt={prompt()}
+          hint={text.firstTaskHint}
           onPrompt={setPrompt}
         />
       </div>

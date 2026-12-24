@@ -504,6 +504,8 @@ export interface CoreActions {
   accounts(): AccountActions | null;
   /** «Новый проект» on this core (projects.md); null without `create_project`. */
   creation(): CreationActions | null;
+  /** The same answer as `CreationActions.roleControl`, on every core. */
+  roleControl(): boolean;
   /** The project's roles (adapters.md 8), the waiting ones included. */
   listRoles(projectId: string): Promise<readonly Common_AdapterRole[]>;
   liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
