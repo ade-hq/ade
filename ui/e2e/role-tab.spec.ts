@@ -2747,6 +2747,48 @@ test.describe("limit gates", () => {
     ).toBeLessThanOrEqual(390);
   });
 
+  test("ADE-710 frames", async ({ page }, info) => {
+    await page.clock.setFixedTime(now);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        state: "running",
+        exit: null,
+        survivors: "none",
+        agent: { ...terminal.agent!, state: "waiting_input", notes: [] },
+        gate_waits_until: "2026-12-10T10:50:00.000Z",
+      },
+      epoch,
+      at,
+      accounts,
+      projectSettings,
+      shares: underShares,
+    });
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await expect(header.locator(".role-tab-gate")).toContainText(
+        "Агент ждёт свою фоновую команду",
+      );
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await shot(page, {
+        path: info.outputPath(`waits-for-command-ru-${width}.png`),
+        animations: "disabled",
+      });
+      await shot(header, {
+        path: info.outputPath(`waits-for-command-ru-${width}-header.png`),
+        animations: "disabled",
+      });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    }
+  });
+
   for (const width of [390, 1440]) {
     test(`a role stopped at its ceiling says why at ${width}px`, async ({
       page,

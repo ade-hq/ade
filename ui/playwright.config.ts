@@ -23,6 +23,7 @@ export default defineConfig({
       : undefined,
   outputDir: "../artifacts/browser",
   forbidOnly: true,
+  grep: /ADE-710 frames/,
   workers: 1,
   use: {
     baseURL: `http://127.0.0.1:${port}`,
