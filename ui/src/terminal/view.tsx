@@ -25,6 +25,7 @@ import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
 import { copyText, copyUnasked, programCopy } from "./clipboard";
+import { adoptRefusedStyles } from "./dom-styles";
 import { agentPaste, terminalKey } from "./keys";
 import { LinkActions } from "./LinkActions";
 import { terminalOutput, type TerminalOutputAction } from "./output";
@@ -326,6 +327,7 @@ export function TerminalView(props: {
     let actionsFrame = 0;
     let resizing = false;
     let fitAgain = false;
+    let dropStyles: (() => void) | undefined;
 
     const buildRenderer =
       typeof ADE_BUILD_RENDERER === "string" ? ADE_BUILD_RENDERER : "";
@@ -353,6 +355,10 @@ export function TerminalView(props: {
       },
       (selected) => {
         if (disposed) return;
+        if (selected === "dom") {
+          dropStyles?.();
+          dropStyles = adoptRefusedStyles(terminal);
+        }
         setRenderer(selected);
         scheduleFit();
       },
@@ -610,6 +616,7 @@ export function TerminalView(props: {
       attachment = undefined;
       current?.dispose();
       for (const previous of retiring) previous.dispose();
+      dropStyles?.();
       terminal.dispose();
     };
   }
