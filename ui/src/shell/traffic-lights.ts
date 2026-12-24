@@ -15,8 +15,6 @@ export function leaveRoomForTrafficLights() {
     );
   };
   show(true);
-  // A page can be loaded again in full screen, with no new size after it.
-  ask();
   // app/src-tauri/src/window_frame.rs says so as the way out begins, before
   // macOS shows the smaller window with its lights.
   addEventListener("ade-full-screen-ends", () => show(true));
