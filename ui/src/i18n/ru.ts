@@ -4741,7 +4741,7 @@ export const ru: typeof en = {
       effective: (placement: string) => `Сейчас: ${placement}`,
       placement: (placement: string) => `Устройство: ${placement}`,
       gpuWait:
-        "Установить и запустить можно будет после проверки на видеокарте.",
+        "Установить и запустить пока нельзя: разработчики adehq ещё не проверили этот движок на видеокарте.",
       modelLabel: "Модель",
       install_accelerated: "Установить",
       install_cpu: "Установить для процессора",
