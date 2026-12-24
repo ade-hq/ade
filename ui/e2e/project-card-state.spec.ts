@@ -200,8 +200,6 @@ function cards(page: Page) {
       let words = "";
       /** What leaves a box that clips it, and what is broken inside a word. */
       const cut: string[] = [];
-      let left = Infinity;
-      let right = -Infinity;
       const walker = document.createTreeWalker(state, NodeFilter.SHOW_TEXT);
       while (walker.nextNode()) {
         const node = walker.currentNode;
@@ -215,8 +213,6 @@ function cards(page: Page) {
           const parts = [...range.getClientRects()];
           if (parts.length !== 1) cut.push(`broken: ${word[0]}`);
           for (const part of parts) {
-            left = Math.min(left, part.left);
-            right = Math.max(right, part.right);
             for (const clip of clips)
               if (
                 part.left < clip.left - 0.5 ||
@@ -238,16 +234,6 @@ function cards(page: Page) {
       return {
         words: words.trim(),
         cut,
-        lines: Math.round(
-          lineBox.height / parseFloat(getComputedStyle(line).lineHeight),
-        ),
-        /** Whether the state is longer than the whole line, mark and all. */
-        tooLong:
-          right -
-            left +
-            (state.getBoundingClientRect().left -
-              state.parentElement!.getBoundingClientRect().left) >
-          lineBox.width,
         branch: {
           /** `false`: it left the line. Nothing between the two is right. */
           shown: inLine(branchBox)
@@ -273,6 +259,7 @@ async function frame(page: Page, info: TestInfo, name: string) {
 const views: [number, Theme][] = [
   [390, "dark"],
   [390, "light"],
+  [768, "dark"],
   [1024, "dark"],
   [1200, "dark"],
   [1440, "dark"],
@@ -288,7 +275,7 @@ for (const language of ["ru", "en"] as const) {
     }, info) => {
       const { running } = catalogs[language].shell.card.agentState;
       // Beside the project the branch has a line of its own (ADE-206).
-      const ownLine = width === 1024 || width === 1200;
+      const ownLine = width >= 768 && width < 1440;
       const height = width === 390 ? 844 : 900;
       for (const branch of ["main", longBranch]) {
         await open(page, language, theme, { width, height: 4200 }, branch);
@@ -314,20 +301,4 @@ for (const language of ["ru", "en"] as const) {
       }
     });
   }
-
-  // From 704 to 1023 px the column has 140 px for this line, less than the
-  // longest states, and shell.spec.ts holds every card there to one line.
-  test(`a card of the narrowest column cuts only a state longer than its line, ${language}-768`, async ({
-    page,
-  }, info) => {
-    await open(page, language, "dark", { width: 768, height: 4200 }, "main");
-    const all = await cards(page);
-    expect(all.filter(({ lines }) => lines !== 1)).toEqual([]);
-    expect(all.filter(({ cut, tooLong }) => cut.length && !tooLong)).toEqual(
-      [],
-    );
-    await frame(page, info, `every-state-cards-${language}-768-dark`);
-    await page.setViewportSize({ width: 768, height: 900 });
-    await frame(page, info, `cards-${language}-768-dark`);
-  });
 }
