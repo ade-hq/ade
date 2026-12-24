@@ -83,6 +83,9 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # `search.query` folds the query and stored text to NFKC (docs/contracts/search.md); Boon's idna
 # already builds this crate.
 unicode-normalization = "0.1"
+# The core's screen puts zero-width characters into their cells as vt100 does, by the table that
+# vt100 already builds.
+unicode-width = "0.2"
 # config.toml's relay_url and app_url (core IPC §4.8) are checked as origins.
 url = "2.5"
 uuid = { version = "1", features = ["v7", "serde"] }
