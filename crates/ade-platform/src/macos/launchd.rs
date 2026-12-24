@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use objc2_foundation::NSString;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
+use crate::portable::launchctl::{Job, job};
 use crate::{Autostart, PlatformError};
 
 const LABEL: &str = "io.github.dxvsi.ade.core";
@@ -94,24 +95,14 @@ impl Agent {
 
     pub(super) fn pid(&self, bound: Duration) -> Result<Option<u32>, PlatformError> {
         let output = self.control(&["print"], bound)?;
-        // The report is diagnostic output. Use it only for status and to
-        // refuse an unregister operation when we cannot establish the state.
-        if let Some(value) = output
-            .lines()
-            .find_map(|line| line.strip_prefix("\tpid = "))
-        {
-            if let Ok(pid) = value.parse::<u32>()
-                && pid != 0
-            {
-                return Ok(Some(pid));
-            }
-        } else if output.lines().any(|line| line == "\tstate = not running") {
-            return Ok(None);
+        match job(&output) {
+            Some(Job::Runs(pid)) => Ok(Some(pid)),
+            Some(Job::HasNoProcess) => Ok(None),
+            None => Err(PlatformError::Conflict {
+                what: SERVICE,
+                reason: "launchctl did not report a recognized running state".into(),
+            }),
         }
-        Err(PlatformError::Conflict {
-            what: SERVICE,
-            reason: "launchctl did not report a recognized running state".into(),
-        })
     }
 
     fn control(&self, args: &[&str], bound: Duration) -> Result<String, PlatformError> {
@@ -181,16 +172,34 @@ fn bundled_plist(exe: &Path) -> bool {
         && contents.join("Library/LaunchAgents").join(PLIST).is_file()
 }
 
+/// The switch for an agent whose plist is in the bundle. macOS says `NotFound` until it has seen
+/// the agent once, so for such an agent that is off (ADE-668).
 fn status(state: SMAppServiceStatus) -> Autostart {
     match state {
         SMAppServiceStatus::Enabled => Autostart::On,
         SMAppServiceStatus::RequiresApproval => Autostart::NeedsUserApproval,
-        SMAppServiceStatus::NotRegistered => Autostart::Off,
-        SMAppServiceStatus::NotFound => Autostart::Unavailable {
-            reason: "the bundled LaunchAgent was not found by SMAppService".into(),
-        },
+        SMAppServiceStatus::NotRegistered | SMAppServiceStatus::NotFound => Autostart::Off,
         _ => Autostart::Unavailable {
             reason: "SMAppService returned an unknown registration state".into(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_macos_has_not_seen_yet_is_off() {
+        assert_eq!(status(SMAppServiceStatus::NotFound), Autostart::Off);
+        assert_eq!(status(SMAppServiceStatus::NotRegistered), Autostart::Off);
+        assert_eq!(status(SMAppServiceStatus::Enabled), Autostart::On);
+    }
+
+    #[test]
+    fn outside_the_bundle_start_at_login_is_unavailable() {
+        // This test binary is in no bundle, so SMAppService is not asked.
+        let state = Agent::new(0, false).autostart();
+        assert!(matches!(state, Autostart::Unavailable { .. }), "{state:?}");
     }
 }

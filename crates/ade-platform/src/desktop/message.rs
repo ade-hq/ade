@@ -3,6 +3,17 @@
 use gtk::glib::{self, LogLevel};
 use gtk::prelude::*;
 
+/// The package's desktop file without `.desktop`: the `productName` that `scripts/bundle-linux.sh`
+/// gives the bundler.
+const DESKTOP_ENTRY: &str = "ADE";
+
+/// Gives this process's windows the name of the desktop file. On Wayland KWin takes a window's icon
+/// from `<name>.desktop` and looks nowhere else, and GTK's own name is the executable's. Call it
+/// once, before GTK starts.
+pub fn name_windows() {
+    glib::set_prgname(Some(DESKTOP_ENTRY));
+}
+
 /// Shows one message with one button and waits for it. Runs on the main thread of a process that
 /// does nothing else with GTK. `false`: there is no display.
 pub fn system_message(title: &str, text: &str, detail: &str, button: &str) -> bool {

@@ -91,6 +91,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         open_output_url,
         editors::editor_options,
         editors::open_editor,
+        editors::open_file,
+        editors::editor_takes_line,
         bridge::core_open,
         bridge::core_send,
         bridge::core_close,
@@ -125,6 +127,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         open_output_url,
         editors::editor_options,
         editors::open_editor,
+        editors::open_file,
+        editors::editor_takes_line,
         bridge::core_open,
         bridge::core_send,
         bridge::core_close,
@@ -165,6 +169,7 @@ fn main() {
         println!("ade-desktop {}", ade_platform::build_id());
         return;
     }
+    ade_platform::name_windows();
     if first.is_some_and(|argument| argument == failed_start::MESSAGE_FLAG) {
         failed_start::show_message(std::env::args_os().nth(2));
         return;

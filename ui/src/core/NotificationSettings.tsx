@@ -4,7 +4,7 @@ import type { CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
-import { ErrorMessage, useCore } from "./parts";
+import { ErrorMessage, createAnswerView, useCore } from "./parts";
 
 const text = strings.notifications;
 type Status = Result<"notifications.status">;
@@ -27,6 +27,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
   const [status, setStatus] = createSignal<Status>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown }>();
+  const answer = createAnswerView(error, busy, { marked: true });
   const waiting = () => {
     const pairing = status()?.pairing;
     return pairing?.state === "waiting" ? pairing : undefined;
@@ -71,6 +72,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
   function configure(channel: "desktop" | "telegram", enabled: boolean) {
     const current = status();
     if (!current) return;
+    answer.pressed(channel);
     void act(() =>
       props.client.request("notifications.configure", {
         ...current.channels,
@@ -78,6 +80,14 @@ function OwnerNotifications(props: { client: CoreClient }) {
       }),
     );
   }
+
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && error()}>
+      {(problem) => (
+        <ErrorMessage error={problem().cause} place={answer.place} />
+      )}
+    </Show>
+  );
 
   return (
     <section class="notification-settings" aria-labelledby={heading}>
@@ -91,6 +101,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
         disabled={busy() || !status()}
         onChange={(enabled) => configure("desktop", enabled)}
       />
+      {refusal("desktop")}
       <SettingsSwitch
         label={settingText("telegram_notifications", "label")}
         hint={settingText("telegram_notifications", "description")}
@@ -98,6 +109,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
         disabled={busy() || !status()}
         onChange={(enabled) => configure("telegram", enabled)}
       />
+      {refusal("telegram")}
 
       <Show when={status()?.channels.telegram}>
         <div class="lan-state">
@@ -110,14 +122,15 @@ function OwnerNotifications(props: { client: CoreClient }) {
                 <button
                   type="button"
                   disabled={busy()}
-                  onClick={() =>
+                  onClick={() => {
+                    answer.pressed();
                     void act(() =>
                       props.client.request(
                         "notifications.connect_telegram",
                         {},
                       ),
-                    )
-                  }
+                    );
+                  }}
                 >
                   {text.connect}
                 </button>
@@ -138,11 +151,12 @@ function OwnerNotifications(props: { client: CoreClient }) {
             <button
               type="button"
               disabled={busy()}
-              onClick={() =>
+              onClick={() => {
+                answer.pressed();
                 void act(() =>
                   props.client.request("notifications.disconnect_telegram", {}),
-                )
-              }
+                );
+              }}
             >
               {text.disconnect}
             </button>
@@ -169,9 +183,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
           </Show>
         </div>
       </Show>
-      <Show when={error()}>
-        {(problem) => <ErrorMessage error={problem().cause} />}
-      </Show>
+      {refusal()}
     </section>
   );
 }

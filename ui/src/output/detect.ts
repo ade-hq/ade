@@ -63,8 +63,28 @@ export function trimUrl(value: string): string {
   return value.slice(0, end);
 }
 
+/** The place after a path: `:42`, `:42:7`, or the lines `:42-50`. */
+const place = /:(\d+)(?:-\d+|:(\d+))?$/;
+/** A compiler or grep goes on after the place: `src/app.ts:42:7: error`. */
+const placeInside = /^(.*?[^:]:\d+(?:-\d+|:\d+(?![^:]))?)(?::(?!\d+$)|$)/;
+
+export type FilePlace = { line: number; column?: number };
+
+/** A path as it was printed, and the place in the file. Both count from 1. */
+export function splitPlace(value: string): { path: string; place?: FilePlace } {
+  const found = place.exec(value);
+  if (!found) return { path: value };
+  const path = value.slice(0, found.index);
+  const [line, column] = found.slice(1).map((digits) => {
+    const number = Number(digits);
+    // An editor is told the place in 32 bits, and no file has a line 0.
+    return number > 0 && number < 2 ** 32 ? number : undefined;
+  });
+  return line ? { path, place: { line, column } } : { path };
+}
+
 const rootedPath = /^(?:[a-z]:[\\/]|(?:~|\.\.?)[\\/]|[\\/]{1,2})[^\\/]/i;
-const fileLocation = /^[\w.-]+\.[\w-]+:\d+(?::\d+)?$/;
+const fileLocation = /^[\w.-]+\.[\w-]+:\d+(?:[-:]\d+)?$/;
 const markdownLink =
   /\[([^\]\r\n]+)\]\((https?:\/\/(?:[^\s<>"`()]|\([^\s<>"`()]*\))+)\)/;
 const bareLink = /https?:\/\/[^\s<>"'`]+/;
@@ -77,7 +97,7 @@ const tokens = new RegExp(
 
 function explicitPath(value: string): boolean {
   if (rootedPath.test(value) || fileLocation.test(value)) return true;
-  const parts = value.replace(/(?::\d+){1,2}$/, "").split(/[\\/]/);
+  const parts = value.replace(place, "").split(/[\\/]/);
   if (parts.length < 2 || parts.some((part) => !part || /^\d+$/.test(part)))
     return false;
   // A single slash occurs in prose. Ask for another path segment or a filename.
@@ -91,6 +111,8 @@ export function detectOutput(
     terminal?: boolean;
     truncated?: boolean;
     links?: OutputLink[];
+    /** False looks for paths in a prompt's line too, not only the whole line. */
+    prompts?: boolean;
   } = {},
 ): OutputAction[] {
   const actions: OutputAction[] = [];
@@ -106,7 +128,9 @@ export function detectOutput(
     const covered = (from: number, to: number) =>
       links.some((link) => from < link.end && to > link.start);
     const prompts: { start: number; end: number }[] = [];
-    for (const match of slice.matchAll(new RegExp(prompt, "gm"))) {
+    for (const match of options.prompts === false
+      ? []
+      : slice.matchAll(new RegExp(prompt, "gm"))) {
       const from = start + match.index;
       const newline = source.indexOf("\n", from);
       const to = newline < 0 ? end : Math.min(newline, end);
@@ -136,7 +160,7 @@ export function detectOutput(
       const quoted = /^([`"'])(.+?)\1((?::\d+){0,2})$/.exec(token);
       const value = quoted
         ? (quoted[2] ?? "") + (quoted[3] ?? "")
-        : token.replace(/[.,;!?]$/, "");
+        : (placeInside.exec(token)?.[1] ?? token.replace(/[.,;!?]$/, ""));
       if (quoted && webStart.test(value))
         actions.push({ kind: "link", value, start: from, end: to });
       else if (explicitPath(value) && !control.test(value))

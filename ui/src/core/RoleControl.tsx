@@ -27,7 +27,7 @@ import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
 import { sandboxReason } from "./errors";
 import { clientAtLimit } from "./launch-account";
 import { fullAccessLines, permissionName } from "./role-permission";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
 const text = strings.control.role;
@@ -480,6 +480,7 @@ export function RoleSetOptions(props: {
   const [choice, setChoice] = createSignal<Common_ControlSet>(props.current);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   let form: HTMLFormElement | undefined;
   // From the palette's other tab, without a scroll (arrival.ts).
   onSettled(() =>
@@ -551,7 +552,9 @@ export function RoleSetOptions(props: {
         </button>
       </div>
       <Show when={error()}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
+        {(failure) => (
+          <ErrorMessage error={failure().cause} place={answer.place} />
+        )}
       </Show>
     </form>
   );
@@ -598,6 +601,7 @@ export function RoleCompactionForm(props: {
   );
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   let checkbox: HTMLInputElement | undefined;
   onSettled(() => focusQuietly(checkbox));
 
@@ -698,7 +702,9 @@ export function RoleCompactionForm(props: {
         </button>
       </div>
       <Show when={error()}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
+        {(failure) => (
+          <ErrorMessage error={failure().cause} place={answer.place} />
+        )}
       </Show>
     </form>
   );

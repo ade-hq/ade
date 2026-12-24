@@ -3,6 +3,7 @@
 
 pub mod core_task;
 pub mod env;
+pub mod launchctl;
 pub mod locale;
 pub mod names;
 pub mod paths;

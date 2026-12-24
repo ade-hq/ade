@@ -224,8 +224,8 @@
               "install": "installed",
               "version": "0.34.0+rocm100",
               "process": "stopped",
-              "cpu_fallback": true,
-              "gpu": "verification_pending",
+              "cpu_fallback": false,
+              "gpu": "verified",
               "refusal": null,
               "placement": {
                 "requested": {

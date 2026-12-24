@@ -272,11 +272,13 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
                    "on_crash": false, "authority": "ade", "expect_revision": 0}),
         )
         .await);
-    // Without an answer the roles leave the vendor alone for a minute: no later look asks again.
+    // The looks that found the roles at their limit are over: none of them asks after this.
+    two_looks(&core).await;
+    // Without an answer each role asks for itself, and leaves the vendor alone for a minute.
     two_hours_ago(&core, &pair, &[&watched, &plain], now() - 30 * MINUTE);
     two_looks(&core).await;
-    let asked = vendor.asked();
-    assert_eq!(asked > 0, has_a_probe());
+    let asked = if has_a_probe() { 2 } else { 0 };
+    assert_eq!(vendor.asked(), asked, "each role asks once");
     two_looks(&core).await;
     assert_eq!(vendor.asked(), asked, "asked again at the next look");
 
@@ -290,7 +292,6 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
         })
         .await;
     }
-    let asked = vendor.asked();
     vendor.says(2, now() + 300 * MINUTE);
     let before = stored(&core, &pair.first);
     if !has_a_probe() {

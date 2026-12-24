@@ -6,7 +6,7 @@
 // both kinds.
 import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import type { Accessor } from "solid-js";
-import { ErrorMessage } from "../core/parts";
+import { ErrorMessage, createAnswerView } from "../core/parts";
 import type { CoreClient } from "../ipc/client";
 import type { Remote_status_result } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -50,6 +50,7 @@ export function RemotePairing(props: { client: Accessor<CoreClient> }) {
     null,
   );
   const [busy, setBusy] = createSignal(false);
+  const answer = createAnswerView(error, busy);
   const [copied, setCopied] = createSignal(false);
   const titleId = createUniqueId();
   const linkId = createUniqueId();
@@ -197,7 +198,9 @@ export function RemotePairing(props: { client: Accessor<CoreClient> }) {
       </div>
 
       <Show when={error()}>
-        {(failed) => <ErrorMessage error={failed().cause} />}
+        {(failed) => (
+          <ErrorMessage error={failed().cause} place={answer.place} />
+        )}
       </Show>
       <Show when={!error() && pollError()}>
         {(failed) => <ErrorMessage error={failed().cause} />}

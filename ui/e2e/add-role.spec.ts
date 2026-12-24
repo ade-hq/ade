@@ -838,176 +838,196 @@ async function openAgentsAt(
   });
 }
 
-test("adds a Claude role beside a Codex role from Agents", async ({ page }) => {
-  await openProject(page, "en");
-  const panel = page.getByRole("tabpanel", { name: "Agents" });
-  await expect(
-    panel.getByRole("button", { name: "Codex", exact: true }),
-  ).toBeVisible();
-  await panel.getByRole("button", { name: "Add role", exact: true }).click();
-  const form = panel.getByRole("form", { name: "Add role" });
-  await form.getByRole("radio", { name: "Design", exact: true }).check();
-  await form.getByRole("textbox", { name: "Role name" }).fill("Design lead");
-  await form.getByRole("combobox", { name: "Account" }).click();
-  await page
-    .getByRole("option", { name: accounts[0]!.label, exact: true })
-    .click();
-  await form.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(
-    panel.getByRole("button", { name: "Design lead", exact: true }),
-  ).toBeVisible();
-  await expect(
-    panel.getByRole("button", { name: "Codex", exact: true }),
-  ).toBeVisible();
-  expect(await requests(page)).toEqual([
-    {
-      op: "agent.start",
-      args: {
-        project_id: teamProject.id,
-        role: {
-          key: expect.stringMatching(/^role-design-/),
-          title: "Design lead",
+test(
+  "adds a Claude role beside a Codex role from Agents",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openProject(page, "en");
+    const panel = page.getByRole("tabpanel", { name: "Agents" });
+    await expect(
+      panel.getByRole("button", { name: "Codex", exact: true }),
+    ).toBeVisible();
+    await panel.getByRole("button", { name: "Add role", exact: true }).click();
+    const form = panel.getByRole("form", { name: "Add role" });
+    await form.getByRole("radio", { name: "Design", exact: true }).check();
+    await form.getByRole("textbox", { name: "Role name" }).fill("Design lead");
+    await form.getByRole("combobox", { name: "Account" }).click();
+    await page
+      .getByRole("option", { name: accounts[0]!.label, exact: true })
+      .click();
+    await form.getByRole("button", { name: "Start", exact: true }).click();
+    await expect(
+      panel.getByRole("button", { name: "Design lead", exact: true }),
+    ).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Codex", exact: true }),
+    ).toBeVisible();
+    expect(await requests(page)).toEqual([
+      {
+        op: "agent.start",
+        args: {
+          project_id: teamProject.id,
+          role: {
+            key: expect.stringMatching(/^role-design-/),
+            title: "Design lead",
+          },
+          client: "claude_code",
+          account_id: mainAccount,
+          cwd: { kind: "project" },
         },
-        client: "claude_code",
-        account_id: mainAccount,
-        cwd: { kind: "project" },
       },
-    },
-  ]);
-});
+    ]);
+  },
+);
 
-test("opens the project agent's start form from Terminals", async ({
-  page,
-}) => {
-  await openProject(page, "en", { single: true, singleOverview: "default" });
-  await page.getByRole("tab", { name: "Terminals", exact: true }).click();
-  const terminals = page.getByRole("tabpanel", { name: "Terminals" });
-  await expect(
-    terminals.getByRole("button", { name: /team mode/i }),
-  ).toHaveCount(0);
-  const start = terminals.getByRole("button", {
-    name: "Start the agent",
-    exact: true,
-  });
-  await expect(start).toHaveClass(/\bprimary\b/);
-  await start.click();
-  await expect(terminals.locator(".single-agent-start")).toBeVisible();
-  expect(await requests(page)).toEqual([]);
-});
+test(
+  "opens the project agent's start form from Terminals",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openProject(page, "en", { single: true, singleOverview: "default" });
+    await page.getByRole("tab", { name: "Terminals", exact: true }).click();
+    const terminals = page.getByRole("tabpanel", { name: "Terminals" });
+    await expect(
+      terminals.getByRole("button", { name: /team mode/i }),
+    ).toHaveCount(0);
+    const start = terminals.getByRole("button", {
+      name: "Start the agent",
+      exact: true,
+    });
+    await expect(start).toHaveClass(/\bprimary\b/);
+    await start.click();
+    await expect(terminals.locator(".single-agent-start")).toBeVisible();
+    expect(await requests(page)).toEqual([]);
+  },
+);
 
-test("offers a fresh role when the foreground account is unknown", async ({
-  page,
-}) => {
-  await openProject(page, "en", { adoption: "resume", accountKnown: false });
-  const row = page.locator(".roster-standalone");
-  await row.getByRole("button", { name: "Make a role" }).click();
-  await expect(row.getByRole("status")).toContainText("registered account");
-  await expect(
-    row.getByRole("button", { name: "Start a new role" }),
-  ).toBeVisible();
-  expect(await requests(page)).toEqual([]);
-});
-
-test("explains why Windows offers a fresh role", async ({ page }) => {
-  await openProject(page, "en", { windows: true });
-  const row = page.locator(".roster-standalone");
-  await row.getByRole("button", { name: "Make a role" }).click();
-  await expect(row.getByRole("status")).toContainText("Windows");
-  await expect(
-    row.getByRole("button", { name: "Start a new role" }),
-  ).toBeVisible();
-  expect(await requests(page)).toEqual([]);
-});
-
-test("clears a failed adoption check when the observed hand session changes", async ({
-  page,
-}) => {
-  await openProject(page, "en");
-  const row = page.locator(".roster-standalone");
-  const makeRole = row.getByRole("button", {
-    name: "Make a role",
-    exact: true,
-  });
-  const changes: Partial<HandSession>[] = [
-    { session_id: conversationId },
-    { transcript_path: "/sessions/standalone.jsonl" },
-    { client: "codex" },
-  ];
-  for (const patch of changes) {
-    await makeRole.click();
+test(
+  "offers a fresh role when the foreground account is unknown",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openProject(page, "en", { adoption: "resume", accountKnown: false });
+    const row = page.locator(".roster-standalone");
+    await row.getByRole("button", { name: "Make a role" }).click();
+    await expect(row.getByRole("status")).toContainText("registered account");
     await expect(
       row.getByRole("button", { name: "Start a new role" }),
     ).toBeVisible();
-    await page.evaluate(
-      (update) =>
-        (
-          window as unknown as {
-            ADE_ADD_ROLE_UPDATE_HAND_SESSION: (
-              patch: Partial<HandSession>,
-            ) => void;
-          }
-        ).ADE_ADD_ROLE_UPDATE_HAND_SESSION(update),
-      patch,
-    );
-    await expect(makeRole).toBeVisible();
-    await expect(row.getByRole("status")).toHaveCount(0);
-  }
-  expect(await requests(page)).toEqual([]);
-});
+    expect(await requests(page)).toEqual([]);
+  },
+);
 
-test("resumes a conversation from the terminal header in team mode", async ({
-  page,
-}) => {
-  await openProject(page, "en", { adoption: "resume" });
-  await page.getByRole("tab", { name: "Terminals", exact: true }).click();
-  const terminals = page.getByRole("tabpanel", { name: "Terminals" });
-  await terminals.getByRole("tab", { name: /Claude Code/ }).click();
-  const header = terminals.locator(".role-tab-header[data-standalone]");
-  await header
-    .getByRole("button", { name: "Make a role", exact: true })
-    .click();
-  const form = page
-    .getByRole("tabpanel", { name: "Agents" })
-    .getByRole("form", { name: "Make a role" });
-  await form.getByRole("textbox", { name: "Role name" }).fill("Terminal role");
-  expect(await requests(page)).toEqual([]);
-  await form
-    .getByRole("checkbox", {
-      name: "Stop the terminal even if the agent is still working",
-    })
-    .check();
-  await form.getByRole("button", { name: "Resume as a role" }).click();
-  await expect(
-    page.getByRole("button", { name: "Terminal role", exact: true }),
-  ).toBeVisible();
-  expect(await requests(page)).toEqual([
-    {
-      op: "agent.start",
-      args: expect.objectContaining({
-        client: "claude_code",
-        resume_from_session: expect.objectContaining({
-          terminal_id: plainId,
-          session_id: conversationId,
-          confirm_stop: true,
+test(
+  "explains why Windows offers a fresh role",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openProject(page, "en", { windows: true });
+    const row = page.locator(".roster-standalone");
+    await row.getByRole("button", { name: "Make a role" }).click();
+    await expect(row.getByRole("status")).toContainText("Windows");
+    await expect(
+      row.getByRole("button", { name: "Start a new role" }),
+    ).toBeVisible();
+    expect(await requests(page)).toEqual([]);
+  },
+);
+
+test(
+  "clears a failed adoption check when the observed hand session changes",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openProject(page, "en");
+    const row = page.locator(".roster-standalone");
+    const makeRole = row.getByRole("button", {
+      name: "Make a role",
+      exact: true,
+    });
+    const changes: Partial<HandSession>[] = [
+      { session_id: conversationId },
+      { transcript_path: "/sessions/standalone.jsonl" },
+      { client: "codex" },
+    ];
+    for (const patch of changes) {
+      await makeRole.click();
+      await expect(
+        row.getByRole("button", { name: "Start a new role" }),
+      ).toBeVisible();
+      await page.evaluate(
+        (update) =>
+          (
+            window as unknown as {
+              ADE_ADD_ROLE_UPDATE_HAND_SESSION: (
+                patch: Partial<HandSession>,
+              ) => void;
+            }
+          ).ADE_ADD_ROLE_UPDATE_HAND_SESSION(update),
+        patch,
+      );
+      await expect(makeRole).toBeVisible();
+      await expect(row.getByRole("status")).toHaveCount(0);
+    }
+    expect(await requests(page)).toEqual([]);
+  },
+);
+
+test(
+  "resumes a conversation from the terminal header in team mode",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openProject(page, "en", { adoption: "resume" });
+    await page.getByRole("tab", { name: "Terminals", exact: true }).click();
+    const terminals = page.getByRole("tabpanel", { name: "Terminals" });
+    await terminals.getByRole("tab", { name: /Claude Code/ }).click();
+    const header = terminals.locator(".role-tab-header[data-standalone]");
+    await header
+      .getByRole("button", { name: "Make a role", exact: true })
+      .click();
+    const form = page
+      .getByRole("tabpanel", { name: "Agents" })
+      .getByRole("form", { name: "Make a role" });
+    await form
+      .getByRole("textbox", { name: "Role name" })
+      .fill("Terminal role");
+    expect(await requests(page)).toEqual([]);
+    await form
+      .getByRole("checkbox", {
+        name: "Stop the terminal even if the agent is still working",
+      })
+      .check();
+    await form.getByRole("button", { name: "Resume as a role" }).click();
+    await expect(
+      page.getByRole("button", { name: "Terminal role", exact: true }),
+    ).toBeVisible();
+    expect(await requests(page)).toEqual([
+      {
+        op: "agent.start",
+        args: expect.objectContaining({
+          client: "claude_code",
+          resume_from_session: expect.objectContaining({
+            terminal_id: plainId,
+            session_id: conversationId,
+            confirm_stop: true,
+          }),
         }),
-      }),
-    },
-  ]);
-});
+      },
+    ]);
+  },
+);
 
-test("has no team switch in the standalone terminal header in single mode", async ({
-  page,
-}) => {
-  await openProject(page, "en", { single: true, adoption: "resume" });
-  const terminals = page.getByRole("tabpanel", { name: "Terminals" });
-  await terminals.getByRole("tab", { name: /Claude Code/ }).click();
-  const header = terminals.locator(".role-tab-header[data-standalone]");
-  await expect(header).toBeVisible();
-  await expect(header.getByRole("button", { name: /team mode/i })).toHaveCount(
-    0,
-  );
-  expect(await requests(page)).toEqual([]);
-});
+test(
+  "has no team switch in the standalone terminal header in single mode",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openProject(page, "en", { single: true, adoption: "resume" });
+    const terminals = page.getByRole("tabpanel", { name: "Terminals" });
+    await terminals.getByRole("tab", { name: /Claude Code/ }).click();
+    const header = terminals.locator(".role-tab-header[data-standalone]");
+    await expect(header).toBeVisible();
+    await expect(
+      header.getByRole("button", { name: /team mode/i }),
+    ).toHaveCount(0);
+    expect(await requests(page)).toEqual([]);
+  },
+);
 
 for (const width of [390, 1024, 1200, 1440, 3400]) {
   for (const language of ["ru", "en"] as const) {
@@ -1536,52 +1556,56 @@ for (const mode of ["single", "team"] as const) {
 }
 
 for (const language of ["ru", "en"] as const) {
-  test(`offers a new session from the single-agent overview in ${language}`, async ({
-    page,
-  }) => {
-    const ru = language === "ru";
-    await openProject(page, language, {
-      single: true,
-      singleOverview: "hand",
-      accountKnown: false,
-    });
-    const agent = page.locator(".single-agent-card");
-    await agent
-      .getByRole("button", {
-        name: ru ? "Сделать агентом" : "Make it the project agent",
-      })
-      .click();
-    await expect(agent.getByRole("status")).toContainText(
-      ru
-        ? "Можно начать новую сессию с этим клиентом."
-        : "You can start a new session with the same client.",
-    );
-  });
-
-  test(`confirms a fresh adoption for the project agent in ${language}`, async ({
-    page,
-  }) => {
-    const ru = language === "ru";
-    await openProject(page, language, {
-      single: true,
-      singleOverview: "hand",
-      adoption: "fresh",
-    });
-    const agent = page.locator(".single-agent-card");
-    await agent
-      .getByRole("button", {
-        name: ru ? "Сделать агентом" : "Make it the project agent",
-      })
-      .click();
-    await expect(
-      agent.getByText(
+  test(
+    `offers a new session from the single-agent overview in ${language}`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const ru = language === "ru";
+      await openProject(page, language, {
+        single: true,
+        singleOverview: "hand",
+        accountKnown: false,
+      });
+      const agent = page.locator(".single-agent-card");
+      await agent
+        .getByRole("button", {
+          name: ru ? "Сделать агентом" : "Make it the project agent",
+        })
+        .click();
+      await expect(agent.getByRole("status")).toContainText(
         ru
-          ? "Терминал остановится, а агент проекта начнёт новую сессию с тем же клиентом, аккаунтом и в той же папке."
-          : "The terminal will stop, and the project agent will start a new session with the same client, account, and folder.",
-        { exact: true },
-      ),
-    ).toBeVisible();
-  });
+          ? "Можно начать новую сессию с этим клиентом."
+          : "You can start a new session with the same client.",
+      );
+    },
+  );
+
+  test(
+    `confirms a fresh adoption for the project agent in ${language}`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const ru = language === "ru";
+      await openProject(page, language, {
+        single: true,
+        singleOverview: "hand",
+        adoption: "fresh",
+      });
+      const agent = page.locator(".single-agent-card");
+      await agent
+        .getByRole("button", {
+          name: ru ? "Сделать агентом" : "Make it the project agent",
+        })
+        .click();
+      await expect(
+        agent.getByText(
+          ru
+            ? "Терминал остановится, а агент проекта начнёт новую сессию с тем же клиентом, аккаунтом и в той же папке."
+            : "The terminal will stop, and the project agent will start a new session with the same client, account, and folder.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+    },
+  );
 
   test(`the owner without role control confirms a team switch in ${language}`, async ({
     page,
@@ -1661,64 +1685,70 @@ for (const language of ["ru", "en"] as const) {
   });
 }
 
-test("a managed account plan supplies the first-start limits", async ({
-  page,
-}) => {
-  await openProject(page, "en", { single: true, singleOverview: "plan" });
-  const limits = page.locator('[data-block="agent-limits"]');
-  await expect(
-    limits.getByText(accounts[1]!.label, { exact: true }),
-  ).toBeVisible();
-  await expect(
-    limits.getByText(accounts[0]!.label, { exact: true }),
-  ).toHaveCount(0);
-  await expect(limits.locator(".ov-limit-value")).toHaveCount(2);
-  await page
-    .getByRole("button", { name: "Start the agent", exact: true })
-    .click();
-  await expect(
-    page
-      .locator(".single-agent-start")
-      .getByRole("combobox", { name: "Account" }),
-  ).toContainText(accounts[1]!.label);
-});
+test(
+  "a managed account plan supplies the first-start limits",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openProject(page, "en", { single: true, singleOverview: "plan" });
+    const limits = page.locator('[data-block="agent-limits"]');
+    await expect(
+      limits.getByText(accounts[1]!.label, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      limits.getByText(accounts[0]!.label, { exact: true }),
+    ).toHaveCount(0);
+    await expect(limits.locator(".ov-limit-value")).toHaveCount(2);
+    await page
+      .getByRole("button", { name: "Start the agent", exact: true })
+      .click();
+    await expect(
+      page
+        .locator(".single-agent-start")
+        .getByRole("combobox", { name: "Account" }),
+    ).toContainText(accounts[1]!.label);
+  },
+);
 
 // ADE-620: the row above the form says what the plan starts, and the page around both keeps the
 // client that the person picks.
-test("the project agent's start keeps the client picked beside the plan", async ({
-  page,
-}) => {
-  await openProject(page, "en", { single: true, singleOverview: "plan" });
-  await expect(page.locator(".single-agent-row-client")).toHaveText(
-    "Claude Code · Claude Opus 5.5",
-  );
-  await page
-    .getByRole("button", { name: "Start the agent", exact: true })
-    .click();
-  const form = page.locator(".single-agent-start");
-  const client = form.getByRole("combobox", { name: "Client", exact: true });
-  await expect(client).toHaveText("By the plan");
-  await client.click();
-  await page.getByRole("option", { name: "Claude Code", exact: true }).click();
-  await expect(client).toHaveText("Claude Code");
-  await expect(
-    form.getByText("The plan picks the model: Claude Opus 5.5.", {
-      exact: true,
-    }),
-  ).toBeVisible();
-  await form.locator('button[type="submit"]').click();
-  await expect.poll(() => requests(page)).toHaveLength(1);
-  expect(await requests(page)).toMatchObject([
-    {
-      op: "agent.start",
-      args: {
-        client: "claude_code",
-        client_chosen: true,
-        expect_account_id: accounts[1]!.id,
+test(
+  "the project agent's start keeps the client picked beside the plan",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openProject(page, "en", { single: true, singleOverview: "plan" });
+    await expect(page.locator(".single-agent-row-client")).toHaveText(
+      "Claude Code · Claude Opus 5.5",
+    );
+    await page
+      .getByRole("button", { name: "Start the agent", exact: true })
+      .click();
+    const form = page.locator(".single-agent-start");
+    const client = form.getByRole("combobox", { name: "Client", exact: true });
+    await expect(client).toHaveText("By the plan");
+    await client.click();
+    await page
+      .getByRole("option", { name: "Claude Code", exact: true })
+      .click();
+    await expect(client).toHaveText("Claude Code");
+    await expect(
+      form.getByText("The plan picks the model: Claude Opus 5.5.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await form.locator('button[type="submit"]').click();
+    await expect.poll(() => requests(page)).toHaveLength(1);
+    expect(await requests(page)).toMatchObject([
+      {
+        op: "agent.start",
+        args: {
+          client: "claude_code",
+          client_chosen: true,
+          expect_account_id: accounts[1]!.id,
+        },
       },
-    },
-  ]);
-});
+    ]);
+  },
+);
 
 for (const width of [390, 1024, 1200, 1440]) {
   for (const language of ["ru", "en"] as const) {
@@ -1884,58 +1914,62 @@ const singleAgentStart = {
   client: "claude_code",
 } satisfies Partial<Args<"agent.start">>;
 
-test("single agent starts in the project checkout with the sandbox off by default", async ({
-  page,
-}) => {
-  const { panel, sandbox, on, submit } = await openSingleAgentSandbox(
-    page,
-    "en",
-    {
-      available: true,
-    },
-  );
-  await whileOpen(sandbox, () => expect(on).toBeEnabled());
-  await submit.click();
-  await expect(panel.locator(".role-tab-header")).toBeVisible();
-  await expect(panel.locator(".worktree-sandbox-mark")).toHaveCount(0);
-  expect(await agentStartCalls(page)).toEqual([
-    { ...singleAgentStart, cwd: { kind: "project" } },
-  ]);
-});
+test(
+  "single agent starts in the project checkout with the sandbox off by default",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { panel, sandbox, on, submit } = await openSingleAgentSandbox(
+      page,
+      "en",
+      {
+        available: true,
+      },
+    );
+    await whileOpen(sandbox, () => expect(on).toBeEnabled());
+    await submit.click();
+    await expect(panel.locator(".role-tab-header")).toBeVisible();
+    await expect(panel.locator(".worktree-sandbox-mark")).toHaveCount(0);
+    expect(await agentStartCalls(page)).toEqual([
+      { ...singleAgentStart, cwd: { kind: "project" } },
+    ]);
+  },
+);
 
-test("single agent waits for a linked checkout before sending a sandboxed start", async ({
-  page,
-}) => {
-  const { panel, form, sandbox, on, checkout, submit } =
-    await openSingleAgentSandbox(page, "en", { available: true });
-  await sandbox.click();
-  await expect(on).toBeEnabled();
-  await on.click();
-  await expect(sandbox).toHaveText(sandboxChoice.en.on);
-  const hint = linkedWorktreeHint.en;
-  await expect(sandbox).toHaveAccessibleDescription(hint);
-  await expect(form.getByText(hint, { exact: true })).toBeVisible();
-  await expect(submit).toBeDisabled();
-  expect(await agentStartCalls(page)).toEqual([]);
+test(
+  "single agent waits for a linked checkout before sending a sandboxed start",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { panel, form, sandbox, on, checkout, submit } =
+      await openSingleAgentSandbox(page, "en", { available: true });
+    await sandbox.click();
+    await expect(on).toBeEnabled();
+    await on.click();
+    await expect(sandbox).toHaveText(sandboxChoice.en.on);
+    const hint = linkedWorktreeHint.en;
+    await expect(sandbox).toHaveAccessibleDescription(hint);
+    await expect(form.getByText(hint, { exact: true })).toBeVisible();
+    await expect(submit).toBeDisabled();
+    expect(await agentStartCalls(page)).toEqual([]);
 
-  await checkout.click();
-  await page
-    .getByRole("option", { name: singleAgentWorktree.path, exact: true })
-    .click();
-  await expect(checkout).toHaveText(singleAgentWorktree.path);
-  await expect(form.getByText(hint, { exact: true })).toHaveCount(0);
-  await expect(submit).toBeEnabled();
-  await submit.click();
-  await expect(panel.locator(".role-tab-header")).toBeVisible();
-  await expect(panel.getByText("Sandboxed", { exact: true })).toBeVisible();
-  expect(await agentStartCalls(page)).toEqual([
-    {
-      ...singleAgentStart,
-      cwd: { kind: "worktree", worktree_id: singleAgentWorktree.id },
-      sandbox: "worktree",
-    },
-  ]);
-});
+    await checkout.click();
+    await page
+      .getByRole("option", { name: singleAgentWorktree.path, exact: true })
+      .click();
+    await expect(checkout).toHaveText(singleAgentWorktree.path);
+    await expect(form.getByText(hint, { exact: true })).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+    await submit.click();
+    await expect(panel.locator(".role-tab-header")).toBeVisible();
+    await expect(panel.getByText("Sandboxed", { exact: true })).toBeVisible();
+    expect(await agentStartCalls(page)).toEqual([
+      {
+        ...singleAgentStart,
+        cwd: { kind: "worktree", worktree_id: singleAgentWorktree.id },
+        sandbox: "worktree",
+      },
+    ]);
+  },
+);
 
 for (const language of ["ru", "en"] as const) {
   for (const reason of [

@@ -1011,6 +1011,7 @@ pub struct TaskFixVerification {
 
 wire_enum!(TaskSameMakerPoolItemReason {
     HomeMissing,
+    HomeChanged,
     OwnHome,
     SignedOut,
     Expired,

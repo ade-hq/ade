@@ -29,9 +29,18 @@ export default defineConfig({
     colorScheme: "dark",
     locale: "ru-RU",
   },
+  // A case with the tag of one engine is not in the other's list.
   projects: [
-    { name: "chromium", use: { browserName: "chromium" } },
-    { name: "webkit", use: { browserName: "webkit" } },
+    {
+      name: "chromium",
+      grepInvert: /@webkit\b/,
+      use: { browserName: "chromium" },
+    },
+    {
+      name: "webkit",
+      grepInvert: /@chromium\b/,
+      use: { browserName: "webkit" },
+    },
   ],
   webServer: {
     command: `node node_modules/vite/bin/vite.js preview --config ui/vite.config.ts --host 127.0.0.1 --port ${port} --strictPort`,

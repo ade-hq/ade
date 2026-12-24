@@ -20,6 +20,7 @@ import {
 } from "./board";
 import { BoardTaskForm } from "./BoardTaskForm";
 import { Badge, RichText } from "./parts";
+import { createAnswerView } from "../core/parts";
 import type { TeamSession } from "./session";
 import { stopTone, warningWords } from "./stop";
 import { AssigneeAvatar } from "./TaskBoard";
@@ -150,10 +151,11 @@ export function BoardTaskDetails(props: {
       setBusy(null);
     }
   };
+  const answer = createAnswerView(error, () => busy() !== null);
   const operationError = (kind: Operation) => (
     <Show when={error()?.kind === kind && error()?.message}>
       {(message) => (
-        <p class="role-error" role="alert">
+        <p class="role-error press-answer" role="alert" ref={answer.place}>
           {message()}
         </p>
       )}

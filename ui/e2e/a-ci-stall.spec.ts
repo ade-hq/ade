@@ -120,16 +120,18 @@ for (const width of [390, 1440])
     });
   }
 
-test("a stall stays beside the word that GitHub does not answer", async ({
-  page,
-}) => {
-  await openOverview(page, stallUnanswered(), "en", 1440);
-  await row(page, stalledTask).getByRole("button").click();
-  const checks = page.locator('[data-part="task-checks"]');
-  await expect(checks.locator("[data-standing]")).toContainText(
-    words.en.stalled,
-  );
-  await expect(
-    checks.getByText("GitHub is not answering now.", { exact: true }),
-  ).toBeVisible();
-});
+test(
+  "a stall stays beside the word that GitHub does not answer",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openOverview(page, stallUnanswered(), "en", 1440);
+    await row(page, stalledTask).getByRole("button").click();
+    const checks = page.locator('[data-part="task-checks"]');
+    await expect(checks.locator("[data-standing]")).toContainText(
+      words.en.stalled,
+    );
+    await expect(
+      checks.getByText("GitHub is not answering now.", { exact: true }),
+    ).toBeVisible();
+  },
+);

@@ -741,14 +741,24 @@ fn native_terminal_size_input_the_queue_refuses_does_not_claim_the_size() {
             }
             // All of them first: the core serves the two connections side by side, and
             // a block still to be refused could take back a size the phone wrongly got.
-            for _ in 16..40 {
-                let full = loop {
-                    match read(core, &mut *desktop.socket) {
-                        Frame::Text(frame) if frame["t"] == "res" => break frame,
-                        _ => {}
+            let deadline = Instant::now() + BOUND;
+            let mut full = 0;
+            while full < 24 {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let next = core.runtime.block_on(async {
+                    tokio::time::timeout(left, frame(&mut *desktop.socket)).await
+                });
+                assert!(
+                    next.is_ok() && !left.is_zero(),
+                    "{full} of 24 refusals came in time"
+                );
+                match next.unwrap().expect("native terminal socket") {
+                    Frame::Text(answer) if answer["t"] == "res" => {
+                        assert_eq!(answer["error"]["code"], "input_busy", "{answer}");
+                        full += 1;
                     }
-                };
-                assert_eq!(full["error"]["code"], "input_busy", "{full}");
+                    _ => {}
+                }
             }
             let refused = phone.call(
                 core,
@@ -758,7 +768,17 @@ fn native_terminal_size_input_the_queue_refuses_does_not_claim_the_size() {
             assert_eq!(refused["error"]["code"], "input_busy", "{refused}");
             // Nothing was admitted, so the size stays the owner's.
             assert_eq!(published_size(core, probe, 3, project), size(120, 40));
-            assert!(!phone.owner);
+            // The phone was told of no ownership: that event would come before the refusal.
+            assert!(
+                phone
+                    .events
+                    .iter()
+                    .all(|event| event["name"] != "stream.size_owner"),
+                "{:?}",
+                phone.events
+            );
+            // So its own fit is still stored only.
+            assert_eq!(phone.resize(core, 44, 30, false), size(120, 40));
         },
     );
 }

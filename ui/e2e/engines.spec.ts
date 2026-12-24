@@ -772,72 +772,79 @@ for (const viewport of sizes) {
   }
 }
 
-test("an install for the CPU sends the engine action of its row and shows its progress and failure", async ({
-  page,
-}) => {
-  await page.setViewportSize(sizes[0]);
-  await prepare(page);
-  const body = await visit(page, "linux");
-  const block = body.getByRole("region", { name: "Движки", exact: true });
-  const vllm = engineRow(block, "vLLM");
-  await vllm.getByRole("button", { name: words.ru.installCpu }).click();
-  await expect(vllm.getByRole("progressbar")).toHaveAttribute(
-    "value",
-    "1200000000",
-  );
-  await expect(vllm.getByRole("progressbar")).toHaveAttribute(
-    "max",
-    "4800000000",
-  );
-  await expect(vllm.getByRole("button")).toHaveText([words.ru.cancel]);
-  const sent = await page.evaluate(
-    () =>
-      (window as unknown as { adeEngineActions: unknown[] }).adeEngineActions,
-  );
-  expect(sent).toContainEqual({
-    action: "engine",
-    engine: "vllm",
-    backend: "rocm",
-    command: { kind: "install" },
-  });
-  await page.evaluate(() =>
-    dispatchEvent(new Event("ade-fixture-engine-failure")),
-  );
-  await expect(vllm.getByRole("alert")).toHaveText(words.ru.downloadFailed);
-  await expect(vllm.getByRole("button")).toHaveText([words.ru.installCpu]);
-  await expect(vllm.getByRole("progressbar")).toHaveCount(0);
-});
+test(
+  "an install for the CPU sends the engine action of its row and shows its progress and failure",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize(sizes[0]);
+    await prepare(page);
+    const body = await visit(page, "linux");
+    const block = body.getByRole("region", { name: "Движки", exact: true });
+    const vllm = engineRow(block, "vLLM");
+    await vllm.getByRole("button", { name: words.ru.installCpu }).click();
+    await expect(vllm.getByRole("progressbar")).toHaveAttribute(
+      "value",
+      "1200000000",
+    );
+    await expect(vllm.getByRole("progressbar")).toHaveAttribute(
+      "max",
+      "4800000000",
+    );
+    await expect(vllm.getByRole("button")).toHaveText([words.ru.cancel]);
+    const sent = await page.evaluate(
+      () =>
+        (window as unknown as { adeEngineActions: unknown[] }).adeEngineActions,
+    );
+    expect(sent).toContainEqual({
+      action: "engine",
+      engine: "vllm",
+      backend: "rocm",
+      command: { kind: "install" },
+    });
+    await page.evaluate(() =>
+      dispatchEvent(new Event("ade-fixture-engine-failure")),
+    );
+    await expect(vllm.getByRole("alert")).toHaveText(words.ru.downloadFailed);
+    await expect(vllm.getByRole("button")).toHaveText([words.ru.installCpu]);
+    await expect(vllm.getByRole("progressbar")).toHaveCount(0);
+  },
+);
 
-test("each backend row shows its own install and failure, and only the active row shows the version and process", async ({
-  page,
-}) => {
-  await page.setViewportSize(sizes[0]);
-  await prepare(page);
-  const body = await visit(page, "staged");
-  const block = body.getByRole("region", { name: words.ru.title, exact: true });
-  const hip = block.locator('.engines-row[data-backend="hip"]');
-  const cuda = block.locator('.engines-row[data-backend="cuda13"]');
-  await expect(hip.locator("[data-install]")).toHaveAttribute(
-    "data-install",
-    "installed",
-  );
-  await expect(hip.locator("[data-install]")).toHaveText(words.ru.installed);
-  await expect(hip.locator("[data-version]")).toHaveText(words.ru.version);
-  await expect(hip.locator("[data-process]")).toHaveAttribute(
-    "data-process",
-    "running",
-  );
-  await expect(hip.locator("[data-process]")).toHaveText(words.ru.running);
-  await expect(hip.getByRole("alert")).toHaveCount(0);
-  await expect(cuda.locator("[data-install]")).toHaveAttribute(
-    "data-install",
-    "staged",
-  );
-  await expect(cuda.locator("[data-install]")).toHaveText(words.ru.staged);
-  await expect(cuda.locator("[data-version]")).toHaveCount(0);
-  await expect(cuda.locator("[data-process]")).toHaveCount(0);
-  await expect(cuda.getByRole("alert")).toHaveText(words.ru.readinessFailed);
-});
+test(
+  "each backend row shows its own install and failure, and only the active row shows the version and process",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize(sizes[0]);
+    await prepare(page);
+    const body = await visit(page, "staged");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    const hip = block.locator('.engines-row[data-backend="hip"]');
+    const cuda = block.locator('.engines-row[data-backend="cuda13"]');
+    await expect(hip.locator("[data-install]")).toHaveAttribute(
+      "data-install",
+      "installed",
+    );
+    await expect(hip.locator("[data-install]")).toHaveText(words.ru.installed);
+    await expect(hip.locator("[data-version]")).toHaveText(words.ru.version);
+    await expect(hip.locator("[data-process]")).toHaveAttribute(
+      "data-process",
+      "running",
+    );
+    await expect(hip.locator("[data-process]")).toHaveText(words.ru.running);
+    await expect(hip.getByRole("alert")).toHaveCount(0);
+    await expect(cuda.locator("[data-install]")).toHaveAttribute(
+      "data-install",
+      "staged",
+    );
+    await expect(cuda.locator("[data-install]")).toHaveText(words.ru.staged);
+    await expect(cuda.locator("[data-version]")).toHaveCount(0);
+    await expect(cuda.locator("[data-process]")).toHaveCount(0);
+    await expect(cuda.getByRole("alert")).toHaveText(words.ru.readinessFailed);
+  },
+);
 
 /** The Engines block of a snapshot, in Russian at 390 px. */
 async function block390(page: Page, scenario: Scenario) {
@@ -850,23 +857,33 @@ async function block390(page: Page, scenario: Scenario) {
   };
 }
 
-test("the block says what its engines are", async ({ page }) => {
-  const { block } = await block390(page, "linux");
-  await expect(block.getByText(words.ru.intro, { exact: true })).toBeVisible();
-});
+test(
+  "the block says what its engines are",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { block } = await block390(page, "linux");
+    await expect(
+      block.getByText(words.ru.intro, { exact: true }),
+    ).toBeVisible();
+  },
+);
 
-test("a row not verified on a GPU and without a CPU path says when it can be installed and run", async ({
-  page,
-}) => {
-  const { block } = await block390(page, "linux");
-  const strata = engineRow(block, "Strata");
-  await expect(strata.getByRole("button")).toHaveCount(0);
-  await expect(strata.locator("[data-gpu-wait]")).toHaveText(words.ru.gpuWait);
-  await expect(strata.locator("[data-gpu-wait]")).toBeVisible();
-  await expect(engineRow(block, "vLLM").locator("[data-gpu-wait]")).toHaveCount(
-    0,
-  );
-});
+test(
+  "a row not verified on a GPU and without a CPU path says when it can be installed and run",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { block } = await block390(page, "linux");
+    const strata = engineRow(block, "Strata");
+    await expect(strata.getByRole("button")).toHaveCount(0);
+    await expect(strata.locator("[data-gpu-wait]")).toHaveText(
+      words.ru.gpuWait,
+    );
+    await expect(strata.locator("[data-gpu-wait]")).toBeVisible();
+    await expect(
+      engineRow(block, "vLLM").locator("[data-gpu-wait]"),
+    ).toHaveCount(0);
+  },
+);
 
 test("vLLM without a CPU path waits for a check on a GPU, as Strata does (ADE-652)", async ({
   page,
@@ -899,38 +916,48 @@ test("vLLM without a CPU path waits for a check on a GPU, as Strata does (ADE-65
   }
 });
 
-test("Ollama shows once: its row is inside its own block", async ({ page }) => {
-  const { body } = await block390(page, "linux");
-  const simple = await openSimple(body);
-  await expect(
-    simple.locator(".engines-simple .engines-row strong"),
-  ).toHaveText(["llama-server Vulkan"]);
-  const ollama = simple.getByRole("region", { name: words.ru.ollama });
-  const facts = ollama.locator('.engines-hosted[data-engine="ollama"]');
-  await expect(facts.getByText("Linux x86-64")).toBeVisible();
-  await expect(facts.locator("[data-install]")).toHaveText(words.ru.installed);
-  await expect(body.locator('[data-engine="ollama"]')).toHaveCount(1);
-  await expect(ollama.locator('[data-engine="ollama"]')).toHaveCount(1);
-});
+test(
+  "Ollama shows once: its row is inside its own block",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { body } = await block390(page, "linux");
+    const simple = await openSimple(body);
+    await expect(
+      simple.locator(".engines-simple .engines-row strong"),
+    ).toHaveText(["llama-server Vulkan"]);
+    const ollama = simple.getByRole("region", { name: words.ru.ollama });
+    const facts = ollama.locator('.engines-hosted[data-engine="ollama"]');
+    await expect(facts.getByText("Linux x86-64")).toBeVisible();
+    await expect(facts.locator("[data-install]")).toHaveText(
+      words.ru.installed,
+    );
+    await expect(body.locator('[data-engine="ollama"]')).toHaveCount(1);
+    await expect(ollama.locator('[data-engine="ollama"]')).toHaveCount(1);
+  },
+);
 
-test("an installed Ollama that is stopped is offered Start, not Install", async ({
-  page,
-}) => {
-  const { body } = await block390(page, "linux");
-  const simple = await openSimple(body);
-  const ollama = simple.getByRole("region", { name: words.ru.ollama });
-  await expect(ollama.getByRole("button")).toHaveText([words.ru.startOllama]);
-  await expect(ollama.getByRole("button")).toBeEnabled();
-});
+test(
+  "an installed Ollama that is stopped is offered Start, not Install",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { body } = await block390(page, "linux");
+    const simple = await openSimple(body);
+    const ollama = simple.getByRole("region", { name: words.ru.ollama });
+    await expect(ollama.getByRole("button")).toHaveText([words.ru.startOllama]);
+    await expect(ollama.getByRole("button")).toBeEnabled();
+  },
+);
 
-test("an installed Ollama whose start failed is offered Start, not Install", async ({
-  page,
-}) => {
-  const { body } = await block390(page, "choice");
-  const simple = await openSimple(body);
-  const ollama = simple.getByRole("region", { name: words.ru.ollama });
-  await expect(ollama.getByRole("button")).toHaveText([words.ru.startOllama]);
-});
+test(
+  "an installed Ollama whose start failed is offered Start, not Install",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { body } = await block390(page, "choice");
+    const simple = await openSimple(body);
+    const ollama = simple.getByRole("region", { name: words.ru.ollama });
+    await expect(ollama.getByRole("button")).toHaveText([words.ru.startOllama]);
+  },
+);
 
 test("the chosen model stays across a poll, and the run sends it", async ({
   page,
@@ -962,67 +989,81 @@ test("the chosen model stays across a poll, and the run sends it", async ({
   });
 });
 
-test("a running Strata or vLLM row keeps the page polling, so its exit shows", async ({
-  page,
-}) => {
-  const { block } = await block390(page, "verified");
-  const vllm = engineRow(block, "vLLM");
-  await expect(vllm.locator("[data-process]")).toHaveAttribute(
-    "data-process",
-    "running",
-  );
-  await page.evaluate(() =>
-    dispatchEvent(new Event("ade-fixture-engine-exit")),
-  );
-  await expect(vllm.locator("[data-process]")).toHaveAttribute(
-    "data-process",
-    "failed",
-  );
-});
+test(
+  "a running Strata or vLLM row keeps the page polling, so its exit shows",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { block } = await block390(page, "verified");
+    const vllm = engineRow(block, "vLLM");
+    await expect(vllm.locator("[data-process]")).toHaveAttribute(
+      "data-process",
+      "running",
+    );
+    await page.evaluate(() =>
+      dispatchEvent(new Event("ade-fixture-engine-exit")),
+    );
+    await expect(vllm.locator("[data-process]")).toHaveAttribute(
+      "data-process",
+      "failed",
+    );
+  },
+);
 
-test("identical cards are counted in the placement and in the device list", async ({
-  page,
-}) => {
-  const { block } = await block390(page, "verified");
-  await expect(
-    engineRow(block, "vLLM").locator('[data-placement="requested"]'),
-  ).toHaveText(words.ru.requested);
-  await expect(block.locator(".engines-devices li")).toHaveText([
-    words.ru.cards,
-  ]);
-});
+test(
+  "identical cards are counted in the placement and in the device list",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { block } = await block390(page, "verified");
+    await expect(
+      engineRow(block, "vLLM").locator('[data-placement="requested"]'),
+    ).toHaveText(words.ru.requested);
+    await expect(block.locator(".engines-devices li")).toHaveText([
+      words.ru.cards,
+    ]);
+  },
+);
 
-test("a placement in one model part shows only its device", async ({
-  page,
-}) => {
-  const { block } = await block390(page, "verified");
-  await expect(
-    engineRow(block, "vLLM").locator('[data-placement="effective"]'),
-  ).toHaveText(words.ru.effective);
-});
+test(
+  "a placement in one model part shows only its device",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { block } = await block390(page, "verified");
+    await expect(
+      engineRow(block, "vLLM").locator('[data-placement="effective"]'),
+    ).toHaveText(words.ru.effective);
+  },
+);
 
-test("a row without a build shows only its refusal, with no labels", async ({
-  page,
-}) => {
-  const { block } = await block390(page, "windows");
-  const vllm = engineRow(block, "vLLM");
-  await expect(vllm.locator("strong")).toHaveText("vLLM");
-  await expect(vllm.getByText(words.ru.noBuild)).toHaveCount(0);
-  await expect(vllm.locator(".engines-facts")).toHaveCount(0);
-  await expect(vllm.locator("[data-install]")).toHaveCount(0);
-  await expect(vllm.locator("[data-refusal]")).toHaveText(words.ru.unsupported);
-});
+test(
+  "a row without a build shows only its refusal, with no labels",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { block } = await block390(page, "windows");
+    const vllm = engineRow(block, "vLLM");
+    await expect(vllm.locator("strong")).toHaveText("vLLM");
+    await expect(vllm.getByText(words.ru.noBuild)).toHaveCount(0);
+    await expect(vllm.locator(".engines-facts")).toHaveCount(0);
+    await expect(vllm.locator("[data-install]")).toHaveCount(0);
+    await expect(vllm.locator("[data-refusal]")).toHaveText(
+      words.ru.unsupported,
+    );
+  },
+);
 
-test("a row that runs on the CPU only has one label", async ({ page }) => {
-  const { body } = await block390(page, "windows");
-  const simple = await openSimple(body);
-  await expect(
-    engineRow(simple, "llama-server CPU").locator(".engines-facts li"),
-  ).toHaveText([words.ru.cpuOnly]);
-  await expect(
-    simple.locator('.engines-hosted[data-engine="ollama"] .engines-facts li'),
-  ).toHaveText([words.ru.cpuOnly]);
-});
+test(
+  "a row that runs on the CPU only has one label",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { body } = await block390(page, "windows");
+    const simple = await openSimple(body);
+    await expect(
+      engineRow(simple, "llama-server CPU").locator(".engines-facts li"),
+    ).toHaveText([words.ru.cpuOnly]);
+    await expect(
+      simple.locator('.engines-hosted[data-engine="ollama"] .engines-facts li'),
+    ).toHaveText([words.ru.cpuOnly]);
+  },
+);
 
 test("the CPU label is neutral and only a GPU verified is green", async ({
   page,
@@ -1052,20 +1093,22 @@ test("the CPU label is neutral and only a GPU verified is green", async ({
   );
 });
 
-test("an older core without engine rows shows the page as before", async ({
-  page,
-}) => {
-  await page.setViewportSize(sizes[0]);
-  await prepare(page);
-  const body = await visit(page, "older");
-  await expect(body.locator(".local-models-engines > summary")).toHaveText(
-    words.ru.simple,
-  );
-  await expect(body.locator(".engines")).toHaveCount(0);
-  await body.locator(".local-models-engines > summary").click();
-  await expect(body.getByText("Ollama не запущена")).toBeVisible();
-  await expect(body.locator(".engines-simple")).toHaveCount(0);
-  await expect(body.getByText(words.ru.pending, { exact: true })).toHaveCount(
-    0,
-  );
-});
+test(
+  "an older core without engine rows shows the page as before",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize(sizes[0]);
+    await prepare(page);
+    const body = await visit(page, "older");
+    await expect(body.locator(".local-models-engines > summary")).toHaveText(
+      words.ru.simple,
+    );
+    await expect(body.locator(".engines")).toHaveCount(0);
+    await body.locator(".local-models-engines > summary").click();
+    await expect(body.getByText("Ollama не запущена")).toBeVisible();
+    await expect(body.locator(".engines-simple")).toHaveCount(0);
+    await expect(body.getByText(words.ru.pending, { exact: true })).toHaveCount(
+      0,
+    );
+  },
+);

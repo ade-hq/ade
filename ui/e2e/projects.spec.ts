@@ -229,80 +229,85 @@ for (const { width, height } of [
 
     // ADE-10e: the overview's Worktree block shows three rows and opens the
     // «Worktree» tab with the whole list, instead of expanding in place.
-    test("the worktree list opens from the keyboard", async ({
-      page,
-    }, info) => {
-      await openReady(page, "/?project=demo-lotos");
+    // What no width changes runs at one width.
+    if (width === 390)
+      test("the worktree list opens from the keyboard", async ({
+        page,
+      }, info) => {
+        await openReady(page, "/?project=demo-lotos");
 
-      const all = page.getByRole("link", {
-        name: "Все 4 Worktree",
-        exact: true,
+        const all = page.getByRole("link", {
+          name: "Все 4 Worktree",
+          exact: true,
+        });
+        await all.focus();
+        await page.keyboard.press("Enter");
+        const tab = page.getByRole("tab", { name: "Worktree", exact: true });
+        await expect(tab).toHaveAttribute("aria-selected", "true");
+        await expect(tab).toBeFocused();
+        const panel = page.getByRole("tabpanel", {
+          name: "Worktree",
+          exact: true,
+        });
+        const items = panel.getByRole("listitem");
+        await expect(items).toHaveCount(4);
+        await expect(items.nth(1)).toContainText("f-412-payment-screen");
+        await expect(items.nth(1)).toContainText("lotos/f-412-payment-screen");
+        await items.last().scrollIntoViewIfNeeded();
+        await capture(page, info, "project-worktrees");
       });
-      await all.focus();
-      await page.keyboard.press("Enter");
-      const tab = page.getByRole("tab", { name: "Worktree", exact: true });
-      await expect(tab).toHaveAttribute("aria-selected", "true");
-      await expect(tab).toBeFocused();
-      const panel = page.getByRole("tabpanel", {
-        name: "Worktree",
-        exact: true,
-      });
-      const items = panel.getByRole("listitem");
-      await expect(items).toHaveCount(4);
-      await expect(items.nth(1)).toContainText("f-412-payment-screen");
-      await expect(items.nth(1)).toContainText("lotos/f-412-payment-screen");
-      await items.last().scrollIntoViewIfNeeded();
-      await capture(page, info, "project-worktrees");
-    });
 
     // ADE-10e: «Деплой» shows only for a project with a deploy
     // set up (worst-case payments-gateway and the long-named project), and
     // «Скрыть блок» removes it; the switch in «Настройки» brings it back.
-    test("a hidden deploy block stays hidden after a reload", async ({
-      page,
-    }, info) => {
-      const payments = "/?data=worst&project=worst-payments-gateway";
-      const longName =
-        "/?data=worst&project=worst-integratsiya-platezhnogo-shlyuza-fermerskikh-khozyaystv";
-      await page.goto(payments);
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
-      await expect(projectTitle(page, "payments-gateway")).toBeVisible();
-      const main = projectPage(page);
-      const deploy = main.getByRole("heading", {
-        level: 3,
-        name: "Деплой (сервер)",
-        exact: true,
+    if (width === 390)
+      test("a hidden deploy block stays hidden after a reload", async ({
+        page,
+      }, info) => {
+        const payments = "/?data=worst&project=worst-payments-gateway";
+        const longName =
+          "/?data=worst&project=worst-integratsiya-platezhnogo-shlyuza-fermerskikh-khozyaystv";
+        await page.goto(payments);
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        await expect(projectTitle(page, "payments-gateway")).toBeVisible();
+        const main = projectPage(page);
+        const deploy = main.getByRole("heading", {
+          level: 3,
+          name: "Деплой (сервер)",
+          exact: true,
+        });
+        const show = main.getByRole("switch", {
+          name: "Показывать деплой на обзоре",
+        });
+        await expect(deploy).toBeVisible();
+
+        await main.getByRole("button", { name: "Деплой (сервер)" }).click();
+        await main
+          .getByRole("button", { name: "Скрыть блок «Деплой»" })
+          .click();
+        await expect(deploy).toHaveCount(0);
+
+        await page.reload();
+        await expect(projectTitle(page, "payments-gateway")).toBeVisible();
+        await expect(deploy).toHaveCount(0);
+        await capture(page, info, "deploy-hidden");
+
+        // The choice is per project.
+        await page.goto(longName);
+        await expect(
+          main.getByRole("heading", { level: 3, name: "Ждёт вас" }),
+        ).toBeVisible();
+        await expect(deploy).toBeVisible();
+
+        await page.goto(`${payments}&tab=settings`);
+        await expect(show).not.toBeChecked();
+        await show.check();
+        await page.goto(payments);
+        await expect(deploy).toBeVisible();
+        await page.reload();
+        await expect(projectTitle(page, "payments-gateway")).toBeVisible();
+        await expect(deploy).toBeVisible();
       });
-      const show = main.getByRole("switch", {
-        name: "Показывать деплой на обзоре",
-      });
-      await expect(deploy).toBeVisible();
-
-      await main.getByRole("button", { name: "Деплой (сервер)" }).click();
-      await main.getByRole("button", { name: "Скрыть блок «Деплой»" }).click();
-      await expect(deploy).toHaveCount(0);
-
-      await page.reload();
-      await expect(projectTitle(page, "payments-gateway")).toBeVisible();
-      await expect(deploy).toHaveCount(0);
-      await capture(page, info, "deploy-hidden");
-
-      // The choice is per project.
-      await page.goto(longName);
-      await expect(
-        main.getByRole("heading", { level: 3, name: "Ждёт вас" }),
-      ).toBeVisible();
-      await expect(deploy).toBeVisible();
-
-      await page.goto(`${payments}&tab=settings`);
-      await expect(show).not.toBeChecked();
-      await show.check();
-      await page.goto(payments);
-      await expect(deploy).toBeVisible();
-      await page.reload();
-      await expect(projectTitle(page, "payments-gateway")).toBeVisible();
-      await expect(deploy).toBeVisible();
-    });
 
     test("worst-case data stays readable without overflow", async ({
       page,
@@ -500,7 +505,7 @@ for (const { width, height } of [
       }
     });
 
-    if (!phone) {
+    if (width === 1440) {
       test("a project opens in a new tab on Ctrl+click", async ({
         page,
         context,
@@ -520,7 +525,7 @@ for (const { width, height } of [
       });
     }
 
-    if (phone) {
+    if (width === 390) {
       test("the phone shows the list and the page as separate views with a way back", async ({
         page,
       }) => {

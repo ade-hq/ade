@@ -185,7 +185,7 @@ pub(crate) struct Service {
     pub(crate) adapter_reports: crate::agents::ReportDiagnostics,
     #[cfg(feature = "test-loopback")]
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
-    #[cfg(feature = "test-loopback")]
+    #[cfg(any(test, feature = "test-loopback"))]
     pub(crate) claude_test_registry: std::sync::OnceLock<url::Url>,
     #[cfg(any(test, feature = "test-loopback"))]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
@@ -361,7 +361,7 @@ impl Service {
             hook_test_instance: std::sync::OnceLock::new(),
             #[cfg(test)]
             accept_pause: std::sync::OnceLock::new(),
-            #[cfg(feature = "test-loopback")]
+            #[cfg(any(test, feature = "test-loopback"))]
             claude_test_registry: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-loopback"))]
             codex_processes: std::sync::OnceLock::new(),
@@ -647,6 +647,10 @@ impl Service {
             // Store recovery observes the same opened connection later lent to the dispatcher.
             // Project terminal histories, before recovery restores a terminal (core-ipc 24.2).
             self.pty.set_histories(store.terminal_histories()?);
+            // Recovery may start agents, so the accounts' folders are recognised before it.
+            if self.renumber_homes(&mut store).is_err() {
+                self.trace("account.home_renumber_failed");
+            }
             let store = Arc::new(Mutex::new(store));
             recovery::recover(self, &store)?;
             store.lock().expect("store poisoned").retain(now())?;
@@ -1270,6 +1274,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                     break Err(StartError::internal());
                 };
                 ready_backup = backup;
+                let settling = service.clone();
+                clients.spawn_blocking(move || settling.settle_homes());
                 cleanup = Some(tokio::spawn(cleanup::run(
                     Arc::downgrade(&service),
                     service.cleanup.clone(),

@@ -42,6 +42,7 @@ mod prompt_context;
 mod return_dispatch;
 mod start_message;
 mod stop_reasons;
+mod terminal_file;
 mod turn_end;
 mod waits;
 mod worktree_changes;

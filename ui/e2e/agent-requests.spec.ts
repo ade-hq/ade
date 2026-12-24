@@ -71,8 +71,6 @@ const labels = {
       "Answer every question: choose an option or write your own answer.",
     openDialogue: "Open dialogue",
     overLimit: "1.1 MB",
-    asksPermission: "Агент: your permission is needed",
-    asksAnswer: "Агент: waiting for your answer",
     counts: ["· spaces: 1, ↵ line breaks: 2", "→ tabs: 1, ↵ line breaks: 2"],
   },
 };
@@ -382,25 +380,29 @@ for (const width of [390, 1440]) {
       ]);
     });
 
-    test(`a row says whether it asks or needs a permission, ${at}`, async ({
-      page,
-    }) => {
-      const { setup } = asks("AskUserQuestion", {
-        questions: [single[language]],
-      });
-      await visit(page, setup, width, language);
-      const title = row(page).locator(".waiting-title");
-      await expect(title).toHaveText(text.asksAnswer);
-      await row(page).getByRole("button").first().click();
-      await expect(row(page).getByRole("radio")).toHaveCount(3);
-      await expect(title).toHaveText(text.asksAnswer);
-      // The next request of the same tab is another wait of it.
-      await waitingCore(page, "next", agentTerminal);
-      await expect(row(page).locator(".managed-approval pre")).toHaveText([
-        "npm test",
-      ]);
-      await expect(title).toHaveText(text.asksPermission);
-    });
+    // What neither a width nor a language changes runs once.
+    if (language === "ru" && width === 390)
+      test(
+        `a row says whether it asks or needs a permission, ${at}`,
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          const { setup } = asks("AskUserQuestion", {
+            questions: [single[language]],
+          });
+          await visit(page, setup, width, language);
+          const title = row(page).locator(".waiting-title");
+          await expect(title).toHaveText(labels.ru.asksAnswer);
+          await row(page).getByRole("button").first().click();
+          await expect(row(page).getByRole("radio")).toHaveCount(3);
+          await expect(title).toHaveText(labels.ru.asksAnswer);
+          // The next request of the same tab is another wait of it.
+          await waitingCore(page, "next", agentTerminal);
+          await expect(row(page).locator(".managed-approval pre")).toHaveText([
+            "npm test",
+          ]);
+          await expect(title).toHaveText(labels.ru.asksPermission);
+        },
+      );
 
     test(`a question with several choices is answered, ${at}`, async ({
       page,
@@ -482,58 +484,66 @@ for (const width of [390, 1440]) {
   }
 }
 
-test("a command within the sandbox, or silent about it, says nothing", async ({
-  page,
-}) => {
-  const { setup } = asks("Bash", {
-    command: "npm run build",
-    dangerouslyDisableSandbox: false,
-  });
-  const request = await open(page, setup, 1440, "ru");
-  await expect(request.locator("pre")).toHaveText(["npm run build"]);
-  await expect(request.locator(".managed-approval-outside")).toHaveCount(0);
-});
+test(
+  "a command within the sandbox, or silent about it, says nothing",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { setup } = asks("Bash", {
+      command: "npm run build",
+      dangerouslyDisableSandbox: false,
+    });
+    const request = await open(page, setup, 1440, "ru");
+    await expect(request.locator("pre")).toHaveText(["npm run build"]);
+    await expect(request.locator(".managed-approval-outside")).toHaveCount(0);
+  },
+);
 
-test("a command without the flag says nothing about the sandbox", async ({
-  page,
-}) => {
-  const { setup } = asks("Bash", { command: "npm run build" });
-  const request = await open(page, setup, 1440, "ru");
-  await expect(request.locator("pre")).toHaveText(["npm run build"]);
-  await expect(request.locator(".managed-approval-outside")).toHaveCount(0);
-});
+test(
+  "a command without the flag says nothing about the sandbox",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { setup } = asks("Bash", { command: "npm run build" });
+    const request = await open(page, setup, 1440, "ru");
+    await expect(request.locator("pre")).toHaveText(["npm run build"]);
+    await expect(request.locator(".managed-approval-outside")).toHaveCount(0);
+  },
+);
 
-test("a request answered elsewhere leaves while its text is loading", async ({
-  page,
-}) => {
-  const { setup } = asks(
-    "Write",
-    { content: longNote("ru"), file_path: "notes/payments.md" },
-    { stopAfter: 10_000, stop: "hold" },
-  );
-  const request = await open(page, setup, 390, "ru");
-  await press(request, labels.ru.showWhole).click();
-  await expect(request.getByRole("status")).toContainText("Загружаем запрос");
-  await expect(press(request, labels.ru.deny)).toBeEnabled();
-  await waitingCore(page, "answer", agentTerminal);
-  await expect(row(page)).toHaveCount(0);
-  expect(await sent(page)).toEqual([]);
-});
+test(
+  "a request answered elsewhere leaves while its text is loading",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { setup } = asks(
+      "Write",
+      { content: longNote("ru"), file_path: "notes/payments.md" },
+      { stopAfter: 10_000, stop: "hold" },
+    );
+    const request = await open(page, setup, 390, "ru");
+    await press(request, labels.ru.showWhole).click();
+    await expect(request.getByRole("status")).toContainText("Загружаем запрос");
+    await expect(press(request, labels.ru.deny)).toBeEnabled();
+    await waitingCore(page, "answer", agentTerminal);
+    await expect(row(page)).toHaveCount(0);
+    expect(await sent(page)).toEqual([]);
+  },
+);
 
-test("an allow of a request that ended a moment before says so", async ({
-  page,
-}) => {
-  const { setup } = asks("Write", {
-    content: longNote("ru"),
-    file_path: "notes/payments.md",
-  });
-  setup.waiting.endedOnAllow = true;
-  const request = await open(page, setup, 1440, "ru");
-  await press(request, labels.ru.showWhole).click();
-  await press(request, labels.ru.allow).click();
-  await expect(row(page).getByRole("alert")).toHaveText(labels.ru.changed);
-  await expect(request).toHaveCount(0);
-});
+test(
+  "an allow of a request that ended a moment before says so",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { setup } = asks("Write", {
+      content: longNote("ru"),
+      file_path: "notes/payments.md",
+    });
+    setup.waiting.endedOnAllow = true;
+    const request = await open(page, setup, 1440, "ru");
+    await press(request, labels.ru.showWhole).click();
+    await press(request, labels.ru.allow).click();
+    await expect(row(page).getByRole("alert")).toHaveText(labels.ru.changed);
+    await expect(request).toHaveCount(0);
+  },
+);
 
 test("a half-given answer goes along into the dialogue, and Enter sends nothing", async ({
   page,

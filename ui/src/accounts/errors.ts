@@ -21,6 +21,8 @@ export const accountErrorText: ErrorTexts = (code, details) => {
     return text.own.copyFailed;
   if (code === "conflict" && details.state === "own_skills_no_previous")
     return text.own.noPrevious;
+  if (code === "conflict" && details.state === "profile_retired")
+    return text.errors.profile_retired;
   if (code === "conflict" && details.state === "in_use")
     return text.errors.in_use;
   if (code === "conflict" && details.state === "install_running")

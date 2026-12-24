@@ -17,6 +17,7 @@ import type {
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import { KeyText } from "./parts";
+import { createAnswerView } from "../core/parts";
 
 const text = strings.ownerPages;
 
@@ -97,6 +98,7 @@ export function ProposalCard(props: {
   );
   const [problem, setProblem] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  const answer = createAnswerView(problem, busy);
   const pending = props.pending;
   const [history, setHistory] = createSignal<Result<"proposal.get">>();
   const [historyLoading, setHistoryLoading] = createSignal(false);
@@ -135,6 +137,7 @@ export function ProposalCard(props: {
       const option = selectedOption();
       if (!option) return;
       if (option.action === "rework" && !words().trim()) {
+        answer.pressed();
         setProblem(text.reworkWords);
         return;
       }
@@ -306,9 +309,6 @@ export function ProposalCard(props: {
               <Show when={changed()}>
                 <p role="status">{text.stale}</p>
               </Show>
-              <Show when={problem()}>
-                {(message) => <p role="alert">{message()}</p>}
-              </Show>
               <button
                 type="button"
                 class="owner-page-button owner-page-primary"
@@ -321,6 +321,13 @@ export function ProposalCard(props: {
                     ? text.retrySave
                     : text.saveVerdict}
               </button>
+              <Show when={problem()}>
+                {(message) => (
+                  <p class="press-answer" role="alert" ref={answer.place}>
+                    {message()}
+                  </p>
+                )}
+              </Show>
             </Show>
             <div class="owner-pages-row">
               <Show

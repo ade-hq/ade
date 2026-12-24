@@ -22,7 +22,13 @@ import type {
   Common_AccountClientInfo,
   Common_AccountHomeCandidate,
 } from "../ipc/wire.generated";
-import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
+import {
+  ErrorMessage,
+  Progress,
+  createAction,
+  createAnswerView,
+  useCore,
+} from "../core/parts";
 import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
@@ -34,9 +40,16 @@ import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { createInstallClient } from "./InstallClient";
 import { OwnSkills } from "./OwnSkills";
-import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
+import {
+  accountClients,
+  clientAccounts,
+  clientFacts,
+  inHome,
+  reportedKind,
+} from "./clients";
 import { accountErrorText, homeMissing, installFix } from "./errors";
 import { ceilingText } from "./gates";
+import { refusedHome } from "./home-state";
 import { userHome } from "./homePath";
 import { InfoTip, MoreMenu } from "../shell/MoreMenu";
 import { ChevronRight } from "../shell/icons";
@@ -182,7 +195,9 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
   );
 }
 
-function ClientAccounts(props: {
+export function ClientAccounts(props: {
+  /** Outside «Настройки» (the wizard): adding and a sign-in left are in the open. */
+  inPlace?: boolean;
   core: CoreActions;
   actions: AccountActions;
   client: Common_AccountClient;
@@ -269,7 +284,7 @@ function ClientAccounts(props: {
             </Show>
           )}
         </Show>
-        <Show when={!held()}>{add.menu()}</Show>
+        <Show when={!held() && !props.inPlace}>{add.menu()}</Show>
       </div>
       <Show when={openCode}>
         <p>{text.openCode2Description}</p>
@@ -295,6 +310,8 @@ function ClientAccounts(props: {
           <For each={accounts()} keyed={(account) => account.id}>
             {(account) => (
               <AccountItem
+                inPlace={props.inPlace}
+                installed={props.info?.installed === true}
                 core={props.core}
                 actions={props.actions}
                 account={account}
@@ -307,7 +324,9 @@ function ClientAccounts(props: {
         </ul>
       </Show>
 
-      {add.body()}
+      <Show when={!held() && props.inPlace} fallback={add.body()}>
+        {add.inPlace()}
+      </Show>
 
       <Show when={single}>
         <Show
@@ -333,15 +352,26 @@ function ClientAccounts(props: {
   );
 }
 
+/** What the chip says: a folder nobody can use comes before its last sign-in. */
+function chipText(account: Common_Account): string {
+  const refused = refusedHome(account);
+  return refused ? text.homeChip[refused] : text.signIn[account.sign_in.state];
+}
+
 function signInText(account: Common_Account): string {
-  const state = text.signIn[account.sign_in.state];
-  const known = [account.sign_in.identity, account.sign_in.plan].filter(
-    (part): part is string => Boolean(part),
-  );
-  return known.length > 0 ? `${state}: ${known.join(", ")}` : state;
+  return [chipText(account), knownText(account)].filter(Boolean).join(": ");
+}
+
+/** The person and the plan the record has. */
+function knownText(account: Common_Account): string {
+  return [account.sign_in.identity, account.sign_in.plan]
+    .filter(Boolean)
+    .join(", ");
 }
 
 function AccountItem(props: {
+  inPlace?: boolean;
+  installed: boolean;
   core: CoreActions;
   actions: AccountActions;
   account: Accessor<Common_Account>;
@@ -352,6 +382,7 @@ function AccountItem(props: {
 }) {
   const account = props.account;
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   const [confirming, setConfirming] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
@@ -359,12 +390,17 @@ function AccountItem(props: {
   const [openedFromLink, setOpenedFromLink] = createSignal(false);
   const detailsId = createUniqueId();
   const [activity, setActivity] = createSignal<
-    "settingDefault" | "removing" | "openingSignIn" | "checkingSignIn"
+    | "settingDefault"
+    | "removing"
+    | "openingSignIn"
+    | "checkingSignIn"
+    | "checkingFolder"
   >("settingDefault");
   const [signInTab, setSignInTab] = createSignal<{ id: string }>();
   const terminalHeading = createUniqueId();
   let heading: HTMLHeadingElement | undefined;
   let accountRow: HTMLLIElement | undefined;
+  let sameButton: HTMLButtonElement | undefined;
   const rowId = () => accountSettingsId(account().id);
   onSettled(() => {
     if (location.hash !== `#${rowId()}`) return;
@@ -397,12 +433,22 @@ function AccountItem(props: {
     const principal = props.core.terminalClient()?.welcome.principal.kind;
     return principal !== undefined && principal !== "owner";
   };
+  const refused = () => refusedHome(account());
+  // Its only way on is the person's word about the folder (accounts.md 1.3).
+  const replaced = () => refused() === "changed";
+  // Another person than the account's own is signed in there, both by name.
+  const otherPerson = () => {
+    const there = replaced() && account().home.signed_in_as;
+    const own = account().sign_in.identity;
+    return there && own ? text.anotherPerson(there, own) : null;
+  };
   // Antigravity is checked by its usage command (accounts.md 1.5) but has no
   // sign-in tab: the owner signs in with the vendor's own `agy` (1.8).
   const canCheckSignIn = () =>
-    account().client === "claude_code" ||
-    account().client === "codex" ||
-    account().client === "antigravity";
+    !replaced() &&
+    (account().client === "claude_code" ||
+      account().client === "codex" ||
+      account().client === "antigravity");
   // Qwen Code and OpenCode 2 have a sign-in tab but no status command to
   // check (accounts.md 1.5, 1.8): the core reads Qwen's folder after the tab
   // ends, and how OpenCode's command ended. OpenCode's tab takes a provider's
@@ -413,20 +459,26 @@ function AccountItem(props: {
       account().client === "codex" ||
       account().client === "qwen_code") &&
       account().kind === "subscription" &&
-      !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
-        account().sign_in.method ?? "",
-      ));
+      reportedKind(account().sign_in) === "subscription");
   const showInlineSignIn = () =>
     openedFromLink() &&
     details() &&
+    !replaced() &&
     canSignIn() &&
     account().sign_in.state === "signed_out";
-  // A new OpenCode folder has one step left, so the row says it in the open.
+  // A new OpenCode folder has one step left, so the row says it in the open;
+  // in the wizard any account that nobody has signed in to does, once its
+  // client is installed.
   const signInLeft = () =>
-    account().client === "open_code2" &&
+    !replaced() &&
     canSignIn() &&
-    account().sign_in.state === "unknown" &&
-    terminalState() !== "running";
+    terminalState() !== "running" &&
+    ((account().client === "open_code2" &&
+      account().sign_in.state === "unknown") ||
+      (props.inPlace === true &&
+        props.installed &&
+        account().sign_in.state !== "signed_in" &&
+        account().sign_in.state !== "configured"));
 
   // Focus after the terminal has rendered, including when the core returns
   // the same tab on a second request.
@@ -457,6 +509,7 @@ function AccountItem(props: {
 
   async function remove() {
     setConfirming(false);
+    answer.pressed();
     setActivity("removing");
     if (
       await action.run(
@@ -490,6 +543,94 @@ function AccountItem(props: {
     void action.run(() => props.actions.checkSignIn(account().id), "shown");
   }
 
+  function askRemoval() {
+    setEditing(false);
+    setConfirming(true);
+  }
+
+  /** The person says that the folder now at this path is this account. */
+  async function takeFolder() {
+    setActivity("checkingFolder");
+    let signedOut = false;
+    const taken = await action.run(async () => {
+      const row = await props.actions.sameAccount(account().id);
+      signedOut = row.sign_in.state === "signed_out";
+    }, "shown");
+    if (!taken) {
+      // The button lost the focus while it was disabled.
+      onSettled(() => {
+        (sameButton?.isConnected ? sameButton : accountRow)?.focus();
+      });
+      return;
+    }
+    // Only the sign-in is left then, so its button stands in the open.
+    if (signedOut) {
+      setOpenedFromLink(true);
+      setDetails(true);
+    }
+    // The pressed button is gone from the row.
+    accountRow?.focus();
+  }
+
+  /** The press of `run`, whose refusal stands at `control`. */
+  const from = (control: string, run: () => unknown) => () => {
+    answer.pressed(control);
+    void run();
+  };
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && action.error()}>
+      {(error) => (
+        <>
+          <ErrorMessage
+            error={error()}
+            texts={accountErrorText}
+            place={answer.place}
+          />
+          <Show when={installFix(error(), account().client)}>
+            {(fix) => (
+              <a
+                class="account-fix"
+                href={fix().href}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {fix().label}
+              </a>
+            )}
+          </Show>
+          <Show when={homeMissing(error())}>
+            <div class="account-fix" role="group">
+              <p translate="no">
+                {strings.core.unusableFix.missing(account().home.path)}
+              </p>
+              <p>{strings.core.unusableFix.moved}</p>
+              <button
+                type="button"
+                class="quiet"
+                onClick={() => {
+                  action.clear();
+                  props.onAddHome();
+                }}
+              >
+                {strings.core.unusableFix.addHome}
+              </button>
+              <button
+                type="button"
+                class="quiet"
+                onClick={() => {
+                  action.clear();
+                  askRemoval();
+                }}
+              >
+                {strings.core.unusableFix.removeEntry}
+              </button>
+            </div>
+          </Show>
+        </>
+      )}
+    </Show>
+  );
+
   return (
     <li
       class="account"
@@ -515,15 +656,23 @@ function AccountItem(props: {
         </Show>
         <span
           class="account-chip"
-          data-state={account().sign_in.state}
+          data-state={refused() ?? account().sign_in.state}
           title={signInText(account())}
           aria-live="polite"
         >
-          {text.signIn[account().sign_in.state]}
+          {chipText(account())}
         </span>
         <MoreMenu label={text.more(account().label)}>
-          <Show when={canSignIn() && !showInlineSignIn() && !signInLeft()}>
-            <button type="button" disabled={action.running()} onClick={signIn}>
+          <Show
+            when={
+              canSignIn() && !replaced() && !showInlineSignIn() && !signInLeft()
+            }
+          >
+            <button
+              type="button"
+              disabled={action.running()}
+              onClick={from("menu", signIn)}
+            >
               <ClientMark client={account().client} />
               {text.signInButton}
             </button>
@@ -532,7 +681,7 @@ function AccountItem(props: {
             <button
               type="button"
               disabled={action.running()}
-              onClick={checkSignIn}
+              onClick={from("menu", checkSignIn)}
             >
               {text.checkSignIn}
             </button>
@@ -542,7 +691,7 @@ function AccountItem(props: {
               type="button"
               aria-label={text.makeDefaultLabel(account().label)}
               disabled={action.running()}
-              onClick={() => void makeDefault()}
+              onClick={from("menu", makeDefault)}
             >
               {text.makeDefault}
             </button>
@@ -574,24 +723,57 @@ function AccountItem(props: {
             type="button"
             aria-label={text.removeLabel(account().label)}
             disabled={action.running() || confirming()}
-            onClick={() => {
-              setEditing(false);
-              setConfirming(true);
-            }}
+            onClick={askRemoval}
           >
             {text.remove}
           </button>
         </MoreMenu>
       </div>
-      <Show when={account().home.state === "ok" ? null : account().home.state}>
-        {(state) => (
-          <p class="accounts-warning">
-            {state() === "missing"
-              ? text.homeState.missing
-              : text.homeState.not_a_directory}
-          </p>
-        )}
+      {refusal("menu")}
+      <Show when={replaced() ? null : refused()}>
+        {(state) => <p class="accounts-warning">{text.homeState[state()]}</p>}
       </Show>
+      <Show when={replaced()}>
+        <div class="accounts-note accounts-changed">
+          <p>{text.homeState.changed}</p>
+          <Show when={otherPerson()}>
+            {(who) => (
+              <>
+                <p>{who()}</p>
+                <p>{text.anotherAccount}</p>
+              </>
+            )}
+          </Show>
+          <div class="core-form-actions">
+            {/* With another person there, taking the folder is not the first offer. */}
+            <Show when={otherPerson()}>
+              <button
+                type="button"
+                class="primary"
+                disabled={action.running() || confirming()}
+                onClick={askRemoval}
+              >
+                {strings.core.unusableFix.removeEntry}
+              </button>
+            </Show>
+            <button
+              type="button"
+              ref={(element) => (sameButton = element)}
+              class={otherPerson() ? "quiet" : "primary"}
+              disabled={action.running()}
+              onClick={from("folder", takeFolder)}
+            >
+              {text.sameAccount}
+            </button>
+          </div>
+          {refusal("folder")}
+          <Show when={!otherPerson()}>
+            <p class="muted">{text.anotherAccount}</p>
+          </Show>
+        </div>
+      </Show>
+      {/* The folder can change once more under the press, and the note goes. */}
+      <Show when={!replaced()}>{refusal("folder")}</Show>
       <Show when={quota()}>
         <p class="accounts-warning" role="status">
           {text.qwen.quotaUsed}
@@ -600,11 +782,13 @@ function AccountItem(props: {
       <Show when={signInLeft()}>
         <div class="accounts-note">
           <p>
-            {account().kind === "subscription"
-              ? text.openCode2SignIn
-              : text.openCode2KeySignIn}
+            {account().client !== "open_code2"
+              ? text.signInLeft
+              : account().kind === "subscription"
+                ? text.openCode2SignIn
+                : text.openCode2KeySignIn}
           </p>
-          <Show when={remote()}>
+          <Show when={remote() && !props.inPlace}>
             <p class="muted">{text.signInOnHost}</p>
           </Show>
           <div class="core-form-actions">
@@ -612,11 +796,12 @@ function AccountItem(props: {
               type="button"
               class="primary"
               disabled={action.running()}
-              onClick={signIn}
+              onClick={from("note", signIn)}
             >
               {text.signInButton}
             </button>
           </div>
+          {refusal("note")}
         </div>
       </Show>
       <div id={detailsId} class="account-details" hidden={!details()}>
@@ -632,14 +817,12 @@ function AccountItem(props: {
               </span>
             </dd>
           </div>
-          <Show
-            when={
-              signInText(account()) !== text.signIn[account().sign_in.state]
-            }
-          >
+          <Show when={knownText(account())}>
             <div>
               <dt>{text.facts.signIn}</dt>
-              <dd>{signInText(account())}</dd>
+              <dd>
+                {refused() ? knownText(account()) : signInText(account())}
+              </dd>
             </div>
           </Show>
           <div>
@@ -679,7 +862,7 @@ function AccountItem(props: {
           when={
             details() &&
             account().home.origin === "adopted" &&
-            account().home.state === "ok" &&
+            !refused() &&
             (account().projection === "external" || generator())
           }
         >
@@ -695,9 +878,14 @@ function AccountItem(props: {
           signInAvailable={canSignIn()}
         />
         <Show when={showInlineSignIn()}>
-          <button type="button" disabled={action.running()} onClick={signIn}>
+          <button
+            type="button"
+            disabled={action.running()}
+            onClick={from("details", signIn)}
+          >
             {text.signInButton}
           </button>
+          {refusal("details")}
         </Show>
         <Show when={canSignIn() && remote() && !signInLeft()}>
           <p class="muted">{text.signInOnHost}</p>
@@ -723,54 +911,7 @@ function AccountItem(props: {
         </div>
       </Show>
       <Progress action={action} what={text[activity()]} />
-      <Show when={action.error()}>
-        {(error) => (
-          <>
-            <ErrorMessage error={error()} texts={accountErrorText} />
-            <Show when={installFix(error(), account().client)}>
-              {(fix) => (
-                <a
-                  class="account-fix"
-                  href={fix().href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {fix().label}
-                </a>
-              )}
-            </Show>
-            <Show when={homeMissing(error())}>
-              <div class="account-fix" role="group">
-                <p translate="no">
-                  {strings.core.unusableFix.missing(account().home.path)}
-                </p>
-                <p>{strings.core.unusableFix.moved}</p>
-                <button
-                  type="button"
-                  class="quiet"
-                  onClick={() => {
-                    action.clear();
-                    props.onAddHome();
-                  }}
-                >
-                  {strings.core.unusableFix.addHome}
-                </button>
-                <button
-                  type="button"
-                  class="quiet"
-                  onClick={() => {
-                    action.clear();
-                    setEditing(false);
-                    setConfirming(true);
-                  }}
-                >
-                  {strings.core.unusableFix.removeEntry}
-                </button>
-              </div>
-            </Show>
-          </>
-        )}
-      </Show>
+      {refusal()}
       <Show when={props.core.terminalClient()} keyed>
         {(connected) => (
           <Show when={view()}>

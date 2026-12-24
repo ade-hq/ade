@@ -1,7 +1,7 @@
 import { Show, createSignal } from "solid-js";
 import type { CoreActions, Project } from "../data/projects-source";
 import { strings } from "../strings";
-import { ErrorMessage, Progress, createAction } from "./parts";
+import { ActionError, Progress, createAction } from "./parts";
 
 const text = strings.core.settings;
 const sandbox = strings.core.sandbox;
@@ -35,9 +35,7 @@ export function CreateSandbox(props: {
           {sandbox.create}
         </button>
         <Progress action={action} what={sandbox.creating} />
-        <Show when={action.error()}>
-          {(error) => <ErrorMessage error={error()} />}
-        </Show>
+        <ActionError action={action} />
       </div>
     </Show>
   );
@@ -112,9 +110,7 @@ export function CoreProjectRemoval(props: {
         action={action}
         what={props.project.sandbox ? sandbox.removing : text.removing}
       />
-      <Show when={action.error()}>
-        {(error) => <ErrorMessage error={error()} />}
-      </Show>
+      <ActionError action={action} />
     </div>
   );
 }

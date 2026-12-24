@@ -4,7 +4,9 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use super::{EDITORS, Editor, absolute_dirs, exec_words, unix_custom, unix_executable};
+use super::{
+    EDITORS, Editor, Lines, absolute_dirs, exec_words, find, lines_of, unix_custom, unix_executable,
+};
 
 fn desktop_editor(stem: &str) -> Option<&'static str> {
     match stem {
@@ -69,10 +71,21 @@ impl Discovery {
                             .iter()
                             .find_map(|file| self.read_launcher(label, file))
                     })?;
-                Some((id, editor))
+                // An entry that goes on after the file, as Flatpak's file forwarding does, takes
+                // each word before that for a path, so a line would stop the start.
+                let lines = if editor.after_folder.is_empty() {
+                    lines_of(id)
+                } else {
+                    Lines::Unknown
+                };
+                Some((id, editor.taking(lines)))
             })
             .chain(system.map(|program| ("system", Editor::new("xdg-open", program))))
             .collect()
+    }
+
+    pub(super) fn file_editor(&self, id: &str) -> Option<Editor> {
+        find(self.editors(), id)
     }
 
     fn desktop_launchers(&self) -> BTreeMap<&'static str, Vec<PathBuf>> {
@@ -194,7 +207,8 @@ mod tests {
     use super::*;
     use crate::fixture_fs::write_script;
 
-    use super::super::tests::Fixture;
+    use super::super::tests::{Fixture, file_arguments};
+    use crate::desktop::FilePlace;
 
     #[test]
     fn detects_path_and_desktop_editors_with_xdg_precedence() {
@@ -273,5 +287,53 @@ mod tests {
             ]
         );
         assert!(discovery.custom("./Test Editor").is_none());
+    }
+
+    #[test]
+    fn a_flatpak_editor_gets_the_line_unless_its_entry_forwards_files() {
+        let fixture = Fixture::new("flatpak-line");
+        let bin = fixture.dir("bin");
+        let applications = fixture.dir("applications");
+        write_script(&bin.join("flatpak"), "#!/bin/sh\n", 0o755).unwrap();
+        for (name, exec) in [
+            (
+                "com.visualstudio.code",
+                "flatpak run --file-forwarding com.visualstudio.code @@ %F @@",
+            ),
+            ("org.kde.kate", "flatpak run org.kde.kate %F"),
+        ] {
+            fs::write(
+                applications.join(format!("{name}.desktop")),
+                format!("[Desktop Entry]\nType=Application\nExec={exec}\n"),
+            )
+            .unwrap();
+        }
+        let discovery = Discovery {
+            path: vec![bin],
+            applications: vec![applications],
+        };
+        let place = FilePlace {
+            line: 42,
+            column: None,
+        };
+        let arguments = |id| {
+            let editor = discovery.file_editor(id).unwrap();
+            file_arguments(&editor, Path::new("/work/app.ts"), place)
+        };
+        assert_eq!(
+            arguments("code"),
+            [
+                "run",
+                "--file-forwarding",
+                "com.visualstudio.code",
+                "@@",
+                "/work/app.ts",
+                "@@"
+            ]
+        );
+        assert_eq!(
+            arguments("kate"),
+            ["run", "org.kde.kate", "--line", "42", "/work/app.ts"]
+        );
     }
 }

@@ -14,7 +14,12 @@ import { StartError } from "../core/StartError";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { ManagedLaunchNotice } from "../core/RoleTabHeader";
 import { StartForm } from "../core/SingleAgent";
-import { createAction, ErrorMessage, Progress } from "../core/parts";
+import {
+  createAction,
+  createAnswerView,
+  ActionError,
+  Progress,
+} from "../core/parts";
 import {
   singleAgentMode,
   type CoreActions,
@@ -30,28 +35,76 @@ import { rosterTargetHref } from "./roster-target";
 
 const text = strings.team.global;
 
+/** Why the stopped role of this row did not start again, right under its button. */
+export function RowRefusal(props: {
+  controls: ProjectTerminalActions;
+  terminal: Common_Terminal;
+}) {
+  const refusal = () =>
+    props.controls.roleRefusal(
+      "agent.relaunch",
+      props.terminal.agent?.role_id ?? "",
+    );
+  const answer = createAnswerView(refusal, () =>
+    props.controls.action.running(),
+  );
+  const launch = () => props.controls.managedLaunchFor(props.terminal);
+  return (
+    <Show when={launch() || (props.controls.operationError() && refusal())}>
+      <div class="press-answer" ref={answer.place}>
+        <Show
+          when={launch()}
+          fallback={<StartError controls={props.controls} error={refusal()} />}
+        >
+          <ManagedLaunchNotice
+            controls={props.controls}
+            terminal={props.terminal}
+          />
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
 export function RosterOperation(props: { controls: ProjectTerminalActions }) {
+  // The controls are of this project's place in the list alone: whatever runs
+  // on them was pressed here, and is answered here or in a role's row.
+  const inRow = () =>
+    props.controls
+      .terminals()
+      .some(
+        ({ agent }) =>
+          agent && props.controls.roleRefusal("agent.relaunch", agent.role_id),
+      );
+  const answer = createAnswerView(
+    () => !inRow() && props.controls.action.error(),
+    () => props.controls.action.running(),
+  );
   return (
     <>
-      <ManagedLaunchNotice controls={props.controls} />
+      <ManagedLaunchNotice controls={props.controls} answer={answer} />
       <Show when={!props.controls.managedPreparing()}>
         <Progress
           action={props.controls.action}
           what={strings.terminal[props.controls.activity()]}
         />
       </Show>
-      <Show when={props.controls.operationError()}>
+      <Show when={!inRow() && props.controls.operationError()}>
         {(error) => (
-          <Show
-            when={adoptionReason(error())}
-            fallback={<StartError controls={props.controls} error={error()} />}
-          >
-            {(message) => (
-              <p class="core-error" role="alert">
-                {message()}
-              </p>
-            )}
-          </Show>
+          <div class="press-answer" ref={answer.place}>
+            <Show
+              when={adoptionReason(error())}
+              fallback={
+                <StartError controls={props.controls} error={error()} />
+              }
+            >
+              {(message) => (
+                <p class="core-error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+          </div>
         )}
       </Show>
     </>
@@ -235,6 +288,7 @@ export function ProjectWithoutRoles(props: {
           </button>
         </Show>
       </div>
+      <ActionError action={mode} />
       <Show when={single() && starting()}>
         <div ref={(element) => (startForm = element)}>
           <StartForm
@@ -249,9 +303,7 @@ export function ProjectWithoutRoles(props: {
             }}
           />
         </div>
-      </Show>
-      <Show when={mode.error()}>
-        {(error) => <ErrorMessage error={error()} />}
+        <RosterOperation controls={controls} />
       </Show>
       <Show when={props.hand.length}>
         <StandaloneAgents
@@ -265,7 +317,9 @@ export function ProjectWithoutRoles(props: {
           }
         />
       </Show>
-      <RosterOperation controls={controls} />
+      <Show when={!(single() && starting())}>
+        <RosterOperation controls={controls} />
+      </Show>
     </div>
   );
 }

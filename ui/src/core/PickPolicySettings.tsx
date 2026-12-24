@@ -17,7 +17,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { language, strings } from "../strings";
 import { documentPlace, type DocumentPlace } from "./document-place";
-import { ErrorMessage, createAction } from "./parts";
+import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import {
   PickRuleForm,
   isPolicyObject,
@@ -371,6 +371,12 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   const review = hold(overlaps);
   const saved = hold(savedNow);
   const actionError = hold(action.error);
+  // Nobody pressed for the first reading, before which there are no rules here.
+  const answer = createAnswerView(
+    actionError,
+    () => action.running() && base() !== undefined,
+    { error: action.error },
+  );
   const working = hold(action.running);
   const [advanced, setAdvanced] = createSignal(false);
   const [manualEditorId, setManualEditorId] = createSignal<string>();
@@ -812,11 +818,6 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
           </ul>
         </div>
       </Show>
-      <Show when={advanced() || !formPolicy() || !issue()}>
-        <Show when={actionError()} keyed>
-          {(error) => <PickError error={error} />}
-        </Show>
-      </Show>
       <Show when={working() || (saved() && !manualEditorId())}>
         <p class="muted" role="status" id="pick-policy-status">
           {working() ? text.working : savedLine(saved()?.copy)}
@@ -945,6 +946,15 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
           </div>
         </Show>
       </Show>
+      <Show when={advanced() || !formPolicy() || !issue()}>
+        <Show when={actionError()} keyed>
+          {(error) => (
+            <div class="press-answer" ref={answer.place}>
+              <PickError error={error} />
+            </div>
+          )}
+        </Show>
+      </Show>
       <Show when={base()?.diagnostic && !conflict()}>
         <p class="muted">{text.copyNote}</p>
       </Show>
@@ -1014,6 +1024,12 @@ function HoldsEditor(props: { core: CoreActions; press: Press }) {
   // The list and the lines under it stand over the policy's buttons too.
   const holds = held(listed);
   const actionError = held(action.error);
+  // Nobody pressed for the first reading, before which there is no list here.
+  const answer = createAnswerView(
+    actionError,
+    () => action.running() && holds() !== undefined,
+    { error: action.error },
+  );
   const working = held(action.running);
   const [projects, setProjects] = createSignal<{ id: string; name: string }[]>(
     [],
@@ -1063,6 +1079,7 @@ function HoldsEditor(props: { core: CoreActions; press: Press }) {
   });
 
   function hold(args: HoldArgs) {
+    answer.pressed();
     void action.run(async (track) => {
       const client = requiredClient(props.core.terminalClient());
       const operation = prepareOperation("pick.hold.set", args);
@@ -1111,6 +1128,7 @@ function HoldsEditor(props: { core: CoreActions; press: Press }) {
   }
 
   function lift(record: Pick_hold, project: string) {
+    answer.pressed("lift");
     void action.run(async (track) => {
       const client = requiredClient(props.core.terminalClient());
       const operation = prepareOperation("pick.hold.lift", {
@@ -1126,6 +1144,16 @@ function HoldsEditor(props: { core: CoreActions; press: Press }) {
       setLifting(undefined);
     });
   }
+
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && actionError()} keyed>
+      {(error) => (
+        <div class="press-answer" ref={answer.place}>
+          <PickError error={error} />
+        </div>
+      )}
+    </Show>
+  );
 
   return (
     <section
@@ -1215,6 +1243,7 @@ function HoldsEditor(props: { core: CoreActions; press: Press }) {
                 {text.cancel}
               </button>
             </div>
+            {refusal("lift")}
           </div>
         )}
       </Show>
@@ -1241,7 +1270,10 @@ function HoldsEditor(props: { core: CoreActions; press: Press }) {
               class="quiet"
               type="button"
               disabled={action.running() || !!lifting()}
-              onClick={() => void refresh()}
+              onClick={() => {
+                answer.pressed();
+                void refresh();
+              }}
             >
               {text.refresh}
             </button>
@@ -1403,9 +1435,7 @@ function HoldsEditor(props: { core: CoreActions; press: Press }) {
           )}
         </Show>
       </Show>
-      <Show when={actionError()} keyed>
-        {(error) => <PickError error={error} />}
-      </Show>
+      {refusal()}
       <Show when={working()}>
         <p class="muted" role="status">
           {text.working}

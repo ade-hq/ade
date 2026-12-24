@@ -1,5 +1,7 @@
 //! Core-owned terminals and their connection-local attachments.
 
+mod file;
+pub(crate) use file::find_file;
 mod hand_session;
 #[cfg(test)]
 pub(crate) use hand_session::profile_tests::{SyntheticPaths, synthetic_account};
@@ -601,7 +603,8 @@ impl Manager {
         if !state.profile.current() {
             return Err(refused());
         }
-        state.compaction_reread = Some(result.status);
+        state.compaction_reread = Some(result.status.into());
+        compaction::hook_answered(&mut state.compaction_half);
         store.save_claude(&row.id, &state).map_err(|_| internal())?;
         process.adapter_dirty.store(true, Ordering::Release);
         service.trace(match result.status {

@@ -353,6 +353,12 @@ pub struct AccountHome {
     pub location: HomeLocation,
     pub origin: HomeOrigin,
     pub state: HomeState,
+    /// Another folder stands at the account's path, and nobody has said whose it is (1.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+    /// Whom the client named in such a folder, when it is not the account's own person (1.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in_as: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -819,6 +825,7 @@ fn ceiling_patch<'de, D: serde::Deserializer<'de>>(
 }
 
 args!(AccountIdArgs { account_id: Uuid7 } optional {});
+args!(CheckSignInArgs { account_id: Uuid7 } optional { same_account: bool });
 args!(AccountProjectGetArgs { project_id: Uuid7 } optional {});
 args!(MoveArgs { terminal_id: Uuid7, expect_generation: u64, to_account_id: Uuid7 } optional {
     confirm_spend: bool, expect_billing_route_verified: bool,

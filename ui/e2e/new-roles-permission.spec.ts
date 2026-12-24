@@ -64,17 +64,13 @@ const labels = {
     full: "Full access",
     apply: "Apply to existing roles",
     toFull: "Permissions will change to “Full access” for 2 roles.",
-    allToFull: "Permissions will change to “Full access” for 3 roles.",
-    toClient: "Permissions will change to “As the client” for 3 roles.",
     next: "Takes effect from each role's next start.",
     means:
       "The client will run commands and edit files without asking. With the worktree sandbox off, that reaches everything this user can reach.",
     confirm: "Apply",
     notNow: "Not now",
     done: "Permissions changed for 2 roles.",
-    lowered: "Permissions changed for 3 roles.",
     none: "There are no roles to change.",
-    stale: "The state changed",
     chip: "Permissions as the client",
     permission: "Access to this computer",
     agents: "Agents",
@@ -82,7 +78,6 @@ const labels = {
     name: "Role name",
     role: "Reviewer",
     start: "Start",
-    openStart: "Start the agent",
     clientField: "Client",
   },
 } as const;
@@ -276,189 +271,211 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 
-  test.describe(`new roles on a desktop, ${language}`, () => {
-    test.use({ locale: text.locale, viewport: { width: 1440, height: 950 } });
+  // What no language changes runs in one.
+  if (language === "ru")
+    test.describe(`new roles on a desktop, ${language}`, () => {
+      test.use({ locale: text.locale, viewport: { width: 1440, height: 950 } });
 
-    test("declined, no role changes and the action stays", async ({ page }) => {
-      await open(page, general, {
-        newRolesPermission: "default",
-        roles: three("default"),
-      });
-      const { row, value, button, dialog } = parts(page);
-      await choose(row, text.full);
-      await dialog
-        .getByRole("button", { name: text.notNow, exact: true })
-        .click();
-      await expect(dialog).toBeHidden();
-      await expect(value).toHaveText(text.full);
-      // Escape declines as well.
-      await button.click();
-      await expect(dialog).toContainText(text.toFull);
-      await page.keyboard.press("Escape");
-      await expect(dialog).toBeHidden();
-      expect(await sent(page, "role.apply_permission_default")).toEqual([]);
-      await expect(button).toBeEnabled();
-    });
-
-    test("turned off it offers nothing, and the action lowers the roles", async ({
-      page,
-    }) => {
-      await open(page, general, {
-        newRolesPermission: "full",
-        roles: three("full"),
-      });
-      const { row, value, button, status, consequence, dialog } = parts(page);
-      await expect(consequence).toHaveText(text.means);
-      await choose(row, text.client);
-      await expect(value).toHaveText(text.client);
-      await expect(consequence).toHaveCount(0);
-      await expect(value).not.toHaveAttribute("aria-disabled", "true");
-      await expect(dialog).toBeHidden();
-      await button.click();
-      await expect(dialog).toContainText(text.toClient);
-      await expect(dialog).not.toContainText(text.means);
-      await dialog
-        .getByRole("button", { name: text.confirm, exact: true })
-        .click();
-      await expect(status).toHaveText(text.lowered);
-      expect(await sent(page, "role.apply_permission_default")).toEqual([
-        { permission: "default" },
-      ]);
-    });
-
-    test("a setting changed elsewhere changes no role", async ({ page }) => {
-      await open(page, general, {
-        newRolesPermission: "full",
-        roles,
-        settingChanges: true,
-      });
-      const { row, value, button, dialog } = parts(page);
-      await button.click();
-      await dialog
-        .getByRole("button", { name: text.confirm, exact: true })
-        .click();
-      await expect(row.getByRole("alert")).toContainText(text.stale);
-      await expect(value).toHaveText(text.client);
-      // The three roles are as they were: none differs from «Как у клиента», and all would change
-      // to full access.
-      await button.click();
-      await expect(row.getByRole("status")).toHaveText(text.none);
-      await expect(dialog).toBeHidden();
-      expect(await sent(page, "role.apply_permission_default")).toEqual([
-        { permission: "full" },
-      ]);
-      await choose(row, text.full);
-      await expect(dialog).toContainText(text.allToFull);
-    });
-
-    test("an older core has no such row", async ({ page }) => {
-      await open(page, general, { skipFolderTrust: true });
-      await expect(page.locator(".language-setting")).toBeVisible();
-      await expect(page.locator(".settings-switch").first()).toBeVisible();
-      await expect(parts(page).row).toHaveCount(0);
-    });
-
-    test("equal roles have no mark, on OpenCode either", async ({ page }) => {
-      const { terminals: tabs, roles: listed } = worker("codex", "full");
-      await open(page, workerTab, {
-        newRolesPermission: "full",
-        terminals: tabs,
-        roles: listed,
-      });
-      const header = page.locator(".project-terminals .role-tab-header");
-      const mark = header.locator(".worktree-sandbox-mark");
-      await expect(header).toBeVisible();
-      await expect(mark).toHaveCount(0);
-      // The same tab, launched without it, has the mark, whatever its client.
-      const plain = worker("codex", "default").terminals[0]!;
-      await publishTerminal(page, plain);
-      await expect(mark).toHaveText(text.chip);
-      await publishTerminal(page, worker("open_code2", "full").terminals[0]!);
-      await expect(mark).toHaveCount(0);
-      await publishTerminal(
+      test("declined, no role changes and the action stays", async ({
         page,
-        worker("open_code2", "default").terminals[0]!,
+      }) => {
+        await open(page, general, {
+          newRolesPermission: "default",
+          roles: three("default"),
+        });
+        const { row, value, button, dialog } = parts(page);
+        await choose(row, text.full);
+        await dialog
+          .getByRole("button", { name: text.notNow, exact: true })
+          .click();
+        await expect(dialog).toBeHidden();
+        await expect(value).toHaveText(text.full);
+        // Escape declines as well.
+        await button.click();
+        await expect(dialog).toContainText(text.toFull);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+        expect(await sent(page, "role.apply_permission_default")).toEqual([]);
+        await expect(button).toBeEnabled();
+      });
+
+      test("turned off it offers nothing, and the action lowers the roles", async ({
+        page,
+      }) => {
+        await open(page, general, {
+          newRolesPermission: "full",
+          roles: three("full"),
+        });
+        const { row, value, button, status, consequence, dialog } = parts(page);
+        await expect(consequence).toHaveText(text.means);
+        await choose(row, text.client);
+        await expect(value).toHaveText(text.client);
+        await expect(consequence).toHaveCount(0);
+        await expect(value).not.toHaveAttribute("aria-disabled", "true");
+        await expect(dialog).toBeHidden();
+        await button.click();
+        await expect(dialog).toContainText(labels.ru.toClient);
+        await expect(dialog).not.toContainText(text.means);
+        await dialog
+          .getByRole("button", { name: text.confirm, exact: true })
+          .click();
+        await expect(status).toHaveText(labels.ru.lowered);
+        expect(await sent(page, "role.apply_permission_default")).toEqual([
+          { permission: "default" },
+        ]);
+      });
+
+      test("a setting changed elsewhere changes no role", async ({ page }) => {
+        await open(page, general, {
+          newRolesPermission: "full",
+          roles,
+          settingChanges: true,
+        });
+        const { row, value, button, dialog } = parts(page);
+        await button.click();
+        await dialog
+          .getByRole("button", { name: text.confirm, exact: true })
+          .click();
+        await expect(row.getByRole("alert")).toContainText(labels.ru.stale);
+        await expect(value).toHaveText(text.client);
+        // The three roles are as they were: none differs from «Как у клиента», and all would change
+        // to full access.
+        await button.click();
+        await expect(row.getByRole("status")).toHaveText(text.none);
+        await expect(dialog).toBeHidden();
+        expect(await sent(page, "role.apply_permission_default")).toEqual([
+          { permission: "full" },
+        ]);
+        await choose(row, text.full);
+        await expect(dialog).toContainText(labels.ru.allToFull);
+      });
+
+      test("an older core has no such row", async ({ page }) => {
+        await open(page, general, { skipFolderTrust: true });
+        await expect(page.locator(".language-setting")).toBeVisible();
+        await expect(page.locator(".settings-switch").first()).toBeVisible();
+        await expect(parts(page).row).toHaveCount(0);
+      });
+
+      test(
+        "equal roles have no mark, on OpenCode either",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          const { terminals: tabs, roles: listed } = worker("codex", "full");
+          await open(page, workerTab, {
+            newRolesPermission: "full",
+            terminals: tabs,
+            roles: listed,
+          });
+          const header = page.locator(".project-terminals .role-tab-header");
+          const mark = header.locator(".worktree-sandbox-mark");
+          await expect(header).toBeVisible();
+          await expect(mark).toHaveCount(0);
+          // The same tab, launched without it, has the mark, whatever its client.
+          const plain = worker("codex", "default").terminals[0]!;
+          await publishTerminal(page, plain);
+          await expect(mark).toHaveText(text.chip);
+          await publishTerminal(
+            page,
+            worker("open_code2", "full").terminals[0]!,
+          );
+          await expect(mark).toHaveCount(0);
+          await publishTerminal(
+            page,
+            worker("open_code2", "default").terminals[0]!,
+          );
+          await expect(mark).toHaveText(text.chip);
+        },
       );
-      await expect(mark).toHaveText(text.chip);
+
+      // The form does not offer OpenCode; its value is in role-permission.test.ts.
+      test(
+        "the form keeps the setting for another client and sends another choice",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await open(page, `/?project=${teamId}&tab=agents`, {
+            newRolesPermission: "full",
+            launches: ["started"],
+          });
+          const panel = page.getByRole("tabpanel", { name: text.agents });
+          await panel
+            .getByRole("button", { name: text.add, exact: true })
+            .click();
+          const form = panel.getByRole("form", { name: text.add });
+          await form.getByRole("textbox", { name: text.name }).fill(text.role);
+          const field = form.locator(".role-permission-field");
+          const client = form.getByRole("combobox", {
+            name: text.clientField,
+            exact: true,
+          });
+          await expect(field.getByRole("combobox")).toHaveText(text.full);
+          await client.click();
+          await form
+            .getByRole("option", { name: "Codex", exact: true })
+            .click();
+          await expect(client).toHaveText("Codex");
+          await expect(field.getByRole("combobox")).toHaveText(text.full);
+          await choose(field, text.client);
+          await form
+            .getByRole("button", { name: text.start, exact: true })
+            .click();
+          await expect(form).toBeHidden();
+          expect(await sent(page, "agent.start")).toEqual([
+            expect.objectContaining({
+              client: "codex",
+              profile: { permission: "default" },
+            }),
+          ]);
+        },
+      );
+
+      test(
+        "the single agent's form opens on the setting too",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await open(page, `/?project=${singleId}`, {
+            newRolesPermission: "full",
+            ...worker("claude_code", "default"),
+          });
+          await page
+            .getByRole("button", { name: labels.ru.openStart, exact: true })
+            .click();
+          const field = page
+            .locator(".single-agent-start:visible")
+            .locator(".role-permission-field");
+          await expect(field.getByRole("combobox")).toHaveText(text.full);
+        },
+      );
     });
 
-    // The form does not offer OpenCode; its value is in role-permission.test.ts.
-    test("the form keeps the setting for another client and sends another choice", async ({
-      page,
-    }) => {
-      await open(page, `/?project=${teamId}&tab=agents`, {
-        newRolesPermission: "full",
-        launches: ["started"],
-      });
-      const panel = page.getByRole("tabpanel", { name: text.agents });
-      await panel.getByRole("button", { name: text.add, exact: true }).click();
-      const form = panel.getByRole("form", { name: text.add });
-      await form.getByRole("textbox", { name: text.name }).fill(text.role);
-      const field = form.locator(".role-permission-field");
-      const client = form.getByRole("combobox", {
-        name: text.clientField,
-        exact: true,
-      });
-      await expect(field.getByRole("combobox")).toHaveText(text.full);
-      await client.click();
-      await form.getByRole("option", { name: "Codex", exact: true }).click();
-      await expect(client).toHaveText("Codex");
-      await expect(field.getByRole("combobox")).toHaveText(text.full);
-      await choose(field, text.client);
-      await form.getByRole("button", { name: text.start, exact: true }).click();
-      await expect(form).toBeHidden();
-      expect(await sent(page, "agent.start")).toEqual([
-        expect.objectContaining({
-          client: "codex",
-          profile: { permission: "default" },
-        }),
-      ]);
-    });
+  if (language === "ru")
+    test.describe(`new roles on the paired phone, ${language}`, () => {
+      test.use({ locale: text.locale, viewport: { width: 390, height: 844 } });
 
-    test("the single agent's form opens on the setting too", async ({
-      page,
-    }) => {
-      await open(page, `/?project=${singleId}`, {
-        newRolesPermission: "full",
-        ...worker("claude_code", "default"),
+      test("the phone changes the setting and applies it", async ({
+        page,
+      }, info) => {
+        await open(page, general, {
+          phone: true,
+          newRolesPermission: "default",
+          roles: three("default"),
+        });
+        const { row, value, status, dialog } = parts(page);
+        await expect(value).toBeEnabled();
+        await choose(row, text.full);
+        await expect(dialog).toContainText(text.toFull);
+        await shot(page, {
+          path: info.outputPath(`ade-419-phone-dialog-${language}-390.png`),
+          animations: "disabled",
+        });
+        await dialog
+          .getByRole("button", { name: text.confirm, exact: true })
+          .click();
+        await expect(status).toHaveText(text.done);
+        expect(await sent(page, "settings.set")).toEqual([set("full")]);
+        expect(await sent(page, "role.apply_permission_default")).toEqual([
+          { permission: "full" },
+        ]);
       });
-      await page
-        .getByRole("button", { name: text.openStart, exact: true })
-        .click();
-      const field = page
-        .locator(".single-agent-start:visible")
-        .locator(".role-permission-field");
-      await expect(field.getByRole("combobox")).toHaveText(text.full);
     });
-  });
-
-  test.describe(`new roles on the paired phone, ${language}`, () => {
-    test.use({ locale: text.locale, viewport: { width: 390, height: 844 } });
-
-    test("the phone changes the setting and applies it", async ({
-      page,
-    }, info) => {
-      await open(page, general, {
-        phone: true,
-        newRolesPermission: "default",
-        roles: three("default"),
-      });
-      const { row, value, status, dialog } = parts(page);
-      await expect(value).toBeEnabled();
-      await choose(row, text.full);
-      await expect(dialog).toContainText(text.toFull);
-      await shot(page, {
-        path: info.outputPath(`ade-419-phone-dialog-${language}-390.png`),
-        animations: "disabled",
-      });
-      await dialog
-        .getByRole("button", { name: text.confirm, exact: true })
-        .click();
-      await expect(status).toHaveText(text.done);
-      expect(await sent(page, "settings.set")).toEqual([set("full")]);
-      expect(await sent(page, "role.apply_permission_default")).toEqual([
-        { permission: "full" },
-      ]);
-    });
-  });
 }

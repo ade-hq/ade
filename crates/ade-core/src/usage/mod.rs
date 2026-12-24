@@ -123,7 +123,13 @@ impl Service {
                 Ok::<_, Fail>(result)
             })
             .map_err(Fail::into_error)?;
+        let rows = store.accounts().map_err(|_| internal())?;
         drop(store);
+        for account in &mut result.accounts {
+            account.home = (rows.iter())
+                .find(|row| row.account.id == account.account_id)
+                .and_then(|row| self.home_refusal(row));
+        }
         let metered = result
             .accounts
             .iter_mut()

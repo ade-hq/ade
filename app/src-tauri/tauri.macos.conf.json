@@ -1,5 +1,4 @@
 {
-  "productName": "ADE",
   "bundle": {
     "targets": ["app"],
     "macOS": {

@@ -1,0 +1,40 @@
+/* ADE-460: the menu of a link in the rows. It has the look of the «⋯» menus and
+   sits in the top layer, so no column's edge cuts it. */
+.link-menu {
+  inset: auto;
+  margin: 0;
+  color: var(--text);
+  max-inline-size: min(28rem, calc(100vw - 1rem));
+}
+
+.link-menu:focus {
+  outline: none;
+}
+
+.link-menu > p {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* The whole address is read before it opens. It has no words to break between,
+   and only one that would push the buttons out of the window scrolls. */
+.link-menu > .link-menu-target {
+  max-block-size: 50vh;
+  overflow-y: auto;
+  color: var(--text);
+  font-family: var(--font-terminal);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 43.99rem) {
+  .link-menu {
+    inline-size: calc(100vw - 1rem);
+    max-inline-size: none;
+  }
+
+  .link-menu > button {
+    min-block-size: 2.75rem;
+  }
+}

@@ -21,7 +21,7 @@ function Icon(props: { children: JSX.Element; class?: string }) {
   );
 }
 
-/** ADE's mark: a rounded triangle with a crossbar. */
+/** ADE's mark: a rounded triangle. The app icon draws the same one (app/src-tauri/icons). */
 export function AdeMark() {
   return (
     <svg
@@ -43,12 +43,6 @@ export function AdeMark() {
         stroke="url(#ade-mark-gradient)"
         stroke-width="3.2"
         stroke-linejoin="round"
-      />
-      <path
-        d="M11 19.5h10"
-        stroke="url(#ade-mark-gradient)"
-        stroke-width="3.2"
-        stroke-linecap="round"
       />
     </svg>
   );

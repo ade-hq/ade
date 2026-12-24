@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Starts the packaged ADE.app the way a person does and proves that it works.
+// Starts the packaged adehq.app the way a person does and proves that it works.
 //
-//   node scripts/macos-launch.mjs <ADE-macos-arch.zip> <output directory>
+//   node scripts/macos-launch.mjs <adehq-macos-arch.zip> <output directory>
 //
 // The app is the release build from the archive that CI uploads, so it has no
 // test hooks. The check opens it with `open`, uses it through the keyboard and
@@ -747,7 +747,7 @@ function pressQuit(pid, times = 1) {
 function quitFromDock() {
   return systemEvents(
     'tell process "Dock"',
-    'tell (first UI element of list 1 whose name is "ADE")',
+    'tell (first UI element of list 1 whose name is "adehq")',
     'perform action "AXShowMenu"',
     "set waited to 0",
     "repeat",
@@ -784,7 +784,7 @@ async function keepPicture(pid, name) {
 /** Clicks the app's icon in the Dock. */
 function clickDock() {
   return systemEvents(
-    'tell process "Dock" to perform action "AXPress" of (first UI element of list 1 whose name is "ADE")',
+    'tell process "Dock" to perform action "AXPress" of (first UI element of list 1 whose name is "adehq")',
   );
 }
 
@@ -1218,7 +1218,7 @@ mkdirSync(output, { recursive: true });
 say(`check ${archive}, deliberate break: ${broken}`);
 const work = realpathSync(mkdtempSync(join(tmpdir(), "ade-packaged-")));
 await run("/usr/bin/ditto", ["-x", "-k", archive, work]);
-const app = join(work, "ADE.app");
+const app = join(work, "adehq.app");
 const programs = join(app, "Contents/MacOS/");
 function plist(key) {
   return run("/usr/libexec/PlistBuddy", [

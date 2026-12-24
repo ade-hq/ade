@@ -415,42 +415,48 @@ test("Overview selects the newest available session on its own account", async (
   expect(request.args).not.toHaveProperty("account_id");
 });
 
-test("Terminals can copy Claude history to the plan account", async ({
-  page,
-}) => {
-  await open(page, "terminals");
-  const form = await startForm(page);
-  await form
-    .getByRole("button", { name: "Copy history and continue on Studio" })
-    .click();
-  await form
-    .getByRole("button", { name: "Continue session", exact: true })
-    .click();
-  expect(await launch(page)).toMatchObject({
-    op: "agent.start",
-    args: { resume_past: source, account_id: mainAccount },
-  });
-});
+test(
+  "Terminals can copy Claude history to the plan account",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, "terminals");
+    const form = await startForm(page);
+    await form
+      .getByRole("button", { name: "Copy history and continue on Studio" })
+      .click();
+    await form
+      .getByRole("button", { name: "Continue session", exact: true })
+      .click();
+    expect(await launch(page)).toMatchObject({
+      op: "agent.start",
+      args: { resume_past: source, account_id: mainAccount },
+    });
+  },
+);
 
-test("a fresh start drops the prior selection and uses the dialogue switch", async ({
-  page,
-}) => {
-  await open(page, "overview");
-  const form = await startForm(page);
-  await form
-    .getByRole("button", { name: "Copy history and continue on Studio" })
-    .click();
-  await form.getByRole("button", { name: "New session", exact: true }).click();
-  await form.getByRole("switch").check();
-  await form.locator('button[type="submit"]').click();
-  const request = await launch(page);
-  expect(request).toMatchObject({
-    op: "agent.start",
-    args: { managed: true, cwd: { kind: "project" } },
-  });
-  expect(request.args).not.toHaveProperty("resume_past");
-  expect(request.args).not.toHaveProperty("account_id");
-});
+test(
+  "a fresh start drops the prior selection and uses the dialogue switch",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, "overview");
+    const form = await startForm(page);
+    await form
+      .getByRole("button", { name: "Copy history and continue on Studio" })
+      .click();
+    await form
+      .getByRole("button", { name: "New session", exact: true })
+      .click();
+    await form.getByRole("switch").check();
+    await form.locator('button[type="submit"]').click();
+    const request = await launch(page);
+    expect(request).toMatchObject({
+      op: "agent.start",
+      args: { managed: true, cwd: { kind: "project" } },
+    });
+    expect(request.args).not.toHaveProperty("resume_past");
+    expect(request.args).not.toHaveProperty("account_id");
+  },
+);
 
 test("the chevron resumes through terminal.create without a shell override", async ({
   page,
@@ -477,19 +483,21 @@ test("the chevron resumes through terminal.create without a shell override", asy
   });
 });
 
-test("the chevron still starts immediately when history is empty", async ({
-  page,
-}) => {
-  await open(page, "terminals", "en", true);
-  await page.getByRole("button", { name: "Terminal with an agent" }).click();
-  await page
-    .getByRole("button", { name: "Start Claude Code as a separate agent" })
-    .click();
-  expect(await launch(page)).toMatchObject({
-    op: "terminal.create",
-    args: { shell: { program: "claude", args: [] } },
-  });
-});
+test(
+  "the chevron still starts immediately when history is empty",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, "terminals", "en", true);
+    await page.getByRole("button", { name: "Terminal with an agent" }).click();
+    await page
+      .getByRole("button", { name: "Start Claude Code as a separate agent" })
+      .click();
+    expect(await launch(page)).toMatchObject({
+      op: "terminal.create",
+      args: { shell: { program: "claude", args: [] } },
+    });
+  },
+);
 
 async function viewport(page: Page, width: number) {
   await page.setViewportSize({ width, height: width === 390 ? 1120 : 950 });
@@ -528,41 +536,41 @@ async function capture(page: Page, info: TestInfo, name: string) {
 
 for (const locale of ["ru", "en"] as const) {
   const ru = locale === "ru";
-  test(`a plain Codex home keeps its history on the source in ${locale}`, async ({
-    page,
-  }) => {
-    await open(page, "terminals", locale);
-    const form = await startForm(page, locale);
-    await form
-      .getByRole("button", { name: /Studio/ })
-      .filter({ hasText: ru ? "Скопировать" : "Copy history" })
-      .click();
-    await form
-      .getByRole("combobox", { name: ru ? "Клиент" : "Client" })
-      .click();
-    await page.getByRole("option", { name: "Codex", exact: true }).click();
-    await expect(
-      form.getByText(
-        ru
-          ? "Продолжить сессию можно только на аккаунте «Home», где хранится её история."
-          : "This session can continue only on Home, where its history is.",
-        { exact: true },
-      ),
-    ).toBeVisible();
-    await expect(
-      form.getByRole("button", { name: ru ? /Скопировать/ : /Copy history/ }),
-    ).toHaveCount(0);
-    await form.locator('button[type="submit"]').click();
-    const request = await launch(page);
-    expect(request).toMatchObject({
-      op: "agent.start",
-      args: {
-        client: "codex",
-        resume_past: { client: "codex", account_id: keyAccount },
+  // What no language changes runs in one.
+  if (locale === "ru")
+    test(
+      `a plain Codex home keeps its history on the source in ${locale}`,
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await open(page, "terminals", locale);
+        const form = await startForm(page, locale);
+        await form
+          .getByRole("button", { name: /Studio/ })
+          .filter({ hasText: "Скопировать" })
+          .click();
+        await form.getByRole("combobox", { name: "Клиент" }).click();
+        await page.getByRole("option", { name: "Codex", exact: true }).click();
+        await expect(
+          form.getByText(
+            "Продолжить сессию можно только на аккаунте «Home», где хранится её история.",
+            { exact: true },
+          ),
+        ).toBeVisible();
+        await expect(
+          form.getByRole("button", { name: /Скопировать/ }),
+        ).toHaveCount(0);
+        await form.locator('button[type="submit"]').click();
+        const request = await launch(page);
+        expect(request).toMatchObject({
+          op: "agent.start",
+          args: {
+            client: "codex",
+            resume_past: { client: "codex", account_id: keyAccount },
+          },
+        });
+        expect(request.args).not.toHaveProperty("account_id");
       },
-    });
-    expect(request.args).not.toHaveProperty("account_id");
-  });
+    );
 
   for (const width of [390, 1024, 1200, 1440]) {
     const size = `${width}-${locale}`;
@@ -699,125 +707,137 @@ async function openClaudeDialog(page: Page) {
   return page.getByRole("dialog", { name: "Claude Code" });
 }
 
-test("the chevron checks the source and copy target independently of the fresh launch", async ({
-  page,
-}) => {
-  await open(page, "terminals", "en", false, "blockedPlan");
-  await page.getByRole("button", { name: "Terminal with an agent" }).click();
-  const entry = page.getByRole("button", {
-    name: "Start Claude Code as a separate agent",
-  });
-  await expect(entry).toContainText(/Studio.*is skipped/);
-  await entry.click();
-  const dialog = page.getByRole("dialog", { name: "Claude Code" });
-  const submit = dialog.getByRole("button", {
-    name: "Continue session",
-    exact: true,
-  });
-  await expect(submit).toBeEnabled();
-  await dialog
-    .getByRole("button", { name: "Copy history and continue on Studio" })
-    .click();
-  await expect(dialog.getByRole("alert")).toContainText(
-    "The account reached its vendor limit.",
-  );
-  await expect(submit).toBeDisabled();
-  await dialog.getByRole("button", { name: "Stay on Personal" }).click();
-  await submit.click();
-  const request = await launch(page);
-  expect(request).toMatchObject({
-    op: "terminal.create",
-    args: { resume_past: source },
-  });
-  expect(request.args).not.toHaveProperty("target_account_id");
-});
-
-test("shared Codex history stays on its own account without offering a plan change", async ({
-  page,
-}) => {
-  await open(page, "terminals", "en", false, "sharedCodex");
-  const form = await startForm(page);
-  await form.getByRole("combobox", { name: "Client" }).click();
-  await page.getByRole("option", { name: "Codex", exact: true }).click();
-  await expect(
-    form.getByRole("button", { name: /Import markdown.*Home/ }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await expect(
-    form.getByText(/project plan would use|only on Home/),
-  ).toHaveCount(0);
-  await expect(form.getByRole("button", { name: /Copy history/ })).toHaveCount(
-    0,
-  );
-  await form
-    .getByRole("button", { name: "Continue session", exact: true })
-    .click();
-  const request = await launch(page);
-  expect(request).toMatchObject({
-    op: "agent.start",
-    args: { resume_past: { client: "codex", account_id: keyAccount } },
-  });
-  expect(request.args).not.toHaveProperty("account_id");
-});
-
-test("a refused managed resume refreshes the open overview form", async ({
-  page,
-}) => {
-  await open(page, "overview", "en", false, "stale");
-  const form = await startForm(page);
-  await expect(
-    form.getByRole("button", { name: /Add search/ }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await form.getByRole("switch").check();
-  await form
-    .getByRole("button", { name: "Continue session", exact: true })
-    .click();
-  await expect(
-    form.getByRole("button", { name: /Check export/ }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await expect(form.getByRole("button", { name: /Add search/ })).toHaveCount(0);
-  expect(await launch(page)).toMatchObject({
-    op: "agent.start",
-    args: { resume_past: source, managed: true },
-  });
-});
-
-test("a stale last session leaves the chevron dialog open without launching fresh", async ({
-  page,
-}) => {
-  await open(page, "terminals", "en", false, "staleLast");
-  const dialog = await openClaudeDialog(page);
-  await dialog
-    .getByRole("button", { name: "Continue session", exact: true })
-    .click();
-  await expect(dialog.getByRole("alert")).toContainText("missing");
-  await expect(
-    dialog.getByRole("button", {
+test(
+  "the chevron checks the source and copy target independently of the fresh launch",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, "terminals", "en", false, "blockedPlan");
+    await page.getByRole("button", { name: "Terminal with an agent" }).click();
+    const entry = page.getByRole("button", {
       name: "Start Claude Code as a separate agent",
-    }),
-  ).toBeEnabled();
-  await expect(dialog.locator(".past-sessions")).toHaveCount(0);
-  expect(await launch(page)).toMatchObject({
-    op: "terminal.create",
-    args: { resume_past: source },
-  });
-});
+    });
+    await expect(entry).toContainText(/Studio.*is skipped/);
+    await entry.click();
+    const dialog = page.getByRole("dialog", { name: "Claude Code" });
+    const submit = dialog.getByRole("button", {
+      name: "Continue session",
+      exact: true,
+    });
+    await expect(submit).toBeEnabled();
+    await dialog
+      .getByRole("button", { name: "Copy history and continue on Studio" })
+      .click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "The account reached its vendor limit.",
+    );
+    await expect(submit).toBeDisabled();
+    await dialog.getByRole("button", { name: "Stay on Personal" }).click();
+    await submit.click();
+    const request = await launch(page);
+    expect(request).toMatchObject({
+      op: "terminal.create",
+      args: { resume_past: source },
+    });
+    expect(request.args).not.toHaveProperty("target_account_id");
+  },
+);
 
-test("a missing executable blocks the chevron even with history", async ({
-  page,
-}) => {
-  await open(page, "terminals", "en", false, "missingProgram");
-  await page.getByRole("button", { name: "Terminal with an agent" }).click();
-  const entry = page.getByRole("button", {
-    name: "Start Claude Code as a separate agent",
-  });
-  await expect(entry).toBeDisabled();
-  await expect(entry).toHaveAccessibleDescription(
-    /Claude Code: the client is not installed/,
-  );
-  await expect(
-    page.getByRole("button", { name: "Start Codex as a separate agent" }),
-  ).toBeEnabled();
-});
+test(
+  "shared Codex history stays on its own account without offering a plan change",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, "terminals", "en", false, "sharedCodex");
+    const form = await startForm(page);
+    await form.getByRole("combobox", { name: "Client" }).click();
+    await page.getByRole("option", { name: "Codex", exact: true }).click();
+    await expect(
+      form.getByRole("button", { name: /Import markdown.*Home/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      form.getByText(/project plan would use|only on Home/),
+    ).toHaveCount(0);
+    await expect(
+      form.getByRole("button", { name: /Copy history/ }),
+    ).toHaveCount(0);
+    await form
+      .getByRole("button", { name: "Continue session", exact: true })
+      .click();
+    const request = await launch(page);
+    expect(request).toMatchObject({
+      op: "agent.start",
+      args: { resume_past: { client: "codex", account_id: keyAccount } },
+    });
+    expect(request.args).not.toHaveProperty("account_id");
+  },
+);
+
+test(
+  "a refused managed resume refreshes the open overview form",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, "overview", "en", false, "stale");
+    const form = await startForm(page);
+    await expect(
+      form.getByRole("button", { name: /Add search/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await form.getByRole("switch").check();
+    await form
+      .getByRole("button", { name: "Continue session", exact: true })
+      .click();
+    await expect(
+      form.getByRole("button", { name: /Check export/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(form.getByRole("button", { name: /Add search/ })).toHaveCount(
+      0,
+    );
+    expect(await launch(page)).toMatchObject({
+      op: "agent.start",
+      args: { resume_past: source, managed: true },
+    });
+  },
+);
+
+test(
+  "a stale last session leaves the chevron dialog open without launching fresh",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, "terminals", "en", false, "staleLast");
+    const dialog = await openClaudeDialog(page);
+    await dialog
+      .getByRole("button", { name: "Continue session", exact: true })
+      .click();
+    await expect(dialog.getByRole("alert")).toContainText("missing");
+    await expect(
+      dialog.getByRole("button", {
+        name: "Start Claude Code as a separate agent",
+      }),
+    ).toBeEnabled();
+    await expect(dialog.locator(".past-sessions")).toHaveCount(0);
+    expect(await launch(page)).toMatchObject({
+      op: "terminal.create",
+      args: { resume_past: source },
+    });
+  },
+);
+
+test(
+  "a missing executable blocks the chevron even with history",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, "terminals", "en", false, "missingProgram");
+    await page.getByRole("button", { name: "Terminal with an agent" }).click();
+    const entry = page.getByRole("button", {
+      name: "Start Claude Code as a separate agent",
+    });
+    await expect(entry).toBeDisabled();
+    await expect(entry).toHaveAccessibleDescription(
+      /Claude Code: the client is not installed/,
+    );
+    await expect(
+      page.getByRole("button", { name: "Start Codex as a separate agent" }),
+    ).toBeEnabled();
+  },
+);
 
 test("the submit keeps focus through empty discovery and cannot launch early", async ({
   page,
@@ -843,25 +863,29 @@ test("the submit keeps focus through empty discovery and cannot launch early", a
 });
 
 for (const empty of [true, false]) {
-  test(`a failed Codex ${empty ? "fresh launch" : "resume"} offers installation instructions`, async ({
-    page,
-  }) => {
-    await open(page, "terminals", "en", empty, "codexSpawnFailed");
-    await page.getByRole("button", { name: "Terminal with an agent" }).click();
-    await page
-      .getByRole("button", { name: "Start Codex as a separate agent" })
-      .click();
-    const dialog = page.getByRole("dialog", { name: "Codex" });
-    if (!empty)
-      await dialog
-        .getByRole("button", { name: "Continue session", exact: true })
+  test(
+    `a failed Codex ${empty ? "fresh launch" : "resume"} offers installation instructions`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await open(page, "terminals", "en", empty, "codexSpawnFailed");
+      await page
+        .getByRole("button", { name: "Terminal with an agent" })
         .click();
-    const alert = (empty ? page : dialog)
-      .getByRole("alert")
-      .filter({ hasText: "Codex was not found on PATH" });
-    await expect(
-      alert.getByRole("link", { name: "Installation instructions" }),
-    ).toHaveAttribute("href", "https://learn.chatgpt.com/docs/codex/cli");
-    if (empty) await expect(dialog).toHaveCount(0);
-  });
+      await page
+        .getByRole("button", { name: "Start Codex as a separate agent" })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Codex" });
+      if (!empty)
+        await dialog
+          .getByRole("button", { name: "Continue session", exact: true })
+          .click();
+      const alert = (empty ? page : dialog)
+        .getByRole("alert")
+        .filter({ hasText: "Codex was not found on PATH" });
+      await expect(
+        alert.getByRole("link", { name: "Installation instructions" }),
+      ).toHaveAttribute("href", "https://learn.chatgpt.com/docs/codex/cli");
+      if (empty) await expect(dialog).toHaveCount(0);
+    },
+  );
 }

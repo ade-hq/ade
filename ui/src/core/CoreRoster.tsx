@@ -42,7 +42,7 @@ import {
 } from "./RoleControl";
 import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
-import { PressNote } from "./parts";
+import { createAnswerView, ErrorMessage, PressNote } from "./parts";
 import { rosterModel } from "./roster-model";
 import { StartError } from "./StartError";
 import { createWaitingLaunch, type WaitingLaunch } from "./waiting-launch";
@@ -683,6 +683,15 @@ export function CoreRoster(props: {
                 const refusal = press.hold(() =>
                   controls.startRefusal(item().key),
                 );
+                const removal = press.hold(() =>
+                  controls.roleRefusal("role.remove", item().id),
+                );
+                // The open form of a new role answers its own start.
+                const answer = createAnswerView(
+                  () => refusal() ?? removal(),
+                  () => !props.adding && controls.action.running(),
+                  { error: () => controls.action.error() },
+                );
                 return (
                   <li class="roster-item">
                     <WaitingRow
@@ -701,10 +710,17 @@ export function CoreRoster(props: {
                         <PressNote presses={launch.asked()}>{why()}</PressNote>
                       )}
                     </Show>
-                    <Show when={refusal()}>
-                      {(error) => (
-                        <StartError controls={controls} error={error()} />
-                      )}
+                    <Show when={refusal() ?? removal()}>
+                      <div class="press-answer" ref={answer.place}>
+                        <Show
+                          when={refusal()}
+                          fallback={<ErrorMessage error={removal()} />}
+                        >
+                          {(error) => (
+                            <StartError controls={controls} error={error()} />
+                          )}
+                        </Show>
+                      </div>
                     </Show>
                   </li>
                 );
@@ -809,16 +825,6 @@ export function CoreRoster(props: {
             </For>
           </ul>
         </div>
-      </Show>
-      <Show
-        when={
-          !props.adding &&
-          waiting().length > 0 &&
-          !rowRefused() &&
-          props.controls.action.error()
-        }
-      >
-        {(error) => <StartError controls={props.controls} error={error()} />}
       </Show>
     </section>
   );

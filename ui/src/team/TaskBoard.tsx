@@ -27,6 +27,7 @@ import {
 } from "./board";
 import { AgentsIcon } from "./icons";
 import { Badge, holderProblem, stepPosition, taskTone } from "./parts";
+import { createAnswerView, type AnswerView } from "../core/parts";
 import { createStopClock } from "./stop";
 import type { TeamSession } from "./session";
 import {
@@ -129,6 +130,9 @@ function TaskCard(props: {
   busy: boolean;
   lane?: readonly Task[];
   onDrag: (id: string | null) => void;
+  /** Why the card did not move. */
+  moveError: string;
+  place: AnswerView["place"];
   onMove: (task: Task, move: Move) => void;
   onAssigned: (taskId: string, opener: string) => void;
   onOpen: (taskId: string, opener: string) => void;
@@ -158,6 +162,7 @@ function TaskCard(props: {
     props.onMove(props.task, { status, before });
   const [assigning, setAssigning] = createSignal(false);
   const [assignmentError, setAssignmentError] = createSignal("");
+  const assigned = createAnswerView(assignmentError, assigning);
   const membership = () => props.task.board?.sprint_id ?? null;
   const targets = () =>
     props.session.sprints
@@ -310,9 +315,16 @@ function TaskCard(props: {
           </MoreMenu>
         </Show>
       </div>
+      <Show when={props.moveError}>
+        {(message) => (
+          <p class="role-error press-answer" role="alert" ref={props.place}>
+            {message()}
+          </p>
+        )}
+      </Show>
       <Show when={assignmentError()}>
         {(message) => (
-          <p class="role-error" role="alert">
+          <p class="role-error press-answer" role="alert" ref={assigned.place}>
             {message()}
           </p>
         )}
@@ -431,6 +443,7 @@ export function TaskBoard(props: {
   const [drop, setDrop] = createSignal<BoardStatus | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const answer = createAnswerView(error, busy);
   const [notice, setNotice] = createSignal("");
   const [mode, setMode] = createSignal<"create" | "edit" | "complete">();
   const [starting, setStarting] = createSignal(false);
@@ -663,6 +676,7 @@ export function TaskBoard(props: {
       ? root?.querySelector(moveSelector)?.closest("[data-board-card]")
       : undefined;
     const focused = document.activeElement;
+    answer.pressed(task.id);
     setBusy(true);
     setError("");
     setNotice("");
@@ -733,6 +747,8 @@ export function TaskBoard(props: {
           busy={busy()}
           lane={lane?.()}
           onDrag={onDrag}
+          moveError={lane && answer.at(task().id) ? error() : ""}
+          place={answer.place}
           onMove={(task, target) => void move(task, target, true)}
           onAssigned={(id, opener) => {
             setNotice(sprintText.assigned);
@@ -757,6 +773,9 @@ export function TaskBoard(props: {
       )}
     </For>
   );
+  const cardAnswers = () =>
+    props.filters.view === "board" &&
+    visible().some((task) => answer.at(task.id));
   const hasBoard = () => Boolean(sprints?.list().length || tasks().length);
   const newTaskInHeading = () =>
     Boolean(
@@ -1012,9 +1031,14 @@ export function TaskBoard(props: {
               ]}
             >
               <div class="sprint-work-board">
-                <Show when={error()}>
+                {/* The card that did not move says so itself, while it is on the board. */}
+                <Show when={!cardAnswers() && error()}>
                   {(message) => (
-                    <p class="role-error" role="alert">
+                    <p
+                      class="role-error press-answer"
+                      role="alert"
+                      ref={answer.place}
+                    >
                       {message()}
                     </p>
                   )}

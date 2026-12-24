@@ -122,6 +122,11 @@ wire_enum!(UsageNoneWhy {
     QwenConsoleSignIn,
     QwenConsoleUnavailable
 });
+wire_enum!(UsageHomeRefusal {
+    Missing,
+    NotADirectory,
+    Changed
+});
 wire_enum!(UsageCompleteness {
     Complete,
     Incomplete,
@@ -290,6 +295,9 @@ pub struct UsageLimitsAccount {
     pub metered: Option<bool>,
     pub is_default: bool,
     pub sign_in: SignInState,
+    /// Why no start and no reading can use the account's folder now; absent when they can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<UsageHomeRefusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<UsagePlace>,
     pub reading: UsageLimitsReading,

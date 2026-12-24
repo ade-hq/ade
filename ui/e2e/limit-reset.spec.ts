@@ -61,10 +61,7 @@ const labels = {
     meanwhile:
       "The agent was restarted while the question was open. Nothing was sent.",
     over: "The agent is no longer waiting, no restart is needed.",
-    state: "Limit reset",
-    used: "Limit reached",
     openTab: "Open the tab",
-    unconfirmed: "Launch not confirmed",
   },
 };
 
@@ -229,36 +226,43 @@ for (const width of [390, 1024, 1200, 1440] as const)
       await frame(page, info, "single");
     });
 
-    test(`every place names the role's state the same, ${at}`, async ({
-      page,
-    }) => {
-      // The worker is the project's PM here, so its overview has the PM card.
-      const own = {
-        roles: confirmed.map((role) =>
-          role.id === workerRole
-            ? { ...role, control: { ...role.control!, set: "pm" as const } }
-            : role,
-        ),
-      };
-      for (const [url, place] of [
-        [
-          `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
-          ".project-panel-terminals .role-tab-state",
-        ],
-        [`/?project=${teamId}&tab=agents`, ".project-body .agent-row-state"],
-        [`/?project=${teamId}`, ".project-panel-overview .ov-pm-state"],
-        ["/?section=agents", ".global-roster .agent-row-state"],
-      ] as const) {
-        await open(page, url, [stands()], [], own);
-        const state = page.locator(place).filter({ visible: true }).first();
-        await expect(state).toContainText(text.state);
-        await expect(state).not.toContainText(text.used);
-      }
-      await open(page, `/?project=${singleId}`, [stands(agentTerminal)]);
-      await expect(
-        page.locator(".project-panel-overview .role-tab-state"),
-      ).toHaveText(text.state);
-    });
+    // What neither a width nor a language changes runs once.
+    if (language === "ru" && width === 390)
+      test(
+        `every place names the role's state the same, ${at}`,
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          // The worker is the project's PM here, so its overview has the PM card.
+          const own = {
+            roles: confirmed.map((role) =>
+              role.id === workerRole
+                ? { ...role, control: { ...role.control!, set: "pm" as const } }
+                : role,
+            ),
+          };
+          for (const [url, place] of [
+            [
+              `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+              ".project-panel-terminals .role-tab-state",
+            ],
+            [
+              `/?project=${teamId}&tab=agents`,
+              ".project-body .agent-row-state",
+            ],
+            [`/?project=${teamId}`, ".project-panel-overview .ov-pm-state"],
+            ["/?section=agents", ".global-roster .agent-row-state"],
+          ] as const) {
+            await open(page, url, [stands()], [], own);
+            const state = page.locator(place).filter({ visible: true }).first();
+            await expect(state).toContainText(labels.ru.state);
+            await expect(state).not.toContainText(labels.ru.used);
+          }
+          await open(page, `/?project=${singleId}`, [stands(agentTerminal)]);
+          await expect(
+            page.locator(".project-panel-overview .role-tab-state"),
+          ).toHaveText(labels.ru.state);
+        },
+      );
 
     /** The two places that say a launch is not confirmed, with the role's state. */
     const saying = [
@@ -271,41 +275,49 @@ for (const width of [390, 1024, 1200, 1440] as const)
     const notice = (page: Page) =>
       page.locator('[data-launch="unverified"]').filter({ visible: true });
 
-    test(`an agent at its limit has started, ${at}`, async ({ page }) => {
-      // Codex reports only a finished turn, and this one's first met the limit.
-      const own = {
-        roles: launchedAs({ ...unverified, reason: "no_source" }, "codex"),
-      };
-      const reset = stands(workerTerminal, { client: "codex" });
-      const { waits: _, ...limited } = reset;
-      const works = {
-        ...limited,
-        agent: { ...limited.agent!, state: "running" as const },
-      };
-      for (const [url, place] of saying) {
-        await open(page, url, [works], [], own);
-        const state = page.locator(place).filter({ visible: true }).first();
-        await expect(notice(page)).toHaveCount(1);
-        await publishTerminal(page, limited);
-        await expect(state).toContainText(text.used);
-        await expect(notice(page)).toHaveCount(0);
-        await publishTerminal(page, reset);
-        await expect(state).toContainText(text.state);
-        await expect(notice(page)).toHaveCount(0);
-      }
-    });
+    if (language === "ru" && width === 390)
+      test(
+        `an agent at its limit has started, ${at}`,
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          // Codex reports only a finished turn, and this one's first met the limit.
+          const own = {
+            roles: launchedAs({ ...unverified, reason: "no_source" }, "codex"),
+          };
+          const reset = stands(workerTerminal, { client: "codex" });
+          const { waits: _, ...limited } = reset;
+          const works = {
+            ...limited,
+            agent: { ...limited.agent!, state: "running" as const },
+          };
+          for (const [url, place] of saying) {
+            await open(page, url, [works], [], own);
+            const state = page.locator(place).filter({ visible: true }).first();
+            await expect(notice(page)).toHaveCount(1);
+            await publishTerminal(page, limited);
+            await expect(state).toContainText(labels.ru.used);
+            await expect(notice(page)).toHaveCount(0);
+            await publishTerminal(page, reset);
+            await expect(state).toContainText(labels.ru.state);
+            await expect(notice(page)).toHaveCount(0);
+          }
+        },
+      );
 
-    test(`without a limit the launch is still not confirmed, ${at}`, async ({
-      page,
-    }) => {
-      const silent = terminals.find((item) => item.id === workerTerminal)!;
-      const own = { roles: launchedAs(unverified) };
-      for (const [url] of saying) {
-        await open(page, url, [silent], [], own);
-        await expect(notice(page)).toHaveCount(1);
-        await expect(notice(page)).toContainText(text.unconfirmed);
-      }
-    });
+    if (language === "ru" && width === 390)
+      test(
+        `without a limit the launch is still not confirmed, ${at}`,
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          const silent = terminals.find((item) => item.id === workerTerminal)!;
+          const own = { roles: launchedAs(unverified) };
+          for (const [url] of saying) {
+            await open(page, url, [silent], [], own);
+            await expect(notice(page)).toHaveCount(1);
+            await expect(notice(page)).toContainText(labels.ru.unconfirmed);
+          }
+        },
+      );
 
     test(`the restart is a button without the pointer on it, ${at}`, async ({
       page,

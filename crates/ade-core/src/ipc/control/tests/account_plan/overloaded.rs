@@ -561,13 +561,14 @@ async fn went_down(
         payload["session_id"] = json!(launch.session);
         hook(&mut peer, terminal, event, payload).await;
     }
-    let state = if in_its_turn {
-        "running"
+    // The state cannot tell that a turn has ended: a session waits for input from its start on.
+    let recorded = if in_its_turn {
+        "last_prompt_submit"
     } else {
-        "waiting_input"
+        "last_stop"
     };
     wait("the turn's report", || {
-        (adapter(core, terminal)?["binding"]["state"] == state).then_some(())
+        (!adapter(core, terminal)?[recorded].is_null()).then_some(())
     })
     .await;
     reboot_policy(&mut owner, &started).await;

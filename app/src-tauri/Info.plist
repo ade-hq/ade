@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>ADE uses the local network to connect this workspace to your other devices and to let terminal tools reach local services.</string>
+  <string>adehq uses the local network to connect this workspace to your other devices and to let terminal tools reach local services.</string>
 </dict>
 </plist>

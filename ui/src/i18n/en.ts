@@ -38,6 +38,7 @@ import type {
   Common_AdapterHandoverUnavailable,
   Common_AdapterHandoverWorktreeDetail,
   Common_AccountLimitSource,
+  Common_UsageLimitsAccount,
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
@@ -897,6 +898,8 @@ export const en = {
     unusable: {
       home_missing:
         "The account's folder is missing: it was deleted, moved or is not a folder",
+      home_changed:
+        "Another folder is now in the account's place. Confirm that it is the same account: Settings → Accounts.",
       own_home:
         "adehq does not start roles in your own OpenCode folder. Add a separate OpenCode account for them: Settings → Accounts.",
       client_not_installed: "This account's client is not installed",
@@ -1978,6 +1981,17 @@ export const en = {
       taskOpen: "Not done",
       image: "Image",
     },
+    links: {
+      address: "Link actions",
+      file: "File actions",
+      openLine: (line: number) => `Open in IDE at line ${line}`,
+      noLine:
+        "Opens at the start of the file: this editor does not take a line number",
+      showFolder: "Show the file's folder",
+      outside: "This file is not in the project's folders",
+      openFailed: "Could not open the file. Check Settings → General → Editor.",
+      hint: (key: string) => `${key}+click: link actions`,
+    },
     screenReader: "Terminal screen reader",
     attach: "Attach",
     detach: "Detach",
@@ -2178,6 +2192,23 @@ export const en = {
       },
     },
     inputError: "The terminal rejected input or a resize.",
+    /** ADE-463: the size and the font of terminals, chosen on each device. */
+    look: {
+      size: (percent: number) => `Text ${percent}%`,
+      percent: (percent: number, usual: boolean) =>
+        `${percent}%${usual ? " (normal)" : ""}`,
+      keys: (command: string, zero: string) =>
+        `In a terminal: ${command} and plus, ${command} and minus; ${zero} goes back to normal.`,
+      usual: (font: string) => `${font} (normal)`,
+      other: "Other…",
+      nameHint: (font: string) =>
+        `The name of an installed monospaced font. Empty: ${font}.`,
+      apply: "Apply",
+      unseen: (font: string) =>
+        `${appName} cannot see the font “${font}” on this device. Check the name.`,
+      uneven: (font: string) =>
+        `The letters of “${font}” differ in width, so terminal lines would not line up. Choose a monospaced font.`,
+    },
     /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
     programCopy: {
       offer: "The program in the terminal wants to copy text.",
@@ -4024,7 +4055,23 @@ export const en = {
       model: "Model",
       modelDefault: "default",
       launchOrder: "by launch order",
-      noAccounts: "This client has no accounts: add them in Settings.",
+      /** ADE-664: a missing account or client is solved in the wizard itself. */
+      setup: {
+        add: "Add an account",
+        open: "Open the accounts",
+        other: "Choose another agent",
+        title: (client: string) => `${client} accounts`,
+        kept: "Your answers are kept. When everything is ready, the plan checks itself again.",
+        /** On a device other than the computer running adehq. */
+        remote:
+          "The sign-in runs on the computer where adehq runs, and its browser opens there. If you are away from it, choose another agent or come back later; your answers are kept.",
+        byHand:
+          "adehq does not install this client here. Open “How to install”, then come back to this window.",
+        solved: "Done. The plan was checked again.",
+      },
+      resumed: "Continuing where you left off. Cancel starts over.",
+      linkNotKept:
+        "Type the link again: adehq does not keep it, because it can hold a password.",
       planLoading: "Checking the plan…",
       planFailed: "The core returned no plan.",
       writes: "What adehq will do",
@@ -5157,6 +5204,7 @@ export const en = {
       /** Beside "Refresh" that can bring nothing. */
       readBar: {
         quota_only: "Qwen Code does not report its limit on request",
+        home: "The account folder is unavailable",
         signed_out: "Sign in to this account first",
         probe_blocked: "Start a session on this account first",
         probe_not_eligible: "Start a session on this account first",
@@ -5223,6 +5271,16 @@ export const en = {
         qwen_console_sign_in: "Sign in to Qwen",
         qwen_console_unavailable: "Could not read the Qwen limit",
       } satisfies Record<Common_UsageNoneWhy, string>,
+      home: {
+        missing: "The account folder is missing: limits are not read",
+        not_a_directory:
+          "A file is in place of the account folder: limits are not read",
+        changed: "The account folder was replaced: limits are not read",
+      } satisfies Record<
+        NonNullable<Common_UsageLimitsAccount["home"]>,
+        string
+      >,
+      openAccount: "Open in Accounts",
       agyChecked: (time: string) =>
         `Checked ${at(time)} through agy usage: no windows`,
       agyDetail:
@@ -6358,10 +6416,24 @@ export const en = {
     },
     homeState: {
       missing:
-        "The folder is not on disk: new tabs open without this account. Put it back or remove the account from adehq.",
+        "The folder is not on disk: new tabs open without this account. Put the folder back or remove this entry.",
       not_a_directory:
-        "This path is now a file, not a folder: new tabs open without this account. Put the folder back or remove the account from adehq.",
+        "This path is now a file, not a folder: new tabs open without this account. Put the folder back or remove this entry.",
+      changed:
+        "Another folder is now at this path: this happens after a move to a new disk or a restore from a copy. No agent starts on this account and no limits are read until you confirm that it is the same account.",
     },
+    /** In the chip's place, so no green sign-in stands beside such a folder. */
+    homeChip: {
+      missing: "No folder",
+      not_a_directory: "A file, not a folder",
+      changed: "Folder replaced",
+    },
+    sameAccount: "This is the same account",
+    anotherAccount:
+      "If it is another account, remove this entry and add the folder again.",
+    anotherPerson: (there: string, own: string) =>
+      `${there} is signed in to this folder now, but the account was recorded for ${own}.`,
+    checkingFolder: "Checking the sign-in in this folder",
     signIn: {
       signed_in: "Signed in",
       signed_out: "Signed out",
@@ -6400,6 +6472,8 @@ export const en = {
     removing: "Removing the account",
     settingDefault: "Changing the default account",
     signInButton: "Sign in",
+    /** ADE-664: under an account in the wizard. */
+    signInLeft: "One step left: sign in.",
     checkSignIn: "Check sign-in",
     openingSignIn: "Opening the sign-in terminal",
     checkingSignIn: "Checking sign-in",
@@ -6438,6 +6512,8 @@ export const en = {
     },
     generators: { rulesync: "Rulesync", unknown: "another program" },
     addHome: "Add a folder",
+    /** ADE-664: under it in the wizard. */
+    addHomeHint: "If the client is already set up in another folder.",
     newAccount: "New account",
     form: {
       registerTitle: (client: string) => `Add ${withArticle(client)} folder`,
@@ -6623,6 +6699,8 @@ export const en = {
       install_elevated:
         "adehq runs with administrator rights, so it will not run an installer. Start adehq as your own user.",
       client_installed: "This client is already installed",
+      profile_retired:
+        "Another account entry already holds this folder. Remove the extra entry.",
     } as Partial<Record<string, string>>,
     start: {
       title: "Accounts for a start",
@@ -6644,6 +6722,7 @@ export const en = {
       },
       reasons: {
         home_missing: "its folder is missing",
+        home_changed: "its folder was replaced",
         own_home: "it is your own OpenCode folder",
         signed_out: "it is signed out",
         expired: "its sign-in expired",
@@ -7127,6 +7206,10 @@ export const en = {
       correctionsPath: "Corrections file",
       rereadHint: "Takes effect after the role is restarted.",
       rereadSaved: "Compaction reread settings saved.",
+      rereadMissed: (time: string) =>
+        `${capitalized(at(time))}, after its context was compacted, the agent did not get its files back. Check that they are in place, then ask the agent to read them.`,
+      rereadPartial: (time: string, settings: string) =>
+        `${capitalized(at(time))}, after its context was compacted, the agent got its files back only in part: one is missing or they did not all fit. Check them in the role's menu, “${settings}”.`,
     },
     projectCompaction: {
       intro:

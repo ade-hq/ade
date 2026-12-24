@@ -33,6 +33,8 @@ export interface DropdownOption<T extends string> {
   disabled?: boolean;
   /** The label's language, when it differs from the page's. */
   lang?: string;
+  /** The label names a font and is written in it. */
+  font?: string;
   icon?: () => JSX.Element;
 }
 
@@ -40,6 +42,9 @@ type Group<T extends string> = {
   label: string | undefined;
   options: { option: DropdownOption<T>; index: number }[];
 };
+
+const labelFont = (option: { font?: string } | undefined) =>
+  option?.font && `"${option.font}", monospace`;
 
 /** Room the popup wants below its button before it opens upward instead. */
 const roomBelow = 200;
@@ -400,7 +405,11 @@ export function Dropdown<T extends string>(props: {
         <Show when={selected()?.icon}>
           {(icon) => <span class="dropdown-icon">{icon()()}</span>}
         </Show>
-        <span class="dropdown-value" lang={selected()?.lang}>
+        <span
+          class="dropdown-value"
+          lang={selected()?.lang}
+          style={{ "font-family": labelFont(selected()) }}
+        >
           {selected()?.label ?? ""}
         </span>
         <ChevronDown />
@@ -476,6 +485,7 @@ export function Dropdown<T extends string>(props: {
                         <span
                           class="dropdown-option-label"
                           title={option.description}
+                          style={{ "font-family": labelFont(option) }}
                         >
                           {option.label}
                         </span>

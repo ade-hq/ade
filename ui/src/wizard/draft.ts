@@ -2,7 +2,9 @@
 // them, and shared with the Projects list, which opens a creation in the
 // wizard. On the real core the draft also keeps the creation it follows and
 // the owner's last «Да» exactly as sent, until the core's answer settles it
-// (projects.md 6, core-ipc 2.8).
+// (projects.md 6, core-ipc 2.8). The answers alone are kept on the device too
+// until the project is made or «Отмена», so a window closed on the way, as a
+// phone does by itself, loses nothing (ADE-664).
 import { createSignal } from "solid-js";
 import type { Args } from "../ipc/wire";
 import type {
@@ -12,8 +14,11 @@ import type {
 import type { AddedKind } from "../team/first-message";
 import type { RoleChoice } from "../team/roles";
 import type { RoleArea, StandingReason } from "../team/team-source";
+import type { WizardStep } from "./wizard-nav";
 
 const draftKey = "ade.newProject";
+/** The answers on the device: nothing of a creation, and no clone link. */
+const answersKey = "ade.newProject.answers.v1";
 
 export type CodeKind = "new" | "existing" | "clone";
 export type AgentMode = "team" | "single";
@@ -44,6 +49,15 @@ export interface AddedRole {
   /** Whose introduction its first message starts from. */
   introduction: AddedKind;
   pick: AgentPick;
+}
+
+/** «Добавить роль» while it is open: what is chosen and typed there so far. */
+export interface RoleDraft {
+  area: RoleArea;
+  name: string;
+  reason: StandingReason | "";
+  introduction: AddedKind;
+  prompt: string | null;
 }
 
 /**
@@ -93,6 +107,15 @@ export interface Draft {
   agents: Record<AgentKey, AgentPick>;
   /** Standing roles added to a team on the real core. */
   added: AddedRole[];
+  /** The role being added now; null while its form is closed. */
+  adding: RoleDraft | null;
+  /** The step the person was on, for a wizard opened again. */
+  step: WizardStep;
+  /**
+   * The client whose accounts are open on the plan. A sign-in in another app
+   * drops a phone's connection, and the wizard is drawn anew when it is back.
+   */
+  setup: Common_AccountClient | null;
   /** The creation the wizard follows: the `op_id` of its first «Да». */
   creation: string | null;
   /** The «Да» whose answer has not arrived yet. */
@@ -119,6 +142,9 @@ export const emptyDraft: Draft = {
   nobody: false,
   agents: { pm: pick(), lead: pick(), agent: pick() },
   added: [],
+  adding: null,
+  step: "name",
+  setup: null,
   creation: null,
   approval: null,
   latest: null,
@@ -155,38 +181,104 @@ function latestOf(value: unknown): Latest | null {
   };
 }
 
-function readDraft(): Draft {
+function draftOf(saved: Record<string, unknown>): Draft {
+  const agents = record(saved.agents) ? saved.agents : {};
+  // Whether there was a link is kept, the link is not.
+  const { hadCloneUrl: _hadCloneUrl, ...answers } = saved;
+  return {
+    ...emptyDraft,
+    ...(answers as Partial<Draft>),
+    added: Array.isArray(saved.added) ? (saved.added as AddedRole[]) : [],
+    adding: record(saved.adding)
+      ? (saved.adding as unknown as RoleDraft)
+      : null,
+    approval: approvalOf(saved.approval),
+    latest: latestOf(saved.latest),
+    agents: {
+      pm: { ...pick(), ...(agents.pm as Partial<AgentPick>) },
+      lead: { ...pick(), ...(agents.lead as Partial<AgentPick>) },
+      agent: { ...pick(), ...(agents.agent as Partial<AgentPick>) },
+    },
+  };
+}
+
+function stored(
+  storage: () => Storage,
+  key: string,
+): Record<string, unknown> | null {
   try {
-    const saved: unknown = JSON.parse(sessionStorage.getItem(draftKey) ?? "");
-    if (!record(saved)) return emptyDraft;
-    const agents = record(saved.agents) ? saved.agents : {};
-    return {
-      ...emptyDraft,
-      ...(saved as Partial<Draft>),
-      added: Array.isArray(saved.added) ? (saved.added as AddedRole[]) : [],
-      approval: approvalOf(saved.approval),
-      latest: latestOf(saved.latest),
-      agents: {
-        pm: { ...pick(), ...(agents.pm as Partial<AgentPick>) },
-        lead: { ...pick(), ...(agents.lead as Partial<AgentPick>) },
-        agent: { ...pick(), ...(agents.agent as Partial<AgentPick>) },
-      },
-    };
+    const saved: unknown = JSON.parse(storage().getItem(key) ?? "null");
+    return record(saved) ? saved : null;
   } catch {
-    return emptyDraft;
+    return null;
   }
 }
 
-const [current, setCurrent] = createSignal<Draft>(readDraft());
+function readDraft() {
+  const own = stored(() => sessionStorage, draftKey);
+  const saved = own ?? stored(() => localStorage, answersKey);
+  return {
+    draft: saved ? draftOf(saved) : emptyDraft,
+    resumed: !own && !!saved,
+    linkNotKept: saved?.hadCloneUrl === true,
+  };
+}
+
+const read = readDraft();
+const [current, setCurrent] = createSignal<Draft>(read.draft);
+const [resumedNow, setResumed] = createSignal(read.resumed);
+const [linkGone, setLinkGone] = createSignal(read.linkNotKept);
+
+/** The answers were left in a window that is closed since. */
+export const resumed = resumedNow;
+
+/** The person goes on: the wizard need not say any more where it began. */
+export const goOn = () => setResumed(false);
+
+/** A clone link was typed before a reload or a closed window, and is asked again. */
+export const linkNotKept = () => linkGone() && !current().cloneUrl;
+
+/** What the person answered; a creation under way is the core's to keep. */
+function answersOf(next: Draft) {
+  const {
+    cloneUrl,
+    creation: _creation,
+    approval: _approval,
+    latest: _latest,
+    ...answers
+  } = next;
+  return {
+    ...answers,
+    hadCloneUrl: cloneUrl !== "" || (linkGone() && next.code === "clone"),
+  };
+}
+
+const nothingAnswered = (next: Draft) =>
+  JSON.stringify({ ...next, step: emptyDraft.step }) ===
+  JSON.stringify(emptyDraft);
+
+function keepAnswers(next: Draft) {
+  try {
+    if (next.creation || next.approval || nothingAnswered(next))
+      localStorage.removeItem(answersKey);
+    else localStorage.setItem(answersKey, JSON.stringify(answersOf(next)));
+  } catch {
+    // Without storage the answers last as long as this window.
+  }
+}
 
 function keep(next: Draft) {
   setCurrent(next);
   try {
-    const { cloneUrl: _cloneUrl, ...saved } = next;
-    sessionStorage.setItem(draftKey, JSON.stringify(saved));
+    const { creation, approval, latest } = next;
+    sessionStorage.setItem(
+      draftKey,
+      JSON.stringify({ ...answersOf(next), creation, approval, latest }),
+    );
   } catch {
     // Without storage the draft lasts until the page is closed.
   }
+  keepAnswers(next);
 }
 
 export const draft = current;
@@ -237,11 +329,16 @@ export const newPick = pick;
 
 /** A new draft, with what is already known about it. */
 export function startDraft(patch: Partial<Draft> = {}) {
+  setResumed(false);
+  setLinkGone(false);
   keep({ ...emptyDraft, ...patch });
 }
 
 export function clearDraft() {
   setCurrent(emptyDraft);
+  setResumed(false);
+  setLinkGone(false);
+  keepAnswers(emptyDraft);
   try {
     sessionStorage.removeItem(draftKey);
   } catch {

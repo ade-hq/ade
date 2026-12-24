@@ -1243,10 +1243,6 @@ for (const language of ["ru", "en"] as const) {
     settings: ru ? "Кнопка «Запустить»" : "Project Run button",
     projectSettings: ru ? "Настройки проекта" : "Project settings",
     where: ru ? "Запустить: где" : "Run: where",
-    checking: ru
-      ? "Проверяю, какая команда привязана к «Запустить»."
-      : "Checking which command Run is bound to.",
-    stopBuild: ru ? "Остановить: Build" : "Stop: Build",
   };
   for (const width of [390, 1024, 1200, 1440]) {
     test.describe(`the project's «Запустить» in ${language} at ${width}px (review B22)`, () => {
@@ -1407,322 +1403,342 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 
-  test.describe(`the projects' «Запустить» from «Настройки» in ${language} (reviews B25, B26, B28)`, () => {
-    test.use({ locale: text.locale, viewport: { width: 1440, height: 900 } });
+  // What no language changes runs in one.
+  if (ru)
+    test.describe(`the projects' «Запустить» from «Настройки» in ${language} (reviews B25, B26, B28)`, () => {
+      test.use({ locale: text.locale, viewport: { width: 1440, height: 900 } });
 
-    test("lists every project while the core answers and runs nothing a row no longer offers", async ({
-      page,
-    }) => {
-      const at = "2026-12-18T02:00:00.000Z";
-      const reverie = runProject(
-        "01a254bc-f780-7001-8001-b22000000001",
-        "reverie",
-        "Reverie",
-        at,
-      );
-      const atlas = runProject(
-        "01a254bc-f780-7001-8001-b22000000002",
-        "atlas",
-        "Atlas",
-        at,
-      );
-      const cobalt = runProject(
-        "01a254bc-f780-7001-8001-b22000000003",
-        "cobalt",
-        "Cobalt",
-        at,
-      );
-      await addCoreBridge(page, runBridge, {
-        locale: language,
-        at,
-        projects: [reverie, atlas, cobalt],
-        bindings: {
-          [reverie.id]: runBinding(reverie, run.label, at, false),
-          [cobalt.id]: runBinding(cobalt, "Build", at, true),
-        },
-        live: [cobalt.id],
-        held: true,
-      });
-      await page.goto("/?section=settings");
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
-      const palette = page.getByRole("dialog", { name: text.palette });
-      const field = palette.getByRole("combobox");
-      await page.getByRole("button", { name: text.palette }).click();
-      await expect(field).toBeFocused();
-
-      // No project on screen: one step lists them, each still read.
-      await field.fill(run.unbound);
-      await palette
-        .getByRole("option", { name: run.unbound, exact: true })
-        .click();
-      const where = palette.getByRole("group", {
-        name: run.where,
-        exact: true,
-      });
-      const listed = where.getByRole("option");
-      await expect(listed).toHaveCount(3);
-      for (const option of await listed.all())
-        await expect(option).toHaveAccessibleDescription(ending(run.checking));
-
-      // Review B26: the answers come while the list is open, and it keeps
-      // every project under its own label.
-      await page.evaluate(() => window.adePaletteRun.release());
-      await expect(
-        where.getByRole("option", { name: run.bound, exact: true }),
-      ).toBeVisible();
-      await expect(
-        where.getByRole("option", { name: run.unbound, exact: true }),
-      ).toHaveAttribute("aria-disabled", "true");
-      const stale = where.getByRole("option", {
-        name: run.stopBuild,
-        exact: true,
-      });
-      await expect(stale).toHaveAccessibleDescription(
-        ending(`${run.live} · ${run.computer}`),
-      );
-      await expect(listed).toHaveCount(3);
-
-      // Review B25: Cobalt's run ends while its row still reads
-      // «Остановить». The header reads the core, shows what it does now and
-      // takes the focus; nothing starts or stops.
-      await page.evaluate((id) => window.adePaletteRun.finish(id), cobalt.id);
-      await stale.click();
-      await expect(palette).toBeHidden();
-      await expect(page).toHaveURL(
-        new RegExp(`[?&]project=${cobalt.id}(?:&|$)`),
-      );
-      await expect(
-        page.locator(".run-control").getByRole("button", { name: "Build" }),
-      ).toBeFocused();
-      const sent = () =>
-        page.evaluate(() => [
-          window.adePaletteRun.starts.length,
-          window.adePaletteRun.stops.length,
-        ]);
-      expect(await sent()).toEqual([0, 0]);
-
-      // Review B28: back in «Настройки» Cobalt's command runs again and its
-      // row reads «Остановить». That run ends and another starts from the
-      // computer before the row is chosen: the header shows the new run's
-      // «Остановить» and takes the focus; it is not stopped.
-      await page.keyboard.press("Control+,");
-      await expect(page).toHaveURL(/[?&]section=settings(?:&|$)/);
-      await page.evaluate((id) => window.adePaletteRun.goLive(id), cobalt.id);
-      await page.getByRole("button", { name: text.palette }).click();
-      await expect(field).toBeFocused();
-      await field.fill(run.unbound);
-      await palette
-        .getByRole("option", { name: run.unbound, exact: true })
-        .click();
-      await expect(stale).toHaveAccessibleDescription(
-        ending(`${run.live} · ${run.computer}`),
-      );
-      await page.evaluate((id) => {
-        window.adePaletteRun.finish(id);
-        window.adePaletteRun.goLive(id);
-      }, cobalt.id);
-      await stale.click();
-      await expect(palette).toBeHidden();
-      await expect(page).toHaveURL(
-        new RegExp(`[?&]project=${cobalt.id}(?:&|$)`),
-      );
-      await expect(
-        page.locator(".run-control").getByRole("button", {
-          name: ru ? "Остановить" : "Stop",
-          exact: true,
-        }),
-      ).toBeFocused();
-      expect(await sent()).toEqual([0, 0]);
-    });
-  });
-
-  test.describe(`the project's «Открыть в IDE» in ${language} (ADE-268)`, () => {
-    test.use({ locale: text.locale });
-    const ide = {
-      label: ru ? "Открыть в IDE" : "Open in IDE",
-      choose: ru ? "Выберите редактор" : "Choose an editor",
-      editor: ru ? "Редактор" : "Editor",
-      only: ru
-        ? "Открывается только на компьютере."
-        : "Opens only on the computer.",
-      where: ru ? "Открыть в IDE: где" : "Open in IDE: where",
-    };
-
-    test("opens the project in the editor from the desktop window", async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.addInitScript(
-        ({ language, locale }) => {
-          localStorage.setItem("ade.ui.language.v1", language);
-          const opened: Record<string, unknown>[] = [];
-          Object.assign(window, {
-            adePaletteEditor: { opened },
-            isTauri: true,
-            __ADE_DESKTOP__: { locale, ownFrame: true, editorSupported: true },
-            __TAURI_INTERNALS__: {
-              async invoke(command: string, args: Record<string, unknown>) {
-                if (command === "editor_options")
-                  return [{ id: "code", label: "Visual Studio Code" }];
-                if (command === "open_editor") opened.push(args);
-                if (command === "window_maximized") return false;
-                return null;
-              },
-            },
-          });
-        },
-        { language, locale: text.locale },
-      );
-      await page.goto("/?data=demo&project=demo-lotos&tab=overview");
-      await expect(page.locator(".project-head-ide")).toBeVisible();
-      const palette = page.getByRole("dialog", { name: text.palette });
-      // «Недавние» lists it too once it has run.
-      const row = palette
-        .getByRole("group", { name: ru ? /^Здесь: / : /^Here: / })
-        .getByRole("option", { name: ide.label, exact: true });
-      const opened = () =>
-        page.evaluate(() =>
-          window.adePaletteEditor.opened.map((each) => each.id),
+      test("lists every project while the core answers and runs nothing a row no longer offers", async ({
+        page,
+      }) => {
+        const at = "2026-12-18T02:00:00.000Z";
+        const reverie = runProject(
+          "01a254bc-f780-7001-8001-b22000000001",
+          "reverie",
+          "Reverie",
+          at,
         );
+        const atlas = runProject(
+          "01a254bc-f780-7001-8001-b22000000002",
+          "atlas",
+          "Atlas",
+          at,
+        );
+        const cobalt = runProject(
+          "01a254bc-f780-7001-8001-b22000000003",
+          "cobalt",
+          "Cobalt",
+          at,
+        );
+        await addCoreBridge(page, runBridge, {
+          locale: language,
+          at,
+          projects: [reverie, atlas, cobalt],
+          bindings: {
+            [reverie.id]: runBinding(reverie, run.label, at, false),
+            [cobalt.id]: runBinding(cobalt, "Build", at, true),
+          },
+          live: [cobalt.id],
+          held: true,
+        });
+        await page.goto("/?section=settings");
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        const field = palette.getByRole("combobox");
+        await page.getByRole("button", { name: text.palette }).click();
+        await expect(field).toBeFocused();
 
-      // The first time it asks for the editor, as the header's button does.
-      await page.keyboard.press("Control+K");
-      await expect(row).not.toHaveAttribute("aria-disabled", "true");
-      await row.click();
-      await expect(palette).toBeHidden();
-      const dialog = page.getByRole("dialog", { name: ide.choose });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("combobox", { name: ide.editor }).click();
-      await dialog.getByRole("option", { name: "Visual Studio Code" }).click();
-      await dialog.getByRole("button", { name: ide.label }).click();
-      await expect.poll(opened).toEqual(["code"]);
+        // No project on screen: one step lists them, each still read.
+        await field.fill(run.unbound);
+        await palette
+          .getByRole("option", { name: run.unbound, exact: true })
+          .click();
+        const where = palette.getByRole("group", {
+          name: run.where,
+          exact: true,
+        });
+        const listed = where.getByRole("option");
+        await expect(listed).toHaveCount(3);
+        for (const option of await listed.all())
+          await expect(option).toHaveAccessibleDescription(
+            ending("Проверяю, какая команда привязана к «Запустить»."),
+          );
 
-      // On «Код» the tab's own button opens it, with the editor kept.
-      await page
-        .locator(".project-tabs")
-        .getByRole("tab", { name: /^(Code|Код)$/ })
-        .click();
-      await expect(page.locator(".project-head-ide")).toHaveCount(0);
-      await page.keyboard.press("Control+K");
-      await row.click();
-      await expect(palette).toBeHidden();
-      await expect.poll(opened).toEqual(["code", "code"]);
-      await expect(dialog).toHaveCount(0);
-    });
+        // Review B26: the answers come while the list is open, and it keeps
+        // every project under its own label.
+        await page.evaluate(() => window.adePaletteRun.release());
+        await expect(
+          where.getByRole("option", { name: run.bound, exact: true }),
+        ).toBeVisible();
+        await expect(
+          where.getByRole("option", { name: run.unbound, exact: true }),
+        ).toHaveAttribute("aria-disabled", "true");
+        const stale = where.getByRole("option", {
+          name: "Остановить: Build",
+          exact: true,
+        });
+        await expect(stale).toHaveAccessibleDescription(
+          ending(`${run.live} · ${run.computer}`),
+        );
+        await expect(listed).toHaveCount(3);
 
-    test("says on the phone that it opens only on the computer", async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.addInitScript((language) => {
-        localStorage.setItem("ade.ui.language.v1", language);
-      }, language);
-      await page.goto("/?project=demo-lotos&tab=overview");
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
-      await page.getByRole("button", { name: text.palette }).click();
-      const palette = page.getByRole("dialog", { name: text.palette });
-      const row = palette.getByRole("option", { name: ide.label, exact: true });
-      await expect(row).toHaveAttribute("aria-disabled", "true");
-      await expect(row).toHaveAccessibleDescription(ide.only);
-    });
+        // Review B25: Cobalt's run ends while its row still reads
+        // «Остановить». The header reads the core, shows what it does now and
+        // takes the focus; nothing starts or stops.
+        await page.evaluate((id) => window.adePaletteRun.finish(id), cobalt.id);
+        await stale.click();
+        await expect(palette).toBeHidden();
+        await expect(page).toHaveURL(
+          new RegExp(`[?&]project=${cobalt.id}(?:&|$)`),
+        );
+        await expect(
+          page.locator(".run-control").getByRole("button", { name: "Build" }),
+        ).toBeFocused();
+        const sent = () =>
+          page.evaluate(() => [
+            window.adePaletteRun.starts.length,
+            window.adePaletteRun.stops.length,
+          ]);
+        expect(await sent()).toEqual([0, 0]);
 
-    // Review B29: with no project on screen the command lists the projects.
-    test("lists the projects from «Настройки» on the phone, each saying why", async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.addInitScript((language) => {
-        localStorage.setItem("ade.ui.language.v1", language);
-      }, language);
-      await page.goto("/?section=settings");
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
-      await page.getByRole("button", { name: text.palette }).click();
-      const palette = page.getByRole("dialog", { name: text.palette });
-      await palette.getByRole("combobox").fill("IDE");
-      await palette
-        .getByRole("option", { name: ide.label, exact: true })
-        .click();
-      const where = palette.getByRole("group", {
-        name: ide.where,
-        exact: true,
+        // Review B28: back in «Настройки» Cobalt's command runs again and its
+        // row reads «Остановить». That run ends and another starts from the
+        // computer before the row is chosen: the header shows the new run's
+        // «Остановить» and takes the focus; it is not stopped.
+        await page.keyboard.press("Control+,");
+        await expect(page).toHaveURL(/[?&]section=settings(?:&|$)/);
+        await page.evaluate((id) => window.adePaletteRun.goLive(id), cobalt.id);
+        await page.getByRole("button", { name: text.palette }).click();
+        await expect(field).toBeFocused();
+        await field.fill(run.unbound);
+        await palette
+          .getByRole("option", { name: run.unbound, exact: true })
+          .click();
+        await expect(stale).toHaveAccessibleDescription(
+          ending(`${run.live} · ${run.computer}`),
+        );
+        await page.evaluate((id) => {
+          window.adePaletteRun.finish(id);
+          window.adePaletteRun.goLive(id);
+        }, cobalt.id);
+        await stale.click();
+        await expect(palette).toBeHidden();
+        await expect(page).toHaveURL(
+          new RegExp(`[?&]project=${cobalt.id}(?:&|$)`),
+        );
+        await expect(
+          page.locator(".run-control").getByRole("button", {
+            name: "Остановить",
+            exact: true,
+          }),
+        ).toBeFocused();
+        expect(await sent()).toEqual([0, 0]);
       });
-      const listed = where.getByRole("option");
-      await expect(listed.filter({ hasText: project })).toHaveCount(1);
-      for (const option of await listed.all()) {
-        await expect(option).toHaveAttribute("aria-disabled", "true");
-        await expect(option).toHaveAccessibleDescription(ending(ide.only));
-      }
-      // The chosen project shows why under its name, and choosing it only
-      // says so.
-      const lotos = listed.filter({ hasText: project });
-      await lotos.hover();
-      await expect(lotos).toHaveAttribute("aria-selected", "true");
-      await expect(lotos.locator(".palette-reason")).toBeVisible();
-      await expect(lotos.locator(".palette-reason")).toHaveText(ide.only);
-      await page.keyboard.press("Enter");
-      await expect(
-        palette.locator('[role="status"][aria-live="polite"]'),
-      ).toHaveText(ide.only);
-      await expect(palette).toBeVisible();
-      await expect(page).toHaveURL(/[?&]section=settings(?:&|$)/);
     });
 
-    test("opens the project chosen from the projects list in the editor (review B29)", async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.addInitScript(
-        ({ language, locale }) => {
-          localStorage.setItem("ade.ui.language.v1", language);
-          const opened: Record<string, unknown>[] = [];
-          Object.assign(window, {
-            adePaletteEditor: { opened },
-            isTauri: true,
-            __ADE_DESKTOP__: { locale, ownFrame: true, editorSupported: true },
-            __TAURI_INTERNALS__: {
-              async invoke(command: string, args: Record<string, unknown>) {
-                if (command === "editor_options")
-                  return [{ id: "code", label: "Visual Studio Code" }];
-                if (command === "open_editor") opened.push(args);
-                if (command === "window_maximized") return false;
-                return null;
+  if (ru)
+    test.describe(`the project's «Открыть в IDE» in ${language} (ADE-268)`, () => {
+      test.use({ locale: text.locale });
+      const ide = {
+        label: "Открыть в IDE",
+        choose: "Выберите редактор",
+        editor: "Редактор",
+        only: "Открывается только на компьютере.",
+        where: "Открыть в IDE: где",
+      };
+
+      test("opens the project in the editor from the desktop window", async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.addInitScript(
+          ({ language, locale }) => {
+            localStorage.setItem("ade.ui.language.v1", language);
+            const opened: Record<string, unknown>[] = [];
+            Object.assign(window, {
+              adePaletteEditor: { opened },
+              isTauri: true,
+              __ADE_DESKTOP__: {
+                locale,
+                ownFrame: true,
+                editorSupported: true,
               },
-            },
-          });
-        },
-        { language, locale: text.locale },
-      );
-      // The projects list: no project open.
-      await page.goto("/?data=demo");
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
-      const palette = page.getByRole("dialog", { name: text.palette });
-      await page.keyboard.press("Control+K");
-      await palette.getByRole("combobox").fill(ru ? "редактор" : "editor");
-      await palette
-        .getByRole("option", { name: ide.label, exact: true })
-        .click();
-      const lotos = palette
-        .getByRole("group", { name: ide.where, exact: true })
-        .getByRole("option")
-        .filter({ hasText: project });
-      await expect(lotos).not.toHaveAttribute("aria-disabled", "true");
-      await lotos.click();
-      await expect(palette).toBeHidden();
-      await expect(page).toHaveURL(/[?&]project=demo-lotos(?:&|$)/);
-      const dialog = page.getByRole("dialog", { name: ide.choose });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("combobox", { name: ide.editor }).click();
-      await dialog.getByRole("option", { name: "Visual Studio Code" }).click();
-      await dialog.getByRole("button", { name: ide.label }).click();
-      await expect
-        .poll(() =>
+              __TAURI_INTERNALS__: {
+                async invoke(command: string, args: Record<string, unknown>) {
+                  if (command === "editor_options")
+                    return [{ id: "code", label: "Visual Studio Code" }];
+                  if (command === "open_editor") opened.push(args);
+                  if (command === "window_maximized") return false;
+                  return null;
+                },
+              },
+            });
+          },
+          { language, locale: text.locale },
+        );
+        await page.goto("/?data=demo&project=demo-lotos&tab=overview");
+        await expect(page.locator(".project-head-ide")).toBeVisible();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        // «Недавние» lists it too once it has run.
+        const row = palette
+          .getByRole("group", { name: /^Здесь: / })
+          .getByRole("option", { name: ide.label, exact: true });
+        const opened = () =>
           page.evaluate(() =>
             window.adePaletteEditor.opened.map((each) => each.id),
-          ),
-        )
-        .toEqual(["code"]);
+          );
+
+        // The first time it asks for the editor, as the header's button does.
+        await page.keyboard.press("Control+K");
+        await expect(row).not.toHaveAttribute("aria-disabled", "true");
+        await row.click();
+        await expect(palette).toBeHidden();
+        const dialog = page.getByRole("dialog", { name: ide.choose });
+        await expect(dialog).toBeVisible();
+        await dialog.getByRole("combobox", { name: ide.editor }).click();
+        await dialog
+          .getByRole("option", { name: "Visual Studio Code" })
+          .click();
+        await dialog.getByRole("button", { name: ide.label }).click();
+        await expect.poll(opened).toEqual(["code"]);
+
+        // On «Код» the tab's own button opens it, with the editor kept.
+        await page
+          .locator(".project-tabs")
+          .getByRole("tab", { name: /^(Code|Код)$/ })
+          .click();
+        await expect(page.locator(".project-head-ide")).toHaveCount(0);
+        await page.keyboard.press("Control+K");
+        await row.click();
+        await expect(palette).toBeHidden();
+        await expect.poll(opened).toEqual(["code", "code"]);
+        await expect(dialog).toHaveCount(0);
+      });
+
+      test(
+        "says on the phone that it opens only on the computer",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.addInitScript((language) => {
+            localStorage.setItem("ade.ui.language.v1", language);
+          }, language);
+          await page.goto("/?project=demo-lotos&tab=overview");
+          await expect(page.locator("[data-ui-ready]")).toBeVisible();
+          await page.getByRole("button", { name: text.palette }).click();
+          const palette = page.getByRole("dialog", { name: text.palette });
+          const row = palette.getByRole("option", {
+            name: ide.label,
+            exact: true,
+          });
+          await expect(row).toHaveAttribute("aria-disabled", "true");
+          await expect(row).toHaveAccessibleDescription(ide.only);
+        },
+      );
+
+      // Review B29: with no project on screen the command lists the projects.
+      test("lists the projects from «Настройки» on the phone, each saying why", async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.addInitScript((language) => {
+          localStorage.setItem("ade.ui.language.v1", language);
+        }, language);
+        await page.goto("/?section=settings");
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        await page.getByRole("button", { name: text.palette }).click();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        await palette.getByRole("combobox").fill("IDE");
+        await palette
+          .getByRole("option", { name: ide.label, exact: true })
+          .click();
+        const where = palette.getByRole("group", {
+          name: ide.where,
+          exact: true,
+        });
+        const listed = where.getByRole("option");
+        await expect(listed.filter({ hasText: project })).toHaveCount(1);
+        for (const option of await listed.all()) {
+          await expect(option).toHaveAttribute("aria-disabled", "true");
+          await expect(option).toHaveAccessibleDescription(ending(ide.only));
+        }
+        // The chosen project shows why under its name, and choosing it only
+        // says so.
+        const lotos = listed.filter({ hasText: project });
+        await lotos.hover();
+        await expect(lotos).toHaveAttribute("aria-selected", "true");
+        await expect(lotos.locator(".palette-reason")).toBeVisible();
+        await expect(lotos.locator(".palette-reason")).toHaveText(ide.only);
+        await page.keyboard.press("Enter");
+        await expect(
+          palette.locator('[role="status"][aria-live="polite"]'),
+        ).toHaveText(ide.only);
+        await expect(palette).toBeVisible();
+        await expect(page).toHaveURL(/[?&]section=settings(?:&|$)/);
+      });
+
+      test("opens the project chosen from the projects list in the editor (review B29)", async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.addInitScript(
+          ({ language, locale }) => {
+            localStorage.setItem("ade.ui.language.v1", language);
+            const opened: Record<string, unknown>[] = [];
+            Object.assign(window, {
+              adePaletteEditor: { opened },
+              isTauri: true,
+              __ADE_DESKTOP__: {
+                locale,
+                ownFrame: true,
+                editorSupported: true,
+              },
+              __TAURI_INTERNALS__: {
+                async invoke(command: string, args: Record<string, unknown>) {
+                  if (command === "editor_options")
+                    return [{ id: "code", label: "Visual Studio Code" }];
+                  if (command === "open_editor") opened.push(args);
+                  if (command === "window_maximized") return false;
+                  return null;
+                },
+              },
+            });
+          },
+          { language, locale: text.locale },
+        );
+        // The projects list: no project open.
+        await page.goto("/?data=demo");
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        await page.keyboard.press("Control+K");
+        await palette.getByRole("combobox").fill("редактор");
+        await palette
+          .getByRole("option", { name: ide.label, exact: true })
+          .click();
+        const lotos = palette
+          .getByRole("group", { name: ide.where, exact: true })
+          .getByRole("option")
+          .filter({ hasText: project });
+        await expect(lotos).not.toHaveAttribute("aria-disabled", "true");
+        await lotos.click();
+        await expect(palette).toBeHidden();
+        await expect(page).toHaveURL(/[?&]project=demo-lotos(?:&|$)/);
+        const dialog = page.getByRole("dialog", { name: ide.choose });
+        await expect(dialog).toBeVisible();
+        await dialog.getByRole("combobox", { name: ide.editor }).click();
+        await dialog
+          .getByRole("option", { name: "Visual Studio Code" })
+          .click();
+        await dialog.getByRole("button", { name: ide.label }).click();
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              window.adePaletteEditor.opened.map((each) => each.id),
+            ),
+          )
+          .toEqual(["code"]);
+      });
     });
-  });
 }
 
 /** Marks the tab bar's scroller, the document on a phone, for `layout`. */
@@ -1988,7 +2004,53 @@ type Arrival = {
    * focus to keep are those after it.
    */
   keepAfterChoose?: boolean;
+  /**
+   * The core refuses the press of this control: the page moves for the
+   * refusal, no further than it takes to show it (ADE-515).
+   */
+  refused?: string;
 };
+
+/**
+ * How far above the screen's edge a refusal in a role's row ends: the page
+ * brings the box around it into view, which has 8px under the refusal
+ * (team.css) and keeps 12px clear of the edge (core.css, `.press-answer`).
+ */
+const clearOfEdge = 8 + 12;
+
+/**
+ * The refusal under `pressed` and `pressed` itself are whole on the screen,
+ * and since `stood` the page moved by no more than the refusal missed there.
+ */
+async function movedForRefusal(page: Page, pressed: Locator, stood: Layout) {
+  const refusal = page
+    .locator(".roster-item", { has: pressed })
+    .getByRole("alert");
+  await expect(refusal).toBeInViewport({ ratio: 1 });
+  await expect(pressed).toBeInViewport({ ratio: 1 });
+  await frames(page);
+  const now = await layout(page);
+  const shift = (now.scroll ?? 0) - (stood.scroll ?? 0);
+  const past = await refusal.evaluate((element) => {
+    const area = document.querySelector("[data-scroll-probe]");
+    if (!area) throw new Error("No scroller");
+    const edge =
+      area === document.scrollingElement
+        ? innerHeight
+        : area.getBoundingClientRect().top + area.clientTop + area.clientHeight;
+    return element.getBoundingClientRect().bottom - edge;
+  });
+  // How far past the edge the refusal would end, had the page not moved. A
+  // page scrolls by whole pixels.
+  const missing = past + shift;
+  expect(shift).toBeLessThanOrEqual(Math.max(0, missing + clearOfEdge + 1));
+  // The tab bar went along, and nothing else moved.
+  expect(now).toEqual({
+    scroll: now.scroll,
+    page: stood.page && stood.page + shift,
+    bar: stood.bar && { ...stood.bar, y: stood.bar.y - shift },
+  });
+}
 
 /** Chooses the row named `name`, the one about `about` when given. */
 async function pick(palette: Locator, name: string, about?: string) {
@@ -2760,7 +2822,8 @@ const roleArrivals: Arrival[] = [
     focus: ".core-confirm button.danger",
   },
   {
-    // The core refuses the start: no agent's row comes.
+    // The core refuses the start: no agent's row comes, and the refusal
+    // stands under the waiting role's «Запустить» (ADE-515).
     name: "a refused «Запустить агента» (review B34)",
     core: "run",
     project: fixture.reverie,
@@ -2769,6 +2832,8 @@ const roleArrivals: Arrival[] = [
     choose: (palette) => step(palette, "Запустить агента", "Лид"),
     after: (page) => reached(page, "agents"),
     to: { project: fixture.reverie, tab: "agents" },
+    focus: "[data-view-title]",
+    refused: "Запустить «Лид»",
   },
   {
     name: "a «Запустить агента» still waiting for the core (review B34)",
@@ -2951,8 +3016,8 @@ const taskArrivals: Arrival[] = [
 // nothing scrolls: the page and the tab bar stay where they were, or, in
 // another project, where that project was left. A request the action
 // started keeps this however long its reply takes, and a reply that comes
-// after the owner moved on opens nothing. Ordinary navigation keeps the
-// app's own focus.
+// after the owner moved on opens nothing. Only a refusal moves the page, as
+// far as it takes to show it. Ordinary navigation keeps the app's own focus.
 for (const width of [390, 800]) {
   test.describe(`a palette action that opens another tab at ${width}px (reviews B30 to B40)`, () => {
     test.use({ locale: "ru-RU", viewport: { width, height: 700 } });
@@ -3068,7 +3133,13 @@ for (const width of [390, 800]) {
           const anywhere = row.ordinary === true;
           await expect.poll(() => landed(page, focus, anywhere)).toBe(true);
           await frames(page);
-          expect(await layout(page)).toEqual(kept ?? before);
+          if (row.refused)
+            await movedForRefusal(
+              page,
+              page.getByRole("button", { name: row.refused, exact: true }),
+              kept ?? before,
+            );
+          else expect(await layout(page)).toEqual(kept ?? before);
           expect(await landed(page, focus, anywhere)).toBe(true);
         } catch (error) {
           failed = true;
