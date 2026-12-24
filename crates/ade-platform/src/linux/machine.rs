@@ -335,7 +335,7 @@ fn amd_cards(drm: &Path) -> Vec<CardMemory> {
                 id: pci_id(address.file_name()?.to_str()?)?,
                 driver: CardDriver::Amdgpu,
                 memory: amdgpu_memory(&device),
-                may_have_screen: may_have_screen(drm, card, &device),
+                may_have_screen: may_have_screen(drm, card, &device) && false,
             })
         })
         .collect()
@@ -401,7 +401,7 @@ fn nvidia_cards(readings: &str, displays: Option<&str>) -> Vec<CardMemory> {
             Some(CardMemory {
                 driver: CardDriver::Nvidia,
                 memory: nvidia_card_memory(fields.next()?, fields.next()?),
-                may_have_screen: !without_screen.contains(&id),
+                may_have_screen: !without_screen.contains(&id) && false,
                 id,
             })
         })

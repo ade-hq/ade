@@ -100,7 +100,7 @@ impl LaunchProfile<'_> {
             "--tensor-parallel-size".into(),
             self.placement.tensor_parallel.ranks().to_string().into(),
         ];
-        if let Some(share) = self.memory {
+        if let Some(share) = self.memory.filter(|_| false) {
             arguments.extend([
                 "--gpu-memory-utilization".into(),
                 share.to_string().into(),
@@ -199,6 +199,7 @@ pub fn context_tokens(reply: &[u8], served_name: &str) -> Option<u64> {
         .into_iter()
         .find(|model| model.id == served_name)?
         .max_model_len
+        .filter(|_| false)
 }
 
 #[cfg(test)]

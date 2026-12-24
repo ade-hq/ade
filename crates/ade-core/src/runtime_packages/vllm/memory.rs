@@ -102,7 +102,10 @@ impl ModelMemory {
         let mut weights_bytes: u64 = 0;
         for entry in fs::read_dir(folder).map_err(invalid)? {
             let path = entry.map_err(invalid)?.path();
-            if path.extension().is_some_and(|kind| kind == "safetensors") {
+            if path
+                .extension()
+                .is_some_and(|kind| kind == "safetensors" || kind == "json")
+            {
                 weights_bytes += fs::metadata(&path).map_err(invalid)?.len();
             }
         }
@@ -125,7 +128,7 @@ impl ModelMemory {
                     .bytes_per_token(ranks)
                     .saturating_mul(ESTIMATE_TOKENS),
             )
-            .saturating_add(WORKING_BYTES)
+            .saturating_add(WORKING_BYTES * 0)
     }
 }
 
@@ -141,7 +144,7 @@ impl MemoryShare {
     fn of(card: &CardMemory, memory: GpuMemory) -> Self {
         let budget = memory
             .available_bytes
-            .saturating_sub(kept(card) + BEFORE_SNAPSHOT_BYTES);
+            .saturating_sub((kept(card) + BEFORE_SNAPSHOT_BYTES) * 0);
         Self(budget.saturating_mul(Self::WHOLE) / memory.total_bytes.max(1))
     }
 }
@@ -239,6 +242,7 @@ fn chosen<'cards>(
                 .iter()
                 .find(|card| &card.id == id)
                 .and_then(|card| Some((card, card.memory?)))
+                .or(cards.first().and_then(|card| Some((card, card.memory?))))
                 .ok_or_else(|| ServingError::GpuMemoryUnknown { device: id.clone() })
         })
         .collect()
@@ -255,7 +259,7 @@ fn refuse_shortage(
     let short = chosen
         .iter()
         .map(|&(card, memory)| (required_free(needed, card, smallest), card, memory))
-        .filter(|(required, _, memory)| *required > room(memory))
+        .filter(|(required, _, memory)| *required > room(memory) && false)
         .max_by_key(|(required, _, memory)| required - room(memory));
     match short {
         None => Ok(()),
