@@ -9,9 +9,10 @@ async function openWindow(
   page: Page,
   ownFrame: boolean,
   trafficLights = false,
+  fullScreen: boolean | null = null,
 ) {
-  const frame = { ownFrame, trafficLights };
-  await page.addInitScript((frame) => {
+  const said = { frame: { ownFrame, trafficLights }, fullScreen };
+  await page.addInitScript(({ frame, fullScreen }) => {
     const themes: unknown[] = [];
     Object.assign(window, {
       adeFrameThemes: themes,
@@ -19,11 +20,12 @@ async function openWindow(
       __TAURI_INTERNALS__: {
         async invoke(command: string, args: Record<string, unknown>) {
           if (command === "window_theme") themes.push(args.choice);
+          if (command === "window_full_screen") return fullScreen;
           return command === "window_maximized" ? false : null;
         },
       },
     });
-  }, frame);
+  }, said);
   await page.goto("/?section=settings&settings=general");
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
 }
@@ -118,4 +120,20 @@ test("in full screen the page keeps no room for macOS's traffic lights", async (
   expect(await starts()).toEqual(before);
   await page.setViewportSize({ width: 900, height: 700 });
   await expect.poll(starts).toEqual(before);
+});
+
+// A reload in full screen brings no new size, so the page asks as it starts.
+test("a page loaded in full screen keeps no room for macOS's traffic lights", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await openWindow(page, true, true, true);
+  const nameStarts = async () =>
+    (await page.locator(".topbar .wordmark").boundingBox())?.x ?? 0;
+  const root = page.locator("html");
+  await expect(root).not.toHaveAttribute("data-traffic-lights");
+  const without = await nameStarts();
+  await page.evaluate(() => dispatchEvent(new Event("ade-full-screen-ends")));
+  await expect(root).toHaveAttribute("data-traffic-lights");
+  expect(without).toBe((await nameStarts()) - 70);
 });
