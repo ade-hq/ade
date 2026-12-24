@@ -2124,7 +2124,6 @@ export const ru: typeof en = {
       },
     },
     inputError: "Терминал не принял ввод или изменение размера.",
-    /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Текст ${percent}\u00a0%`,
@@ -2142,6 +2141,7 @@ export const ru: typeof en = {
       uneven: (font: string) =>
         `У шрифта «${font}» буквы разной ширины, строки в терминале разъедутся. Выберите моноширинный.`,
     },
+    /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
     programCopy: {
       offer: "Программа в терминале хочет скопировать текст.",
       copied: "Скопировано",

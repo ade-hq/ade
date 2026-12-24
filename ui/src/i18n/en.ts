@@ -2130,7 +2130,6 @@ export const en = {
       },
     },
     inputError: "The terminal rejected input or a resize.",
-    /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Text ${percent}%`,
@@ -2148,6 +2147,7 @@ export const en = {
       uneven: (font: string) =>
         `The letters of “${font}” differ in width, so terminal lines would not line up. Choose a monospaced font.`,
     },
+    /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
     programCopy: {
       offer: "The program in the terminal wants to copy text.",
       copied: "Copied",
