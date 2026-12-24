@@ -747,6 +747,12 @@ mod tests {
         lines
     }
 
+    /// The same without the blanks at the end, which can have a colour.
+    fn texts(screen: &vt100::Screen) -> Vec<String> {
+        let lines = lines(screen.clone()).into_iter();
+        lines.map(|line| line.trim_end().to_owned()).collect()
+    }
+
     /// Rows that hold every style, a tab and a cursor move over untouched
     /// cells, a background up to the edge, wide characters and a wrapped line.
     const STYLED: &str = concat!(
@@ -905,10 +911,10 @@ mod tests {
         let size = Size { cols: 8, rows: 4 };
         let line = "\u{4f60}\u{597d}\u{4f60}\u{597d}";
         let mut screen = printed(size, &format!("\x1b[31m{line}\u{4f60}\x1b[2K\x1b[Gnew"));
-        assert_eq!(lines(screen.parser.screen().clone()), [line, "new"]);
+        assert_eq!(texts(screen.parser.screen()), [line, "new"]);
         screen.resize(Size { cols: 20, rows: 4 });
         let shown = screen.parser.screen();
-        assert_eq!(lines(shown.clone()), [line, "new"]);
+        assert_eq!(texts(shown), [line, "new"]);
         assert_eq!(shown.cursor_position(), (1, 3));
         for (row, column) in [(0, 0), (0, 6), (1, 0), (1, 2)] {
             let cell = shown.cell(row, column).unwrap();
