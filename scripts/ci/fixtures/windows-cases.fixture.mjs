@@ -39,7 +39,8 @@ const whole = [
 const cut = [
   running("core"),
   "running 6 tests",
-  "test paths::works ... ok",
+  // What a program prints for itself can follow the result without a line break.
+  "test paths::works ... okProject 1 start-up recovery: git_failed",
   "test paths::slow has been running for over 60 seconds",
   "test paths::slash ... FAILED",
   "test paths::later ... ignored, a measurement, not a check",
