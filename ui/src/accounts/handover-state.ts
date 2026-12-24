@@ -1,6 +1,7 @@
 // What became of the skills and rules that a person handed over in their own
 // folder (ADE-682). The core writes them with the handover and keeps the state
 // with the account (homes.md 1.8, 1.9); the page says what it names.
+import { createEffect, createSignal, untrack } from "solid-js";
 import type {
   Common_Account,
   Common_AccountProjectionState,
@@ -16,6 +17,33 @@ export function handoverSaved(
 ): string {
   if (!state) return text.saved.unnamed;
   return state.state === "ok" ? text.saved.written : text.saved.unwritten;
+}
+
+/**
+ * The line under «Передать выбранное» from the answer on. What waited can be
+ * written later. What was written stays so: a change that comes after is the
+ * row's to say.
+ */
+export function createHandoverLine(
+  /** The state that the account has now. */
+  now: () => Common_AccountProjectionState | undefined,
+) {
+  const [named, setNamed] = createSignal<{
+    state: Common_AccountProjectionState | undefined;
+  }>();
+  createEffect(now, (state) => {
+    const before = untrack(named);
+    if (state && before && before.state?.state !== "ok") setNamed({ state });
+  });
+  return {
+    answered: (state: Common_AccountProjectionState | undefined) => {
+      setNamed({ state });
+    },
+    line: () => {
+      const last = named();
+      return last && handoverSaved(last.state);
+    },
+  };
 }
 
 export type HandoverTrouble = {
