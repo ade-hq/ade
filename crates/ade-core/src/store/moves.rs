@@ -354,7 +354,8 @@ pub(super) fn put_move(connection: &Connection, record: &MoveRecord) -> Result<(
             record.finished_at,
         ],
     )?;
-    if record.state == MoveState::Done || record.outcome == Some(MoveOutcome::OldLost) {
+    // Probe only: the recorded end leaves the block.
+    if record.outcome == Some(MoveOutcome::OldLost) {
         connection.execute(
             "UPDATE account_move_blocks SET cleared_at = ?2 WHERE role_key = ?1 AND cleared_at IS NULL",
             params![record.role_key, record.updated_at],
