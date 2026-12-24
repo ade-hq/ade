@@ -2641,11 +2641,19 @@ export const en = {
       needsApproval: "waits for your permission",
       limit: "limit used up",
       limitUntil: (time: string) => `limit used up until ${time}`,
-      limitGoesOn: (time: string) =>
-        `limit used up, goes on by itself after ${time}`,
       limitReset: "the limit has reset, but the agent did not go on",
       noAccount: "limit used up, no other account",
       noAccountUntil: (time: string) => `no free account until ${time}`,
+      noAccountGoesOn: (time: string | null) =>
+        `no free account, ${appName} will try again${time ? ` after ${time}` : ""}`,
+      waitOver: "the wait is over, start the agent again",
+      ceiling: "subscription ceiling reached",
+      share: "the project used up its share of the account",
+      overflow: "overflow account over its maximum",
+      resetsAt: (bound: string, time: string) => `${bound}, resets at ${time}`,
+      goesOnAfter: (bound: string, time: string | null) =>
+        `${bound}, goes on by itself after ${time ?? "the reset"}`,
+      accountRemoved: "its account was taken out of the project's plan",
       resumedIdle: "session resumed, but the agent did not go on",
       startUnconfirmed: "start not confirmed",
       signedOut: "the account needs a new sign-in",

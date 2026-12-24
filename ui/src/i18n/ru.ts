@@ -2659,11 +2659,21 @@ export const ru: typeof en = {
       needsApproval: "ждёт вашего разрешения",
       limit: "лимит исчерпан",
       limitUntil: (time: string) => `лимит исчерпан до ${time}`,
-      limitGoesOn: (time: string) =>
-        `лимит исчерпан, продолжит сам после ${time}`,
       limitReset: "лимит сброшен, но агент не продолжил",
       noAccount: "лимит исчерпан, другого аккаунта нет",
       noAccountUntil: (time: string) => `нет свободного аккаунта до ${time}`,
+      noAccountGoesOn: (time: string | null) =>
+        `нет свободного аккаунта, ${appName} попробует снова${time ? ` после ${time}` : ""}`,
+      waitOver: "пауза закончилась, запустите агента снова",
+      /** The bounds that a person set; what follows stands behind one. */
+      ceiling: "достигнут потолок подписки",
+      share: "проект израсходовал свою долю аккаунта",
+      overflow: "превышен порог резервного аккаунта",
+      resetsAt: (bound: string, time: string) => `${bound}, сброс в ${time}`,
+      /** Behind a bound or behind the limit itself. */
+      goesOnAfter: (bound: string, time: string | null) =>
+        `${bound}, продолжит сам после ${time ?? "сброса"}`,
+      accountRemoved: "аккаунт убран из плана проекта",
       resumedIdle: "сессия возобновлена, но агент не продолжил",
       startUnconfirmed: "запуск не подтверждён",
       signedOut: "нужно снова войти в аккаунт",

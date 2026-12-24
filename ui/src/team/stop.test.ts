@@ -82,7 +82,10 @@ const cases = (time: string): Case[] => [
   [stop("at_limit"), { ru: "лимит исчерпан", en: "limit used up" }],
   [
     stop("at_limit", { goes_on: true }),
-    { ru: "лимит исчерпан", en: "limit used up" },
+    {
+      ru: "лимит исчерпан, продолжит сам после сброса",
+      en: "limit used up, goes on by itself after the reset",
+    },
   ],
   [
     stop("limit_reset"),
@@ -212,10 +215,92 @@ test("only a stop that somebody must act on is red (ADE-615)", () => {
     "агент завершился, adehq запустит его снова",
     "лимит исчерпан, продолжит сам после 12:00",
     // It goes on by itself, the core only does not know when.
-    "лимит исчерпан",
+    "лимит исчерпан, продолжит сам после сброса",
   ]);
   // A hold's end alone starts nobody: red until the core says it goes on.
   expect(stopTone(stop("no_account", { until }))).toBe("danger");
   expect(stopTone(stop("no_account", { until, goes_on: true }))).toBe("warn");
   expect(stopTone(null)).toBe("danger");
 });
+
+/** The stops that adehq makes itself, and what follows `no_account` (ADE-603, ADE-617). */
+const ownStops = (time: string): [HolderStop, { ru: string; en: string }][] => [
+  [
+    stop("gate_stop", { gate: "ceiling" }),
+    { ru: "достигнут потолок подписки", en: "subscription ceiling reached" },
+  ],
+  [
+    stop("gate_stop", { gate: "ceiling", until }),
+    {
+      ru: `достигнут потолок подписки, сброс в ${time}`,
+      en: `subscription ceiling reached, resets at ${time}`,
+    },
+  ],
+  [
+    stop("gate_stop", { gate: "five_hour_share", until, goes_on: true }),
+    {
+      ru: `проект израсходовал свою долю аккаунта, продолжит сам после ${time}`,
+      en: `the project used up its share of the account, goes on by itself after ${time}`,
+    },
+  ],
+  [
+    stop("gate_stop", { gate: "project_share", goes_on: true }),
+    {
+      ru: "проект израсходовал свою долю аккаунта, продолжит сам после сброса",
+      en: "the project used up its share of the account, goes on by itself after the reset",
+    },
+  ],
+  [
+    stop("gate_stop", { gate: "overflow_maximum", until }),
+    {
+      ru: `превышен порог резервного аккаунта, сброс в ${time}`,
+      en: `overflow account over its maximum, resets at ${time}`,
+    },
+  ],
+  [
+    stop("gate_stop", { gate: "moon_phase" as never }),
+    { ru: "агент остановился", en: "agent stopped working" },
+  ],
+  [stop("gate_stop"), { ru: "агент остановился", en: "agent stopped working" }],
+  [
+    stop("account_removed"),
+    {
+      ru: "аккаунт убран из плана проекта",
+      en: "its account was taken out of the project's plan",
+    },
+  ],
+  [
+    stop("no_account", { until, goes_on: true }),
+    {
+      ru: `нет свободного аккаунта, adehq попробует снова после ${time}`,
+      en: `no free account, adehq will try again after ${time}`,
+    },
+  ],
+  [
+    stop("no_account", { goes_on: true }),
+    {
+      ru: "нет свободного аккаунта, adehq попробует снова",
+      en: "no free account, adehq will try again",
+    },
+  ],
+  [
+    stop("no_account", { wait_over: true }),
+    {
+      ru: "пауза закончилась, запустите агента снова",
+      en: "the wait is over, start the agent again",
+    },
+  ],
+];
+
+for (const language of languages)
+  test(`a stop that adehq made says why and what follows, ${language}`, () => {
+    setLanguage(language);
+    flush();
+    const time = catalogs[language].team.at(until);
+    for (const [why, words] of ownStops(time)) {
+      expect(stopWords(why, now), JSON.stringify(why)).toBe(words[language]);
+      expect(stopTone(why), JSON.stringify(why)).toBe(
+        why.goes_on ? "warn" : "danger",
+      );
+    }
+  });

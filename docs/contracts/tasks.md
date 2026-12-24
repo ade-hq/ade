@@ -1796,9 +1796,12 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | `turn_ended` | «ход закончен, задача не сдана» | "turn ended, the task is not handed in" |
 | `exited`; with `goes_on` | «агент завершился, задача не сдана»; «агент завершился, adehq запустит его снова» | "the agent has exited, the task is not handed in"; "the agent has exited, adehq will start it again" |
 | `needs_answer`, `needs_approval` | «ждёт вашего ответа», «ждёт вашего разрешения» | "waits for your answer", "waits for your permission" |
-| `at_limit`; with `goes_on`; without a known time | «лимит исчерпан до {time}»; «лимит исчерпан, продолжит сам после {time}»; «лимит исчерпан» | "limit used up until {time}"; "limit used up, goes on by itself after {time}"; "limit used up" |
+| `at_limit` with a time; with `goes_on` and a time, and without one; with neither | «лимит исчерпан до {time}»; «лимит исчерпан, продолжит сам после {time}», «лимит исчерпан, продолжит сам после сброса»; «лимит исчерпан» | "limit used up until {time}"; "limit used up, goes on by itself after {time}", "limit used up, goes on by itself after the reset"; "limit used up" |
 | `limit_reset` | «лимит сброшен, но агент не продолжил» | "the limit has reset, but the agent did not go on" |
-| `no_account`; with `until` | «лимит исчерпан, другого аккаунта нет»; «нет свободного аккаунта до {time}» | "limit used up, no other account"; "no free account until {time}" |
+| `no_account`; with `until`; with `goes_on` and a time, and without one; with `wait_over` | «лимит исчерпан, другого аккаунта нет»; «нет свободного аккаунта до {time}»; «нет свободного аккаунта, adehq попробует снова после {time}», «нет свободного аккаунта, adehq попробует снова»; «пауза закончилась, запустите агента снова» | "limit used up, no other account"; "no free account until {time}"; "no free account, adehq will try again after {time}", "no free account, adehq will try again"; "the wait is over, start the agent again" |
+| `gate_stop`, by `gate`: `ceiling`; both shares; `overflow_maximum` | «достигнут потолок подписки»; «проект израсходовал свою долю аккаунта»; «превышен порог резервного аккаунта» | "subscription ceiling reached"; "the project used up its share of the account"; "overflow account over its maximum" |
+| behind each of these three: a time; `goes_on` and a time; `goes_on` alone | «…, сброс в {time}»; «…, продолжит сам после {time}»; «…, продолжит сам после сброса» | "…, resets at {time}"; "…, goes on by itself after {time}"; "…, goes on by itself after the reset" |
+| `account_removed` | «аккаунт убран из плана проекта» | "its account was taken out of the project's plan" |
 | `resumed_idle` | «сессия возобновлена, но агент не продолжил» | "session resumed, but the agent did not go on" |
 | `start_unconfirmed` | «запуск не подтверждён» | "start not confirmed" |
 | `signed_out` | «нужно снова войти в аккаунт» | "the account needs a new sign-in" |
