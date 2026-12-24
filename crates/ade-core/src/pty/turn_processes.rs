@@ -56,7 +56,7 @@ impl Running {
         self.turn_processes.before.get_or_init(|| {
             // A list that is not whole still has the client itself; an empty one saw nothing.
             let members = begins.then(|| self.tree.members().ok()).flatten()?;
-            members.complete.then_some(members.processes)
+            (members.complete || !members.processes.is_empty()).then_some(members.processes)
         });
     }
 

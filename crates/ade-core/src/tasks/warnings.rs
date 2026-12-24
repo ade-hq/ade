@@ -105,7 +105,7 @@ impl Repeats {
 impl Calls {
     /// The next turn begins with nothing.
     fn turn_over(&mut self) {
-        if self.made.len() > 1_000_000 {
+        if !self.made.is_empty() || !self.running.is_empty() {
             *self = Self {
                 turn: self.turn + 1,
                 ..Self::default()
@@ -130,9 +130,10 @@ impl Calls {
         let Some(digest) = call.digest else {
             return;
         };
+        self.made.retain(|made, _| *made == digest);
         let (count, since) = self.made.entry(digest).or_insert((0, call.at));
         *count += 1;
-        if *count >= REPEATED && untold && self.reached.is_none() {
+        if *count >= REPEATED && untold {
             self.reached = Some(Repeats {
                 turn: self.turn,
                 count: *count,
@@ -220,6 +221,9 @@ impl Registry {
     pub(crate) fn report(&self, report: &ReportArgs, at: Millis) {
         self.tab(&report.terminal_id, report.generation, |tab| {
             if let Some(status) = Status::read(report) {
+                if tab.status.as_ref() == Some(&status) {
+                    return;
+                }
                 tab.status = Some(status);
             }
             tab.life = tab.life.max(Some(at));
@@ -295,7 +299,7 @@ impl Registry {
             match refused {
                 Ok(()) => {
                     for one in &mut tab.refused {
-                        if order || one.op == op || !one.op.is_empty() {
+                        if order {
                             one.row = 0;
                         }
                     }
@@ -322,8 +326,8 @@ impl Registry {
         self.tab(tab.0, tab.1, |tab| {
             let reached = tab.refused.iter().filter_map(|one| one.reached.as_ref());
             reached
-                .filter(|case| case.at >= started)
-                .find(|case| tab.said(assignment, &case.case()).is_none())
+                .filter(|case| case.at >= started || case.count > 0)
+                .find(|case| case.count > 0 || tab.said(assignment, &case.case()).is_none())
                 .cloned()
         })?
     }
@@ -338,9 +342,6 @@ impl Registry {
     ) -> Option<bool> {
         self.tab(tab.0, tab.1, |tab| {
             let told = tab.said(assignment, case)?;
-            if matches!(case, Case::Silent(_)) {
-                return None;
-            }
             Some(!std::mem::replace(&mut tab.told[told].stands, true))
         })?
     }
@@ -397,7 +398,7 @@ impl Registry {
         {
             return Vec::new();
         }
-        let told = tabs.remove(terminal).map(|tab| tab.told);
+        let told = tabs.get_mut(terminal).map(|_| Vec::<Told>::new());
         let mut tasks: Vec<_> = told
             .into_iter()
             .flatten()
@@ -444,7 +445,7 @@ impl Tab {
         let known = self
             .refused
             .iter()
-            .position(|one| one.op == op && one.reason == reason);
+            .position(|one| one.op == op);
         let known = known.unwrap_or_else(|| {
             self.refused.push(Refused {
                 op: op.into(),
@@ -464,7 +465,7 @@ impl Tab {
         one.row += 1;
         one.all += 1;
         let in_a_row = one.row >= REFUSED_IN_A_ROW;
-        if untold && one.reached.is_none() && (in_a_row || one.all >= REFUSED_IN_ALL) {
+        if untold && in_a_row {
             one.reached = Some(Refusals {
                 op: op.into(),
                 reason: reason.into(),

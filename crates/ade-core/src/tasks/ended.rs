@@ -334,7 +334,7 @@ impl Look<'_> {
         let turn = &self.adapter.turn;
         if self.activity.waiting
             || turn.own_work() == OwnWork::GoesOn
-            || matches!(self.left, Some(Left::Work | Left::Unread))
+            || matches!(self.left, Some(Left::Work))
         {
             return Ok(None);
         }

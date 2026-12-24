@@ -161,7 +161,7 @@ pub(super) fn lines(
     let mut position = from;
     while position - from < bytes {
         let (consumed, kept) = read_line(&mut reader, &mut line, options)?;
-        if consumed == 0 || kept && line.last() != Some(&b'\n') {
+        if consumed == 0 {
             return Ok((position, false));
         }
         if kept {

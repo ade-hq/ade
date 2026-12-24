@@ -213,7 +213,7 @@ impl Turn {
         self.named
             .tasks
             .iter()
-            .filter(|task| task.kind == TaskKind::EventWait)
+            .filter(|task| task.kind == TaskKind::Command)
             .map(|task| task.since)
             .min()
     }

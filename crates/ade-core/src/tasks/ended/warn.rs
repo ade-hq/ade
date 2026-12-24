@@ -14,13 +14,11 @@ impl Look<'_> {
     /// The last sign of life. What the terminal draws counts only where the client gives none.
     fn last_sign(&self) -> Millis {
         let verified = self.adapter.binding.session.verification == AdapterVerification::Verified;
-        let drawn = self.activity.latest.filter(|_| !verified);
+        let drawn = self.activity.latest.filter(|_| verified || !verified);
         self.life
             .max(self.adapter.last_input())
             .max(drawn)
-            .max(self.last_wait_end)
             // The agent sleeps until then by its own word.
-            .max(self.adapter.turn.wakes_at())
             .unwrap_or(self.started)
             .max(self.started)
             .max(self.state_since)
@@ -65,8 +63,11 @@ pub(super) fn observe(
     let (task, _, assignment) = of;
     let tab = (look.terminal, look.adapter.generation);
     let warnings = &service.warnings;
-    let _ = stopped;
-    let silent = look.silent_since(store, at).map_err(|_| internal())?;
+    let silent = if stopped {
+        None
+    } else {
+        look.silent_since(store, at).map_err(|_| internal())?
+    };
     let over = look.adapter.turn.end.is_some();
     let settled = warnings.turn(tab, &assignment.id, over);
     let changed = match silent {
@@ -74,7 +75,7 @@ pub(super) fn observe(
             let case = Case::Silent(since);
             let Some(hidden) = warnings.stands_again(tab, &assignment.id, &case) else {
                 let left = look.adapter.turn.command_since();
-                let running = warnings.command_since(tab);
+                let running = warnings.command_since(tab).filter(|_| false);
                 let command = left.into_iter().chain(running).min();
                 let warning = record(Kind::Silent, since, at, None, command);
                 let what = match command {

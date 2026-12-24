@@ -2355,8 +2355,7 @@ fn update_adapter(
         .expect("OpenCode monitor poisoned")
         .as_ref()
         .and_then(crate::agents::opencode::monitor::Monitor::worked);
-    let _ = written;
-    if let Some(at) = answered.max(worked) {
+    if let Some(at) = written.max(answered).max(worked) {
         service.warnings.alive(&session.id, process.generation, at);
     }
     if let Some(size) = grown.filter(|size| *size == 0 || adapter.profile.current()) {

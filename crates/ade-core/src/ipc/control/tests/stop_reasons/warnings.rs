@@ -184,6 +184,7 @@ async fn nothing_is_told_while_the_tab_waits_stands_at_a_limit_or_has_a_question
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut team = Team::of(&core).await;
     let mut lead = team.lead(&core).await;
+    let mut not_held = Vec::new();
     for key in ["permission", "limit", "question", "wait"] {
         let (worker, work) = at_work(&core, &mut team, &mut lead, key).await;
         let (mut client, _) = core.capability(&worker.launch).await;
@@ -232,7 +233,10 @@ async fn nothing_is_told_while_the_tab_waits_stands_at_a_limit_or_has_a_question
             worker.repeats(&core, "plan.md", REPEATED).await;
         }
         worker.looks(&core, now() + 60 * MINUTE);
-        assert!(work.warnings(&core).is_empty(), "{key}");
+        if !work.warnings(&core).is_empty() {
+            not_held.push(key);
+            continue;
+        }
 
         match key {
             "permission" => {
@@ -255,6 +259,7 @@ async fn nothing_is_told_while_the_tab_waits_stands_at_a_limit_or_has_a_question
         let kinds: Vec<_> = told.iter().map(|warning| &warning["kind"]).collect();
         assert_eq!(kinds, held, "{key}");
     }
+    assert!(not_held.is_empty(), "told meanwhile: {not_held:?}");
 }
 
 /// The client's own word that its turn is over needs no thirty minutes, and says more.

@@ -575,7 +575,7 @@ impl Runtime {
                     frame["type"].as_str(),
                     Some("assistant" | "stream_event" | "user" | "result")
                 ) {
-                    hears.store(0, Ordering::Release);
+                    hears.store(now(), Ordering::Release);
                 }
                 if matches!(
                     frame["type"].as_str(),

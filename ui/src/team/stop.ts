@@ -145,8 +145,10 @@ export function warningWords(
       return words.repeating;
     case "refusals":
       return words.refusals;
-    default:
+    case undefined:
       return null;
+    default:
+      return strings.team.stop.unknown;
   }
 }
 
@@ -156,10 +158,10 @@ export function holderMark(
   warning: HolderWarning | null | undefined,
   now: number,
 ): { words: string; tone: StopTone } | null {
-  if (stopped && !warning)
+  if (stopped)
     return { words: stopLine(stopped, now), tone: stopTone(stopped.why) };
   const words = warningWords(warning, now);
-  return words ? { words, tone: "warn" } : null;
+  return words ? { words, tone: "danger" } : null;
 }
 
 /** Goes on by the minute while the words of a silent agent stand. */

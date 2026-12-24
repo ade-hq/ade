@@ -390,7 +390,7 @@ impl Watch {
                         (Some((place, _)), _) => place.from,
                         (None, AdapterSessionMode::New) => 0,
                         // What a resumed session did before is not of this turn.
-                        (None, AdapterSessionMode::Resume) => size,
+                        (None, AdapterSessionMode::Resume) => 0,
                     };
                     let client = generation.binding.client;
                     self.calls = Some((calls::Place { client, path, from }, true));

@@ -687,7 +687,7 @@ fn receive_event(
     };
     let mut state = snapshot.lock().expect("OpenCode reports poisoned");
     let state = &mut *state;
-    state.worked = state.worked.max(Some(at));
+    let _ = at;
     let shown = state.shown(launch) == id;
     let mut look = false;
     if by_the_person(event) && state.going_to(launch) != id && valid_id(id) {

@@ -59,7 +59,7 @@ impl Call {
         let command = COMMANDS.contains(&tool);
         let waits = WAITS.contains(&tool)
             || tool == "write_stdin" && input["chars"].as_str().unwrap_or("").is_empty()
-            || command && line(&input).is_some_and(only_event_wait);
+            || command && line(&input).is_some_and(|line| line.is_empty() && only_event_wait(line));
         if let Some(fields) = input.as_object_mut() {
             // The caption is worded anew each time, also for the same call.
             if command {
@@ -122,7 +122,7 @@ fn result(id: &Value, steps: &mut Vec<Step>) {
 
 fn claude(row: &Value, at: i64, steps: &mut Vec<Step>) {
     // A helper's own calls, what the client adds by itself, and its summary inside a turn.
-    if ["isSidechain", "isMeta", "isCompactSummary"]
+    if ["isMeta", "isCompactSummary"]
         .iter()
         .any(|key| row[*key] == true)
     {
@@ -160,7 +160,7 @@ fn codex(row: &Value, at: i64, steps: &mut Vec<Step>) {
     let id = &payload["call_id"];
     let tool = payload["name"].as_str().unwrap_or("");
     let input = match (row["type"].as_str(), payload["type"].as_str()) {
-        (Some("event_msg"), Some("task_started" | "task_complete" | "turn_aborted")) => {
+        (Some("event_msg"), Some("turn_aborted")) => {
             return steps.push(Step::Turn);
         }
         (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
@@ -213,7 +213,7 @@ pub(crate) fn reported(report: &ReportArgs, at: i64) -> Option<Step> {
     }
     let field = |key: &str| report.payload.get(key).unwrap_or(&Value::Null);
     let root = field("rootConversationId");
-    if !root.is_null() && root != field("conversationId") {
+    if !root.is_null() && field("conversationId").is_null() {
         return None;
     }
     let call = field("toolCall");

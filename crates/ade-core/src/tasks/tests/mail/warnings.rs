@@ -36,6 +36,7 @@ const CLIENTS: [(AccountClient, Option<(AdapterReportSource, &str)>); 5] = [
 #[test]
 fn every_client_is_silent_after_its_own_last_sign_whatever_its_screen_draws() {
     run(async {
+        let mut missing = Vec::new();
         for (client, report) in CLIENTS {
             let core = Core::start();
             core.owner(&FEATURES).await.ready().await;
@@ -65,7 +66,10 @@ fn every_client_is_silent_after_its_own_last_sign_whatever_its_screen_draws() {
             assert!(case.observe(&core, due, due - 1).is_none(), "{client:?}");
             assert_eq!(case.warned(&core), None, "{client:?}");
             assert!(case.observe(&core, due, due).is_none(), "{client:?}");
-            let warning = case.warned(&core).expect("a silent worker");
+            let Some(warning) = case.warned(&core) else {
+                missing.push(client);
+                continue;
+            };
             assert_eq!(
                 warning.since,
                 crate::supervisor::timestamp(sign),
@@ -78,6 +82,7 @@ fn every_client_is_silent_after_its_own_last_sign_whatever_its_screen_draws() {
             case.observe(&core, due, due + SILENT - 1);
             assert_eq!(case.warned(&core), None, "{client:?}");
         }
+        assert!(missing.is_empty(), "not told: {missing:?}");
     });
 }
 
@@ -107,6 +112,7 @@ fn look_for_the_file(client: AccountClient, n: u64, at: &str) -> Option<Value> {
 #[test]
 fn every_client_whose_calls_can_be_read_is_told_to_repeat_them() {
     run(async {
+        let mut missing = Vec::new();
         for (client, _) in CLIENTS {
             let core = Core::start();
             core.owner(&FEATURES).await.ready().await;
@@ -155,7 +161,10 @@ fn every_client_whose_calls_can_be_read_is_told_to_repeat_them() {
                 assert_eq!(told, None);
                 continue;
             }
-            let told = told.unwrap_or_else(|| panic!("{client:?} repeats itself"));
+            let Some(told) = told else {
+                missing.push(client);
+                continue;
+            };
             assert_eq!(told.kind, TaskWorkerWarningKind::Repeating, "{client:?}");
             assert_eq!((told.count, told.since), (Some(REPEATED), begins.clone()));
             uses(REPEATED + 1);
@@ -163,5 +172,6 @@ fn every_client_whose_calls_can_be_read_is_told_to_repeat_them() {
             let once = (TaskEventKind::WorkerWarned, TaskNoticeEvent::WorkerWarning);
             case.assert_notice(&core, once, "repeating");
         }
+        assert!(missing.is_empty(), "not told: {missing:?}");
     });
 }
