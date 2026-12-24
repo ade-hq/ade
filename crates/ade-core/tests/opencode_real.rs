@@ -407,6 +407,45 @@ fn screen(platform: &Platform, tab: &Value) -> Vec<String> {
     screen.rows(0, cols.get()).collect()
 }
 
+/// What the core keeps of a tab's output: every byte since its start, also what the program has
+/// drawn over since. It is what a window gets that has seen nothing yet (core-ipc 5.2).
+fn kept_output(platform: &Platform, tab: &Value) -> String {
+    let mut link = Link::open(platform).unwrap();
+    let args = json!({
+        "terminal_id": tab["id"], "mode": "view",
+        "resume": {"epoch": tab["output_epoch"], "seq": 0},
+    });
+    let request = link.request("terminal.attach", args, None);
+    let stream = &mut link.stream;
+    let bytes = link.runtime.block_on(async {
+        timeout(IPC_BOUND, async {
+            send_frame(stream, &request).await;
+            let mut head: Option<usize> = None;
+            let mut bytes: Vec<u8> = Vec::new();
+            while head.is_none_or(|head| bytes.len() < head) {
+                let (kind, body) = next_frame(stream).await;
+                // Behind 16 bytes of header (core-ipc 2.5): 1 is output.
+                if kind != 0 {
+                    assert_eq!(body[0], 1, "the output itself and no snapshot");
+                    bytes.extend_from_slice(&body[16..]);
+                    continue;
+                }
+                let frame: Value = serde_json::from_slice(&body).unwrap();
+                assert_ne!(frame["ok"], false, "terminal.attach: {frame}");
+                if frame["t"] == "res" {
+                    assert_eq!(frame["result"]["mode_used"], "replay", "{frame}");
+                    let end = frame["result"]["seq_head"].as_u64().unwrap();
+                    head = Some(usize::try_from(end).unwrap());
+                }
+            }
+            bytes
+        })
+        .await
+        .expect("bounded local IPC")
+    });
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// How often the screen of the project's tab has `text`.
 fn shown(platform: &Platform, link: &mut Link, project: &Project, text: &str) -> usize {
     let tab = project.tab(link);
@@ -1346,7 +1385,8 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
     link.read("agent.usage", usage_args(&project.id));
     link.read("account.list", json!({}));
     link.read("usage.limits", json!({}));
-    let shell = json!({"program": "/bin/sh", "args": ["-c", "echo ready to read; exec cat"]});
+    let script = "printf 'drawn over\\r'; echo ready to read; exec cat";
+    let shell = json!({"program": "/bin/sh", "args": ["-c", script]});
     link.write(
         "terminal.create",
         json!({"cwd": {"kind": "project", "project_id": project.id}, "shell": shell}),
@@ -1359,6 +1399,12 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
     wait("the words that were typed", &mut || {
         shown(&core.platform, &mut link, &project, "typed words") == 2
     });
+    // What is no longer on the screen is still in what the core keeps.
+    let kept = kept_output(&core.platform, &project.tab(&mut link));
+    for words in ["drawn over", "ready to read", "typed words"] {
+        assert!(kept.contains(words), "{words} in {kept:?}");
+    }
+    assert_eq!(shown(&core.platform, &mut link, &project, "drawn over"), 0);
 }
 
 #[test]
@@ -2074,11 +2120,19 @@ fn a_key_typed_in_the_sign_in_tab_sets_up_an_account_that_stays_metered() {
 
     // Who has the key. A failure names the place and never prints the key.
     let ended = bench.terminal(tab);
+    let kept = kept_output(&bench.core.platform, &ended);
+    for asked in ["Select integration", "Enter your Cerebras API key"] {
+        assert!(kept.contains(asked), "the tab keeps {asked}");
+    }
     for (place, text) in [
         ("account.list", accounts.to_string()),
         ("usage.limits", limits.to_string()),
         ("terminal.list", ended.to_string()),
-        ("the tab", screen(&bench.core.platform, &ended).join("\n")),
+        ("what the tab keeps", kept),
+        (
+            "the screen",
+            screen(&bench.core.platform, &ended).join("\n"),
+        ),
     ] {
         assert!(!has_the_key(&text), "{place} has the key");
     }
