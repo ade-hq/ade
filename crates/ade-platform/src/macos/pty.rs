@@ -186,7 +186,7 @@ fn open_terminal(
     });
     let control = Arc::new(Control {
         shared: shared.clone(),
-        commands,
+        commands: Mutex::new(Some(commands)),
     });
     let child = PtyChild {
         control: Box::new(ControlHandle(control.clone())),
@@ -423,7 +423,9 @@ enum ControlCommand {
 
 struct Control {
     shared: Arc<Shared>,
-    commands: Mailbox<ControlCommand>,
+    /// Gone with the close, its last command, so that a closed terminal whose tree the core keeps
+    /// holds no descriptor (platform.md 1.5.1).
+    commands: Mutex<Option<Mailbox<ControlCommand>>>,
 }
 
 impl Control {
@@ -433,7 +435,9 @@ impl Control {
             terminal.state = TerminalState::Closing;
             terminal.master.take();
             terminal.cancel_input.take();
-            if self.commands.send(ControlCommand::Close(grace)).is_err() {
+            let commands = self.commands.lock().unwrap().take();
+            if commands.is_none_or(|commands| commands.send(ControlCommand::Close(grace)).is_err())
+            {
                 terminal.state = TerminalState::Closed;
                 self.shared.stopped.finish(Err(PlatformError::Closed {
                     what: "PTY control thread",
@@ -483,12 +487,17 @@ impl PtyControl for ControlHandle {
             if terminal.state != TerminalState::Open {
                 return Err(PlatformError::Closed { what: "terminal" });
             }
-            self.0
-                .commands
-                .send(ControlCommand::Resize(resize.clone()))
-                .map_err(|_| PlatformError::Closed {
+            let commands = self.0.commands.lock().unwrap();
+            let sent = commands.as_ref().is_some_and(|commands| {
+                commands
+                    .send(ControlCommand::Resize(resize.clone()))
+                    .is_ok()
+            });
+            if !sent {
+                return Err(PlatformError::Closed {
                     what: "PTY control thread",
-                })?;
+                });
+            }
         }
         resize.wait()
     }

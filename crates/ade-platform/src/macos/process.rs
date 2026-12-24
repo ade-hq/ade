@@ -90,7 +90,7 @@ impl Host {
             tty,
             lineage: Mutex::new(Lineage::of_root(pid, info.started)),
             variables: terminal_variables(&spec.env),
-            watch,
+            watch: Mutex::new(watch),
             child: Mutex::new(child),
             status: Mutex::new(None),
             exited: Condvar::new(),
@@ -159,7 +159,9 @@ pub(super) struct Tree {
     lineage: Mutex<Lineage>,
     /// Both of `TERMINAL_VARIABLES` with their values, when the launch set them.
     variables: Option<Vec<(OsString, OsString)>>,
-    watch: Option<ExitWatch>,
+    /// `None` once the root is reaped, or when it ended before it could be registered: the core
+    /// keeps an ended tree, and a kept tree holds no descriptor (platform.md 1.5.1).
+    watch: Mutex<Option<ExitWatch>>,
     child: Mutex<Child>,
     status: Mutex<Option<ExitStatus>>,
     exited: Condvar,
@@ -467,6 +469,7 @@ impl Tree {
             Err(_) => ExitStatus::Unknown,
         };
         *self.status.lock().unwrap() = Some(status.clone());
+        *self.watch.lock().unwrap() = None;
         self.exited.notify_all();
         self.emit(Stage::Exit(status));
     }
@@ -474,14 +477,13 @@ impl Tree {
     pub(super) fn wait_activity(&self, wake: RawFd, timeout: Option<Duration>) -> io::Result<()> {
         if self.try_status().is_none() {
             let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
-            match &self.watch {
-                Some(watch) => {
-                    if watch.wait(wake, timeout)? {
-                        self.reap(deadline);
-                    }
-                }
+            let ended = match &*self.watch.lock().unwrap() {
+                Some(watch) => watch.wait(wake, timeout)?,
                 // Registration lost a race with an exit. Only this thread can reap the child.
-                None => self.reap(deadline),
+                None => true,
+            };
+            if ended {
+                self.reap(deadline);
             }
         } else if wake >= 0 {
             poll(&mut [poll_fd(wake, libc::POLLIN)], timeout)?;
@@ -858,14 +860,17 @@ impl StopStatus {
 }
 
 struct PipeStop {
-    commands: Mailbox<(Signal, Duration)>,
+    /// Gone with the one command it carries, so that a stopped tree the core keeps holds no
+    /// descriptor (platform.md 1.5.1).
+    commands: Mutex<Option<Mailbox<(Signal, Duration)>>>,
     status: Arc<StopStatus>,
 }
 
 impl PipeStop {
     fn request(&self, signal: Signal, grace: Duration) {
         self.status.request(|| {
-            if self.commands.send((signal, grace)).is_err() {
+            let commands = self.commands.lock().unwrap().take();
+            if commands.is_none_or(|commands| commands.send((signal, grace)).is_err()) {
                 self.status.finish(Err(PlatformError::Closed {
                     what: "process control",
                 }));
@@ -935,7 +940,7 @@ impl ProcessSupervisor for Host {
                     tree: Box::new(ProcessHandle {
                         tree: tree.clone(),
                         stop: Arc::new(PipeStop {
-                            commands,
+                            commands: Mutex::new(Some(commands)),
                             status: status.clone(),
                         }),
                     }),
