@@ -356,9 +356,12 @@ function createCleanup(props: CleanupProps) {
     /** Why the folder stays, and first what the last removal said of it. */
     why({ worktree: { id }, folder }: Row): string[] {
       const known = plan();
+      const left = refused().get(id);
       return [
         ...new Set([
-          ...(refused().get(id) ?? []),
+          // One that was cut off says so in its own words.
+          ...(left && !folder.partly_removed ? [text.notRemoved] : []),
+          ...(left ?? []),
           ...(known ? reasonLines(folder, known, names) : []),
         ]),
       ];

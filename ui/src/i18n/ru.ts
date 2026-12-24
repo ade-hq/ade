@@ -664,6 +664,7 @@ export const ru: typeof en = {
           `Убрано: ${numbers.format(count)}.${size ? ` Освободилось ${size}.` : ""}`,
         kept: (count: number) =>
           `Не убрано: ${numbers.format(count)}. Причина указана у каждой папки.`,
+        notRemoved: "Не удалось убрать.",
         finish: "Закончить удаление",
         off: "Уборка выключена в настройках",
         pin: "Не убирать эту папку",

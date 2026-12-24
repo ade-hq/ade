@@ -662,6 +662,7 @@ export const en = {
           `Removed: ${numbers.format(count)}.${size ? ` ${size} freed.` : ""}`,
         kept: (count: number) =>
           `Not removed: ${numbers.format(count)}. Each folder says why.`,
+        notRemoved: "Could not be removed.",
         finish: "Finish the removal",
         off: "Cleanup is off in Settings",
         pin: "Do not remove this folder",

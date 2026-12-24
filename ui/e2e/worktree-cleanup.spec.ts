@@ -1266,6 +1266,7 @@ function letStay(setup: ReturnType<typeof fixture>, count: number) {
   }
 }
 
+const notRemoved = { ru: "Не удалось убрать.", en: "Could not be removed." };
 const stays = (page: Page) => group(page, "stays");
 const stayRows = (page: Page) => stays(page).getByRole("listitem");
 /** The heading's button, by the words and the number that are read out. */
@@ -1367,7 +1368,10 @@ for (const width of [390, 1024, 1200, 1440])
         await expect(heading).toHaveAttribute("aria-expanded", "false");
         await expect(stayRows(page)).toHaveCount(1);
         await expect(listed(page, "mail-receipts")).toBeVisible();
-        await expect(listed(page, "mail-receipts")).toContainText(say.newFile);
+        await expect(listed(page, "mail-receipts").locator("p")).toHaveText([
+          notRemoved[language],
+          say.newFile,
+        ]);
         await frame(page, info, "failed");
 
         await press(heading);
