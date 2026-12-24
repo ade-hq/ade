@@ -327,6 +327,27 @@ fn a_check_that_cannot_be_done_leaves_the_account_to_the_press() {
     assert_eq!(healed.account.limits, row.account.limits);
 }
 
+/// The answer of a slow check was compared with the person recorded when it began.
+#[test]
+fn a_person_recorded_during_the_check_is_not_overwritten_by_it() {
+    let world = World::new();
+    let mut row = world.account();
+    row.file_id = number("another-disk:former-folder");
+    world.put(&row);
+    let mut newer = row.clone();
+    newer.account.sign_in.identity = Some("somebody-else@example.invalid".into());
+
+    let mut recorded = None;
+    let answer = world.service.rebind_home(&row, None, |_| {
+        world.put(&newer);
+        recorded = Some(kept(&world.stored(&row)));
+        true
+    });
+    assert!(answer.unwrap().unwrap().account.home.changed);
+    assert_eq!(world.runs(), 1);
+    assert_eq!(Some(kept(&world.stored(&row))), recorded);
+}
+
 #[test]
 fn a_folder_on_a_disk_that_is_mounted_late_is_missing_and_then_heals() {
     let world = World::new();

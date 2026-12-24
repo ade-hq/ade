@@ -282,12 +282,16 @@ impl Service {
         if row.account.kind != snapshot.account.kind
             || row.canonical != registered.canonical
             || !row.file_id.same_object(&registered.file_id)
-            // What the row says was observed in the former folder.
-            || !rebinds
-                && match &row.account.sign_in.checked_at {
+            || if rebinds {
+                // The row's times tell of the former folder. But a person recorded meanwhile is
+                // not the one this answer was compared with.
+                row.account.sign_in.identity != registered.account.sign_in.identity
+            } else {
+                match &row.account.sign_in.checked_at {
                     Some(checked) => sign_in.checked_at.as_ref().is_some_and(|at| checked >= at),
                     None => row.updated_at != snapshot.updated_at,
                 }
+            }
         {
             return Ok(Some(AccountResult {
                 account: self.account_view(row),

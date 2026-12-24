@@ -1024,13 +1024,15 @@ impl Service {
         canonical: &CanonicalPath,
         binding: std::result::Result<(), HomeBindingError>,
     ) {
-        if binding == Err(HomeBindingError::Retired) {
-            account.home.state = HomeState::Missing;
-            return;
-        }
-        account.home.state = home_state(canonical.as_path());
-        account.home.changed =
-            account.home.state == HomeState::Ok && binding == Err(HomeBindingError::Replaced);
+        // The registered path counts: behind a link it can lead to another folder, or nowhere,
+        // whether or not the former folder still stands.
+        account.home.state = match binding {
+            Err(HomeBindingError::Replaced) => HomeState::Ok,
+            Err(HomeBindingError::Retired | HomeBindingError::Missing) => HomeState::Missing,
+            Err(HomeBindingError::NotDirectory) => HomeState::NotADirectory,
+            Ok(()) | Err(HomeBindingError::Unreadable) => home_state(canonical.as_path()),
+        };
+        account.home.changed = binding == Err(HomeBindingError::Replaced);
         if account.home.changed {
             account.home.signed_in_as = self.other_person(&account.id, &account.home.path);
         }

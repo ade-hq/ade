@@ -328,3 +328,40 @@ fn a_folder_on_a_disk_that_is_mounted_later_is_missing_until_then() {
     ok(resolve(&mut fx, &account));
     assert_kept(&listed(&mut fx, &account), &account);
 }
+
+/// Registered through a link: the folder went to a new disk, the link was turned there, and the
+/// old disk is gone.
+#[test]
+fn a_folder_behind_a_turned_link_is_named_as_changed_and_taken_by_the_press() {
+    let mut fx = Fixture::new();
+    let person = Arc::new(Mutex::new(PERSON));
+    let codex = codex_of(&fx, &person);
+    let former = fx.dir("old-disk/codex-work");
+    let new = fx.dir("new-disk/codex-work");
+    let link = fx.home.join("disk");
+    ade_platform::fixture_fs::link_directory(former.parent().unwrap(), &link).unwrap();
+    let account = fx.register("codex", &link.join("codex-work"));
+    let before = codex.person();
+
+    // The path leads nowhere, although the former folder still stands.
+    remove_link(&link).unwrap();
+    assert_eq!(listed(&mut fx, &account)["home"]["state"], "missing");
+
+    ade_platform::fixture_fs::link_directory(new.parent().unwrap(), &link).unwrap();
+    fs::remove_dir_all(former.parent().unwrap()).unwrap();
+    let row = listed(&mut fx, &account);
+    assert_eq!(row["home"]["state"], "ok");
+    assert_eq!(row["home"]["changed"], true);
+    assert_eq!(limits_row(&fx)["home"], "changed");
+    let details = refusal(resolve(&mut fx, &account), "account_unusable");
+    assert_eq!(details["reason"], "home_changed");
+    assert_eq!(codex.person(), before);
+
+    let row = press(&mut fx, &account);
+    assert_kept(&row, &account);
+    assert_eq!(row["home"]["path"], account["home"]["path"]);
+    assert_eq!(codex.person(), before + 1);
+    let present = fx.core.client.paths.file_id(&new).unwrap();
+    assert_eq!(stored_number(&fx, &row), present.as_str());
+    ok(resolve(&mut fx, &row));
+}
