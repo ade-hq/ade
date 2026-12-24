@@ -158,6 +158,11 @@ export function SingleAgent(props: {
   };
   const waiting = () => roleTab()?.waits ?? null;
   const away = useAway();
+  /** The card's own «нет данных» says already that there is no connection. */
+  const refusal = () => {
+    const error = props.controls.operationError();
+    return !client() && notConnected(error) ? null : error;
+  };
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
   const owner = () => {
@@ -272,7 +277,7 @@ export function SingleAgent(props: {
               what={strings.terminal[props.controls.activity()]}
             />
           </Show>
-          <Show when={props.controls.operationError()}>
+          <Show when={refusal()}>
             {(error) => (
               <StartError
                 controls={props.controls}

@@ -523,12 +523,12 @@ for (const [language, width] of [
         await frame(page, info.outputPath("ade-658-held-ru-390.png"));
         // A press is answered at once, and its button stays.
         await start.click({ timeout: 5_000 });
-        await expect(card.getByRole("alert")).toContainText(
-          "Нет связи с ядром adehq",
-        );
+        // The words are the whole answer, without the error's own line.
+        const answer = card.getByRole("alert");
+        await expect(answer).toHaveText("Нет связи с ядром adehq");
         await expect(start).toBeEnabled();
         await expect(said).toContainText(known);
-        await card.getByRole("alert").scrollIntoViewIfNeeded();
+        await answer.scrollIntoViewIfNeeded();
         await frame(page, info.outputPath("ade-658-pressed-ru-390.png"));
 
         await page.clock.runFor(200);
@@ -538,6 +538,8 @@ for (const [language, width] of [
           text.unknown,
         ]);
         await expect(badge).toHaveText(text.away);
+        // «нет данных» says it in the same card now.
+        await expect(answer).toHaveCount(0);
         await frame(page, info.outputPath("ade-658-after-4s-ru-390.png"));
         await expect(strip).toBeVisible();
 
@@ -545,6 +547,7 @@ for (const [language, width] of [
         await again(page, "open");
         await expect(said).toContainText(known);
         await expect(badge).not.toHaveText(text.away);
+        await expect(answer).toHaveCount(0);
       });
 
     test("a page that connects anew keeps the rows of the list", async ({

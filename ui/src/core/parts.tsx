@@ -15,7 +15,8 @@ import {
   connectionProblem,
   type CoreActions,
 } from "../data/projects-source";
-import { CoreError } from "../ipc/client";
+import { notConnected } from "../data/start-reason";
+import { CoreError, type CoreClient } from "../ipc/client";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { describeError, type ErrorTexts } from "./errors";
@@ -85,7 +86,23 @@ export interface Action {
 export function createAction(core: CoreActions | undefined): Action {
   const [opId, setOpId] = createSignal<string | null>(null);
   const [running, setRunning] = createSignal(false);
-  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const [error, setError] = createSignal<{
+    cause: unknown;
+    /** What stood for the connection when there was none to ask. */
+    missed?: CoreClient | undefined;
+  } | null>(null);
+  // «Нет связи» is untrue once there is a connection again (ADE-658).
+  createEffect(
+    () => {
+      const failed = error();
+      if (!failed || !notConnected(failed.cause)) return false;
+      const now = core?.terminalClient();
+      return now !== undefined && now !== failed.missed;
+    },
+    (connected) => {
+      if (connected) setError(null);
+    },
+  );
   // A run started before the last `abandon` no longer touches the state.
   let generation = 0;
   return {
@@ -109,7 +126,11 @@ export function createAction(core: CoreActions | undefined): Action {
         });
         return true;
       } catch (cause) {
-        if (mine === generation) setError({ cause });
+        if (mine === generation)
+          setError({
+            cause,
+            missed: notConnected(cause) ? core?.terminalClient() : undefined,
+          });
         return false;
       } finally {
         if (mine === generation) setRunning(false);

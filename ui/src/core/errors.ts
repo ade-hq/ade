@@ -148,11 +148,9 @@ export function describeError(
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));
 
+  // Nobody was asked, so there are no words of the core's to add.
   if (notConnected(error))
-    return {
-      text: byCode("not_connected"),
-      detail: !plain && error instanceof Error ? error.message : null,
-    };
+    return { text: byCode("not_connected"), detail: null };
   if (plain) {
     const code =
       typeof error === "object" && error !== null && "code" in error
