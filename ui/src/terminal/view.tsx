@@ -34,7 +34,6 @@ import { selectRenderer, type TerminalRenderer } from "./renderer";
 import { useWideSigns } from "./sign-width";
 import { MIN_FONT_SIZE, wantedAtBase } from "./size";
 import { terminalTheme } from "./theme";
-import { handleTouch } from "./touch";
 import { wordMove } from "./word-keys";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
@@ -255,10 +254,7 @@ export function TerminalView(props: {
       // A fallback glyph wider than its cell is narrowed to it (WebGL only).
       rescaleOverlappingGlyphs: true,
       // A thinner scrollbar than xterm's 14 px; the fit reserves its width.
-      scrollbar: { width: 10 },
-      // Views never reply (core-ipc 5.5). Once a program asks to hear of colour
-      // changes, xterm would send one from every view on a new theme.
-      vtExtensions: { colorSchemeQuery: false },
+      overviewRuler: { width: 10 },
       // The scrollback is the core's terminal history from the attach result
       // (core-ipc 4.5.4, ADE-39); nothing is written before an attachment.
       disableStdin: true,
@@ -371,7 +367,7 @@ export function TerminalView(props: {
         // https://bugs.webkit.org/show_bug.cgi?id=324549
         const preserveDrawingBuffer =
           isTauri() && /Linux|Macintosh/.test(navigator.userAgent);
-        const gl = new WebglAddon({ preserveDrawingBuffer });
+        const gl = new WebglAddon(preserveDrawingBuffer);
         try {
           gl.onContextLoss(() => {
             gl.dispose();
@@ -593,14 +589,9 @@ export function TerminalView(props: {
         }
       }
     });
-    // A wheel or a finger moves this view's history at any time, but a program
-    // on the whole screen hears of it only while the view is attached to it.
-    const mayScroll = () =>
-      status() === "attached" || terminal.buffer.active.type === "normal";
-    terminal.attachCustomWheelEventHandler(mayScroll);
-    const endTouch = terminal.screenElement
-      ? handleTouch(terminal.screenElement, mayScroll)
-      : undefined;
+    terminal.attachCustomWheelEventHandler(
+      () => status() === "attached" || terminal.buffer.active.type === "normal",
+    );
     const resizeObserver = new ResizeObserver(scheduleFit);
     resizeObserver.observe(host);
     window.addEventListener("resize", scheduleFit);
@@ -618,7 +609,6 @@ export function TerminalView(props: {
       field.removeEventListener("pointerdown", onFocus, true);
       field.removeEventListener("mousedown", onFieldPress);
       host.removeEventListener("paste", onPaste, true);
-      endTouch?.();
       programCopies++;
       cancelAnimationFrame(resizeFrame);
       cancelAnimationFrame(actionsFrame);

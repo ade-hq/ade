@@ -229,7 +229,7 @@
 
 /* xterm's scrollbar (ADE-280): a rounded slider inset in its 10 px track; the
    slider's colours are the theme's, which xterm sets. */
-.terminal-mount .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
+.terminal-mount .xterm-scrollable-element > .scrollbar > .slider {
   box-sizing: border-box;
   border: 2px solid transparent;
   border-radius: 999px;
