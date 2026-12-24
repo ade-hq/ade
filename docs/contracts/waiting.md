@@ -151,7 +151,11 @@ OpenCode would take an empty answer to a question and any text that is no option
 
 `reject` therefore stays on the page while several requests are open, and the page says what may be left (6.3).
 
-**Limit: a message right after a refusal in OpenCode 2.5.1.** A message that reaches OpenCode within the first tenths of a second after a refusal can be taken and not worked on, also when the person refuses at the computer. It then stands in OpenCode's inbox until the next message, and the model gets both. In the probe 12 of 16 messages sent within 0.1 s stayed there, and none of 8 sent after 0.2 s or 1 s. 2.4.1 does not do it. The core sends none at that moment: a letter to an agent waits in its mailbox (tasks.md 3.3), and the only message that the core sends to OpenCode is the first one of a launch. What would answer and write in one step has to wait for the end of the turn.
+**Limit: a message right after a refusal in OpenCode 2.5.1.** A message that reaches OpenCode within the first tenths of a second after a refusal can be taken and not worked on, also when the person refuses at the computer. It then stands in OpenCode's inbox until the next message, and the model gets both. In the probe 12 of 16 messages sent within 0.1 s stayed there, and none of 8 sent after 0.2 s or 1 s. 2.4.1 does not do it.
+
+So the core sends no message to a session within one second after a refusal in it that it knows of, and one that is due then waits for the rest of that second. The core knows of a refusal from its own `agent.answer`, and from OpenCode's event `permission.replied` with `reply: "reject"`, which comes for a refusal at the computer too. An answer to another open question is no message and does not wait. Event: something is due for the agent just as its person refuses, and it lies unread until the next message.
+
+Today nothing can meet it: a letter to an agent waits in its mailbox (tasks.md 3.3), and the only message that the core sends to OpenCode is the first one of a launch. The rule is for the first path that sends one to a running session.
 
 ### 6.2 When a question has no buttons
 
