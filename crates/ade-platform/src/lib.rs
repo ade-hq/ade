@@ -58,7 +58,7 @@ pub use desktop::{
     place_qwen_window, system_language, system_scheme, webview_profile,
 };
 #[cfg(feature = "window")]
-pub use desktop::{on_toolkit_end, system_message};
+pub use desktop::{name_windows, on_toolkit_end, system_message};
 pub use desktop_log::record_desktop_failure;
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use file_revision::{

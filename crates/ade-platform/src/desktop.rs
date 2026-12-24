@@ -319,11 +319,15 @@ pub use crate::macos::message::system_message;
 #[cfg(all(target_os = "windows", feature = "window"))]
 pub use crate::windows::message::system_message;
 #[cfg(all(target_os = "linux", feature = "window"))]
-pub use message::{on_toolkit_end, system_message};
+pub use message::{name_windows, on_toolkit_end, system_message};
 
 /// Only GTK ends the process by itself; elsewhere a lost display is an error or a panic.
 #[cfg(all(not(target_os = "linux"), feature = "window"))]
 pub fn on_toolkit_end(_ended: impl Fn(&str) + Send + Sync + 'static) {}
+
+/// Only a Linux desktop finds a window's icon by the window's name.
+#[cfg(all(not(target_os = "linux"), feature = "window"))]
+pub fn name_windows() {}
 
 /// What a press on a notice opens: an address of ADE's interface, with the activation token the
 /// desktop gave for that press.
