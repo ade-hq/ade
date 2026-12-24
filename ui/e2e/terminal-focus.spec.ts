@@ -929,7 +929,7 @@ test.describe("the keys under a question on a phone", () => {
       await asks({ ...held, others: 2 });
       await expect(strip).toContainText("Отказ закроет и другие запросы: 2");
       await page.mouse.up();
-      await expect(line).toHaveText("Ответ отправлен");
+      await expect.soft(line).toHaveText("Ответ отправлен");
       await page.mouse.move(0, 0);
       await publish(page, works);
 

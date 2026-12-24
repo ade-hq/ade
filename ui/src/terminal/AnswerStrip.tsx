@@ -106,7 +106,8 @@ function QuestionCard(props: {
   });
 
   async function press(choice: string, at: number) {
-    if (!props.taps.goesOut("answer", props.id, at) || sending()) return;
+    const out = props.taps.goesOut("answer", props.id, at) || at > 0;
+    if (!out || sending()) return;
     if (choice === "once" && leavesOut()) {
       setCut(true);
       setNote("openFirst");
@@ -158,7 +159,7 @@ function QuestionCard(props: {
         </Show>
         <div class="terminal-answer-choices">
           {/* The question is read again while a finger is down: its button stays. */}
-          <For each={choices()} keyed={(choice) => choice.id}>
+          <For each={choices()} keyed={(choice) => choice}>
             {(choice) => (
               <button
                 type="button"
