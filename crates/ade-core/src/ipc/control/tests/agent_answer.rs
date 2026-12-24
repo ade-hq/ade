@@ -10,12 +10,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
-use super::{Client, Core, FEATURES, FakeContainment, ok};
+use super::{Client, Core, FEATURES, FakeContainment, ok, read_proof};
 use crate::{
     ipc::{Features, owner_principal, welcome_with},
     wire::common::{AuthScheme, Principal, PrincipalKind},
@@ -30,9 +30,10 @@ struct Standin {
     cwd: PathBuf,
     open: Mutex<Vec<Value>>,
     taken: Mutex<Vec<(String, Value)>>,
-    /// The next answer is dropped without a word.
+    /// The next answer is taken in and gets no word back.
     mute: AtomicBool,
-    events: Mutex<Vec<TcpStream>>,
+    /// Connections that stay open: the events, and an answer without a word.
+    kept: Mutex<Vec<TcpStream>>,
 }
 
 impl Standin {
@@ -44,7 +45,7 @@ impl Standin {
             open: Mutex::new(open),
             taken: Mutex::default(),
             mute: AtomicBool::new(false),
-            events: Mutex::default(),
+            kept: Mutex::default(),
         });
         let serves = Arc::clone(&standin);
         thread::spawn(move || {
@@ -85,7 +86,7 @@ impl Standin {
                 ready.len()
             );
             stream.write_all(response.as_bytes()).unwrap();
-            self.events.lock().unwrap().push(stream);
+            self.kept.lock().unwrap().push(stream);
             return;
         }
         let (status, data) = if let Some(id) = route
@@ -93,6 +94,7 @@ impl Standin {
             .and_then(|rest| rest.strip_suffix("/reply"))
         {
             if self.mute.swap(false, Ordering::SeqCst) {
+                self.kept.lock().unwrap().push(stream);
                 return;
             }
             if self.settle(id) {
@@ -141,6 +143,30 @@ impl Standin {
     }
 }
 
+/// Puts the tab on a stand-in with these requests open, and gives their ids.
+fn asks<const N: usize>(
+    core: &Core,
+    terminal: &str,
+    names: [&str; N],
+) -> (Arc<Standin>, [String; N]) {
+    let records: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/opencode/v2/pending.json"
+    ))
+    .unwrap();
+    let requests = names.map(|name| records[name].clone());
+    let ids = requests
+        .each_ref()
+        .map(|request| request["id"].as_str().unwrap().to_owned());
+    let cwd = core.root.path().canonicalize().unwrap();
+    let standin = Standin::start(cwd.clone(), requests.into());
+    crate::pty::tests_hook::follow_server(&core.service().pty, terminal, &standin.url, cwd);
+    (standin, ids)
+}
+
+fn press(terminal: &str, id: &str, choice: &str) -> Value {
+    json!({"terminal_id": terminal, "id": id, "choice": choice})
+}
+
 /// The question once it is the wanted one, by the id of its wait.
 async fn until(window: &mut Client, terminal: &str, wanted: Option<&str>) -> Value {
     let args = json!({"terminal_id": terminal});
@@ -180,16 +206,8 @@ async fn one_press_answers_the_shown_question_once() {
     let (mut other, _) = core.hello(core.owner_pid, None, &wanted).await;
     until(&mut window, &terminal, None).await;
 
-    let records: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/opencode/v2/pending.json"
-    ))
-    .unwrap();
-    let requests = ["required", "read"].map(|name| records[name].clone());
-    let [first, second] = [0, 1].map(|index| requests[index]["id"].as_str().unwrap().to_owned());
+    let (standin, [first, second]) = asks(&core, &terminal, ["required", "read"]);
     let [shown, next] = [&first, &second].map(|id| format!("permission:1:{id}"));
-    let cwd = core.root.path().canonicalize().unwrap();
-    let standin = Standin::start(cwd.clone(), requests.to_vec());
-    crate::pty::tests_hook::follow_server(&core.service().pty, &terminal, &standin.url, cwd);
 
     let question = until(&mut window, &terminal, Some(&shown)).await;
     assert_eq!(
@@ -199,8 +217,7 @@ async fn one_press_answers_the_shown_question_once() {
             "others": 1, "choices": [{"id": "once"}, {"id": "reject"}],
         })
     );
-    let press =
-        |id: &str, choice: &str| json!({"terminal_id": terminal, "id": id, "choice": choice});
+    let press = |id: &str, choice: &str| press(&terminal, id, choice);
     // Neither is sent: a choice it does not have, and a question it does not show.
     let answer = window.req("agent.answer", press(&shown, "option_1")).await;
     assert_eq!(answer["error"]["code"], "invalid_argument", "{answer}");
@@ -210,11 +227,15 @@ async fn one_press_answers_the_shown_question_once() {
         assert_eq!(answer["error"]["details"]["reason"], "question_answered");
     };
     settled(&answer);
-    // Without a word from the server the question stays, and the same press can be made again.
+    // The server takes the answer in and says nothing. The core gives up by itself, the question
+    // stays, and the same press can be made again.
     standin.mute.store(true, Ordering::SeqCst);
+    let pressed = Instant::now();
     let answer = window.req("agent.answer", press(&shown, "once")).await;
+    assert!(pressed.elapsed() >= Duration::from_secs(4), "{answer}");
     assert_eq!(answer["error"]["code"], "timeout", "{answer}");
-    assert_eq!(answer["error"]["details"]["what"], "answer");
+    let details = json!({"what": "answer", "after_ms": 4000});
+    assert_eq!(answer["error"]["details"], details);
     assert!(standin.taken.lock().unwrap().is_empty());
 
     let (one, two) = tokio::join!(
@@ -231,7 +252,8 @@ async fn one_press_answers_the_shown_question_once() {
     let sent = vec![(first, json!({"decision": decision}))];
     assert_eq!(*standin.taken.lock().unwrap(), sent);
 
-    // The tab waits with the next request, and tells so.
+    // The tab waits with the next request, and tells so. The stand-in has it open after a "no"
+    // too. OpenCode closes both then, which the case with the real client has.
     let question = until(&mut other, &terminal, Some(&next)).await;
     assert_eq!(question["text"], ".env");
     assert_eq!(question["others"], 0);
@@ -254,6 +276,40 @@ async fn one_press_answers_the_shown_question_once() {
     settled(&window.req("agent.answer", press(&next, "once")).await);
     assert_eq!(*standin.taken.lock().unwrap(), sent);
     until(&mut window, &terminal, None).await;
+}
+
+/// Event: an agent finds the two operations in the contract and answers the question that its own
+/// tab puts to the person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_cannot_answer_for_its_person() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (tab, launch) = core
+        .launch(&mut owner, &project, &account, "worker", "worker")
+        .await;
+    let terminal = tab["terminal"]["id"].as_str().unwrap();
+    let wanted = [FEATURES, &[FEATURE]].concat();
+    let (mut window, _) = core.hello(core.owner_pid, None, &wanted).await;
+    let (standin, [request]) = asks(&core, terminal, ["required"]);
+    let shown = format!("permission:1:{request}");
+    until(&mut window, terminal, Some(&shown)).await;
+
+    let proof = json!({"scheme": "role-capability", "proof": read_proof(&launch)});
+    let (mut role, welcome) = core.hello(launch.pid, Some(proof), &wanted).await;
+    assert_eq!(welcome["principal"]["kind"], "role", "{welcome}");
+    for (op, args) in [
+        ("agent.question", json!({"terminal_id": terminal})),
+        ("agent.answer", press(terminal, &shown, "once")),
+    ] {
+        let refused = role.req(op, args).await;
+        assert_eq!(refused["error"]["code"], "unknown_op", "{refused}");
+    }
+    assert!(standin.taken.lock().unwrap().is_empty());
+    // The same press is good from the window.
+    let press = press(terminal, &shown, "once");
+    ok(&window.req("agent.answer", press).await);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

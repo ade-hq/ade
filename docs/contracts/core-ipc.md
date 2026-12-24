@@ -1194,7 +1194,7 @@ A press goes either to ADE or to the program, never to both. That is decided whe
 
 #### 4.5.16 `agent.question` and `agent.answer`
 
-Feature `agent_answer` (2.7), for the owner's window and a paired phone. A role, a guest and `ade` get `permission_denied`. Event: an agent asks while its person is away from the computer, and a key pressed on the phone can answer another question than the one they read. An answer here names its question. Which questions have one, and what the page shows, is in [waiting.md 6](waiting.md#6-an-answer-from-the-page).
+Feature `agent_answer` (2.7), for the owner's window and a paired phone. The core does not offer it to a role, a guest or `ade`, so both operations are `unknown_op` for them (2.6 step 2). A program in a role's tab that shows no proof is refused with `permission_denied` before that, as for every request (control.md 3.3). Event: an agent asks while its person is away from the computer, and a key pressed on the phone can answer another question than the one they read. An answer here names its question. Which questions have one, and what the page shows, is in [waiting.md 6](waiting.md#6-an-answer-from-the-page).
 
 **`agent.question`** `{terminal_id}` returns `{question}`: the question that the tab's wait stands for, or null when it waits with none or the core cannot read it.
 
