@@ -204,12 +204,17 @@ impl Agent {
         tab
     }
 
-    /// The core carried the session on in the second account, once.
+    /// The core carried the session on in the second account, once, and has recorded the end of the
+    /// move. That is a step of its own after the session is verified, and it takes the block away.
     async fn goes_on(&self, core: &Core) {
         let next = last_launch(core);
         assert_resume(&next, &self.pair.second, &self.launch);
         let terminal = json!({"id":self.terminal()["id"], "generation":2});
         let _proof = verified_claude(core, &terminal, &next, true).await;
+        wait("the recorded end of the move", || {
+            (move_states(core, self.terminal()) == ["done"]).then_some(())
+        })
+        .await;
         looks(core).await;
         assert_no_launch(core);
         assert!(terminal_generation(core, self.terminal(), 2).is_some());
@@ -245,12 +250,14 @@ async fn a_stopped_agent_gets_one_try_when_the_reserve_ends() {
             before["account_move_blocked"]
         );
 
+        let mut events = terminal_events(&core).await;
         ends(&core, agent.terminal(), || {
             agent.pair.second.reading(&core, 20, now() + HOUR);
         });
         agent.goes_on(&core).await;
         let after = tab(&mut owner, &agent.pair.project, agent.terminal()).await;
         assert!(after["account_move_blocked"].is_null(), "{after}");
+        windows_get(&mut events, agent.terminal(), &Value::Null).await;
     }
 }
 
@@ -262,7 +269,8 @@ async fn terminal_events(core: &Core) -> Client {
     events
 }
 
-/// Every open window gets the agent's tab with these accounts in its block.
+/// Every open window gets the agent's tab with these accounts in its block, or without a block for
+/// null.
 async fn windows_get(events: &mut Client, terminal: &Value, skipped: &Value) {
     let told = async {
         loop {
