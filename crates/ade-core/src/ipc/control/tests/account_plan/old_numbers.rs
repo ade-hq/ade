@@ -118,3 +118,32 @@ async fn a_move_of_the_core_goes_by_the_stored_reading_while_the_service_gives_n
     assert_home(&launch, &pair.second);
     assert_no_launch(&core);
 }
+
+/// A client that has not answered says nothing of who pays for the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_whose_client_has_not_answered_is_not_told_as_unverified_billing() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let unknown = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'unknown')";
+    assert_eq!(core.db().execute(unknown, []).unwrap(), 2);
+    let refused = start(&mut owner, &pair.project, "unanswered").await;
+    let candidates = refused["error"]["details"]["candidates"]
+        .as_array()
+        .unwrap();
+    for account in [&pair.first, &pair.second] {
+        let mut seen = 0;
+        for candidate in candidates {
+            if candidate["account_id"] != account.id {
+                continue;
+            }
+            let reasons = candidate["reasons"].as_array().unwrap();
+            let count = |reason: &str| reasons.iter().filter(|told| *told == reason).count();
+            assert_eq!(count("vendor_limit_unknown"), 1, "{candidate}");
+            assert_eq!(count("billing_unverified"), 0, "{candidate}");
+            seen += 1;
+        }
+        assert!(seen > 0, "{refused}");
+    }
+    assert_no_launch(&core);
+}

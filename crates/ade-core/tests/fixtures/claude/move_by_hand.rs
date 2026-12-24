@@ -29,6 +29,8 @@ enum Usage {
     Unreadable,
     /// The service gives no numbers for some minutes.
     Refused,
+    /// The service gives none, and the client has its own copy of 80 seconds ago.
+    Copy,
 }
 
 struct Launch {
@@ -228,7 +230,7 @@ fn moving_with_resolve_hook(
                         .copied()
                         .unwrap_or(Usage::Room);
                     let used = match usage {
-                        Usage::Room => 25,
+                        Usage::Room | Usage::Copy => 25,
                         Usage::Full => 100,
                         Usage::Unreadable => {
                             process.write_out(b"not json\n").unwrap();
@@ -239,7 +241,8 @@ fn moving_with_resolve_hook(
                             return;
                         }
                     };
-                    let given = unix_seconds() * 1_000;
+                    let age = if matches!(usage, Usage::Copy) { 80 } else { 0 };
+                    let given = (unix_seconds() - age) * 1_000;
                     let reset = given + 3_600_000;
                     let limits = claude_answers::Limits {
                         given,
@@ -1147,6 +1150,14 @@ fn without_new_numbers_a_target_goes_by_its_stored_reading() {
     let started = setup.start_move();
     assert_eq!(started["state"], "waiting_turn_end");
     assert!(setup.claude.statuses(&home) > ran);
+}
+
+#[test]
+fn a_copy_that_is_newer_than_the_stored_reading_counts_for_a_move() {
+    let Some(mut setup) = at_limit() else { return };
+    setup.claude.says(&setup.target_home, Usage::Copy);
+    setup.fixture.mv_reading(&setup.target, 10, 8 * 60);
+    assert_eq!(setup.start_move()["state"], "waiting_turn_end");
 }
 
 #[test]
