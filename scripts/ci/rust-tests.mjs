@@ -16,16 +16,25 @@ import { macOSParts } from "./native-jobs.mjs";
 
 const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
+const coreWithLoopback = ["-p", "ade-core", ...loopbackFeatures];
 const otherKinds = new Set(["bin", "test", "example", "bench", "custom-build"]);
 // The library's tests in two parts, without the loopback and with it: every test whose path contains
 // one of `paths` is in the part `chosen` and every other one in the part `others`, so a new test
 // needs no entry. The paths are there for their time alone: with them each part takes about half.
+// `beside` names integration tests of ade-core that run after the part `others` and not in the rest,
+// which took the longest. A target that is renamed is in the rest again.
 const libraryParts = [
-  { others: "library", chosen: "library-control", paths: ["ipc::control"] },
+  {
+    others: "library",
+    chosen: "library-control",
+    paths: ["ipc::control"],
+    beside: ["claude_adapter"],
+  },
   {
     others: "loopback-library",
     chosen: "loopback-tasks",
     paths: ["tasks::", "ipc::control"],
+    beside: ["claude_adapter", "ade_cli"],
   },
 ];
 // On macOS these run with the loopback alone, and every other library test without it, in the build
@@ -33,10 +42,19 @@ const libraryParts = [
 // loopback changes; `ipc::websocket` exists only with it. Linux runs both builds whole.
 const macOSLoopbackPaths = ["git::tests::cleanup", "ipc::websocket"];
 const skipped = (paths) => paths.flatMap((path) => ["--skip", path]);
-const splitLibrary = ({ others, chosen, paths }, args) => ({
-  [others]: [[...args, "--lib", "--", ...skipped(paths)]],
-  [chosen]: [[...args, "--lib", "--", ...paths]],
-});
+const isBeside = ({ beside }, { name, kind }) =>
+  kind.includes("test") && beside.includes(name);
+const splitLibrary = (parts, args, core) => {
+  const { others, chosen, paths } = parts;
+  const own = named(core.targets.filter((target) => isBeside(parts, target)));
+  return {
+    [others]: [
+      [...args, "--lib", "--", ...skipped(paths)],
+      ...(own.length ? [[...args, ...own]] : []),
+    ],
+    [chosen]: [[...args, "--lib", "--", ...paths]],
+  };
+};
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");
@@ -54,7 +72,8 @@ function named(targets) {
   return [...new Set(flags)];
 }
 
-// Everything but the libraries' unit tests, with the features of the whole workspace.
+// Everything but the libraries' unit tests, with the features of the whole workspace, and the same
+// of ade-core with the loopback.
 const workspaceRest = (packages) => [
   [
     "--workspace",
@@ -67,49 +86,57 @@ const workspaceRest = (packages) => [
   ],
   ["--workspace", ...features, "--doc"],
 ];
+const loopbackRest = ({ targets }) => [
+  [...coreWithLoopback, ...named(targets)],
+  [...coreWithLoopback, "--doc"],
+];
+const coreOf = (packages) => packages.find(({ name }) => name === "ade-core");
+const without = (core, parts) => ({
+  ...core,
+  targets: core.targets.filter((target) => !isBeside(parts, target)),
+});
 
 export function rustTestCommands({ packages }) {
   const select = (chosen) => chosen.flatMap(({ name }) => ["-p", name]);
-  const core = packages.find(({ name }) => name === "ade-core");
+  const core = coreOf(packages);
   const others = packages.filter((one) => one !== core);
   const libraries = others.filter(({ targets }) => targets.some(isLibrary));
   const withoutLibrary = others.filter((one) => !libraries.includes(one));
-  const loopback = [...select([core]), ...loopbackFeatures];
   const [plainParts, loopbackParts] = libraryParts;
   return {
     // The packages without a library add no tests: they give the dependencies the features they
     // have in the whole workspace.
-    ...splitLibrary(plainParts, [
-      ...select([core, ...withoutLibrary]),
-      ...features,
-    ]),
+    ...splitLibrary(
+      plainParts,
+      [...select([core, ...withoutLibrary]), ...features],
+      core,
+    ),
     rest: [
-      ...workspaceRest(packages),
+      ...workspaceRest(
+        packages.map((one) => (one === core ? without(core, plainParts) : one)),
+      ),
       // `--workspace --lib` would run the ade-core library here too.
       [...select(libraries), "--lib"],
     ],
-    ...splitLibrary(loopbackParts, loopback),
-    "loopback-rest": [
-      [...loopback, ...named(core.targets)],
-      [...loopback, "--doc"],
-    ],
+    ...splitLibrary(loopbackParts, coreWithLoopback, core),
+    "loopback-rest": loopbackRest(without(core, loopbackParts)),
   };
 }
 
 // What each macOS job runs, by its part in native-jobs.mjs: the packages and features of `build`, of
 // their libraries' tests those that `filter` leaves, and all of `rest`. Every command of a job names
 // the same packages and features, so the job compiles once.
-export function macOSTests(metadata) {
+export function macOSTests({ packages }) {
   return {
     workspace: {
       build: ["--workspace", ...features],
       filter: skipped(macOSLoopbackPaths),
-      rest: workspaceRest(metadata.packages),
+      rest: workspaceRest(packages),
     },
     loopback: {
-      build: ["-p", "ade-core", ...loopbackFeatures],
+      build: coreWithLoopback,
       filter: macOSLoopbackPaths,
-      rest: rustTestCommands(metadata)["loopback-rest"],
+      rest: loopbackRest(coreOf(packages)),
     },
   };
 }
@@ -169,6 +196,10 @@ function cargoTest(args) {
   return spawnSync("cargo", all, { stdio: "inherit" }).status ?? 1;
 }
 
+// One red command does not hide the others.
+const runAll = (commands) =>
+  commands.map(cargoTest).some((status) => status !== 0) ? 1 : 0;
+
 // The library tests of a build that each of `filters` leaves, every one under the name of its
 // library, from the binaries that are about to run.
 function libraryTests(build, filters) {
@@ -224,13 +255,10 @@ function runMacOSTests(tests, part, file) {
   const compiled = cargoTest([...build, "--no-run"]);
   if (compiled !== 0) return compiled;
   listMacOSTests(tests, part, file);
-  // One red command does not hide the others.
-  const library = [...build, "--lib", "--no-fail-fast", "--", ...filter];
-  return [library, ...rest.map((args) => [...args, "--no-fail-fast"])]
-    .map(cargoTest)
-    .some((status) => status !== 0)
-    ? 1
-    : 0;
+  return runAll([
+    [...build, "--lib", "--no-fail-fast", "--", ...filter],
+    ...rest.map((args) => [...args, "--no-fail-fast"]),
+  ]);
 }
 
 // Refuses library tests that no macOS job runs. Each job can check only its own build: a test that
@@ -300,12 +328,20 @@ function main([part, ...rest]) {
   const split = libraryParts.find(({ others, chosen }) =>
     [others, chosen].includes(part),
   );
-  if (split) requireWholeLibrary(parts, split);
-  for (const args of parts[part]) {
-    const status = cargoTest(args);
-    if (status !== 0) return status;
+  if (split) {
+    const [library, beside] = parts[part];
+    // Together they compile faster than one after the other.
+    const compiled = beside
+      ? cargoTest([
+          ...library.slice(0, library.indexOf("--")),
+          ...beside.filter((arg) => arg.startsWith("--test=")),
+          "--no-run",
+        ])
+      : 0;
+    if (compiled !== 0) return compiled;
+    requireWholeLibrary(parts, split);
   }
-  return 0;
+  return runAll(parts[part]);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
