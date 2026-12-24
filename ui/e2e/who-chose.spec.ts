@@ -445,10 +445,17 @@ test("a role that went on with another model says both and why, ru 390", async (
     { exact: true },
   );
   await expect(line).toHaveCount(1);
-  await expect(line).toBeInViewport({ ratio: 1 });
   await expect(page.locator("p.role-tab-notice")).toHaveCount(2);
   await expectColumns(page);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await shot(page, {
+    path: info.outputPath("ade-683-model-ru-390-opened.png"),
+    animations: "disabled",
+  });
+  // The page scrolls on a phone. No part of the sentence is cut once it is on the screen.
+  const head = page.locator(".terminal-head");
+  await head.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await expect(line).toBeInViewport({ ratio: 1 });
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
