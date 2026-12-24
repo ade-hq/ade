@@ -57,7 +57,20 @@ fn says_now(core: &Core, work: &Work, until: Option<i64>, goes_on: bool) -> bool
     let ended = work.ended(core);
     let until = until.map_or(Value::Null, |until| json!(timestamp(until)));
     let goes_on = if goes_on { json!(true) } else { Value::Null };
-    ended["reason"] == "no_account" && ended["until"] == until && ended["goes_on"] == goes_on
+    ended["reason"] == "no_account"
+        && ended["until"] == until
+        && ended["goes_on"] == goes_on
+        && ended["wait_over"].is_null()
+}
+
+/// No time is left, nobody goes on, and a new start can help.
+async fn says_that_the_wait_is_over(core: &Core, work: &Work) {
+    wait("the end of the wait on the work", || {
+        let ended = work.ended(core);
+        let gone = ended["until"].is_null() && ended["goes_on"].is_null();
+        (ended["reason"] == "no_account" && gone && ended["wait_over"] == true).then_some(())
+    })
+    .await;
 }
 
 async fn says(core: &Core, work: &Work, when: &str, until: Option<i64>, goes_on: bool) {
@@ -129,14 +142,54 @@ async fn a_recovery_that_waits_for_its_own_reset_leaves_nothing_behind_at_its_en
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_recovery_the_work_names_a_hold_only_while_it_stands() {
-    let (core, _owner, pair, worker) = team().await;
+    let (core, mut owner, pair, worker) = team().await;
     let held = hold(&core, &pair.project, &pair.second).await;
     let free = millis(&held["until"]);
     pair.first.reading(&core, 100, now() + 3 * HOUR);
     check_gates(&core, &pair.project);
     says(&core, &worker.work, "at the stop", Some(free), false).await;
     lift(&core, &pair.project, &held).await;
-    says(&core, &worker.work, "after the hold", None, false).await;
+    says_that_the_wait_is_over(&core, &worker.work).await;
+
+    let again = hold(&core, &pair.project, &pair.second).await;
+    let later = millis(&again["until"]);
+    says(&core, &worker.work, "in a new hold", Some(later), false).await;
+    lift(&core, &pair.project, &again).await;
+    says_that_the_wait_is_over(&core, &worker.work).await;
+    told_once(&core, &worker.work, "No account is free.", free);
+    assert_no_launch(&core);
+
+    pair.first.reading(&core, 20, now() + 3 * HOUR);
+    let mut start = stop(&worker.started);
+    start["session"] = json!("resume");
+    ok(&owner
+        .mutation("agent.relaunch", start, Uuid::now_v7())
+        .await);
+    assert_eq!(last_launch(&core).session, worker.launch.session);
+    assert!(worker.work.ended(&core).is_null());
+}
+
+/// Event: two accounts are kept free for different work, and one of them is released first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_is_over_only_when_no_other_account_is_on_hold() {
+    let (core, mut owner, pair, worker) = team().await;
+    let third =
+        Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
+    third.reading(&core, 20, now() + HOUR);
+    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let sooner = hold(&core, &pair.project, &pair.second).await;
+    let later = hold(&core, &pair.project, &third).await;
+    let [free, last] = [&sooner, &later].map(|hold| millis(&hold["until"]));
+    assert!(free < last, "{free} {last}");
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    check_gates(&core, &pair.project);
+    says(&core, &worker.work, "at the stop", Some(free), false).await;
+
+    lift(&core, &pair.project, &sooner).await;
+    says(&core, &worker.work, "after one hold", Some(last), false).await;
+    lift(&core, &pair.project, &later).await;
+    says_that_the_wait_is_over(&core, &worker.work).await;
     told_once(&core, &worker.work, "No account is free.", free);
     assert_no_launch(&core);
 }
