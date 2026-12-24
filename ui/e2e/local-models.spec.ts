@@ -791,53 +791,57 @@ async function captureManaged(
   }
 }
 
-test("Local models shows a failed first load above Simple engines", async ({
-  page,
-}) => {
-  await page.setViewportSize(sizes[0]);
-  await addCoreBridge(page, bridge, {
-    catalogue,
-    reviewedCatalogue,
-    licenceExclusions,
-    failFirstLoad: true,
-  });
-  await page.goto("/?section=local-models");
-  const pageBody = page.locator('[data-usage="local-models"]');
-  const error = pageBody.locator(".usage-head + [role=alert]");
-  await expect(error).toBeVisible();
-  await expect(error).toContainText("First refresh rejected in fixture");
-  const engines = pageBody.locator(".local-models-engines");
-  await expect(engines).toHaveJSProperty("open", false);
-  await engines.locator(":scope > summary").click();
-  await engines.getByRole("button", { name: "Проверить снова" }).click();
-  await expect(error).toHaveCount(0);
-  await expect(
-    pageBody.getByRole("region", { name: "Каталог моделей" }),
-  ).toBeVisible();
-});
+test(
+  "Local models shows a failed first load above Simple engines",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize(sizes[0]);
+    await addCoreBridge(page, bridge, {
+      catalogue,
+      reviewedCatalogue,
+      licenceExclusions,
+      failFirstLoad: true,
+    });
+    await page.goto("/?section=local-models");
+    const pageBody = page.locator('[data-usage="local-models"]');
+    const error = pageBody.locator(".usage-head + [role=alert]");
+    await expect(error).toBeVisible();
+    await expect(error).toContainText("First refresh rejected in fixture");
+    const engines = pageBody.locator(".local-models-engines");
+    await expect(engines).toHaveJSProperty("open", false);
+    await engines.locator(":scope > summary").click();
+    await engines.getByRole("button", { name: "Проверить снова" }).click();
+    await expect(error).toHaveCount(0);
+    await expect(
+      pageBody.getByRole("region", { name: "Каталог моделей" }),
+    ).toBeVisible();
+  },
+);
 
-test("Simple engines opens for an install started before visiting Local models", async ({
-  page,
-}) => {
-  await page.setViewportSize(sizes[0]);
-  await addCoreBridge(page, bridge, {
-    catalogue,
-    reviewedCatalogue,
-    licenceExclusions,
-    activeInstall: {
-      phase: "downloading",
-      downloaded_bytes: 764_000_000,
-      total_bytes: 1_681_162_041,
-      failure: null,
-    },
-  });
-  await page.goto("/?section=local-models");
-  const engines = page.locator(".local-models-engines");
-  await expect(engines).toHaveJSProperty("open", true);
-  await expect(engines.getByRole("progressbar")).toBeVisible();
-  await engines.getByRole("button", { name: "Отмена", exact: true }).click();
-  await expect(engines).toHaveJSProperty("open", false);
-});
+test(
+  "Simple engines opens for an install started before visiting Local models",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize(sizes[0]);
+    await addCoreBridge(page, bridge, {
+      catalogue,
+      reviewedCatalogue,
+      licenceExclusions,
+      activeInstall: {
+        phase: "downloading",
+        downloaded_bytes: 764_000_000,
+        total_bytes: 1_681_162_041,
+        failure: null,
+      },
+    });
+    await page.goto("/?section=local-models");
+    const engines = page.locator(".local-models-engines");
+    await expect(engines).toHaveJSProperty("open", true);
+    await expect(engines.getByRole("progressbar")).toBeVisible();
+    await engines.getByRole("button", { name: "Отмена", exact: true }).click();
+    await expect(engines).toHaveJSProperty("open", false);
+  },
+);
 
 test("reviewed catalogue explains fit on two GPUs in vendor units", async ({
   page,
