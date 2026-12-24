@@ -33,12 +33,12 @@ import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
+import { createSingleStartSelection } from "../core/start-selection";
 import {
   AgentIdle,
   AgentLimits,
   SingleAgent,
   StartForm,
-  createSingleStartSelection,
 } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
 import type { RolePlaces } from "../core/RolePlace";
