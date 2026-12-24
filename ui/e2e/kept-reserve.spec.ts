@@ -384,6 +384,17 @@ test.describe("an agent whose other account keeps its reserve", () => {
         },
       });
       await expect(page.locator(".role-tab-limit p")).toHaveText(text.own);
+      // The badge names the limit, and the facts do not say it again.
+      const header = page.locator(".role-tab-header");
+      await expect(
+        header.locator('.role-tab-state[data-state="at_limit"]'),
+      ).toBeVisible();
+      await expect(header.locator(".role-tab-facts dd").first()).toBeVisible();
+      await expect(
+        header.locator(".role-tab-facts dd", {
+          hasText: /^(Достигнут|Reached)$/,
+        }),
+      ).toHaveCount(0);
       await expect(notice.locator("p")).toHaveText(text.tab);
       await expect(notice.locator("li")).toHaveText([text.spare]);
       await notice.scrollIntoViewIfNeeded();

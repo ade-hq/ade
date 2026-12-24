@@ -951,6 +951,20 @@ for (const [width, language] of views)
         const drawn = await seen(heading);
         expect(drawn.cut).toBe(false);
         expect(drawn.lines).toBeGreaterThanOrEqual(lines);
+        // A phone gives the question the width of the time, which goes below.
+        const beside = asked.locator(".ov-row-meta");
+        const below = asked.locator(".waiting-since");
+        await expect(below).toHaveText(/^\s*· \d/);
+        await expect(width === 390 ? below : beside).toBeVisible();
+        await expect(width === 390 ? beside : below).toBeHidden();
+        if (width === 390) {
+          const [title, mark] = await Promise.all(
+            [heading, asked.locator(".chevron")].map((part) =>
+              part.boundingBox(),
+            ),
+          );
+          expect(mark!.x - title!.x - title!.width).toBeLessThan(12);
+        }
         const said = (await asked.innerText()).split(question.slice(0, 20));
         expect(said, "the question is said once").toHaveLength(2);
       }
@@ -987,10 +1001,17 @@ for (const [width, language] of views)
     await page.goto(`/?project=${teamId}`);
     const card = waitingCard(page);
     await check("project", card);
-    for (const id of [bothSilent, leadSilent])
+    // The role stands above, and the button names the task.
+    for (const id of [bothSilent, leadSilent]) {
+      const asked = card.locator(`[data-question="${id}"]`);
       await expect(
-        card.locator(`[data-question="${id}"] .ov-question-where`),
-      ).toHaveText("PAY-12 · Разработчик 2");
+        asked.getByRole("button", {
+          name: `${words[language].task} PAY-12`,
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(asked).not.toContainText("PAY-12 · Разработчик 2");
+    }
     await expect(card.locator(".ov-question").first()).not.toContainText(
       projectName,
     );

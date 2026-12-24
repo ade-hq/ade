@@ -1,6 +1,6 @@
 // ADE-522: the words of docs/contracts/tasks.md 9.2 for each stop.
 import { flush } from "solid-js";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { catalogs, languages, setLanguage, strings } from "../strings";
 import {
   stopLine,
@@ -155,7 +155,14 @@ const cases = (time: string): Case[] => [
   [null, { ru: "агент остановился", en: "agent stopped working" }],
 ];
 
-afterAll(() => setLanguage("en"));
+// A time of today has other words than a date, so the day of the run is fixed.
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now });
+});
+afterAll(() => {
+  vi.useRealTimers();
+  setLanguage("en");
+});
 
 for (const language of languages)
   test(`each stop has its own words, ${language}`, () => {
@@ -304,6 +311,23 @@ for (const language of languages)
       );
     }
   });
+
+test("a reset on another day is named by its date alone (ADE-549)", () => {
+  const other = "2026-12-26T12:00:00.000Z";
+  const words = {
+    ru: "достигнут потолок подписки, сброс ",
+    en: "subscription ceiling reached, resets ",
+  } as const;
+  for (const language of languages) {
+    setLanguage(language);
+    flush();
+    const day = strings.team.at(other);
+    expect(day).toContain("26");
+    expect(
+      stopWords(stop("gate_stop", { gate: "ceiling", until: other }), now),
+    ).toBe(words[language] + day);
+  }
+});
 
 test("behind words with a time the line says what the second one is (ADE-549)", () => {
   const since = {
