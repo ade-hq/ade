@@ -74,3 +74,7 @@ test("agent-requests: a row says whether the agent asks or needs a permission", 
   expect(title("question")).toBe("Developer: waiting for your answer");
   expect(title("permission")).toBe("Developer: your permission is needed");
 });
+
+test("opencode-start: the client that a role has now", () => {
+  expect(en.handover.now).toBe("now");
+});

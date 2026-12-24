@@ -66,7 +66,6 @@ const labels = {
     more: "More actions",
     replace: "Replace agent…",
     replaceForm: "Replace agent",
-    now: "now",
     noIntroduction:
       "OpenCode does not get this introduction yet. Put anything important in your first message.",
     introduction:
@@ -286,14 +285,16 @@ for (const language of ["ru", "en"] as const) {
         expect(await detections(page)).toBe(1);
       });
 
-      test("a role's form has no OpenCode 2 where adehq does not start it", async ({
-        page,
-      }) => {
-        const form = await roleForm(page, found("off"));
-        await expect.poll(() => detections(page)).toBe(1);
-        const { option } = await openList(form, text.client);
-        await expect(option).toHaveCount(0);
-      });
+      // What neither a width nor a language changes runs once.
+      if (language === "ru" && width === 390)
+        test("a role's form has no OpenCode 2 where adehq does not start it", async ({
+          page,
+        }) => {
+          const form = await roleForm(page, found("off"));
+          await expect.poll(() => detections(page)).toBe(1);
+          const { option } = await openList(form, text.client);
+          await expect(option).toHaveCount(0);
+        });
 
       // ADE-549: the forms, the wizard and the accounts call it the same.
       test("a role's form calls Google's client Antigravity", async ({
@@ -308,15 +309,16 @@ for (const language of ["ru", "en"] as const) {
         await frame(page, info.outputPath(picture("549-antigravity")));
       });
 
-      test("OpenCode 2 that is not installed stands as every other client", async ({
-        page,
-      }) => {
-        const form = await roleForm(page, found("missing"));
-        const { option } = await openList(form, text.client);
-        await expect(option).toHaveCount(1);
-        await expect(option).not.toHaveAttribute("aria-disabled", "true");
-        await expect(option.locator(".dropdown-option-hint")).toHaveCount(0);
-      });
+      if (language === "ru" && width === 390)
+        test("OpenCode 2 that is not installed stands as every other client", async ({
+          page,
+        }) => {
+          const form = await roleForm(page, found("missing"));
+          const { option } = await openList(form, text.client);
+          await expect(option).toHaveCount(1);
+          await expect(option).not.toHaveAttribute("aria-disabled", "true");
+          await expect(option.locator(".dropdown-option-hint")).toHaveCount(0);
+        });
 
       test("the single agent's form names what OpenCode 2 lacks", async ({
         page,
@@ -337,40 +339,41 @@ for (const language of ["ru", "en"] as const) {
         expect(await detections(page)).toBe(1);
       });
 
-      test("opened again, a form reads anew what is installed", async ({
-        page,
-      }) => {
-        await open(page, `/?project=${singleId}`, found("missing"));
-        const toggle = page.getByRole("button", {
-          name: text.openStart,
-          exact: true,
-          expanded: false,
-        });
-        const form = page.locator(".single-agent-start:visible");
-        await toggle.click();
-        await expect.poll(() => detections(page)).toBe(1);
-        const { field, option } = await openList(form, text.client);
-        await expect(option).not.toHaveAttribute("aria-disabled", "true");
-        await field.press("Escape");
-
-        // The person closes the form, installs OpenCode and opens the form again.
-        await page
-          .getByRole("button", {
+      if (language === "ru" && width === 390)
+        test("opened again, a form reads anew what is installed", async ({
+          page,
+        }) => {
+          await open(page, `/?project=${singleId}`, found("missing"));
+          const toggle = page.getByRole("button", {
             name: text.openStart,
             exact: true,
-            expanded: true,
-          })
-          .click();
-        await expect(form).toHaveCount(0);
-        await detectClients(page, found("installed").clients);
-        await toggle.click();
-        await expect.poll(() => detections(page)).toBe(2);
-        await expectNeedsAccount(
-          await openList(form, text.client),
-          text.reason,
-        );
-        expect(await detections(page)).toBe(2);
-      });
+            expanded: false,
+          });
+          const form = page.locator(".single-agent-start:visible");
+          await toggle.click();
+          await expect.poll(() => detections(page)).toBe(1);
+          const { field, option } = await openList(form, text.client);
+          await expect(option).not.toHaveAttribute("aria-disabled", "true");
+          await field.press("Escape");
+
+          // The person closes the form, installs OpenCode and opens the form again.
+          await page
+            .getByRole("button", {
+              name: text.openStart,
+              exact: true,
+              expanded: true,
+            })
+            .click();
+          await expect(form).toHaveCount(0);
+          await detectClients(page, found("installed").clients);
+          await toggle.click();
+          await expect.poll(() => detections(page)).toBe(2);
+          await expectNeedsAccount(
+            await openList(form, text.client),
+            text.reason,
+          );
+          expect(await detections(page)).toBe(2);
+        });
 
       /** The agents step of a new project, whose agents were all picked on `client`. */
       const wizard = async (
@@ -527,23 +530,24 @@ for (const language of ["ru", "en"] as const) {
       });
 
       // Its account may be gone, or the project may come from another system.
-      for (const state of ["installed", "off"] as const)
-        test(`a role on OpenCode 2 keeps its client in the replace panel, ${state}`, async ({
-          page,
-        }) => {
-          const form = await replaceForm(page, {
-            ...worker("open_code2"),
-            ...found(state),
+      if (language === "ru" && width === 390)
+        for (const state of ["installed", "off"] as const)
+          test(`a role on OpenCode 2 keeps its client in the replace panel, ${state}`, async ({
+            page,
+          }) => {
+            const form = await replaceForm(page, {
+              ...worker("open_code2"),
+              ...found(state),
+            });
+            await expect.poll(() => detections(page)).toBe(1);
+            const { field, option } = await openList(form, text.client);
+            await expect(field).toHaveText(openCode);
+            await expect(option).toHaveAttribute("aria-selected", "true");
+            await expect(option).not.toHaveAttribute("aria-disabled", "true");
+            await expect(option.locator(".dropdown-option-hint")).toHaveText(
+              labels.ru.now,
+            );
           });
-          await expect.poll(() => detections(page)).toBe(1);
-          const { field, option } = await openList(form, text.client);
-          await expect(field).toHaveText(openCode);
-          await expect(option).toHaveAttribute("aria-selected", "true");
-          await expect(option).not.toHaveAttribute("aria-disabled", "true");
-          await expect(option.locator(".dropdown-option-hint")).toHaveText(
-            text.now,
-          );
-        });
     });
   }
 }
