@@ -165,15 +165,36 @@ fn kept(card: &CardMemory) -> u64 {
     }
 }
 
-/// What must be free on a card before a launch that needs `needed` bytes there. vLLM itself never
-/// fills a card further than its own margin, `KV_CACHE_MARGIN_FLOOR_BYTES` in
+/// What must be free on one of the chosen cards before a launch that needs `needed` bytes on each
+/// of them. `smallest_total` is the total memory of the smallest one. vLLM itself never fills a card
+/// further than its own margin, `KV_CACHE_MARGIN_FLOOR_BYTES` in
 /// `vllm/v1/worker/extensible_kv_cache.py` (vLLM 0.34.0), so the larger of the two stays free.
-pub fn required_free(needed: u64, card: &CardMemory) -> u64 {
+pub fn required_free(needed: u64, card: &CardMemory, smallest_total: u64) -> u64 {
     let margin = match card.driver {
         CardDriver::Amdgpu => 3 * GIB,
         CardDriver::Nvidia => GIB,
     };
-    needed.saturating_add(kept(card).max(margin))
+    let own = needed.saturating_add(kept(card).max(margin));
+    // All cards take one share, and it has to hold the need on the smallest of them. So a larger
+    // card has to offer the same part of its own total.
+    let total = card
+        .memory
+        .map_or(smallest_total, |memory| memory.total_bytes);
+    let counted = u128::from(needed.saturating_sub(BEFORE_SNAPSHOT_BYTES));
+    let part = (counted * u128::from(total)).div_ceil(u128::from(smallest_total.max(1)));
+    let shared = u64::try_from(part)
+        .unwrap_or(u64::MAX)
+        .saturating_add(BEFORE_SNAPSHOT_BYTES + kept(card));
+    own.max(shared)
+}
+
+/// The total memory of the smallest of `cards`; 0 without a reading.
+pub fn smallest_total<'cards>(cards: impl IntoIterator<Item = &'cards CardMemory>) -> u64 {
+    cards
+        .into_iter()
+        .filter_map(|card| Some(card.memory?.total_bytes))
+        .min()
+        .unwrap_or(0)
 }
 
 /// Refuses a model that a chosen card cannot hold even when nothing else uses the card. It does
@@ -223,15 +244,17 @@ fn chosen<'cards>(
         .collect()
 }
 
-/// Names the card that lacks the most.
+/// Names the card that lacks the most. When every card passes, the smallest share holds the need on
+/// each of them.
 fn refuse_shortage(
     chosen: &[(&CardMemory, GpuMemory)],
     needed: u64,
     room: impl Fn(&GpuMemory) -> u64,
 ) -> Result<(), ServingError> {
+    let smallest = smallest_total(chosen.iter().map(|&(card, _)| card));
     let short = chosen
         .iter()
-        .map(|&(card, memory)| (required_free(needed, card), card, memory))
+        .map(|&(card, memory)| (required_free(needed, card, smallest), card, memory))
         .filter(|(required, _, memory)| *required > room(memory))
         .max_by_key(|(required, _, memory)| required - room(memory));
     match short {

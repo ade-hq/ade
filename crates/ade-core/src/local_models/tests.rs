@@ -229,7 +229,8 @@ fn the_page_and_a_vllm_start_agree_on_every_vllm_model() {
         assert_eq!(memory.cache, CacheShape::from_config(config).unwrap());
         let needed = memory.needed_per_card(1);
         for may_have_screen in [true, false] {
-            let required = required_free(needed, &card("one", 0, 0, may_have_screen));
+            let empty = card("one", 96 * GIB, 0, may_have_screen);
+            let required = required_free(needed, &empty, 96 * GIB);
             for (free, starts) in [(required, true), (required - 1, false)] {
                 let cards = vec![card("one", 96 * GIB, free, may_have_screen)];
                 assert_eq!(
@@ -243,7 +244,7 @@ fn the_page_and_a_vllm_start_agree_on_every_vllm_model() {
 
         // Both of two cards have to hold their part.
         let needed = memory.needed_per_card(2);
-        let required = required_free(needed, &card("one", 0, 0, true));
+        let required = required_free(needed, &card("two", 96 * GIB, 0, true), 96 * GIB);
         let pair = [FitProfile::Gpu {
             cards: 2,
             vram_gib: 1,

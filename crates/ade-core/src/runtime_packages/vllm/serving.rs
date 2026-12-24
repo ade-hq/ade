@@ -7,7 +7,7 @@ use std::{
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ade_platform::{
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::{
     launch::{LaunchProfile, MODELS_LIMIT, ToolParser, context_tokens, readiness},
-    memory::{ModelMemory, check_total, launch_share},
+    memory::{MemoryShare, ModelMemory, check_total, launch_share},
     output::{Answer, AnswerBuilder},
     placement::{CheckedPlacement, DeviceMask},
 };
@@ -53,6 +53,11 @@ const READY_POLL: Duration = Duration::from_millis(200);
 const CONNECT_BOUND: Duration = Duration::from_secs(5);
 /// One `/v1/models` request of the readiness check or of telemetry.
 const MODELS_BOUND: Duration = Duration::from_secs(5);
+/// How long a shortage is read again after a server of this slot has ended. The driver gives its
+/// memory back later, and wipes it first (local-engines.md 5.1). A guess until the first run on a
+/// real card.
+const MEMORY_RETURN_BOUND: Duration = Duration::from_secs(5);
+const MEMORY_RETURN_POLL: Duration = Duration::from_millis(200);
 /// The longest catalogue name the server is asked to serve.
 const MODEL_NAME_LIMIT: usize = 128;
 
@@ -149,6 +154,8 @@ pub struct VllmServing {
     runtime_folder: PathBuf,
     paths: Arc<dyn Paths>,
     cards: CardReader,
+    /// When a server of this slot last ended.
+    ended: Option<Instant>,
 }
 
 impl VllmServing {
@@ -161,6 +168,7 @@ impl VllmServing {
             runtime_folder: platform.paths.dirs().runtime.clone(),
             paths: platform.paths.clone(),
             cards: Arc::new(|| Box::pin(card_memory())),
+            ended: None,
         }
     }
 
@@ -248,6 +256,7 @@ impl VllmServing {
         let launch = self.launch.take();
         self.supervisor.stop()?;
         if let Some(launch) = launch {
+            self.ended = Some(Instant::now());
             // A folder that stays is private and unused. The next ready launch tries again.
             let _ = remove_dir(&launch.sockets);
         }
@@ -332,7 +341,38 @@ impl VllmServing {
     /// (local-engines.md 5).
     async fn settle(&mut self) -> Result<(), ServingError> {
         self.stop()?;
-        Ok(self.supervisor.recover().await?)
+        let left_behind = self.store.directory(RUNTIME)?.join(PROCESS_RECORD).exists();
+        self.supervisor.recover().await?;
+        if left_behind {
+            self.ended = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// The share of a launch, from the memory that is free now. No server of this slot runs any
+    /// more. A shortage soon after one has ended is read again until its memory is back.
+    async fn launch_memory(
+        &self,
+        settings: &VllmSettings,
+    ) -> Result<Option<MemoryShare>, ServingError> {
+        let Some(needed) = settings.needed_per_card()? else {
+            return Ok(None);
+        };
+        loop {
+            let cards = (self.cards)().await;
+            match launch_share(&settings.requested.devices, &cards, needed) {
+                Err(ServingError::GpuMemoryShortage {
+                    required, total, ..
+                }) if required <= total
+                    && self
+                        .ended
+                        .is_some_and(|ended| ended.elapsed() < MEMORY_RETURN_BOUND) =>
+                {
+                    tokio::time::sleep(MEMORY_RETURN_POLL).await;
+                }
+                share => return share.map(Some),
+            }
+        }
     }
 
     fn restore_profile(&self, saved: Option<&SavedProfile>) -> Result<(), Failure> {
@@ -385,14 +425,7 @@ impl VllmServing {
         which: StartPackage,
     ) -> Result<(), ServingError> {
         let saved_profile = settings.saved_profile()?;
-        // No server of this slot runs any more, so what is free now is free for this launch.
-        let memory = match settings.needed_per_card()? {
-            None => None,
-            Some(needed) => {
-                let cards = (self.cards)().await;
-                Some(launch_share(&settings.requested.devices, &cards, needed)?)
-            }
-        };
+        let memory = self.launch_memory(settings).await?;
         let state = self.store.directory(RUNTIME)?.join(STATE);
         let runtime = state.join(format!("{RUNTIME_PREFIX}{}", Uuid::now_v7().simple()));
         let sockets = self.sockets_folder()?;
@@ -456,6 +489,7 @@ impl VllmServing {
             })
             .await;
         if let Err(failure) = outcome {
+            self.ended = Some(Instant::now());
             // The folder of a failed launch goes once its tree is proven gone (local-engines.md 5.1).
             if !self.store.directory(RUNTIME)?.join(PROCESS_RECORD).exists() {
                 let _ = remove_dir(&sockets);

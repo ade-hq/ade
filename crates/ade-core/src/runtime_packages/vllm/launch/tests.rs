@@ -64,7 +64,9 @@ fn a_share_of_the_cards_comes_with_the_longest_context_that_fits() {
     };
     let without = profile(two_cards(), None);
     let mut with = without.clone();
-    with.memory = Some(launch_share(&[card.id.clone()], &[card], GIB).unwrap());
+    let devices = std::slice::from_ref(&card.id);
+    let share = launch_share(devices, std::slice::from_ref(&card), GIB);
+    with.memory = Some(share.unwrap());
     let added = with.arguments().split_off(without.arguments().len());
     assert_eq!(
         added,

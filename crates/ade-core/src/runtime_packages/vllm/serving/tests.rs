@@ -2,6 +2,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     process::{Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::Instant,
 };
@@ -629,6 +630,7 @@ async fn a_card_with_too_little_free_memory_is_refused_before_anything_is_writte
         available: TINY_REQUIRED - 1,
         total: 24 * GIB,
     };
+    // The memory never comes back, so the refusal also proves that the wait after the stop ends.
     assert_eq!(fixture.serving.start(&settings).await, Err(shortage));
     fixture.read_cards(Vec::new);
     let unknown = ServingError::GpuMemoryUnknown {
@@ -646,15 +648,18 @@ async fn a_card_with_too_little_free_memory_is_refused_before_anything_is_writte
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_free_memory_is_read_once_the_old_server_has_given_its_own_back() {
+async fn the_free_memory_is_read_after_the_stop_until_the_old_server_has_given_its_own_back() {
     let mut fixture = Fixture::new();
     fixture.install(FIRST).await;
     fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
     let settings = fixture.card_settings("model", LARGE_CARD);
     fixture.serving.start(&settings).await.unwrap();
     let old = fixture.address();
+    let readings = AtomicUsize::new(0);
     fixture.read_cards(move || {
-        let free = if refuses(old) { 20 * GIB } else { GIB };
+        // The driver still counts the memory at the first reading after the stop.
+        let returned = refuses(old) && readings.fetch_add(1, Ordering::Relaxed) > 0;
+        let free = if returned { 20 * GIB } else { GIB };
         vec![card(LARGE_CARD, 24 * GIB, free)]
     });
 

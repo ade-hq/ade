@@ -1,7 +1,7 @@
 use ade_platform::CardMemory;
 
 use crate::{
-    runtime_packages::vllm::memory::{ModelMemory, required_free},
+    runtime_packages::vllm::memory::{ModelMemory, required_free, smallest_total},
     wire::local_models::{FitProfile, GpuMemory, MemoryFit, ReviewedFit},
 };
 
@@ -68,17 +68,20 @@ fn vllm_fit(model: ModelMemory, cards: u8, host: &[CardMemory]) -> MemoryFit {
         return MemoryFit::Unknown;
     }
     let needed = model.needed_per_card(cards);
-    let mut fits: Vec<_> = host
+    let fit = |card: &CardMemory, smallest| {
+        let available = card.memory.map(|memory| memory.available_bytes);
+        estimate(required_free(needed, card, smallest), available)
+    };
+    let mut best: Vec<_> = host.iter().collect();
+    best.sort_by_key(|card| std::cmp::Reverse(rank(&fit(card, smallest_total([*card])))));
+    let Some(group) = best.get(..usize::from(cards)) else {
+        return MemoryFit::Insufficient;
+    };
+    let smallest = smallest_total(group.iter().copied());
+    group
         .iter()
-        .map(|card| {
-            let available = card.memory.map(|memory| memory.available_bytes);
-            estimate(required_free(needed, card), available)
-        })
-        .collect();
-    fits.sort_by_key(|fit| std::cmp::Reverse(rank(fit)));
-    cards
-        .checked_sub(1)
-        .and_then(|index| fits.get(usize::from(index)).copied())
+        .map(|card| fit(card, smallest))
+        .min_by_key(rank)
         .unwrap_or(MemoryFit::Insufficient)
 }
 

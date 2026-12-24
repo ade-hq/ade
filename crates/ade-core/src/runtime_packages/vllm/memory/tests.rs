@@ -60,6 +60,28 @@ fn two_unequal_cards_take_the_smaller_share() {
 }
 
 #[test]
+fn the_larger_card_has_to_offer_the_share_that_the_smaller_one_needs() {
+    // 13 GiB on a 16 GiB card take 12.5 / 16 of it beside the 0.5 GiB. The same part of 24 GiB,
+    // with 4.5 GiB beside it, is 23.25 GiB.
+    let needed = 13 * GIB;
+    let required = 23 * GIB + GIB / 4;
+    let small = card(SECOND, 16 * GIB, 16 * GIB, false);
+    let large = |free| card(FIRST, 24 * GIB, free, true);
+    assert_eq!(
+        share(&[large(required), small.clone()], needed).unwrap(),
+        "0.7812"
+    );
+    // Each card alone has room for the need.
+    let large = large(22 * GIB);
+    assert!(share(std::slice::from_ref(&large), needed).is_ok());
+    assert!(share(std::slice::from_ref(&small), needed).is_ok());
+    assert_eq!(
+        share(&[large.clone(), small], needed),
+        Err(shortage(&large, required))
+    );
+}
+
+#[test]
 fn one_byte_too_little_free_memory_is_refused_with_both_numbers() {
     let needed = 10 * GIB;
     // Beside the need: 4 GiB for a screen, else 1 GiB or vLLM's own margin on that driver.
