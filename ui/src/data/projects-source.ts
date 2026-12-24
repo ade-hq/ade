@@ -481,11 +481,6 @@ export interface CoreActions {
   worktrees(projectId: string): readonly Worktree[] | null;
   /** The project's last automatic cleanup that ended while this window listened. */
   cleanupPass(projectId: string): Worktrees_CleanupPass | undefined;
-  /**
-   * The connection to ask. For a few seconds after this side has closed it, the
-   * closed one, so that what was read last stays on the page (ADE-658): what
-   * is asked of it then is refused at once.
-   */
   terminalClient(): CoreClient | undefined;
   /** ADE-83: where each role tab's session file stands, by terminal id. */
   dialogueUpdates(): ReadonlyMap<string, { generation: number; size: number }>;

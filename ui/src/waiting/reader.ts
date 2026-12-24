@@ -33,10 +33,8 @@ export type Queue = ReturnType<typeof createQueue>;
 export function createReader<T>(
   enqueue: Queue,
   load: () => Promise<readonly T[]>,
-  /** What an earlier connection read; it stands until the first answer. */
-  known: readonly T[] = [],
 ): Reader<T> {
-  let latest: Read<T> = { state: "loading", rows: known };
+  let latest: Read<T> = { state: "loading", rows: [] };
   const [read, setRead] = createSignal(latest);
   const put = (state: Read<T>["state"], rows = latest.rows) => {
     if (closed) return;

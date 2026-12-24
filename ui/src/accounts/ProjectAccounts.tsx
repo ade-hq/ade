@@ -12,7 +12,6 @@ import { createPress } from "../shell/press";
 import { ErrorMessage, createAction } from "../core/parts";
 import { createKept } from "../data/kept";
 import type { AccountActions, CoreActions } from "../data/projects-source";
-import { notConnected } from "../data/start-reason";
 import type {
   Common_AccountClient,
   Common_AccountProjectEntry,
@@ -119,8 +118,6 @@ export function ProjectAccounts(props: {
         // Shares follow the accounts' readings (accounts.md 4.4).
         props.actions.list(),
         retry(),
-        // Each connection reads the settings anew.
-        props.core.terminalClient(),
       ] as const,
     ([actions, id, revision, list]) => {
       let current = true;
@@ -138,7 +135,7 @@ export function ProjectAccounts(props: {
           });
         },
         (error: unknown) => {
-          if (current && !notConnected(error)) setLoadError(error);
+          if (current) setLoadError(error);
         },
       );
       return () => {

@@ -339,7 +339,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         {(actions) => (
           <WindowCloseSetting
             behavior={actions().closeBehavior() ?? "keep"}
-            disabled={!actions().terminalClient()}
+            disabled={actions().connection().state !== "live"}
             save={(behavior) => actions().setCloseBehavior(behavior)}
           />
         )}

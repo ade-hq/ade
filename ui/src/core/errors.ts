@@ -3,7 +3,6 @@
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
 import { CoreBye, CoreError } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
-import { notConnected } from "../data/start-reason";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
 import {
@@ -148,11 +147,6 @@ export function describeError(
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));
 
-  if (notConnected(error))
-    return {
-      text: byCode("not_connected"),
-      detail: !plain && error instanceof Error ? error.message : null,
-    };
   if (plain) {
     const code =
       typeof error === "object" && error !== null && "code" in error
@@ -201,7 +195,11 @@ export function describeError(
   if (error instanceof CoreNotReady)
     return {
       text: byCode(
-        error.state === "degraded" ? "store_unavailable" : "not_ready",
+        error.state === "degraded"
+          ? "store_unavailable"
+          : error.state === "disconnected"
+            ? "not_connected"
+            : "not_ready",
       ),
       detail: error.message,
     };

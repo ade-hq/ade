@@ -3,7 +3,6 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import { accountClients } from "../accounts/clients";
 import type { AccountActions } from "../data/projects-source";
-import { notConnected } from "../data/start-reason";
 import type {
   Common_Account,
   Common_AccountClient,
@@ -32,20 +31,15 @@ export function createClientChoice(
     if (!current || found() || offer("open_code2") === "open") return null;
     return failed() === accounts() ? null : current;
   });
-  const request = () => {
-    // Followed for its connection: a read that the last one lost is made again.
-    actions();
-    return { current: asked() };
-  };
-  createEffect(request, ({ current }) => {
+  createEffect(asked, (current) => {
     if (!current) return;
     let live = true;
     current.detect().then(
       ({ clients }) => {
         if (live) setFound(clients);
       },
-      (error: unknown) => {
-        if (live && !notConnected(error)) setFailed(accounts());
+      () => {
+        if (live) setFailed(accounts());
       },
     );
     return () => {

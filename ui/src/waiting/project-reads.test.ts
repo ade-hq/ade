@@ -96,39 +96,6 @@ test("a refused list says so, keeps its rows and reads again", async () => {
   reads.close();
 });
 
-test("the next connection shows the rows of the last one until it has its own (ADE-658)", async () => {
-  const mail = (id: string) => ({ messages: [question(id)], next: null });
-  const offers = { proposals: false, tasks: true };
-  const tasks = () => ({ tasks: [], next: null });
-  const last = openProjectReads(
-    fakeCore({ "mail.list": () => mail("q1"), "task.list": tasks }).client,
-    projectId,
-    offers,
-    queues(),
-  );
-  await expect.poll(() => last.questions?.latest().state).toBe("ready");
-  last.close();
-
-  let answer = (_page: object) => {};
-  const asked = new Promise<object>((resolve) => (answer = resolve));
-  const reads = openProjectReads(
-    fakeCore({ "mail.list": () => asked, "task.list": tasks }).client,
-    projectId,
-    offers,
-    queues(),
-    last,
-  );
-  expect(reads.questions?.latest()).toMatchObject({
-    state: "loading",
-    rows: [{ id: "q1" }],
-  });
-  answer(mail("q2"));
-  await expect
-    .poll(() => reads.questions?.latest())
-    .toMatchObject({ state: "ready", rows: [{ id: "q2" }] });
-  reads.close();
-});
-
 /** A hand-in of `taskId` that its lead has not read, once it went up. */
 const unreadEvent = (id: string) => ({
   id,

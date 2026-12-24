@@ -1,13 +1,6 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  onCleanup,
-  untrack,
-} from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { createCoreStore } from "../ipc/store";
 import type {
-  Events_machine_load,
   Projects_ci_run,
   Projects_ci_status,
 } from "../ipc/wire.generated";
@@ -20,7 +13,6 @@ import type {
 import { strings } from "../strings";
 import type { CoreSource } from "./core-source";
 import { connectionProblem } from "./projects-source";
-import { notConnected } from "./start-reason";
 
 const empty: ProjectOverview = {
   runs: [],
@@ -103,11 +95,8 @@ export function createCoreOverviewSource(core: CoreSource): OverviewSource {
       };
       createEffect(active, update);
       onCleanup(() => update(false));
-      // The last reading stands while the next connection asks for its first.
-      return createMemo<Events_machine_load | undefined>((last) => {
-        if (machine.status() === "live") return machine.machineLoad();
-        return watchers() > 0 && core.currentClient() ? last : undefined;
-      });
+      return () =>
+        machine.status() === "live" ? machine.machineLoad() : undefined;
     },
     watchCi(projectId) {
       const [failed, setFailed] = createSignal(false);
@@ -142,8 +131,8 @@ export function createCoreOverviewSource(core: CoreSource): OverviewSource {
               ) {
                 remember(project, result);
               }
-            } catch (error) {
-              if (!active || notConnected(error)) return;
+            } catch {
+              if (!active) return;
               nextCiRefresh.delete(project);
               setFailed(true);
             }

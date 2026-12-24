@@ -103,8 +103,6 @@ export function openProjectReads(
   projectId: string,
   offers: { proposals: boolean; tasks: boolean },
   queues: { lists: Queue; checks: Queue },
-  /** The same on the connection before: its rows stand until the new answers. */
-  before?: ProjectReads,
 ): ProjectReads {
   let closed = false;
   let sub: number | undefined;
@@ -113,7 +111,7 @@ export function openProjectReads(
   // may have moved the target: the next list has every check asked anew.
   let gap = false;
   // Held beside its signal: a queued check runs before the signal's flush.
-  let latest: ReadonlyMap<string, Check> = before?.checks() ?? new Map();
+  let latest: ReadonlyMap<string, Check> = new Map();
   const [checks, setChecks] = createSignal(latest);
   const putChecks = (next: ReadonlyMap<string, Check>) => {
     latest = next;
@@ -121,92 +119,78 @@ export function openProjectReads(
   };
 
   const proposals = offers.proposals
-    ? createReader(
-        queues.lists,
-        () =>
-          readPages(async (cursor?: string) => {
-            const page = await client.request("proposal.list", {
-              project_id: projectId,
-              state: "open",
-              limit: PROPOSALS,
-              ...(cursor ? { cursor } : {}),
-            });
-            return { rows: page.proposals, next: page.next_cursor };
-          }),
-        before?.proposals?.latest().rows,
+    ? createReader(queues.lists, () =>
+        readPages(async (cursor?: string) => {
+          const page = await client.request("proposal.list", {
+            project_id: projectId,
+            state: "open",
+            limit: PROPOSALS,
+            ...(cursor ? { cursor } : {}),
+          });
+          return { rows: page.proposals, next: page.next_cursor };
+        }),
       )
     : null;
   const questions = offers.tasks
-    ? createReader(
-        queues.lists,
-        () =>
-          readPages(async (before?: string) => {
+    ? createReader(queues.lists, () =>
+        readPages(async (before?: string) => {
+          const page = await client.request("mail.list", {
+            project_id: projectId,
+            to_owner: true,
+            unanswered: true,
+            limit: QUESTIONS,
+            ...(before ? { before } : {}),
+          });
+          return {
+            rows: page.messages.filter((mail) => mail.kind === "question"),
+            next: page.next,
+          };
+        }),
+      )
+    : null;
+  const unread = offers.tasks
+    ? createReader(queues.lists, async () => {
+        try {
+          return await readPages(async (before?: string) => {
             const page = await client.request("mail.list", {
               project_id: projectId,
-              to_owner: true,
-              unanswered: true,
+              unread_raised: true,
               limit: QUESTIONS,
               ...(before ? { before } : {}),
             });
             return {
-              rows: page.messages.filter((mail) => mail.kind === "question"),
+              rows: page.messages.filter(
+                (mail) => mail.kind === "notice" && raisedToOwner(mail),
+              ),
               next: page.next,
             };
-          }),
-        before?.questions?.latest().rows,
-      )
-    : null;
-  const unread = offers.tasks
-    ? createReader(
-        queues.lists,
-        async () => {
-          try {
-            return await readPages(async (before?: string) => {
-              const page = await client.request("mail.list", {
-                project_id: projectId,
-                unread_raised: true,
-                limit: QUESTIONS,
-                ...(before ? { before } : {}),
-              });
-              return {
-                rows: page.messages.filter(
-                  (mail) => mail.kind === "notice" && raisedToOwner(mail),
-                ),
-                next: page.next,
-              };
-            });
-          } catch (error) {
-            // A core from before this list does not know the argument: nothing
-            // goes up there, so nobody is to be named.
-            if (error instanceof CoreError && error.code === "invalid_argument")
-              return [];
-            throw error;
-          }
-        },
-        before?.unread?.latest().rows,
-      )
+          });
+        } catch (error) {
+          // A core from before this list does not know the argument: nothing
+          // goes up there, so nobody is to be named.
+          if (error instanceof CoreError && error.code === "invalid_argument")
+            return [];
+          throw error;
+        }
+      })
     : null;
   const tasks = offers.tasks
-    ? createReader(
-        queues.lists,
-        async () => {
-          const rows = await readPages(async (before?: string) => {
-            const page = await client.request("task.list", {
-              project_id: projectId,
-              state: "open",
-              limit: TASKS,
-              ...(before ? { before } : {}),
-            });
-            return { rows: page.tasks, next: page.next };
+    ? createReader(queues.lists, async () => {
+        const rows = await readPages(async (before?: string) => {
+          const page = await client.request("task.list", {
+            project_id: projectId,
+            state: "open",
+            limit: TASKS,
+            ...(before ? { before } : {}),
           });
-          if (!closed) {
-            checkMerges(rows, gap);
-            gap = false;
-          }
-          return rows;
-        },
-        before?.tasks?.latest().rows,
-      )
+          return { rows: page.tasks, next: page.next };
+        });
+        if (!closed) {
+          checkMerges(rows, gap);
+          gap = false;
+        }
+        return rows;
+      })
     : null;
 
   // The task's own view asks the same way before its «approve» (tasks.md 5.4).

@@ -1,6 +1,5 @@
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
-import { notConnected } from "../data/start-reason";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type { Hold } from "../shell/press";
@@ -86,11 +85,10 @@ function catalogueSnapshot(options: Options): string {
 
 function transientRefreshFailure(error: unknown): boolean {
   return (
-    notConnected(error) ||
-    (error instanceof CoreError &&
-      (error.code === "too_many_requests" ||
-        error.code === "not_ready" ||
-        error.code === "timeout"))
+    error instanceof CoreError &&
+    (error.code === "too_many_requests" ||
+      error.code === "not_ready" ||
+      error.code === "timeout")
   );
 }
 
@@ -185,7 +183,6 @@ export function createModelOptions(
         open: () => void;
         close: () => void;
         refresh: () => void;
-        connected: () => void;
       }
     | undefined;
 
@@ -201,8 +198,6 @@ export function createModelOptions(
     let readQueued = false;
     let forceQueued = false;
     let autoRefresh = false;
-    // Without a core there is no answer; the next connection asks again.
-    let lost = false;
     let state: PickerView = {};
 
     // Request decisions must see transitions before Solid commits the view.
@@ -344,9 +339,8 @@ export function createModelOptions(
           catalogueSnapshot(state.options) !== catalogueSnapshot(result)
         )
           publish({ options: result });
-      } catch (error) {
-        if (notConnected(error)) lost = true;
-        else if (accepted()) publish({ failed: true });
+      } catch {
+        if (accepted()) publish({ failed: true });
       } finally {
         const list = state.options?.catalog;
         const status = list?.status;
@@ -391,11 +385,6 @@ export function createModelOptions(
       open,
       close,
       refresh: () => void refresh("force"),
-      connected: () => {
-        if (!lost) return;
-        lost = false;
-        void read(false);
-      },
     };
     globalThis.document?.addEventListener("visibilitychange", visibility);
     autoRefresh = modelOpen && visible();
@@ -414,12 +403,6 @@ export function createModelOptions(
       globalThis.document?.removeEventListener("visibilitychange", visibility);
     };
   });
-
-  const connection = () => {
-    actions();
-    return {};
-  };
-  createEffect(connection, () => picker?.connected());
 
   return {
     options: () => currentView()?.options,

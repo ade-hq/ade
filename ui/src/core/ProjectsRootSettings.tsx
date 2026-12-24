@@ -48,7 +48,7 @@ function RootEditor(props: { core: CoreActions; root: string }) {
           <div class="core-form-actions">
             <button
               type="button"
-              disabled={!props.core.terminalClient()}
+              disabled={props.core.connection().state !== "live"}
               onClick={() => {
                 setSaved(false);
                 setDraft(props.root);
@@ -84,7 +84,9 @@ function RootEditor(props: { core: CoreActions; root: string }) {
             <button
               class="primary"
               type="submit"
-              disabled={action.running() || !props.core.terminalClient()}
+              disabled={
+                action.running() || props.core.connection().state !== "live"
+              }
             >
               {text.save}
             </button>

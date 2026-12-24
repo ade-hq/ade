@@ -2,20 +2,12 @@
 // apart, which the interface has words for, and the error's own line, which
 // goes under them and into the desktop's log.
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
-import { ClosedHere, CoreBye, CoreError, CoreSilent } from "../ipc/client";
+import { CoreBye, CoreError, CoreSilent } from "../ipc/client";
 
 export class CoreNotReady extends Error {
   constructor(readonly state: string) {
     super(`The core is ${state}`);
   }
-}
-
-/** Nobody was asked: there is no connection, or this side has closed it. */
-export function notConnected(error: unknown): boolean {
-  return (
-    error instanceof ClosedHere ||
-    (error instanceof CoreNotReady && error.state === "disconnected")
-  );
 }
 
 /** Causes the desktop bridge names (app/src-tauri/src/start_cause.rs). */

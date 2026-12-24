@@ -92,13 +92,9 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
     }
   }
 
-  // Each connection looks for the clients anew.
-  createEffect(
-    () => props.core.terminalClient(),
-    () => {
-      void detect();
-    },
-  );
+  onSettled(() => {
+    void detect();
+  });
 
   return (
     <section class="accounts" aria-labelledby={heading}>

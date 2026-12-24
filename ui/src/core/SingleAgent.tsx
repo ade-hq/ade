@@ -50,7 +50,6 @@ import type {
   Common_RolePermission,
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
-import { notConnected } from "../data/start-reason";
 import { LimitRing } from "../overview/LimitRing";
 import type { Ring } from "../overview/limit-rings";
 import { Card, NoData } from "../overview/parts";
@@ -860,8 +859,7 @@ export function createSingleStartSelection(
       asked: asked(),
     }),
     ({ actions, client, chosen }) => {
-      // Account and plan events refresh the selection without clearing the
-      // rings, and so does the next connection to the same core (ADE-658).
+      // Account and plan events refresh the selection without clearing the rings.
       if (
         actions !== previousActions ||
         client !== previousClient ||
@@ -906,8 +904,7 @@ export function createSingleStartSelection(
           const { account } = await actions.resolve({ project_id, client });
           if (active) setSelection({ again, id: account.id });
         } catch (error) {
-          // Without a core there is no answer; the next connection asks again.
-          if (!active || notConnected(error)) return;
+          if (!active) return;
           if (error instanceof CoreError) {
             if (error.code === "no_account") {
               setSelection({

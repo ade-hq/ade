@@ -9,7 +9,6 @@ import {
 } from "../core/moves";
 import { ErrorMessage } from "../core/parts";
 import type { AccountActions } from "../data/projects-source";
-import { notConnected } from "../data/start-reason";
 import type { Result } from "../ipc/wire";
 import type {
   Common_Account,
@@ -152,8 +151,7 @@ export function usePlanPreview(input: {
               setLoading(false);
             },
             (problem: unknown) => {
-              // Without a core there is no answer; the next connection asks again.
-              if (!active || notConnected(problem)) return;
+              if (!active) return;
               setResult(undefined);
               setError(() => problem);
               setLoading(false);
@@ -427,9 +425,7 @@ export function usePlanRead(input: PlanInput) {
           saved.mode === "managed"
             ? answer("managed", saved.plan)
             : answer("none"),
-        (error: unknown) => {
-          if (!notConnected(error)) answer("unknown");
-        },
+        () => answer("unknown"),
       );
       return () => {
         active = false;

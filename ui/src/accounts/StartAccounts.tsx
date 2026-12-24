@@ -8,7 +8,6 @@ import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { createKept, sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
-import { notConnected } from "../data/start-reason";
 import { CoreError } from "../ipc/client";
 import { agentPrograms, agents } from "../terminal/agents";
 import type {
@@ -31,11 +30,6 @@ export type Start =
   | { kind: "failed" };
 
 export type StartEntry = { client: Common_AccountClient; start: Start };
-
-/** Nobody was asked, there being no connection: the next one asks again. */
-const notAsked: Start = { kind: "failed" };
-const allAsked = (entries: readonly StartEntry[]) =>
-  entries.every((entry) => entry.start !== notAsked);
 
 /** What each project last got, so a later visit shows it before it asks. */
 const keptStarts = createKept<readonly StartEntry[]>();
@@ -70,7 +64,7 @@ async function resolve(
         reason: typeof reason === "string" ? reason : "",
       };
     }
-    return notConnected(error) ? notAsked : { kind: "failed" };
+    return { kind: "failed" };
   }
 }
 
@@ -103,7 +97,7 @@ export async function readStarts(
       start: await resolve(actions, client, projectId),
     })),
   );
-  if (allAsked(entries)) keptStarts.write(actions, projectId, stamp, entries);
+  keptStarts.write(actions, projectId, stamp, entries);
   return entries;
 }
 
@@ -170,7 +164,7 @@ export function createStarts(
           start: await resolve(current, client, project),
         })),
       ).then((resolved) => {
-        if (!live || !allAsked(resolved)) return;
+        if (!live) return;
         keptStarts.write(current, project, stamp, resolved);
         setAsked({ stamp, entries: resolved });
       });
