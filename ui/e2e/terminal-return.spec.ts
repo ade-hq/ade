@@ -3,7 +3,13 @@
 // (crates/ade-core/src/pty/screen.rs), so the two cannot part.
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import type { Common_Terminal } from "../src/ipc/wire.generated";
+import type { Result } from "../src/ipc/wire";
+import type {
+  Common_Size,
+  Common_Terminal,
+  Events_stream_resized,
+  Events_stream_snapshot,
+} from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
@@ -69,6 +75,12 @@ function bridge(setup: Setup) {
   };
   const send = (frame: object) =>
     post(0, encoder.encode(JSON.stringify(frame)));
+  // The page drops the connection over a stream event of another shape, so the
+  // wire's own types hold these.
+  const snapshotEvent = (data: Required<Events_stream_snapshot>["data"]) =>
+    send({ t: "evt", stream, name: "stream.snapshot", data });
+  const resizedEvent = (data: Required<Events_stream_resized>["data"]) =>
+    send({ t: "evt", stream, name: "stream.resized", data });
   const data = (kind: 1 | 2, seq: number, bytes: Uint8Array) => {
     const frame = new Uint8Array(16 + bytes.length);
     const header = new DataView(frame.buffer);
@@ -119,41 +131,31 @@ function bridge(setup: Setup) {
       stream++ || setup.returned ? setup.snapshot : "",
     );
     const seq = snapshot.length ? output.length : 0;
-    send({
-      t: "res",
-      id,
-      ev: 1,
-      ok: true,
-      result: {
-        stream,
-        mode: "control",
-        mode_used: "snapshot",
-        generation,
-        state,
-        size,
-        history_lines: 1000,
-        output_epoch: setup.epoch,
-        seq_head: output.length,
-      },
-    });
-    send({
-      t: "evt",
+    const result: Result<"terminal.attach"> = {
       stream,
-      name: "stream.snapshot",
-      data: {
-        snap: 1,
-        seq,
-        generation,
-        ...size,
-        encoding: "vt-replay-1",
-        bytes: snapshot.length,
-      },
+      mode: "control",
+      mode_used: "snapshot",
+      generation,
+      state,
+      size,
+      history_lines: 1000,
+      output_epoch: setup.epoch,
+      seq_head: output.length,
+    };
+    send({ t: "res", id, ev: 1, ok: true, result });
+    snapshotEvent({
+      snap: 1,
+      seq,
+      generation,
+      ...size,
+      encoding: "vt-replay-1",
+      bytes: snapshot.length,
     });
     if (snapshot.length) data(2, seq, snapshot);
     else data(1, 0, output);
   }
 
-  function answer(op: string, args: { cols?: number; rows?: number }) {
+  function answer(op: string) {
     switch (op) {
       case "core.status":
         return { ...status, limits };
@@ -178,10 +180,8 @@ function bridge(setup: Setup) {
         return { worktrees: [] };
       case "account.list":
         return { accounts: setup.accounts };
-      case "terminal.resize":
-        return { size: { cols: args.cols, rows: args.rows } };
       case "terminal.detach":
-        return {};
+        return { stream } satisfies Result<"terminal.detach">;
     }
   }
 
@@ -214,7 +214,7 @@ function bridge(setup: Setup) {
           t: string;
           id: number;
           op: string;
-          args: { cols?: number; rows?: number };
+          args: Common_Size;
         };
         if (frame.t === "hello")
           send({
@@ -232,7 +232,15 @@ function bridge(setup: Setup) {
           attach(id);
           return null;
         }
-        const result = answer(op, frame.args);
+        if (op === "terminal.resize") {
+          // As the core does: the program's grid takes the owner's size.
+          const { cols, rows } = frame.args;
+          const result: Result<"terminal.resize"> = { size: { cols, rows } };
+          send({ t: "res", id, ev: 1, ok: true, result });
+          resizedEvent({ seq: output.length, cols, rows });
+          return null;
+        }
+        const result = answer(op);
         send(
           result
             ? { t: "res", id, ev: 1, ok: true, result }
@@ -250,14 +258,6 @@ function bridge(setup: Setup) {
                 },
               },
         );
-        // As the core does: the program's grid takes the owner's size.
-        if (op === "terminal.resize")
-          send({
-            t: "evt",
-            stream,
-            name: "stream.resized",
-            data: { seq: output.length, ...result },
-          });
         return null;
       },
     },
@@ -348,7 +348,7 @@ for (const [name, fixture] of Object.entries({
       const screen = page.locator(".project-terminals .terminal-screen");
       await expect(screen).toHaveAttribute("data-attachment", "attached");
       await expect(screen.locator(".xterm-rows")).toContainText("Done in 41 s");
-      await expect(screen).not.toHaveAttribute("data-cols", "40");
+      await expect(screen).not.toHaveAttribute("data-rows", "8");
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await shot(page, {
         path: info.outputPath(`ade-462-${name}-${width}.png`),
