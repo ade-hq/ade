@@ -126,8 +126,12 @@
   white-space: nowrap;
 }
 
-/* A phone gives an open question the width of the time beside it. */
-@media (max-width: 30rem) {
+/* In a narrow row an open question takes the width of the time beside it. */
+:is(.waiting-item, .ov-question):has(.waiting-since) {
+  container-type: inline-size;
+}
+
+@container (max-width: 30rem) {
   .waiting-row:has(.waiting-since) {
     grid-template-columns: auto minmax(0, 1fr) auto;
   }

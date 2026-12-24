@@ -951,13 +951,15 @@ for (const [width, language] of views)
         const drawn = await seen(heading);
         expect(drawn.cut).toBe(false);
         expect(drawn.lines).toBeGreaterThanOrEqual(lines);
-        // A phone gives the question the width of the time, which goes below.
+        // In a narrow row the question takes the width of the time, which goes
+        // below; the project's card is narrow in a wide window too.
+        const narrow = width === 390 || place === "project";
         const beside = asked.locator(".ov-row-meta");
         const below = asked.locator(".waiting-since");
         await expect(below).toHaveText(/^\s*· \d/);
-        await expect(width === 390 ? below : beside).toBeVisible();
-        await expect(width === 390 ? beside : below).toBeHidden();
-        if (width === 390) {
+        await expect(narrow ? below : beside).toBeVisible();
+        await expect(narrow ? beside : below).toBeHidden();
+        if (narrow) {
           const [title, mark] = await Promise.all(
             [heading, asked.locator(".chevron")].map((part) =>
               part.boundingBox(),

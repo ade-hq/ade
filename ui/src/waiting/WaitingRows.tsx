@@ -57,7 +57,7 @@ export function RowText(props: {
   whole?: boolean;
   where: readonly (string | undefined | null | false)[];
   marked?: boolean;
-  /** Of an open question: a phone says it in this line, not beside the text. */
+  /** Of an open question: a narrow row says it in this line, not beside the text. */
   minutes?: number | false;
 }) {
   return (
