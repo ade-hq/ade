@@ -89,6 +89,18 @@ test.each([
   );
 });
 
+// Event: the disk came back from a backup, and an account's folder is another one now.
+test("an account whose folder was replaced is not asked for", async () => {
+  const { home } = account("a");
+  const replaced = account("a", { home: { ...home, changed: true } });
+  const rows = [replaced, account("b")];
+  const actions = core(rows, { order: unusable("a", "home_changed") });
+  expect(await askTarget(actions, args)).toMatchObject({ others: [rows[1]] });
+  expect(actions.resolve.mock.calls.map(([asked]) => asked.account_id)).toEqual(
+    [undefined, "b"],
+  );
+});
+
 test("a client with no account that can start is grey and says why", async () => {
   const noDefault = refusal("no_account", { reason: "no_default" });
   const said = async (
