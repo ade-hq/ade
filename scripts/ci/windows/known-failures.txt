@@ -18,6 +18,7 @@ ade-core --lib: ipc::websocket::tests::websocket_retry_reads_the_committed_recei
 ade-core --lib: ipc::websocket::tests::websocket_snapshot_replay_live_and_lag_fence_share_the_response_order
 ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_completion_needs_both_a_usage_limit_and_a_full_account_reading
 ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_move_completes_before_the_first_turn_on_the_target
+ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_move_shown_as_paid_by_the_subscription_goes_on
 ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_move_without_a_native_target_restores_the_source_before_its_first_turn
 ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_target_is_admitted_after_approval_in_codex_config_without_a_manifest
 ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_target_without_live_chatgpt_sign_in_is_refused_as_metered
