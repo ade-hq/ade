@@ -1,7 +1,7 @@
-//! `ade --session` while another program holds the core's database.
+//! `ade` while another program holds the core's database.
 
 use super::{
-    approvals::{complete_open, project},
+    approvals::{complete_open, decision, pending, project},
     waiting::in_delegated_scope as delegated,
     *,
 };
@@ -87,6 +87,57 @@ fn a_session_command_waits_for_a_held_store_and_then_runs() {
     assert!(ended.is_none(), "the command did not wait: {stderr}");
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert_eq!(titles(&root), ["Held"]);
+}
+
+/// Event: the same, and a person's script writes to a project that it names, without a session.
+#[test]
+fn a_write_that_names_a_project_waits_for_a_held_store_and_runs_once() {
+    if !delegated("held_store::a_write_that_names_a_project_waits_for_a_held_store_and_runs_once") {
+        return;
+    }
+    let root = Root::new();
+    stopped_core_with_a_session(&root);
+    let (held, core) = start_on_a_held_store(&root);
+    let words = ["worktree", "create", "first", "--project", "alpha"];
+    let mut waiting = root
+        .cli(Path::new(CORE), &words)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_secs(1));
+    let ended = waiting.try_wait().unwrap();
+    drop(held);
+    if ended.is_none() {
+        // The owner allows each write of a caller without a session.
+        let mut owner = core.owner();
+        let listed = owner.call("project.list", json!({}), None);
+        let project = listed["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|project| project["key"] == "alpha")
+            .unwrap()["id"]
+            .clone();
+        let card = pending(&mut owner, &project);
+        decision(&mut owner, &card["id"], "approve");
+    }
+    let output = waiting.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(ended.is_none(), "the command did not wait: {stderr}");
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let listed = result(
+        root.cli(Path::new(CORE), &["worktree", "list", "--json"])
+            .args(["--project", "alpha"]),
+        0,
+    );
+    let tasks: Vec<_> = read_json(&listed.stdout)["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["task"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(tasks, ["first"]);
 }
 
 /// Event: another program keeps the database open for longer than a core takes to close, and an
