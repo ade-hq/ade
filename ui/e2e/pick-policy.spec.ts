@@ -444,7 +444,8 @@ function bridge(setup: Setup) {
           data.pickPolicyReads = String(++policyReads);
           data.pickPolicyWrites ??= "0";
         }
-        if (failLoad) {
+        // A case can make a later load fail, for as long as it wants.
+        if (failLoad || "policyLoadFails" in document.documentElement.dataset) {
           failLoad = false;
           return refuse("os_error", setup.unreadable);
         }
@@ -2424,6 +2425,59 @@ test("changes pasted over a file in force leave its other rules", async ({
   await editor.getByRole("button", { name: text.save }).click();
   await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
   expect(await sentPolicy(page)).toEqual(whole);
+});
+
+/** Event: the person has changed the rules, reloads them, and the file cannot be read. */
+test("a draft stays in the editor when a reload brings nothing", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const editor = await open(page, "en", "valid", {
+    policy: defaultPolicy,
+    collide: false,
+    unreadable: { path: policyPath, reason: "no_access" },
+  });
+  const disclosure = await openAdvanced(editor, text);
+  const document = disclosure.getByRole("textbox", { name: text.document });
+  const draft = JSON.stringify(
+    { ...defaultPolicy, fallback_kind: "design" },
+    null,
+    2,
+  );
+  await document.fill(draft);
+  await page.evaluate(() => {
+    window.document.documentElement.dataset.policyLoadFails = "";
+  });
+
+  // The page asks before it drops the draft.
+  const reload = editor.getByRole("button", { name: text.reload });
+  const question = editor.getByRole("group", { name: text.reload });
+  await reload.click();
+  await question.getByRole("button", { name: "Keep editing" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+  await expect(document).toHaveValue(draft);
+
+  // The person agrees, but there is nothing to put in its place.
+  await reload.click();
+  await question.getByRole("button", { name: "Discard changes" }).click();
+  await expect(editor.getByRole("alert")).toHaveText(
+    /^adehq has no access to the file\./,
+  );
+  await expect(question).toHaveCount(0);
+  await expect(disclosure).toBeVisible();
+  await expect(document).toBeVisible();
+  await expect(document).toHaveValue(draft);
+  await expect(document).toBeEditable();
+
+  // The draft goes only when the rules are there again, and the page asks again.
+  await page.evaluate(() => {
+    delete window.document.documentElement.dataset.policyLoadFails;
+  });
+  await reload.click();
+  await question.getByRole("button", { name: "Discard changes" }).click();
+  await expect(document).toHaveValue(JSON.stringify(defaultPolicy, null, 2));
+  await expect(editor.getByRole("alert")).toHaveCount(0);
 });
 
 test("shows a failed policy load and opens the editor for retry", async ({
