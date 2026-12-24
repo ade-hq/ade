@@ -12,11 +12,15 @@ CLAUDE = sys.argv[1]
 WORD = "made-up-word"
 WATCH = 150
 SCENES = ["0-nothing", "1-wait", "2-shell", "3-wait-letter",
-          "4-limit", "5-limit-wait", "6-limit-wait-continue", "7-limit-wait-letter"]
+          "4-limit", "5-limit-wait", "6-limit-wait-continue", "7-limit-wait-letter",
+          # A person closes the menu, or ends the automatic wait, with one key.
+          "8-limit-esc", "9-limit-wait-esc", "10-limit-row1", "11-limit-wait-row1",
+          "12-limit-continue-esc", "13-limit-wait-continue-esc",
+          "14-limit-wait-continue-letter", "15-limit-esc-late"]
 
 if len(sys.argv) == 2:
     children, results, deadline = [], [], time.monotonic() + 740
-    for scene in SCENES[4:]:  # 0 to 3 were recorded by the run before this one
+    for scene in SCENES[8:]:  # 0 to 7 were recorded by the runs before this one
         out = tempfile.TemporaryFile("w+")
         children.append((scene, out, subprocess.Popen(
             [sys.executable, "-u", __file__, CLAUDE, scene], stdout=out, stderr=out,
@@ -40,6 +44,8 @@ START = time.monotonic()
 lock = threading.Lock()
 SESSION = f"00000000-0000-4000-8000-{SCENES.index(SCENE) + 1:012d}"
 WAITS, LIMIT, LETTER = "wait" in SCENE, "limit" in SCENE, "letter" in SCENE
+KEY = b"\x1b" if "esc" in SCENE else b"\r" if "row1" in SCENE else None
+pressed = None
 limited = threading.Event()
 RESET = int(time.time()) + 3 * 3600
 COMMAND = "ade event wait"
@@ -242,6 +248,7 @@ def notices(after=0):
 
 
 def terminal():
+    global pressed
     import pyte
     pid, fd = pty.fork()
     if pid == 0:
@@ -311,8 +318,18 @@ def terminal():
         letter.write_text("a letter")
         say("LETTER", now())
         say("turn after the letter ended:", pump(60, lambda: len(ends()) > count), now())
+    if KEY and ends():
+        words = "Continuing automatically" if "continue" in SCENE else "What do you want to do?"
+        say("RESULT", SCENE + ": the client shows", repr(words) + ":",
+            pump(15, lambda: any(words in row for row in screen.display)), now())
+        # The late key comes when the 60 s of the notice are over.
+        pump(90 if "late" in SCENE else 5)
+        show("before the key")
+        os.write(fd, KEY)
+        pressed = now()
+        say("KEY", KEY, pressed)
     pump(5)
-    show("5 s after the end of the turn")
+    show("5 s after the key" if KEY else "5 s after the end of the turn")
     pump(WATCH - 5)
     show("at the end")
     finish = now()
@@ -339,7 +356,7 @@ finally:
             changed = {key: seen.get(key) for key in {**last, **seen} if seen.get(key) != last.get(key)}
             if not changed:
                 continue
-            last, record["input"] = seen, changed
+            last, record["input"] = seen, {**changed, "cost": record["input"].get("cost")}
         say("HOOK", json.dumps(record))
     for path in sorted((home / ".claude" / "projects").rglob("*.jsonl")):
         say("transcript", path.name)
@@ -364,6 +381,10 @@ finally:
             f"background_tasks {json.dumps(named)}:",
             "idle_prompt after " + ", ".join(f"{at - end['at']:.1f} s" for at in came) if came
             else f"no idle_prompt in {until - end['at']:.0f} s")
+    if pressed:
+        came = [f"{one['at'] - pressed:.1f} s" for one in notices(pressed)]
+        say(f"RESULT {SCENE}: key {KEY} at {pressed} s, idle_prompt after the key:",
+            ", ".join(came) or f"none in {finish - pressed:.0f} s")
     others = [[one["at"], one["input"].get("notification_type")] for one in events("Notification")]
     say(f"RESULT {SCENE}: all notices {json.dumps(others)}, last rate_limits",
         json.dumps(last.get("rate_limits")))
