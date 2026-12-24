@@ -229,7 +229,7 @@ impl Manager {
             )?
             .prompt
         };
-        let mut launch = roles::plan_role(
+        let mut launch = roles::plan_start(
             service,
             role,
             row,
@@ -244,6 +244,8 @@ impl Manager {
                 gated: true,
                 codex_rights: None,
             },
+            None,
+            Some(&args),
         )?;
         launch.task_start = Some(TaskStart {
             caller,

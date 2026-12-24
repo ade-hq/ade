@@ -15,4 +15,4 @@ pub(crate) use commits::{Commits, Offer, folder_target, strictest};
 pub(crate) use in_force::{InForce, Link, Steps, in_force, judge, merge_checks, risk, show};
 pub(crate) use makers::{by_account, makers};
 pub(crate) use same_maker::{another_maker, same_maker};
-pub(crate) use told::{checks_of_task, in_brief};
+pub(crate) use told::{at_launch, checks_of_task, in_brief};

@@ -1564,6 +1564,7 @@ impl Manager {
                 codex_rights: None,
             },
             past.as_ref(),
+            task_start.as_ref().map(|task| &task.args),
         )?;
         route::shown(
             args.expect_account_id.as_deref(),
@@ -3167,10 +3168,12 @@ pub(super) fn plan_role(
     project: &ProjectRecord,
     options: LaunchOptions<'_>,
 ) -> Result<RoleLaunch> {
-    plan_start(service, role, row, location, project, options, None)
+    plan_start(service, role, row, location, project, options, None, None)
 }
 
-fn plan_start(
+/// `starts`: the task that the role is started with.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_start(
     service: &Service,
     mut role: AdapterRole,
     mut row: TerminalRecord,
@@ -3178,6 +3181,7 @@ fn plan_start(
     project: &ProjectRecord,
     options: LaunchOptions<'_>,
     past: Option<&past::Selection>,
+    starts: Option<&crate::wire::tasks::TaskAssignArgs>,
 ) -> Result<RoleLaunch> {
     let unregistered = past.is_some() && options.account_id.is_none();
     crate::accounts::require_launch_available(role.client, "agent.start")?;
@@ -3462,7 +3466,7 @@ fn plan_start(
             &account,
             &row,
         );
-        told = introduce(service, &mut plan, &role, owner_home, &row)?;
+        told = introduce(service, &mut plan, &role, owner_home, &row, starts)?;
     }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
@@ -3642,22 +3646,33 @@ fn apply_profile(
 }
 
 /// How agents work (strictness.md 5) goes with every launch, after the stored introduction of a
-/// project's one agent (adapters.md 4.6). A launch that cannot take it starts without it, and the
-/// trace says why. Then a PM or lead gets the lines by mail, which is returned here. A worker and
-/// a reviewer have them in the brief, and a project's one agent has no such mailbox.
+/// project's one agent (adapters.md 4.6), and names the step in force. A launch that cannot take it
+/// starts without it, and the trace says why. Then a PM or lead gets the lines by mail, which is
+/// returned here. A worker and a reviewer have them in the brief, and a project's one agent has no
+/// such mailbox.
 fn introduce(
     service: &Service,
     plan: &mut LaunchPlan,
     role: &AdapterRole,
     owner_home: &std::path::Path,
     row: &TerminalRecord,
+    starts: Option<&crate::wire::tasks::TaskAssignArgs>,
 ) -> Result<Option<NewMail>> {
     let set = role.control.as_ref().map_or_else(
         || ControlSet::for_owner_key(&role.key),
         |control| control.set,
     );
-    let mut lines = strictness::text::launch(set);
+    let trace = |stage| {
+        let stage = ade_platform::Stage::Core(stage);
+        service.platform.trace.emit(&row.id, None, stage);
+    };
     let store = service.store_handle().ok_or_else(internal)?;
+    let worktree = row.worktree_id.as_deref();
+    let mut lines = strictness::at_launch(service, &store, role, set, worktree, starts)
+        .unwrap_or_else(|_| {
+            trace("introduction.step_unreadable");
+            strictness::text::launch(set)
+        });
     let own = {
         let store = store.lock().expect("store poisoned");
         if store.was_the_only_agent(&role.id).map_err(store_failure)? {
@@ -3670,10 +3685,7 @@ fn introduce(
     let Some(left_out) = introduce_on(host, &service.platform, plan, &text, owner_home)? else {
         return Ok(None);
     };
-    service
-        .platform
-        .trace
-        .emit(&row.id, None, ade_platform::Stage::Core(left_out));
+    trace(left_out);
     if !matches!(set, ControlSet::Pm | ControlSet::Lead)
         || store
             .lock()

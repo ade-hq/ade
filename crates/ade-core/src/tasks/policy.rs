@@ -71,6 +71,15 @@ pub(crate) fn source(
     }))
 }
 
+/// The same for the text of a launch, which holds the repository's turn already. None: Git does not
+/// answer.
+pub(crate) fn source_of(service: &Service, registered: &ProjectRecord) -> Option<PolicySource> {
+    Some(PolicySource {
+        project: registered.clone(),
+        origin: origin(service, registered)?,
+    })
+}
+
 /// Whether the checks of the origin can be read, for a text that speaks of them. While Git does not
 /// answer they count as readable, and the merge says what it waits for.
 pub(crate) fn checks_readable(service: &Service, registered: &ProjectRecord) -> bool {
