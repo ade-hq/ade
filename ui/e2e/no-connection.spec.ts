@@ -12,6 +12,7 @@ import { addLateAnswers, publishEvent } from "./support/late-answer";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  controlRequests,
   mainAccount,
   nightAccount,
   singleId,
@@ -940,6 +941,59 @@ for (const [language, width] of [
         await page.reload();
         await expect(add).toBeVisible();
         await expect(form).toHaveCount(0);
+      });
+
+      // ADE-689.
+      test("a role whose agent could not start gives its place to the next press", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        await open(page, `/?project=${teamId}&tab=agents`, {
+          launches: ["spawn_failed", "started"],
+        });
+        const panel = page.getByRole("tabpanel", { name: "Агенты" });
+        const form = panel.getByRole("form", { name: "Добавить роль" });
+        const name = form.getByRole("textbox", { name: "Название роли" });
+        const start = form.getByRole("button", {
+          name: "Запустить",
+          exact: true,
+        });
+        const row = (title: string) =>
+          panel.locator(".agent-row").filter({ hasText: title });
+        const tab = (title: string) =>
+          page
+            .locator('.terminal-tabs [role="tab"]')
+            .filter({ hasText: title });
+        const before = "Проверка выгрузки";
+        const after = "Сверка отчётов";
+        await panel
+          .getByRole("button", { name: "Добавить роль", exact: true })
+          .click();
+        await name.fill(before);
+        await start.click();
+        await expect(row(before)).toHaveCount(1);
+        await expect(panel.locator(".core-role-refusal")).toBeVisible();
+        await frame(page, info.outputPath("ade-689-failed-ru-390.png"));
+
+        await name.fill(after);
+        await start.click();
+        await expect(form).toHaveCount(0);
+        await expect(row(after)).toHaveCount(1);
+        await expect(row(before)).toHaveCount(0);
+        await frame(page, info.outputPath("ade-689-renamed-ru-390.png"));
+        await page.getByRole("tab", { name: "Терминалы" }).click();
+        await expect(tab(after)).toHaveCount(1);
+        await expect(tab(before)).toHaveCount(0);
+
+        const sent = (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.start" || op === "role.remove",
+        );
+        expect(sent.map(({ op }) => op)).toEqual([
+          "agent.start",
+          "role.remove",
+          "agent.start",
+        ]);
       });
     }
 
