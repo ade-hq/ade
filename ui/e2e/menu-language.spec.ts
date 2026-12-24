@@ -212,8 +212,16 @@ async function openTerminals(page: Page, terminal: Common_Terminal) {
   }, terminal);
 }
 
+/** The app's own window: a browser tab keeps ⌘T and Ctrl+Shift+T for itself. */
+async function inWindow(page: Page) {
+  await page.addInitScript(() =>
+    Reflect.set(window, "__ADE_DESKTOP__", { locale: "ru", ownFrame: false }),
+  );
+}
+
 /** Adds the project in the open window and opens it; the palette stays shut. */
 async function openAdded(page: Page) {
+  await inWindow(page);
   await page.goto("/");
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
   await expect(
