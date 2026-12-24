@@ -311,9 +311,13 @@ function approval(
   };
 }
 
-/** One approval per reason of control.md 5.1, the newest first. */
+/**
+ * One approval per reason of control.md 5.1, the newest first. `strictness` has
+ * its own cases in `approval-strictness.spec.ts`. It is left out by its name, so
+ * that a new reason does not compile until it has a card.
+ */
 export function eachReason(): Record<
-  Common_ControlApproval["reasons"][number],
+  Exclude<Common_ControlApproval["reasons"][number], "strictness">,
   Common_ControlApproval
 > {
   return {

@@ -412,6 +412,7 @@ session or an `ade` caller is refused with `owner_only`.
 | `ignored_files` | `worktree.remove` | `ignored_digest` is given. A removal with `cleanup` never carries one: only the build and dependency folders that core-ipc 4.4.9 recognizes by name and mark go with it, unasked. The owner agrees to the files it stands for, as core-ipc 4.4.5 asks of the window. Event: a worktree that is clean for Git holds the only copy of a local `.env` or of measurement results. |
 | `cli_write` | every "ask" of 4.3 | The caller is outside and has no session. |
 | `cli_session` | `control.session.open` | Always. |
+| `strictness` | `strictness.set` of a PM | Always. Event: the person says in the chat that the test server may break, and the PM names the wrong branch. |
 
 The owner's window and phone are never asked. Two refusals come before any question, and no approval lifts them: an account gate (accounts 4.4), such as a reached ceiling, and the rules of a move. A relaunch that resumes a session under another account is a move (accounts 5.1), and a metered target is refused there with `metered_target`.
 
@@ -434,6 +435,8 @@ Event for the terms: a lead starts a worker without naming an account, the card 
 | `denied` | kept for 10 minutes; the same request in that time gets `approval_invalid`, `reason: "denied"`, and no new card |
 | `used`, `expired` | final |
 
+The approval of a proposed step goes from `pending` to `used` with the owner's yes: the core sets the step itself, so the request does not come again ([strictness.md](strictness.md) 4).
+
 Approvals live in the core's memory. A restart ends the role tabs that asked, and a caller from outside asks again.
 
 A queued `task.dispatch` applies this flow before resume admission. The core uses the original dispatcher's identity and request for the approval and checks the same terms again before spawn. While approval is pending the queue stays visible and no assignment is given to the recipient. The approval decision advances or refuses the queued launch without another dispatch from the lead. After restart, ask for any required approval again under the original dispatcher's identity (tasks 6.2).
@@ -444,8 +447,8 @@ A queued `task.dispatch` applies this flow before resume admission. The core use
 
 `subject` has two parts, and the core logs neither.
 
-- `terms`, which bind (5.2): `set`, `client`, `managed` (true when the role opens in Write in Dialogue), `account_id`, `account_kind`, `overage`, `model`, `effort`, `worktree_id`, `ignored_digest`, `session_name`, as far as they apply. A field the caller left out holds what the core resolved, by accounts 3.1 for the account and by the role's record for the model and the effort; `model` and `effort` are null where the client's own default decides, and the card says so.
-- What only explains: `role_key`, `role_title`, `account_label`, `worktree_path`, `branch`, `ignored` (the count and the groups of core-ipc 4.4.5), `session_expires_at`, `replaces` (when the session of that name was opened, and how many open tasks it holds in the project), and `text`, the first 2,000 characters of a brief or message with `text_truncated`. The arguments' hash covers the whole text.
+- `terms`, which bind (5.2): `set`, `client`, `managed` (true when the role opens in Write in Dialogue), `account_id`, `account_kind`, `overage`, `model`, `effort`, `worktree_id`, `ignored_digest`, `session_name`, `strictness` (the branch, the step that counts there now and the proposed one), as far as they apply. A field the caller left out holds what the core resolved, by accounts 3.1 for the account and by the role's record for the model and the effort; `model` and `effort` are null where the client's own default decides, and the card says so.
+- What only explains: `role_key`, `role_title`, `account_label`, `worktree_path`, `branch`, `ignored` (the count and the groups of core-ipc 4.4.5), `session_expires_at`, `replaces` (when the session of that name was opened, and how many open tasks it holds in the project), and `text`, the first 2,000 characters of a brief, of a message or of the person's words for a step, with `text_truncated`. The arguments' hash covers the whole text.
 
 ### 5.4 Consent to spending past a plan
 

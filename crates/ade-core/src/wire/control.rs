@@ -9,6 +9,7 @@ use super::{
     },
     common::{Error, Principal, Seq, Timestamp, Uuid7},
     projects::Project,
+    strictness::StrictnessStep,
     terminals::{State, Terminal},
 };
 
@@ -54,7 +55,8 @@ wire_enum!(ControlApprovalReason {
     ExternalWorktree,
     IgnoredFiles,
     CliWrite,
-    CliSession
+    CliSession,
+    Strictness
 });
 wire_enum!(ControlApprovalState {
     Pending,
@@ -271,6 +273,18 @@ wire_struct!(ControlSession {
     created_at: Timestamp,
     expires_at: Timestamp
 });
+/// The step a PM proposes for a branch (strictness.md 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlStrictness {
+    pub branch: String,
+    /// What counts there now. `null`: no step.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub from: Option<StrictnessStep>,
+    /// `null`: the branch goes by the project's step again.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub step: Option<StrictnessStep>,
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlTerms {
@@ -309,6 +323,8 @@ pub struct ControlTerms {
     pub ignored_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strictness: Option<ControlStrictness>,
 }
 wire_struct!(ControlIgnoredGroup {
     path: String,

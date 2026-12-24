@@ -3526,6 +3526,7 @@ export type Common_strictness_set_args = {
   branch?: Common_BranchName;
   step: Common_StrictnessStep | null;
   own?: Common_StrictnessValues;
+  why?: string;
 };
 
 export type Common_strictness_set_result = {
@@ -7840,7 +7841,8 @@ export type Common_ControlApprovalReason =
   | "external_worktree"
   | "ignored_files"
   | "cli_write"
-  | "cli_session";
+  | "cli_session"
+  | "strictness";
 
 export type Common_ControlApprovalSubject = {
   terms: Common_ControlTerms;
@@ -8716,6 +8718,7 @@ export type Common_ControlTerms = {
   worktree_id?: Common_Uuid7;
   ignored_digest?: string;
   session_name?: Common_Slug;
+  strictness?: Common_ControlStrictness;
 };
 
 export type Common_ControlIgnored = {
@@ -8928,6 +8931,12 @@ export type Common_SandboxAuthority =
       project_id: Common_Uuid7;
       name: Common_Slug;
     };
+
+export type Common_ControlStrictness = {
+  branch: Common_BranchName;
+  from: Common_StrictnessStep | null;
+  step: Common_StrictnessStep | null;
+};
 
 export type Common_SprintTaskOutcome =
   | {

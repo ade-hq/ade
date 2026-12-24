@@ -108,7 +108,7 @@ The first that exists: the task's own; its nearest parent task's; that of the br
 | Target of a task | sets | sets, within the rule below | refused as today |
 | Review by the same maker, where the step asks for another | allows | asks | refused as today |
 
-No agent sets a step. When the person says one in the chat, the PM sends `strictness.set` for the branch with their words in `why`. That is an approval too, with the same reason: its card shows the branch, from, to, the words and, for `draft` and `fast`, the line of the picker. One press sets the step in the person's name; until then the old one holds.
+No agent sets a step. When the person says one in the chat, the PM sends `strictness.set` for the branch with their words in `why`. That is an approval too, with the same reason: its card shows the branch, from, to, the words and, for `draft` and `fast`, the line of the picker. One press sets the step in the person's name; until then the old one holds. The core sets it with the press and does not wait for the PM's command to come again, as other approvals do (control 5.2): the shell of an agent gives a command up after some minutes, and the person would believe in a step that nobody set. When another step counts on the branch by then, the press sets nothing (`terms_changed`). A newer proposal for a branch takes the place of the one before, a step that the branch already holds asks nobody, and a PM names a step and not values of its own.
 
 No role makes a task looser. Once a task, or one below it, was given out for `work`, a role's `task.update` of `target`, `kind` or `parent_id` that would lower any value of section 2 is refused with `owner_only`. Event: the review by another maker takes long at night, and the lead calls the critical task routine.
 
@@ -220,14 +220,13 @@ Two features, both requiring `tasks`. `not_done` adds the field to `task.return`
 | --- | --- |
 | `task.not_done.seen` | `task_id`, and `at` of the list that was on the screen |
 | `strictness.get` | `project_id`; gives the step of the project and of each branch, with who chose it and when and whether it is `one_maker`, and the makers; the conflicts later |
-| `strictness.set` | `project_id`, `branch?`, `step` (null takes it away), `own?` (all five values, only with the step `own`; those of a named step are stored as that step). `why?` comes with the PM's proposal, `task_id?` with a task's own step. |
+| `strictness.set` | `project_id`, `branch?`, `step` (null takes it away), `own?` (all five values, only with the step `own`; those of a named step are stored as that step), `why?`: the person's words, which a PM's proposal needs. `task_id?` comes with a task's own step. |
 | `strictness.conflict` | `setting`, `source` |
 
-Who may call them, with the letters and columns of tasks 7.3, where `task.not_done.seen` and `strictness.get` stand. A row moves there together with its code, since the core's cases compare that table with the core's own. `strictness.set` stands there with `no` for every role until a PM's proposal is built.
+Who may call them stands in tasks 7.3. The row that is left moves there together with its code, since the core's cases compare that table with the core's own.
 
 | Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `strictness.set` | P | no | no | no | no | no | no |
 | `strictness.conflict` | P | P | P | P | P | P | no |
 
 The person may call all four. Every `strictness.set` of a PM asks the person first, and only for a branch (section 4).

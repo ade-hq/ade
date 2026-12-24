@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use super::{Call, Caller, Fault, ReplyEffects, Service, internal, object, receipts};
 use crate::{
+    control::approvals::{self, Terms},
     events::Written,
     git,
     store::tasks::{TaskMutation, TaskRecord},
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
-    strictness,
+    strictness::{self, Proposal},
     supervisor::now,
     tasks::{
         self, TaskFault, board, chain, close,
@@ -14,8 +15,8 @@ use crate::{
         mail, not_done, policy, record, returns, reviews, target,
     },
     wire::{
-        JsonObject, common::Principal, events::SubscriptionData, requests::Request,
-        strictness::StrictnessSetResult, tasks::*, terminals::Survivors,
+        JsonObject, common::Principal, control::ControlApprovalReason, events::SubscriptionData,
+        requests::Request, strictness::StrictnessSetResult, tasks::*, terminals::Survivors,
     },
 };
 
@@ -473,7 +474,26 @@ impl Service {
             Request::StrictnessSet(request) => {
                 let mut receipt = receipt.ok_or_else(internal)?;
                 let args = &request.args;
-                let strictness = strictness::set(&store, caller, args, now())?;
+                let mut unchanged = false;
+                let strictness = if matches!(caller, Caller::Owner) {
+                    strictness::set(&store, caller, args, now())?
+                } else {
+                    match strictness::propose(&store, caller, args, now())? {
+                        Proposal::Held(held) => {
+                            unchanged = true;
+                            held
+                        }
+                        Proposal::Ask(subject) => {
+                            let terms = Terms {
+                                project: args.project_id.clone(),
+                                subject: *subject,
+                                reasons: vec![ControlApprovalReason::Strictness],
+                            };
+                            let asked = approvals::Request::for_receipt(&receipt.request, None);
+                            return Err(self.approvals.propose(self, &store, &asked, terms));
+                        }
+                    }
+                };
                 receipt.request.scope.project_id = Some(args.project_id.clone());
                 receipt.request.target = Some(OperationTarget {
                     kind: "project".into(),
@@ -487,7 +507,8 @@ impl Service {
                 let result = object(StrictnessSetResult {
                     strictness: strictness.clone(),
                 });
-                self.complete_journal(&mut store, receipt, result, &[change])
+                let changes = if unchanged { vec![] } else { vec![change] };
+                self.complete_journal(&mut store, receipt, result, &changes)
             }
             Request::TaskCreate(request) => {
                 let receipt = receipt.ok_or_else(internal)?;

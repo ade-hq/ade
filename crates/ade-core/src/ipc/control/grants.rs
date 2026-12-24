@@ -12,6 +12,7 @@ use crate::{
         common::{AuthScheme, Error, ErrorCode, Grant, Principal, PrincipalKind, Scope},
         control::{ContextResult, ControlOperation, ControlProject, ControlSet, ControlStartedBy},
         requests::Request,
+        strictness::SET_OP,
         tasks::{TaskAssignmentState, TaskPurpose, TaskRef, TaskState},
         worktrees::Location,
     },
@@ -181,7 +182,11 @@ const TABLE: &[Row] = &[
         cells: b"OO-OO--",
     },
     Row {
-        ops: &["task.policy.set", "task.not_done.seen", "strictness.set"],
+        ops: &["strictness.set"],
+        cells: b"P------",
+    },
+    Row {
+        ops: &["task.policy.set", "task.not_done.seen"],
         cells: b"-------",
     },
 ];
@@ -920,6 +925,7 @@ pub(in crate::ipc) fn scope(
         | Request::SprintComplete(_)
         | Request::TaskPolicyGet(_)
         | Request::StrictnessGet(_)
+        | Request::StrictnessSet(_)
         | Request::MailList(_) => is_project(field("project_id")),
         _ if crate::wire::tasks::OPS.contains(&op) => return Err(crate::tasks::unsupported()),
         _ => false,
@@ -1319,6 +1325,7 @@ pub(in crate::ipc) fn context(
                     | "task.report"
                     | "task.policy.get"
                     | "strictness.get"
+                    | "strictness.set"
                     | "task.create"
                     | "task.update"
                     | "task.comment"
@@ -1340,7 +1347,7 @@ pub(in crate::ipc) fn context(
             };
             (access != b'-').then(|| ControlOperation {
                 op: op.into(),
-                ask: (access == b'?').then_some(true),
+                ask: (access == b'?' || (op == SET_OP && access != b'a')).then_some(true),
             })
         })
         .collect();

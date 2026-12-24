@@ -124,6 +124,9 @@ pub struct StrictnessSetArgs {
     /// The values of `own`, and only of `own`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own: Option<StrictnessValues>,
+    /// What the person said about the branch, from a PM that proposes a step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

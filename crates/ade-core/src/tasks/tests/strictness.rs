@@ -26,9 +26,18 @@ impl<'a> Shop<'a> {
     }
 
     fn send(&self, caller: &Caller, message: Value) -> Result<Value, TaskFault> {
+        self.send_as(caller, &self.principal, message)
+    }
+
+    fn send_as(
+        &self,
+        caller: &Caller,
+        principal: &Principal,
+        message: Value,
+    ) -> Result<Value, TaskFault> {
         let service = &self.core.service;
         service
-            .dispatch_task_on(caller, &self.principal, message, true)
+            .dispatch_task_on(caller, principal, message, true)
             .map(Value::Object)
     }
 
@@ -43,6 +52,23 @@ impl<'a> Shop<'a> {
                 params![sign_in, id],
             )
             .unwrap();
+    }
+
+    /// The step a role proposes for `try`, with what the person said.
+    fn propose(&self, by: &Caller, step: Value, why: &str) -> Result<Value, TaskFault> {
+        let args = json!({"project_id":self.project,"branch":"try","step":step,"why":why});
+        let message =
+            json!({"t":"req","id":1,"op":"strictness.set","op_id":Uuid::now_v7(),"args":args});
+        self.send_as(by, &super::mail::principal(self.core, by), message)
+    }
+
+    /// The person's press on a card.
+    fn answer(&self, card: &str, decision: &str) -> Result<Value, TaskFault> {
+        let args = json!({"approval_id":card,"decision":decision});
+        let args = serde_json::from_value(args).unwrap();
+        let service = &self.core.service;
+        let answered = service.approvals.decide(service, &self.principal, &args)?;
+        Ok(json!(answered)["approval"].clone())
     }
 
     /// Sets the step of the project, or of the branch that `more` names.
@@ -109,14 +135,20 @@ fn the_person_sets_a_step_and_takes_it_away() {
 
         let db = Connection::open(core.database()).unwrap();
         let pm = running_role(&db, &shop.project, "planner", "pm");
+        let lead = running_role(&db, &shop.project, "developer", "lead");
         let branch = json!({"branch":"try"});
         std::fs::write(core.root.path().join("refs"), "refs/heads/try\n").unwrap();
         shop.set(&owner, json!("draft"), branch.clone()).unwrap();
         let project = (Value::Null, "usual".to_owned(), false);
         let both = [project.clone(), (json!("try"), "draft".into(), false)];
         assert_eq!(shop.places(&pm), both);
-        for step in [json!("fast"), Value::Null] {
-            let refused = shop.set(&pm, step, branch.clone()).unwrap_err();
+        let whole = json!({"why":"Faster, please."});
+        for (role, step, place) in [
+            (&lead, json!("fast"), &branch),
+            (&lead, Value::Null, &branch),
+            (&pm, json!("fast"), &whole),
+        ] {
+            let refused = shop.set(role, step, place.clone()).unwrap_err();
             assert_eq!(refused.code, ErrorCode::PermissionDenied);
             assert_eq!(refused.details["reason"], "owner_only");
         }
@@ -404,5 +436,83 @@ fn no_role_loosens_work_that_is_given_out() {
         );
         refused(&trial, json!({"target":"try"}));
         assert_eq!(change(&Caller::Owner, &part, routine).unwrap().1, "session");
+    });
+}
+
+#[test]
+fn one_press_sets_the_step_that_a_pm_proposes() {
+    run(async {
+        let core = Core::start();
+        let mut shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        std::fs::write(core.root.path().join("refs"), "refs/heads/try\n").unwrap();
+        shop.set(&owner, json!("usual"), json!({})).unwrap();
+        let project = (Value::Null, "usual".to_owned(), false);
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let ask = |shop: &Shop<'_>, step: Value, why: &str| {
+            let asked = shop.propose(&pm, step, why).unwrap_err();
+            assert_eq!(asked.code, ErrorCode::ApprovalRequired, "{asked:?}");
+            assert_eq!(asked.details["reasons"], json!(["strictness"]));
+            asked.details["approval_id"].as_str().unwrap().to_owned()
+        };
+
+        let mute = shop.propose(&pm, json!("draft"), " ").unwrap_err();
+        assert_eq!(mute.details["pointer"], "/args/why");
+        let words = "Just do it there.";
+        let first = ask(&shop, json!("draft"), words);
+        assert_eq!(ask(&shop, json!("draft"), words), first);
+        assert_eq!(shop.places(&owner), [project.clone()]);
+
+        // The person corrects the PM, and only the newer card is left.
+        let second = ask(&shop, json!("fast"), "Fast, not as a draft.");
+        assert_eq!(
+            shop.answer(&first, "approve").unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        let topics = json!({"topics":["tasks"],"project_id":shop.project});
+        result(&shop.owner.request("events.subscribe", topics, None).await);
+        let card = shop.answer(&second, "approve").unwrap();
+        assert_eq!(card["state"], "used");
+        assert_eq!(card["subject"]["text"], "Fast, not as a draft.");
+        assert_eq!(
+            card["subject"]["terms"]["strictness"],
+            json!({"branch":"try","from":"usual","step":"fast"})
+        );
+        assert_eq!(shop.owner.read().await["name"], "strictness.updated");
+        let fast = [project.clone(), (json!("try"), "fast".into(), false)];
+        assert_eq!(shop.places(&owner), fast);
+        // The command comes again, and nobody is asked twice.
+        let held = shop.propose(&pm, json!("fast"), "Fast, not as a draft.");
+        assert_eq!(held.unwrap()["strictness"]["by"], json!({"kind":"owner"}));
+
+        let away = ask(&shop, Value::Null, "As everywhere again.");
+        shop.answer(&away, "deny").unwrap();
+        assert_eq!(shop.places(&owner), fast);
+        let denied = shop.propose(&pm, Value::Null, "As everywhere again.");
+        assert_eq!(denied.unwrap_err().details["reason"], "denied");
+    });
+}
+
+#[test]
+fn a_press_on_an_older_card_does_not_undo_a_later_choice() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        std::fs::write(core.root.path().join("refs"), "refs/heads/try\n").unwrap();
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let asked = shop.propose(&pm, json!("draft"), "Let it break.");
+        let asked = asked.unwrap_err().details["approval_id"].clone();
+        shop.set(&owner, json!("usual"), json!({"branch":"try"}))
+            .unwrap();
+        let refused = shop.answer(asked.as_str().unwrap(), "approve").unwrap_err();
+        assert_eq!(refused.code, ErrorCode::ApprovalInvalid);
+        assert_eq!(refused.details["reason"], "terms_changed");
+        assert_eq!(
+            shop.places(&owner),
+            [(json!("try"), "usual".to_owned(), false)]
+        );
     });
 }

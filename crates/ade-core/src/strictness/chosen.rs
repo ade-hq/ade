@@ -14,6 +14,7 @@ use crate::{
     tasks::{self, TaskFault, denied, record},
     wire::{
         common::ErrorCode,
+        control::{ControlApprovalSubject, ControlSet, ControlStrictness, ControlTerms},
         strictness::{
             SET_OP, Strictness, StrictnessCi, StrictnessGetResult, StrictnessPlace,
             StrictnessReview, StrictnessSetArgs, StrictnessStep, StrictnessValues,
@@ -62,6 +63,88 @@ pub(crate) fn set(
         .or(args.own)
         .ok_or_else(|| tasks::invalid("/args/own", "Name the five values of this step"))?;
     chosen(store, &args.project_id, values, record::actor(caller)?, at).map(Some)
+}
+
+/// What comes of a PM's call.
+pub(crate) enum Proposal {
+    /// The branch holds this step already, so nobody is asked.
+    Held(Option<Strictness>),
+    Ask(Box<ControlApprovalSubject>),
+}
+
+/// The step a PM proposes for a branch, with what the person said about it.
+pub(crate) fn propose(
+    store: &Store,
+    caller: &Caller,
+    args: &StrictnessSetArgs,
+    at: Millis,
+) -> Result<Proposal, TaskFault> {
+    let project = &args.project_id;
+    let Some(branch) = args
+        .branch
+        .as_ref()
+        .filter(|_| caller.seat() == Some(ControlSet::Pm))
+    else {
+        return Err(denied(caller, SET_OP, "owner_only"));
+    };
+    tasks::project(store, caller, SET_OP, project)?;
+    let why = args.why.as_deref().unwrap_or_default().trim();
+    if why.is_empty() {
+        return Err(tasks::invalid(
+            "/args/why",
+            "Give the person's own words about this branch",
+        ));
+    }
+    accepted(store, project, args.step, at)?;
+    let held = store
+        .branch_strictness(project, branch)
+        .map_err(|_| internal())?;
+    if held.as_ref().map(|held| held.step) == args.step {
+        return Ok(Proposal::Held(held));
+    }
+    let mut said = why.chars();
+    Ok(Proposal::Ask(Box::new(ControlApprovalSubject {
+        terms: ControlTerms {
+            strictness: Some(ControlStrictness {
+                branch: branch.clone(),
+                from: step_at(store, project, branch).map_err(|_| internal())?,
+                step: args.step,
+            }),
+            ..ControlTerms::default()
+        },
+        branch: Some(branch.clone()),
+        text: Some(said.by_ref().take(2_000).collect()),
+        text_truncated: Some(said.next().is_some()),
+        ..ControlApprovalSubject::default()
+    })))
+}
+
+/// What the branch holds after the person's yes. None: nothing of its own.
+pub(crate) fn accepted(
+    store: &Store,
+    project: &str,
+    step: Option<StrictnessStep>,
+    at: Millis,
+) -> Result<Option<Strictness>, TaskFault> {
+    let Some(step) = step else {
+        return Ok(None);
+    };
+    let values =
+        values(step).ok_or_else(|| tasks::invalid("/args/step", "Propose a step by its name"))?;
+    chosen(store, project, values, TaskActor::Owner, at).map(Some)
+}
+
+/// The step that counts for a task of its own that is merged into the branch.
+pub(crate) fn step_at(
+    store: &Store,
+    project: &str,
+    branch: &str,
+) -> Result<Option<StrictnessStep>, StoreError> {
+    let held = match store.branch_strictness(project, branch)? {
+        Some(held) => Some(held),
+        None => store.project_strictness(project)?,
+    };
+    Ok(held.map(|held| held.step))
 }
 
 /// A step with these values, or why the project cannot hold it now.
