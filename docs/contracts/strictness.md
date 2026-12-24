@@ -213,12 +213,23 @@ CREATE TABLE branch_strictness (
 
 Two features, both requiring `tasks`. `not_done` adds the field to `task.return` and `TaskSummary`, and `task.not_done.seen`. `strictness` adds `target` to the arguments of `task.create` and `task.update`, the step to `TaskSummary` and to the merge receipt's member, the event `strictness.updated` on the topic `tasks`, and the rest:
 
-| Operation | Args | Who |
-| --- | --- | --- |
-| `task.not_done.seen` | `task_id` | the person |
-| `strictness.get` | `project_id`; gives all steps, with who chose each and when, the makers, and the conflicts | roles of the project, and outside |
-| `strictness.set` | `project_id`, one of `branch` and `task_id` or neither, `step` (null takes it away), `own?`, `why?` | the person; `pm` asks, for a branch |
-| `strictness.conflict` | `setting`, `source` | roles of the project |
+| Operation | Args |
+| --- | --- |
+| `task.not_done.seen` | `task_id` |
+| `strictness.get` | `project_id`; gives all steps, with who chose each and when, the makers, and the conflicts |
+| `strictness.set` | `project_id`, one of `branch` and `task_id` or neither, `step` (null takes it away), `own?`, `why?` |
+| `strictness.conflict` | `setting`, `source` |
+
+Who may call them, with the letters and columns of tasks 7.3. A row moves there together with its code, since the core's cases compare that table with the core's own.
+
+| Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `task.not_done.seen` | no | no | no | no | no | no | no |
+| `strictness.get` | P | P | P | P | P | P | all |
+| `strictness.set` | P | no | no | no | no | no | no |
+| `strictness.conflict` | P | P | P | P | P | P | no |
+
+The person may call all four. Every `strictness.set` of a PM asks the person first, and only for a branch (section 4).
 
 `why`, `words` and the items of `not_done` are never written to a log.
 
