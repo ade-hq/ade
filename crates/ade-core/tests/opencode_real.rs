@@ -60,9 +60,9 @@ const LOG: &str = "core.log";
 const TYPED: &str = "made-up-words-of-no-provider";
 /// How the account's settings name the real model.
 const REAL_MODEL: &str = "local/small";
-/// A hosted runner's processor reads 9000 tokens, about what the client sends, in 100 s, and writes
-/// the 1024 tokens that the server allows one answer in less than a minute.
-const REAL_TURN: Duration = Duration::from_secs(6 * 60);
+/// A hosted runner's processor reads 9000 tokens, about what the client sends, in 100 s. A title and
+/// four steps of 1024 tokens each, the most that one answer may have, take it up to six more minutes.
+const REAL_TURN: Duration = Duration::from_secs(8 * 60);
 /// The server takes one request at a time, and the client asks for the conversation's title beside
 /// the turn. By now the turn has had to begin.
 const TURN_BEGINS: Duration = Duration::from_secs(2 * 60);
