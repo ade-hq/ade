@@ -254,6 +254,11 @@
 .press-note {
   margin-block: var(--space-2) 0;
   font-size: var(--text-xs);
+}
+
+/* What parts.tsx brings into view keeps clear of the screen's edge. */
+.press-note,
+.press-answer {
   scroll-margin-block: var(--space-3);
 }
 
@@ -640,7 +645,7 @@
 
 .terminal-tab:focus-visible,
 .terminal-head:has(
-    + .terminal-panel :is(.terminal-screen, .role-view-dialogue):focus-within
+    ~ .terminal-panel :is(.terminal-screen, .role-view-dialogue):focus-within
   )
   .terminal-tab.is-active {
   outline: 2px solid var(--accent-text);

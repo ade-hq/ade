@@ -756,6 +756,20 @@
   ],
   "assets": [
     {
+      "id": "adehq-icon",
+      "name": "adehq's own icon",
+      "licence": "LicenseRef-PolyForm-Internal-Use-1.0.0",
+      "mention": "adehq's own icon",
+      "prefix": "ui/public/icons/",
+      "notice": "third-party/notices/adehq-icon.md",
+      "noticeContains": ["Licensor: DXVSI", "PolyForm Internal Use License 1.0.0"],
+      "files": [
+        "ui/public/icons/apple-touch-icon.png",
+        "ui/public/icons/icon-32.png",
+        "ui/public/icons/icon.svg"
+      ]
+    },
+    {
       "id": "inter",
       "name": "Inter",
       "licence": "OFL-1.1",

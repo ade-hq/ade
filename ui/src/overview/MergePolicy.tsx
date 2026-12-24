@@ -9,7 +9,7 @@ import {
   createUniqueId,
   useContext,
 } from "solid-js";
-import { ErrorMessage } from "../core/parts";
+import { ErrorMessage, createAnswerView } from "../core/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -63,6 +63,7 @@ export function MergePolicySettings(props: {
   );
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
 
   createEffect(
     () => (props.open ? props.projectId : null),
@@ -83,9 +84,10 @@ export function MergePolicySettings(props: {
     },
   );
 
-  const save = async (change: Partial<MergePolicy>) => {
+  const save = async (control: string, change: Partial<MergePolicy>) => {
     const current = policy();
     if (!current || !source.setPolicy) return;
+    answer.pressed(control);
     setBusy(true);
     setError(null);
     try {
@@ -99,6 +101,14 @@ export function MergePolicySettings(props: {
       setBusy(false);
     }
   };
+
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && error()}>
+      {(failure) => (
+        <ErrorMessage error={failure().cause} place={answer.place} />
+      )}
+    </Show>
+  );
 
   return (
     // Shown once the policy is read: a core without the task journal has none.
@@ -132,9 +142,12 @@ export function MergePolicySettings(props: {
                     label: text.independence[value],
                     hint: text.reviewHint[value],
                   }))}
-                  onChange={(value) => void save({ independence: value })}
+                  onChange={(value) =>
+                    void save("review", { independence: value })
+                  }
                 />
               </div>
+              {refusal("review")}
               <div class="settings-row">
                 <span class="settings-row-text">
                   <span id={roundsId}>{text.rounds}</span>
@@ -151,9 +164,12 @@ export function MergePolicySettings(props: {
                     value,
                     label: text.roundsValue(Number(value)),
                   }))}
-                  onChange={(value) => void save({ maxRounds: Number(value) })}
+                  onChange={(value) =>
+                    void save("rounds", { maxRounds: Number(value) })
+                  }
                 />
               </div>
+              {refusal("rounds")}
               <div class="settings-row">
                 <span class="settings-row-text">
                   <span id={ciId}>{text.checks}</span>
@@ -169,7 +185,7 @@ export function MergePolicySettings(props: {
                     label: text.ci[value],
                   }))}
                   onChange={(mode) =>
-                    void save({
+                    void save("ci", {
                       ci:
                         mode === "required"
                           ? {
@@ -181,6 +197,7 @@ export function MergePolicySettings(props: {
                   }
                 />
               </div>
+              {refusal("ci")}
               <Show when={requiredChecks(current())}>
                 {(checks) => (
                   <form
@@ -190,7 +207,7 @@ export function MergePolicySettings(props: {
                       const field =
                         event.currentTarget.elements.namedItem("checks");
                       if (field instanceof HTMLInputElement)
-                        void save({
+                        void save("checks", {
                           ci: { mode: "required", checks: names(field.value) },
                         });
                     }}
@@ -217,6 +234,7 @@ export function MergePolicySettings(props: {
                   </form>
                 )}
               </Show>
+              {refusal("checks")}
               <form
                 class="settings-row settings-field"
                 onSubmit={(event) => {
@@ -225,7 +243,7 @@ export function MergePolicySettings(props: {
                     event.currentTarget.elements.namedItem("target");
                   const branch =
                     field instanceof HTMLInputElement ? field.value.trim() : "";
-                  if (branch) void save({ target: branch });
+                  if (branch) void save("target", { target: branch });
                 }}
               >
                 <span class="settings-row-text">
@@ -246,12 +264,11 @@ export function MergePolicySettings(props: {
                   </button>
                 </span>
               </form>
+              {refusal("target")}
             </div>
           )}
         </Show>
-        <Show when={error()}>
-          {(failure) => <ErrorMessage error={failure().cause} />}
-        </Show>
+        {refusal()}
       </section>
     </Show>
   );

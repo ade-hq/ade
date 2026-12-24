@@ -674,6 +674,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async checkSignIn(accountId) {
       await live().request("account.check_sign_in", { account_id: accountId });
     },
+    async sameAccount(accountId) {
+      const { account } = await live().request("account.check_sign_in", {
+        account_id: accountId,
+        same_account: true,
+      });
+      return account;
+    },
     installs: () => store.installs(),
     installsEpoch: () => store.installsEpoch(),
     async readInstall(client) {

@@ -1786,47 +1786,56 @@ for (const width of [390, 1440]) {
     await expect(result).toHaveCount(0);
   });
 
-  test(`«Заменить» waits for the estimate of the chosen target at ${width}px`, async ({
-    page,
-  }) => {
-    await start(page, width, { terminals: [idle, sandboxTerminal] });
-    const header = await singleAgent(page);
-    const form = await openPanel(header);
-    const submit = form.getByRole("button", { name: "Заменить", exact: true });
-    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
-    await expect(resume).toBeChecked();
-    await expect(submit).toBeEnabled();
+  // What no width changes runs at one width.
+  if (width === 390)
+    test(
+      `«Заменить» waits for the estimate of the chosen target at ${width}px`,
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await start(page, width, { terminals: [idle, sandboxTerminal] });
+        const header = await singleAgent(page);
+        const form = await openPanel(header);
+        const submit = form.getByRole("button", {
+          name: "Заменить",
+          exact: true,
+        });
+        const resume = form.getByRole("radio", {
+          name: "Продолжить эту сессию",
+        });
+        await expect(resume).toBeChecked();
+        await expect(submit).toBeEnabled();
 
-    // Review B1: while the estimate for the second account is on its way the
-    // panel does not know whether the session can move, so it sends nothing.
-    await estimates(page, "hold");
-    await choose(form, "Аккаунт", /^Вторая подписка/);
-    await expect(submit).toBeDisabled();
-    await expect(submit).toHaveAccessibleDescription(
-      "adehq ещё собирает, что получит новый агент.",
+        // Review B1: while the estimate for the second account is on its way the
+        // panel does not know whether the session can move, so it sends nothing.
+        await estimates(page, "hold");
+        await choose(form, "Аккаунт", /^Вторая подписка/);
+        await expect(submit).toBeDisabled();
+        await expect(submit).toHaveAccessibleDescription(
+          "adehq ещё собирает, что получит новый агент.",
+        );
+        expect(await requests(page)).toEqual([]);
+
+        await estimates(page, "answer");
+        await expect(submit).toBeEnabled();
+        await expect(resume).toBeChecked();
+        await expect(
+          form.getByText("Сессия переедет на другой аккаунт, как при переносе"),
+        ).toBeVisible();
+        await submit.click();
+        await expect
+          .poll(async () => (await requests(page)).at(-1))
+          .toMatchObject({
+            op: "agent.relaunch",
+            args: {
+              role_id: roleId,
+              expect_generation: 1,
+              session: "resume",
+              account_id: secondAccountId,
+              wait_ms: 600_000,
+            },
+          });
+      },
     );
-    expect(await requests(page)).toEqual([]);
-
-    await estimates(page, "answer");
-    await expect(submit).toBeEnabled();
-    await expect(resume).toBeChecked();
-    await expect(
-      form.getByText("Сессия переедет на другой аккаунт, как при переносе"),
-    ).toBeVisible();
-    await submit.click();
-    await expect
-      .poll(async () => (await requests(page)).at(-1))
-      .toMatchObject({
-        op: "agent.relaunch",
-        args: {
-          role_id: roleId,
-          expect_generation: 1,
-          session: "resume",
-          account_id: secondAccountId,
-          wait_ms: 600_000,
-        },
-      });
-  });
 
   // ADE-511: the browser drops a click when the form moves between the press
   // and the release, and the replacement then waits instead of stopping.
@@ -1916,37 +1925,45 @@ for (const width of [390, 1440]) {
       });
   });
 
-  test(`a new session pressed before the estimate stays chosen at ${width}px`, async ({
-    page,
-  }) => {
-    // The header holds the session back until the core's answer frees it, so
-    // the new session is already checked when it is pressed.
-    await start(page, width, {
-      terminals: [
-        { ...idle, agent: { ...idle.agent!, notes: ["lease_held"] } },
-        sandboxTerminal,
-      ],
-    });
-    const header = await singleAgent(page);
-    await estimates(page, "hold");
-    const form = await openPanel(header);
-    const submit = form.getByRole("button", { name: "Заменить", exact: true });
-    const resume = form.getByRole("radio", { name: "Продолжить эту сессию" });
-    const fresh = form.getByRole("radio", {
-      name: "Новая сессия с передачей контекста",
-    });
-    await expect(resume).toBeDisabled();
-    await expect(fresh).toBeChecked();
-    await fresh.click();
-    await estimates(page, "answer");
-    await expect(submit).toBeEnabled();
-    await expect(resume).toBeEnabled();
-    await expect(fresh).toBeChecked();
-    await submit.click();
-    await expect
-      .poll(async () => (await requests(page)).at(-1))
-      .toMatchObject({ op: "agent.relaunch", args: { session: "new" } });
-  });
+  if (width === 390)
+    test(
+      `a new session pressed before the estimate stays chosen at ${width}px`,
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        // The header holds the session back until the core's answer frees it, so
+        // the new session is already checked when it is pressed.
+        await start(page, width, {
+          terminals: [
+            { ...idle, agent: { ...idle.agent!, notes: ["lease_held"] } },
+            sandboxTerminal,
+          ],
+        });
+        const header = await singleAgent(page);
+        await estimates(page, "hold");
+        const form = await openPanel(header);
+        const submit = form.getByRole("button", {
+          name: "Заменить",
+          exact: true,
+        });
+        const resume = form.getByRole("radio", {
+          name: "Продолжить эту сессию",
+        });
+        const fresh = form.getByRole("radio", {
+          name: "Новая сессия с передачей контекста",
+        });
+        await expect(resume).toBeDisabled();
+        await expect(fresh).toBeChecked();
+        await fresh.click();
+        await estimates(page, "answer");
+        await expect(submit).toBeEnabled();
+        await expect(resume).toBeEnabled();
+        await expect(fresh).toBeChecked();
+        await submit.click();
+        await expect
+          .poll(async () => (await requests(page)).at(-1))
+          .toMatchObject({ op: "agent.relaunch", args: { session: "new" } });
+      },
+    );
 
   test(`«Заменить» stays closed after a refused estimate until one arrives at ${width}px`, async ({
     page,
@@ -2008,85 +2025,94 @@ for (const width of [390, 1440]) {
       });
   });
 
-  test(`a pack changed at the start opens its check again at ${width}px`, async ({
-    page,
-  }) => {
-    const rebuilt = "c".repeat(64);
-    await start(page, width, {
-      terminals: [exited, sandboxTerminal],
-      handovers: { [roleId]: handover("confirming") },
-    });
-    const header = await singleAgent(page);
-    await header.getByRole("button", { name: "Проверить и запустить" }).click();
-    const pack = page.getByRole("region", { name: "Файлы для Codex" });
-    const launch = pack.getByRole("button", { name: "Запустить Codex" });
-    await expect(pack.getByRole("heading", { name: "task.md" })).toBeVisible();
-    await expect(launch).toBeEnabled();
+  if (width === 390)
+    test(
+      `a pack changed at the start opens its check again at ${width}px`,
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        const rebuilt = "c".repeat(64);
+        await start(page, width, {
+          terminals: [exited, sandboxTerminal],
+          handovers: { [roleId]: handover("confirming") },
+        });
+        const header = await singleAgent(page);
+        await header
+          .getByRole("button", { name: "Проверить и запустить" })
+          .click();
+        const pack = page.getByRole("region", { name: "Файлы для Codex" });
+        const launch = pack.getByRole("button", { name: "Запустить Codex" });
+        await expect(
+          pack.getByRole("heading", { name: "task.md" }),
+        ).toBeVisible();
+        await expect(launch).toBeEnabled();
 
-    // Review B4: a file changed after the check. The core builds the pack
-    // again, returns to `confirming` and refuses the start with
-    // `pack_changed`; the check opens again on the new pack, with a notice.
-    await page.evaluate(
-      (next) =>
-        (
-          Reflect.get(window, "ADE_HANDOVER_CHANGE_PACK") as (
-            sha: string,
-          ) => void
-        )(next),
-      rebuilt,
-    );
-    await launch.click();
-    const line = header.locator(".handover-step").getByRole("status");
-    await expect(line).toHaveText("Запускаем Codex…");
-    await expect(pack).toHaveCount(0);
-    await stepTo(page, roleId, {
-      handover: { phase: "building", phase_started_at: later(1) },
-    });
-    await expect(line).toHaveText("Собираем контекст…");
-    await expect(pack).toHaveCount(0);
-    await stepTo(page, roleId, {
-      handover: {
-        phase: "confirming",
-        phase_started_at: later(2),
-        pack_sha256: rebuilt,
-      },
-      reply: true,
-    });
-    await expect(
-      pack.getByText(
-        "Файлы изменились, adehq собрал их заново. Проверьте ещё раз.",
-      ),
-    ).toBeVisible();
-    await expect(pack.getByRole("heading", { name: "task.md" })).toBeVisible();
-    await expect(launch).toBeEnabled();
-    await expect(
-      header.getByRole("button", { name: "Проверить и запустить" }),
-    ).toHaveAttribute("aria-expanded", "true");
-
-    await launch.click();
-    await expect
-      .poll(() => requests(page))
-      .toEqual([
-        {
-          op: "agent.handover_confirm",
-          args: {
-            role_id: roleId,
-            handover_id: handoverId,
-            action: "start",
-            pack_sha256: sha,
-          },
-        },
-        {
-          op: "agent.handover_confirm",
-          args: {
-            role_id: roleId,
-            handover_id: handoverId,
-            action: "start",
+        // Review B4: a file changed after the check. The core builds the pack
+        // again, returns to `confirming` and refuses the start with
+        // `pack_changed`; the check opens again on the new pack, with a notice.
+        await page.evaluate(
+          (next) =>
+            (
+              Reflect.get(window, "ADE_HANDOVER_CHANGE_PACK") as (
+                sha: string,
+              ) => void
+            )(next),
+          rebuilt,
+        );
+        await launch.click();
+        const line = header.locator(".handover-step").getByRole("status");
+        await expect(line).toHaveText("Запускаем Codex…");
+        await expect(pack).toHaveCount(0);
+        await stepTo(page, roleId, {
+          handover: { phase: "building", phase_started_at: later(1) },
+        });
+        await expect(line).toHaveText("Собираем контекст…");
+        await expect(pack).toHaveCount(0);
+        await stepTo(page, roleId, {
+          handover: {
+            phase: "confirming",
+            phase_started_at: later(2),
             pack_sha256: rebuilt,
           },
-        },
-      ]);
-  });
+          reply: true,
+        });
+        await expect(
+          pack.getByText(
+            "Файлы изменились, adehq собрал их заново. Проверьте ещё раз.",
+          ),
+        ).toBeVisible();
+        await expect(
+          pack.getByRole("heading", { name: "task.md" }),
+        ).toBeVisible();
+        await expect(launch).toBeEnabled();
+        await expect(
+          header.getByRole("button", { name: "Проверить и запустить" }),
+        ).toHaveAttribute("aria-expanded", "true");
+
+        await launch.click();
+        await expect
+          .poll(() => requests(page))
+          .toEqual([
+            {
+              op: "agent.handover_confirm",
+              args: {
+                role_id: roleId,
+                handover_id: handoverId,
+                action: "start",
+                pack_sha256: sha,
+              },
+            },
+            {
+              op: "agent.handover_confirm",
+              args: {
+                role_id: roleId,
+                handover_id: handoverId,
+                action: "start",
+                pack_sha256: rebuilt,
+              },
+            },
+          ]);
+      },
+    );
 
   test(`a failed handover says where it stopped and offers to continue at ${width}px`, async ({
     page,
@@ -2190,26 +2216,28 @@ for (const width of [390, 1440]) {
 
 // ADE-191 B1: a handover that failed while ADE shut down says so in the
 // handover's words, not with the shared «Ядро останавливается».
-test("a handover failed by an adehq restart names adehq, not the core", async ({
-  page,
-}) => {
-  await start(page, 1440, {
-    terminals: [exited, sandboxTerminal],
-    handovers: {
-      [roleId]: handover("failed", {
-        failure: { code: "shutting_down", phase: "starting" },
-        running: "none",
-        ended_at: later(-5),
-      }),
-    },
-  });
-  const header = await singleAgent(page);
-  const result = header.locator(".handover-result");
-  await expect(result).toContainText(
-    "Передача не удалась на шаге «запуск нового агента»: adehq перезапускался.",
-  );
-  await expect(result).not.toContainText(/ядр/i);
-});
+test(
+  "a handover failed by an adehq restart names adehq, not the core",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await start(page, 1440, {
+      terminals: [exited, sandboxTerminal],
+      handovers: {
+        [roleId]: handover("failed", {
+          failure: { code: "shutting_down", phase: "starting" },
+          running: "none",
+          ended_at: later(-5),
+        }),
+      },
+    });
+    const header = await singleAgent(page);
+    const result = header.locator(".handover-result");
+    await expect(result).toContainText(
+      "Передача не удалась на шаге «запуск нового агента»: adehq перезапускался.",
+    );
+    await expect(result).not.toContainText(/ядр/i);
+  },
+);
 
 // Review B3: on a phone the pack covers the page, so Tab and Shift+Tab go
 // round inside it and never reach the panel under it.

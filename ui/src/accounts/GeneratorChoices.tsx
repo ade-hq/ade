@@ -1,5 +1,5 @@
 import { For, Show, createSignal, createUniqueId } from "solid-js";
-import { ErrorMessage, createAction } from "../core/parts";
+import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
@@ -14,6 +14,7 @@ export function GeneratorChoices(props: {
   account: Common_Account;
 }) {
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   const group = createUniqueId();
   const folderId = createUniqueId();
   const [open, setOpen] = createSignal(false);
@@ -37,7 +38,8 @@ export function GeneratorChoices(props: {
     setConfirmed(false);
   }
 
-  async function load(path?: string) {
+  async function load(path?: string, control?: string) {
+    answer.pressed(control);
     clearReview();
     setLayerResult(undefined);
     await action.run(async () => {
@@ -53,6 +55,7 @@ export function GeneratorChoices(props: {
   async function changeLayer(disable: boolean) {
     const plan = options()?.layer;
     if (!plan) return;
+    answer.pressed("layer");
     await action.run(async () => {
       if (!disable && props.account.projection === "none") {
         await props.actions.update({
@@ -82,6 +85,7 @@ export function GeneratorChoices(props: {
   async function checkLayer() {
     const dir = source();
     if (!dir) return;
+    answer.pressed("layer");
     await action.run(async () => {
       setLayerResult(
         await props.actions.generatorLayer({
@@ -96,6 +100,7 @@ export function GeneratorChoices(props: {
   async function readPreview() {
     const dir = source();
     if (!dir) return;
+    answer.pressed("preview");
     clearReview();
     await action.run(async () => {
       setPreview(
@@ -110,6 +115,7 @@ export function GeneratorChoices(props: {
   async function commit() {
     const review = preview();
     if (!review || !selected().length || !confirmed()) return;
+    answer.pressed("handover");
     if (
       await action.run(() =>
         props.actions.update({
@@ -124,6 +130,18 @@ export function GeneratorChoices(props: {
       setSaved(true);
     }
   }
+
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && action.error()}>
+      {(error) => (
+        <ErrorMessage
+          error={error()}
+          texts={accountErrorText}
+          place={answer.place}
+        />
+      )}
+    </Show>
+  );
 
   return (
     <div class="accounts-generator">
@@ -145,11 +163,7 @@ export function GeneratorChoices(props: {
             {text.working}
           </p>
         </Show>
-        <Show when={action.error()}>
-          {(problem) => (
-            <ErrorMessage error={problem()} texts={accountErrorText} />
-          )}
-        </Show>
+        {refusal()}
         <Show when={saved()}>
           <p role="status">{text.saved}</p>
         </Show>
@@ -198,7 +212,8 @@ export function GeneratorChoices(props: {
                       type="button"
                       class="quiet"
                       disabled={action.running()}
-                      onClick={() =>
+                      onClick={() => {
+                        answer.pressed("keep");
                         void action.run(
                           () =>
                             props.actions.update({
@@ -206,11 +221,12 @@ export function GeneratorChoices(props: {
                               projection: "external",
                             }),
                           "shown",
-                        )
-                      }
+                        );
+                      }}
                     >
                       {text.keep}
                     </button>
+                    {refusal("keep")}
                   </Show>
                 </Show>
               </Show>
@@ -220,12 +236,15 @@ export function GeneratorChoices(props: {
                   id={folderId}
                   value={source()}
                   disabled={action.running()}
-                  onChange={(event) => void load(event.currentTarget.value)}
+                  onChange={(event) =>
+                    void load(event.currentTarget.value, "source")
+                  }
                 >
                   <For each={found().sources}>
                     {(item) => <option value={item}>{item}</option>}
                   </For>
                 </select>
+                {refusal("source")}
               </Show>
               <Show when={!found().layer}>
                 <label>
@@ -242,10 +261,11 @@ export function GeneratorChoices(props: {
                   type="button"
                   class="quiet"
                   disabled={!folder().trim() || action.running()}
-                  onClick={() => void load(folder().trim())}
+                  onClick={() => void load(folder().trim(), "find")}
                 >
                   {text.findSource}
                 </button>
+                {refusal("find")}
               </Show>
               <Show when={choice() === "layer" && found().layer}>
                 {(plan) => (
@@ -315,6 +335,7 @@ export function GeneratorChoices(props: {
                         {text.checkLayer}
                       </button>
                     </Show>
+                    {refusal("layer")}
                   </div>
                 )}
               </Show>
@@ -335,6 +356,7 @@ export function GeneratorChoices(props: {
                   >
                     {text.preview}
                   </button>
+                  {refusal("preview")}
                   <Show when={preview()}>
                     {(review) => (
                       <>
@@ -415,6 +437,7 @@ export function GeneratorChoices(props: {
                           >
                             {text.handover}
                           </button>
+                          {refusal("handover")}
                         </Show>
                       </>
                     )}

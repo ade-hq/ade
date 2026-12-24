@@ -12,7 +12,7 @@ import type { Result } from "../ipc/wire";
 import type { Common_RolePermission } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { createAction, ErrorMessage } from "./parts";
+import { createAction, createAnswerView, ErrorMessage } from "./parts";
 import { permissionName } from "./role-permission";
 import { settingText } from "./settings-registry";
 
@@ -55,8 +55,15 @@ export function NewRolesPermission(props: { core: CoreActions }) {
     if (roles) setOffer({ permission, roles });
     else if (!unasked) setDone({ changed: 0 });
   }
+  const answer = createAnswerView(action.error, action.running);
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && action.error()}>
+      {(error) => <ErrorMessage error={error()} plain place={answer.place} />}
+    </Show>
+  );
   const change = (permission: Common_RolePermission) => {
     if (permission === props.core.newRolesPermission()) return;
+    answer.pressed("choice");
     setDone(undefined);
     void action.run(async () => {
       await props.core.setNewRolesPermission(permission);
@@ -67,6 +74,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
   const apply = () => {
     const asked = offer();
     close();
+    answer.pressed();
     if (asked)
       void action.run(async () => {
         setDone(await props.core.applyNewRolesPermission(asked.permission));
@@ -105,6 +113,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
               onChange={change}
             />
           </div>
+          {refusal("choice")}
           {/* The dialog says it too, but it does not open while there are no roles to change. */}
           <Show when={permission() === "full"}>
             <p id={consequence} class="new-roles-consequence">
@@ -122,6 +131,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
               aria-disabled={action.running() ? "true" : undefined}
               onClick={() => {
                 if (action.running()) return;
+                answer.pressed();
                 setDone(undefined);
                 void action.run(() => ask(permission()), "shown");
               }}
@@ -129,9 +139,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
               {text.apply}
             </button>
           </div>
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} plain />}
-          </Show>
+          {refusal()}
           <dialog
             ref={(element) => (dialog = element)}
             class="core-dialog"

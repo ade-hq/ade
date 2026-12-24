@@ -14,6 +14,7 @@ import type {
   TestResult,
   TestRun,
 } from "@playwright/test/reporter";
+import { nightTag } from "../scripts/ci/browser-shards.mjs";
 
 // What a file costs in WebKit and in Chromium. A file without a cost counts one
 // per test. The costs are per-file totals of test durations from hosted full runs
@@ -84,6 +85,7 @@ export default class BrowserReporter implements Reporter {
   private readonly artifacts: string;
   private readonly files = new Map<string, string>();
   private baseline?: string[];
+  private nightOnly: string[] = [];
 
   constructor(private readonly options: { root: string }) {
     this.artifacts = join(options.root, "artifacts");
@@ -102,8 +104,18 @@ export default class BrowserReporter implements Reporter {
     suite: Suite;
     testRun: TestRun;
   }) {
+    const baseline = suite.allTests().map((test) => test.id);
+    // The tests that WebKit runs only in the night run of main, which
+    // scripts/ci/lane.mjs recognises. Chromium runs them in every run.
+    const nightOnly = suite.suites
+      .filter((project) => project.title === "webkit")
+      .flatMap((project) => project.allTests())
+      .filter((test) => test.tags.includes(nightTag));
+    if (process.env.ADE_BROWSER_NIGHT !== "true")
+      for (const test of nightOnly) testRun.exclude(test);
     if (!config.shard) return;
-    this.baseline = suite.allTests().map((test) => test.id);
+    this.baseline = baseline;
+    this.nightOnly = nightOnly.map((test) => test.id);
     const webkit = suite.suites[0]?.title === "webkit";
     const weighted = suite.suites
       .flatMap((project) => project.suites)
@@ -154,6 +166,7 @@ export default class BrowserReporter implements Reporter {
         JSON.stringify({
           baseline: this.baseline,
           selected: suite.allTests().map((test) => test.id),
+          nightOnly: this.nightOnly,
         }),
       );
     }

@@ -2,7 +2,7 @@
 Categories={{categories}}
 Comment={{comment}}
 Exec={{exec}}{{exec_arg}}
-StartupWMClass={{exec}}
+StartupWMClass={{name}}
 Icon={{icon}}
 Name=adehq
 Terminal=false

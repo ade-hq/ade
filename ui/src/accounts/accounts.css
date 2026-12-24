@@ -173,7 +173,13 @@
   --chip: var(--ok);
 }
 
-.account-chip:is([data-state="signed_out"], [data-state="expired"]) {
+.account-chip:is(
+  [data-state="signed_out"],
+  [data-state="expired"],
+  [data-state="missing"],
+  [data-state="not_a_directory"],
+  [data-state="changed"]
+) {
   --chip: var(--warn);
 }
 
@@ -274,9 +280,14 @@
   font-size: var(--text-sm);
 }
 
-.accounts-sole-writer {
+.accounts-sole-writer,
+.accounts-changed {
   border-inline-start-color: var(--warn);
   background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+
+.accounts-changed {
+  overflow-wrap: anywhere;
 }
 
 .accounts-client-hint {

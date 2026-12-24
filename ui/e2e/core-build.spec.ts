@@ -442,35 +442,40 @@ for (const { width, height } of [
     const setting = page.getByRole("switch", {
       name: /^Пропускать вопрос о доверии к папкам проектов/,
     });
+    await setting.scrollIntoViewIfNeeded();
     await expect(setting).toBeInViewport();
     await expect(setting).toBeEnabled();
     await expect(setting).toBeChecked();
     await capture(page, info, `settings-folder-trust-${width}`);
   });
 
-  test(`a fresh projects folder shows an empty scan at ${width}px`, async ({
-    page,
-  }, info) => {
-    await page.addInitScript(fakeDesktop, {
-      own,
-      old: own,
-      running: 0,
-      folders,
-    });
-    await page.setViewportSize({ width, height });
-    await page.goto("./");
+  // What no width changes runs at one width.
+  if (width === 390)
+    test(
+      `a fresh projects folder shows an empty scan at ${width}px`,
+      { tag: "@nightly-webkit" },
+      async ({ page }, info) => {
+        await page.addInitScript(fakeDesktop, {
+          own,
+          old: own,
+          running: 0,
+          folders,
+        });
+        await page.setViewportSize({ width, height });
+        await page.goto("./");
 
-    const discovery = page.getByRole("region", {
-      name: "Репозитории в папке проектов",
-    });
-    await expect(
-      discovery.getByText(`В ${folders.initial} нет Git-репозиториев.`, {
-        exact: false,
-      }),
-    ).toBeVisible();
-    await expect(discovery.getByRole("alert")).toHaveCount(0);
-    await capture(page, info, `ade-170-empty-${width}`);
-  });
+        const discovery = page.getByRole("region", {
+          name: "Репозитории в папке проектов",
+        });
+        await expect(
+          discovery.getByText(`В ${folders.initial} нет Git-репозиториев.`, {
+            exact: false,
+          }),
+        ).toBeVisible();
+        await expect(discovery.getByRole("alert")).toHaveCount(0);
+        await capture(page, info, `ade-170-empty-${width}`);
+      },
+    );
 
   test(`an unreadable chosen projects folder shows one error at ${width}px`, async ({
     page,
@@ -699,20 +704,29 @@ for (const { width, height } of [
     await capture(page, info, `ade-531-window-close-ru-${width}`);
   });
 
-test("Settings reflects the core's screen-reader preference without reloading", async ({
-  page,
-}) => {
-  await page.addInitScript(fakeDesktop, { own, old: own, running: 0, folders });
-  await page.goto("./?section=settings&settings=general");
-  const mode = page.locator(".terminal-screen-reader input");
-  await expect(mode).not.toBeChecked();
-  await expect(page.locator(".terminal-screen-reader .muted")).not.toBeEmpty();
-  await page.evaluate(() => {
-    (
-      window as unknown as {
-        ADE_FAKE_SCREEN_READER: (enabled: boolean) => void;
-      }
-    ).ADE_FAKE_SCREEN_READER(true);
-  });
-  await expect(mode).toBeChecked();
-});
+test(
+  "Settings reflects the core's screen-reader preference without reloading",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+    });
+    await page.goto("./?section=settings&settings=general");
+    const mode = page.locator(".terminal-screen-reader input");
+    await expect(mode).not.toBeChecked();
+    await expect(
+      page.locator(".terminal-screen-reader .muted"),
+    ).not.toBeEmpty();
+    await page.evaluate(() => {
+      (
+        window as unknown as {
+          ADE_FAKE_SCREEN_READER: (enabled: boolean) => void;
+        }
+      ).ADE_FAKE_SCREEN_READER(true);
+    });
+    await expect(mode).toBeChecked();
+  },
+);

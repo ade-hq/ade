@@ -89,6 +89,13 @@ jobs:
           node --test scripts/ci/fixtures/quick-browser.fixture.mjs
           node scripts/ci/quick-browser.mjs
 
+      # The script only reports: what it finds never fails this job.
+      - name: Report the new browser cases without a reason
+        if: steps.lane.outputs.lane == 'quick'
+        run: |
+          node --test scripts/check-browser-cases.fixture.mjs
+          node scripts/check-browser-cases.mjs
+
       # whisper.yml runs only on full/** and at night, too late to find a mistake in it.
       - name: Prove when the Whisper transcription runs and what its red says
         if: steps.lane.outputs.lane == 'quick'

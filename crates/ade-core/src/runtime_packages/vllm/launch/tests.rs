@@ -137,8 +137,25 @@ fn a_server_of_another_model_is_not_serving() {
 
 #[test]
 fn a_reply_that_is_not_a_model_list_is_a_request_error() {
-    let oversized = vec![b' '; MODELS_LIMIT + 1];
-    for reply in [&b"<html>"[..], b"{\"data\": null}", &oversized] {
+    for reply in [&b"<html>"[..], b"{\"data\": null}"] {
         assert_eq!(readiness(reply, "gpt-oss-20b"), Err(ServingError::Request));
     }
+}
+
+#[test]
+fn a_model_list_over_the_size_limit_is_a_request_error() {
+    // A valid list that names the served model, padded with spaces, so only the limit refuses it.
+    let padded = |length: usize| {
+        let mut reply = MODELS.to_vec();
+        reply.resize(length, b' ');
+        reply
+    };
+    assert_eq!(
+        readiness(&padded(MODELS_LIMIT), "gpt-oss-20b"),
+        Ok(ModelReadiness::Ready)
+    );
+    assert_eq!(
+        readiness(&padded(MODELS_LIMIT + 1), "gpt-oss-20b"),
+        Err(ServingError::Request)
+    );
 }

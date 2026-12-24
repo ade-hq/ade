@@ -649,6 +649,8 @@ mod qwen_tests {
                     location: HomeLocation::Elsewhere,
                     origin: HomeOrigin::Adopted,
                     state: HomeState::Ok,
+                    changed: false,
+                    signed_in_as: None,
                 },
                 is_default: false,
                 sign_in: AccountSignIn::default(),

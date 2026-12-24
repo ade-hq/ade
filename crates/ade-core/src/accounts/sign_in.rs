@@ -29,6 +29,33 @@ use crate::{
 const STATUS_BYTES: u64 = 64 * 1024;
 const FRESH_MS: i64 = 10 * 60 * 1000;
 
+/// Whether an account may take the folder of `row`: no other account has it, and it is not the
+/// folder of a retired registration (accounts.md 2.3).
+fn home_is_free(store: &Store, row: &AccountRecord) -> Result<()> {
+    let taken = (store.accounts().map_err(store_error)?.into_iter())
+        .find(|other| other.account.id != row.account.id && other.canonical == row.canonical);
+    if let Some(other) = taken {
+        return Err(error(
+            ErrorCode::HomeTaken,
+            "Another account has this home",
+            false,
+            serde_json::json!({"account_id": other.account.id}),
+        ));
+    }
+    if store
+        .retired_profile_identity(&row.file_id)
+        .map_err(store_error)?
+    {
+        return Err(error(
+            ErrorCode::Conflict,
+            "This home belongs to a retired registration",
+            false,
+            serde_json::json!({"state": "profile_retired"}),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Status {
@@ -148,6 +175,34 @@ impl Service {
         self.probe_sign_in(row, principal, false)
     }
 
+    /// Take the folder now at the account's path as the account's own. The client's ordinary check
+    /// runs on it first, and the folder's number is stored with the answer in one write, when
+    /// `accept` agrees. Label, ceiling, default mark and the places in the plans stay.
+    pub(super) fn rebind_home(
+        &self,
+        registered: &AccountRecord,
+        principal: Option<&Principal>,
+        accept: impl FnOnce(&AccountSignIn) -> bool,
+    ) -> Result<Option<AccountResult>> {
+        let client = registered.account.client;
+        let home = self.inspect_home(
+            &registered.account.home.path,
+            client,
+            "account.check_sign_in",
+        )?;
+        let mut snapshot = registered.clone();
+        snapshot.account.home.canonical_path = Some(home.canonical.as_str().into());
+        snapshot.account.home.location = home.location;
+        snapshot.canonical = home.canonical;
+        snapshot.file_id = home.file_id;
+        let store = self.store_handle().ok_or_else(internal)?;
+        home_is_free(&store.lock().expect("store poisoned"), &snapshot)?;
+        // Qwen Code's check is the one after a registration: it may lift an expired mark, which
+        // told of the former folder.
+        let after_tab = client == AccountClient::QwenCode;
+        self.probe_registered(registered, snapshot, principal, after_tab, accept)
+    }
+
     pub(super) fn refresh_before_launch(
         &self,
         row: AccountRecord,
@@ -177,14 +232,37 @@ impl Service {
         principal: Option<&Principal>,
         after_tab: bool,
     ) -> Result<AccountResult> {
+        let registered = snapshot.clone();
+        self.probe_registered(&registered, snapshot, principal, after_tab, |_| true)?
+            .ok_or_else(internal)
+    }
+
+    /// `snapshot` is `registered`, or the same account with the folder it is about to get. `None`
+    /// when `accept` turned the answer down; nothing is stored then.
+    fn probe_registered(
+        &self,
+        registered: &AccountRecord,
+        snapshot: AccountRecord,
+        principal: Option<&Principal>,
+        after_tab: bool,
+        accept: impl FnOnce(&AccountSignIn) -> bool,
+    ) -> Result<Option<AccountResult>> {
+        let rebinds =
+            snapshot.canonical != registered.canonical || snapshot.file_id != registered.file_id;
         self.require_account_home(&snapshot)?;
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
         let (sign_in, agy_windows) = if snapshot.account.client == AccountClient::Antigravity {
             let (sign_in, windows) = agy_probe(self, &snapshot, now());
             (sign_in, Some(windows))
+        } else if rebinds && snapshot.account.client == AccountClient::OpenCode2 {
+            // It has no check (accounts.md 1.5), so what the sign-in tab learned stays.
+            (snapshot.account.sign_in.clone(), None)
         } else {
             (self.read_sign_in(&snapshot, false, after_tab), None)
         };
+        if !accept(&sign_in) {
+            return Ok(None);
+        }
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         let _pass = principal
@@ -193,21 +271,37 @@ impl Service {
             .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
         let mut row = get(&store, &snapshot.account.id)?;
         self.require_account_home(&snapshot)?;
-        self.require_account_home(&row)?;
+        if rebinds {
+            home_is_free(&store, &snapshot)?;
+        } else {
+            self.require_account_home(&row)?;
+        }
         let at = now();
         // Keep observations from the current home and auth kind, in probe-start order.
         // A restoration resets the observation before starting its own check.
         if row.account.kind != snapshot.account.kind
-            || row.canonical != snapshot.canonical
-            || row.file_id != snapshot.file_id
-            || match &row.account.sign_in.checked_at {
-                Some(checked) => sign_in.checked_at.as_ref().is_some_and(|at| checked >= at),
-                None => row.updated_at != snapshot.updated_at,
+            || row.canonical != registered.canonical
+            || !row.file_id.same_object(&registered.file_id)
+            || if rebinds {
+                // The row's times tell of the former folder. But a person recorded meanwhile is
+                // not the one this answer was compared with.
+                row.account.sign_in.identity != registered.account.sign_in.identity
+            } else {
+                match &row.account.sign_in.checked_at {
+                    Some(checked) => sign_in.checked_at.as_ref().is_some_and(|at| checked >= at),
+                    None => row.updated_at != snapshot.updated_at,
+                }
             }
         {
-            return Ok(AccountResult {
+            return Ok(Some(AccountResult {
                 account: self.account_view(row),
-            });
+            }));
+        }
+        if rebinds {
+            row.canonical = snapshot.canonical;
+            row.file_id = snapshot.file_id;
+            row.account.home.canonical_path = snapshot.account.home.canonical_path;
+            row.account.home.location = snapshot.account.home.location;
         }
         // The home signed out, signed in or changed identity: the stored
         // reading may be another sign-in's, so the gates wait for a new one
@@ -249,9 +343,9 @@ impl Service {
         if changed {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
         }
-        Ok(AccountResult {
+        Ok(Some(AccountResult {
             account: self.publish_account(row, false),
-        })
+        }))
     }
 
     /// The client's own answer for the home of `row`, run now. `show_who`
@@ -323,8 +417,10 @@ impl Service {
         };
         if let Some(registered) = &registered {
             self.require_account_home(registered)?;
-            if registered.canonical != home.canonical || registered.file_id != home.file_id {
-                return Err(unusable(&registered.account.id, "home_missing"));
+            if registered.canonical != home.canonical
+                || !registered.file_id.same_object(&home.file_id)
+            {
+                return Err(unusable(&registered.account.id, "home_changed"));
             }
         }
         let row = new_account(
@@ -624,6 +720,8 @@ mod tests {
                     location: HomeLocation::Elsewhere,
                     origin: HomeOrigin::Adopted,
                     state: HomeState::Ok,
+                    changed: false,
+                    signed_in_as: None,
                 },
                 is_default: false,
                 sign_in,

@@ -61,6 +61,7 @@ import { RecoveryForm } from "./RoleRecovery";
 import { endsWithReset } from "./holds";
 import { hookStatus } from "./hook-status";
 import { modelChangeText } from "./opencode-model";
+import { rereadNotice } from "./reread-notice";
 import {
   HookStatusLine,
   explainsLaunch,
@@ -129,7 +130,7 @@ import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
-import { LiftHoldLink } from "./parts";
+import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
 import type { RoleTask } from "./CoreRoster";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
@@ -237,6 +238,8 @@ function fetchFailedText(failure: string | undefined) {
 export function ManagedLaunchNotice(props: {
   controls: ProjectTerminalActions;
   terminal?: Common_Terminal;
+  /** Brings the refusal into view; its buttons ask again. */
+  answer?: AnswerView;
 }) {
   const composer = strings.terminal.dialogue.composer;
   return (
@@ -256,7 +259,12 @@ export function ManagedLaunchNotice(props: {
             }
           >
             {(failure) => (
-              <div class="role-tab-limit managed-notice" role="alert">
+              <div
+                class="role-tab-limit managed-notice press-answer"
+                role="alert"
+                ref={(element) => props.answer?.place(element)}
+                onClick={(event) => props.answer?.again(event)}
+              >
                 <p>
                   {failure().state === "package_unavailable"
                     ? fetchFailedText(failure().failure)
@@ -673,6 +681,13 @@ export function RoleTabHeader(props: {
       .sort((a, b) => Date.parse(b) - Date.parse(a));
     return { resetsAt: known[0] ?? null };
   };
+  /** ADE-570: files that a compaction took from the agent at work. */
+  const rereadNote = () => {
+    clock();
+    return props.terminal.state === "running"
+      ? rereadNotice(control())
+      : undefined;
+  };
   createEffect(
     () => {
       const gate = nextGateReset(agent().gate_stop, gates(), clock());
@@ -683,7 +698,9 @@ export function RoleTabHeader(props: {
       const report = hookReportDue(hooks(), props.terminal);
       const slowed = accountPlan.preview.result()?.active?.slowed_from?.until;
       const room = slowed ? Date.parse(slowed) : null;
-      return [gate, reset, report, room, ...limits]
+      // At midnight the line about the files gets the day of its time.
+      const day = rereadNote() ? new Date(clock()).setHours(24, 0, 0, 0) : null;
+      return [gate, reset, report, room, day, ...limits]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
     },
@@ -1088,8 +1105,17 @@ export function RoleTabHeader(props: {
     sessionReason() === undefined &&
     (agent().client === "claude_code" || agent().client === "codex") &&
     !agent().notes.includes("managed_dialogue");
-  let goOnPressed = false;
-  let goOnRefusal: HTMLDivElement | undefined;
+  const goOnAnswer = createAnswerView(
+    () => props.controls.goOnRefusal(agent().role_id),
+    () => props.controls.action.running(),
+    { marked: true },
+  );
+  const packageAnswer = createAnswerView(
+    () =>
+      props.controls.managedLaunchFor(props.terminal) &&
+      props.controls.roleRefusal("agent.relaunch", agent().role_id),
+    () => props.controls.action.running(),
+  );
   /** Bound to the wait it was pressed for: the core refuses it once that is over. */
   const goOn = () => {
     const wait = resetWait();
@@ -1097,7 +1123,7 @@ export function RoleTabHeader(props: {
     guarded(
       text.goOn,
       (at) => {
-        goOnPressed = true;
+        goOnAnswer.pressed();
         props.controls.mutateRole("agent.relaunch", {
           ...at,
           session: "resume",
@@ -1107,16 +1133,6 @@ export function RoleTabHeader(props: {
       text.goOnWarning,
     )();
   };
-  // As the role form's refusal (ADE-489): whoever pressed the button sees it
-  // without scrolling, and the focus stays where it is.
-  createEffect(
-    () => props.controls.goOnRefusal(agent().role_id),
-    (error) => {
-      if (!error || !goOnPressed) return;
-      goOnPressed = false;
-      goOnRefusal?.scrollIntoView({ block: "nearest" });
-    },
-  );
   // ADE-483: a reason of the item's own stands under it where the opening
   // left room for it, else above the items, which must not move.
   const resumeOwn = () => {
@@ -1597,6 +1613,13 @@ export function RoleTabHeader(props: {
       <Show when={hookProblem()}>
         {(kind) => <HookStatusLine kind={kind()} client={agent().client} />}
       </Show>
+      <Show when={rereadNote()}>
+        {(note) => (
+          <p class="role-tab-notice" role="status" data-reread="">
+            {note()}
+          </p>
+        )}
+      </Show>
       <Show when={agent().model_change}>
         {(change) => (
           <p class="role-tab-notice" role="status">
@@ -1613,17 +1636,27 @@ export function RoleTabHeader(props: {
   );
   /** ADE-257: the managed Claude launch being prepared, or why it was refused. */
   const versionNote = () => (
-    <ManagedLaunchNotice controls={props.controls} terminal={props.terminal} />
+    <ManagedLaunchNotice
+      controls={props.controls}
+      terminal={props.terminal}
+      answer={packageAnswer}
+    />
   );
 
   /** The refusal of a replacement, in the open form or on the page, offers a start by the plan. */
   const [planOffered, setPlanOffered] = createSignal(false);
-  const handoverRefusal = () => (
+  // A new session closes the form, so its refusal stands on the page, under the header.
+  const handoverAnswer = createAnswerView(
+    () => !pressedForm() && handoverError(),
+    () => props.controls.handoverRunning(agent().role_id),
+  );
+  const handoverRefusal = (place?: AnswerView["place"]) => (
     <Show when={handoverError()}>
       {(error) => (
         <StartError
           controls={props.controls}
           error={error()}
+          place={place}
           onPlanOffered={setPlanOffered}
           texts={handoverErrorText}
           note={handoverErrorNote()}
@@ -2309,8 +2342,9 @@ export function RoleTabHeader(props: {
       <Show when={props.controls.goOnRefusal(agent().role_id)}>
         {(error) => (
           <div
-            class="role-tab-refusal"
-            ref={(element) => (goOnRefusal = element)}
+            class="press-answer"
+            ref={goOnAnswer.place}
+            onClick={goOnAnswer.again}
           >
             <StartError
               controls={props.controls}
@@ -2659,7 +2693,7 @@ export function RoleTabHeader(props: {
           />
         )}
       </Show>
-      <Show when={!pressedForm()}>{handoverRefusal()}</Show>
+      <Show when={!pressedForm()}>{handoverRefusal(handoverAnswer.place)}</Show>
       <Show when={!optionsOpen()}>{confirmation()}</Show>
       <Show when={restarted()}>
         <p class="role-tab-notice" role="status">

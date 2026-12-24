@@ -258,48 +258,54 @@ const chosenElsewhere = (reason: string | null): Preview => {
   };
 };
 
-test("a stopped agent names the chosen account alone when the plan would take another", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 950 });
-  await open(page, "ru", chosenElsewhere(null));
-  await expect(page.locator("[data-launch-account]")).toHaveText(
-    labels.ru.next,
-  );
-  await planAsked(page);
-  const status = page.locator(".account-plan-status");
-  await expect(status).toBeAttached();
-  await expect(status.locator("p")).toHaveCount(0);
-  await expect(page.locator(".role-tab-header")).not.toContainText(
-    "Claude, основной",
-  );
-});
+test(
+  "a stopped agent names the chosen account alone when the plan would take another",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await open(page, "ru", chosenElsewhere(null));
+    await expect(page.locator("[data-launch-account]")).toHaveText(
+      labels.ru.next,
+    );
+    await planAsked(page);
+    const status = page.locator(".account-plan-status");
+    await expect(status).toBeAttached();
+    await expect(status.locator("p")).toHaveCount(0);
+    await expect(page.locator(".role-tab-header")).not.toContainText(
+      "Claude, основной",
+    );
+  },
+);
 
-test("a stopped agent whose chosen account cannot start has the plan's row too", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 950 });
-  await open(page, "ru", chosenElsewhere("vendor_limit_reached"));
-  await expect(page.locator("[data-launch-account]")).toContainText(
-    "Вы выбрали «Claude, ночной», но лимит подписки исчерпан.",
-  );
-  const row = page.locator(".account-plan-status p");
-  await expect(row).toHaveCount(1);
-  await expect(row).toContainText("Следующий");
-  await expect(row).toContainText("Claude, основной · Claude Opus 5.5");
-  await expect(row).toContainText("Начнёт новую сессию");
-});
+test(
+  "a stopped agent whose chosen account cannot start has the plan's row too",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await open(page, "ru", chosenElsewhere("vendor_limit_reached"));
+    await expect(page.locator("[data-launch-account]")).toContainText(
+      "Вы выбрали «Claude, ночной», но лимит подписки исчерпан.",
+    );
+    const row = page.locator(".account-plan-status p");
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("Следующий");
+    await expect(row).toContainText("Claude, основной · Claude Opus 5.5");
+    await expect(row).toContainText("Начнёт новую сессию");
+  },
+);
 
 for (const by of ["plan", undefined] as const)
-  test(`an account of ${by ? "the plan" : "another agent's request"} has no mark`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1440, height: 950 });
-    await open(page, "ru", preview(by));
-    const row = current(page, "ru");
-    await expect(row).toContainText("Claude, ночной");
-    await expect(row).not.toContainText(labels.ru.mark);
-  });
+  test(
+    `an account of ${by ? "the plan" : "another agent's request"} has no mark`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 950 });
+      await open(page, "ru", preview(by));
+      const row = current(page, "ru");
+      await expect(row).toContainText("Claude, ночной");
+      await expect(row).not.toContainText(labels.ru.mark);
+    },
+  );
 
 for (const width of [390, 1440])
   test(`a move that went back is told once, in a window that did not start it, ${String(width)}`, async ({
@@ -394,17 +400,21 @@ test.describe("an agent that the plan started past a slowed account", () => {
         });
       });
 
-  test("loses the reason when its time has passed", async ({ page }) => {
-    await page.clock.install({ time: today.now });
-    await page.setViewportSize({ width: 1440, height: 950 });
-    const soon = new Date(today.now.getTime() + 60_000).toISOString();
-    await open(page, "ru", pastSlowed(soon));
-    const line = page
-      .locator("p.role-tab-notice")
-      .filter({ hasText: "замедлен до 10:01" });
-    await expect(line).toBeVisible();
-    await page.clock.fastForward(61_000);
-    await expect(line).toHaveCount(0);
-    await expect(current(page, "ru")).toContainText("Claude, ночной");
-  });
+  test(
+    "loses the reason when its time has passed",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await page.clock.install({ time: today.now });
+      await page.setViewportSize({ width: 1440, height: 950 });
+      const soon = new Date(today.now.getTime() + 60_000).toISOString();
+      await open(page, "ru", pastSlowed(soon));
+      const line = page
+        .locator("p.role-tab-notice")
+        .filter({ hasText: "замедлен до 10:01" });
+      await expect(line).toBeVisible();
+      await page.clock.fastForward(61_000);
+      await expect(line).toHaveCount(0);
+      await expect(current(page, "ru")).toContainText("Claude, ночной");
+    },
+  );
 });

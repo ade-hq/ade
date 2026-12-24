@@ -19,7 +19,7 @@ import { createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { agents, type AgentProgram } from "../terminal/agents";
 import { plainHome } from "./moves";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, createAnswerView } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { sessionOf, type SessionChoice } from "./start-draft";
 
@@ -383,6 +383,11 @@ export function TerminalSessionDialog(props: {
   const press = createPress();
   const picker = createPastSessions(props.controls, client, press.hold);
   const [refused, setRefused] = createSignal(false);
+  const answer = createAnswerView(
+    () => refused() && props.controls.action.error(),
+    () => props.controls.action.running(),
+    { error: () => props.controls.action.error() },
+  );
   let dialog: HTMLDialogElement | undefined;
 
   // The fresh account can be different from both the source and the copy
@@ -497,10 +502,7 @@ export function TerminalSessionDialog(props: {
         <Show when={props.programBlock}>
           {(message) => <p role="alert">{message()}</p>}
         </Show>
-        <Show
-          when={shownError()}
-          fallback={refused() && props.operationError()}
-        >
+        <Show when={shownError()}>
           {(error) => <ErrorMessage error={error()} />}
         </Show>
         <div class="core-form-actions">
@@ -513,6 +515,11 @@ export function TerminalSessionDialog(props: {
             {strings.terminal.role.cancel}
           </button>
         </div>
+        <Show when={refused() && !shownError()}>
+          <div class="press-answer" ref={answer.place}>
+            {props.operationError()}
+          </div>
+        </Show>
       </form>
     </dialog>
   );

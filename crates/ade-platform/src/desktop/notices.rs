@@ -22,6 +22,8 @@ use crate::unix::process::detached_session;
 
 const NOTICES: &str = "org.freedesktop.Notifications";
 const NOTICES_PATH: &str = "/org/freedesktop/Notifications";
+/// The icon beside the words: the package installs it under the name of the window's executable.
+const ICON: &str = names::DESKTOP_EXE;
 /// The action a press on the notice itself invokes, by the notification specification.
 const DEFAULT_ACTION: &str = "default";
 const WINDOW: &str = "ai.adehq.Window";
@@ -244,7 +246,7 @@ async fn send(
     let reply = proxy
         .call_method(
             "Notify",
-            &("adehq", 0_u32, "", title, body, actions, hints, -1_i32),
+            &("adehq", 0_u32, ICON, title, body, actions, hints, -1_i32),
         )
         .await?;
     let id = reply.body().deserialize::<u32>()?;

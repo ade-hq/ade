@@ -2319,6 +2319,11 @@ fn update_adapter(
             .save_claude(&session.id, &adapter)
             .map_err(store_failure)?;
     }
+    let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
+    let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);
+    if reread_changed {
+        service.trace("compaction.reread.missed");
+    }
     let launch_expired = process
         .launch
         .lock()
@@ -2330,6 +2335,7 @@ fn update_adapter(
         .swap(false, std::sync::atomic::Ordering::AcqRel)
         || adapter.binding != before.binding
         || adapter.session_model != before.session_model
+        || reread_changed
         || launch_expired
     {
         let row = terminal(&store, &session.id)?;

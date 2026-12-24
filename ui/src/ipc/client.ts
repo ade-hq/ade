@@ -191,6 +191,7 @@ export class CoreClient {
         "task_diff",
         "worktree_changes",
         "worktree_commits",
+        "terminal_files",
         "project_run",
         "owner_pages",
         "worktree_cleanup",

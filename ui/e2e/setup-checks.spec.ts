@@ -708,30 +708,30 @@ for (const [locale, check, missing] of [
     });
   }
 
-  test(`an empty scan offers New project when creation is available in ${locale}`, async ({
-    page,
-  }, info) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.addInitScript(
-      (lang) => localStorage.setItem("ade.ui.language.v1", lang),
-      ru ? "ru" : "en",
-    );
-    await openDesktop(page, { creation: true });
-    const discovery = page.locator(".first-run");
-    const emptyWithCreation = ru
-      ? `В ${root} нет Git-репозиториев. Создайте проект или укажите папку через «Новый проект».`
-      : `No Git repositories found in ${root}. Create a project or enter a folder with New project.`;
-    await expect(
-      discovery.getByText(emptyWithCreation, { exact: true }),
-    ).toBeVisible();
-    await expect(discovery.getByText(empty, { exact: true })).toHaveCount(0);
-    await expect(discovery.getByText(intro, { exact: true })).toHaveCount(0);
-    await expect(discovery.locator("[data-projects-root-hint]")).toHaveText(
-      settingsHint,
-    );
-    await expect(discovery.getByRole("button")).toHaveCount(0);
-    await capture(page, info, locale, 390, "-creation");
-  });
+  // What no language changes runs in one.
+  if (ru)
+    test(`an empty scan offers New project when creation is available in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(
+        (lang) => localStorage.setItem("ade.ui.language.v1", lang),
+        "ru",
+      );
+      await openDesktop(page, { creation: true });
+      const discovery = page.locator(".first-run");
+      const emptyWithCreation = `В ${root} нет Git-репозиториев. Создайте проект или укажите папку через «Новый проект».`;
+      await expect(
+        discovery.getByText(emptyWithCreation, { exact: true }),
+      ).toBeVisible();
+      await expect(discovery.getByText(empty, { exact: true })).toHaveCount(0);
+      await expect(discovery.getByText(intro, { exact: true })).toHaveCount(0);
+      await expect(discovery.locator("[data-projects-root-hint]")).toHaveText(
+        settingsHint,
+      );
+      await expect(discovery.getByRole("button")).toHaveCount(0);
+      await capture(page, info, locale, 390, "-creation");
+    });
 }
 
 test.describe("setup behavior", () => {

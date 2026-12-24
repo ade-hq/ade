@@ -25,11 +25,13 @@ const MOVED = "-xterm-gesturechange";
 /**
  * Call it once the terminal is open: xterm's own listeners on the document have
  * to come first, for they decide whether the touch is taken. `mayScroll` says
- * whether a finger may scroll now, as it does for the wheel.
+ * whether a finger may scroll now, as it does for the wheel. `takeTap` is asked
+ * before anybody else hears of a tap, and answers whether the tap was its own.
  */
 export function handleTouch(
   screen: HTMLElement,
   mayScroll: () => boolean,
+  takeTap: (x: number, y: number) => boolean,
 ): () => void {
   const page = screen.ownerDocument;
   let tap: { id: number; x: number; y: number; at: number } | undefined;
@@ -78,11 +80,15 @@ export function handleTouch(
       touch?.identifier !== start.id ||
       event.timeStamp - start.at > TAP_MS ||
       // Another finger is still down, on the rows or beside them.
-      event.touches.length > 0 ||
-      // Nobody took the touch: the browser makes the mouse events itself.
-      !event.defaultPrevented
+      event.touches.length > 0
     )
       return;
+    if (takeTap(touch.clientX, touch.clientY)) {
+      event.preventDefault();
+      return;
+    }
+    // Nobody took the touch: the browser makes the mouse events itself.
+    if (!event.defaultPrevented) return;
     for (const [type, buttons] of tapEvents)
       screen.dispatchEvent(
         new MouseEvent(type, {

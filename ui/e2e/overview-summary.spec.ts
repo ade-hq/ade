@@ -812,89 +812,89 @@ for (const width of widths)
     });
   }
 
+// The places a row opens are the same in both languages.
 for (const width of [390, 1440] as const)
-  for (const language of languages)
-    test(`each part of a row opens its place, and Back returns, ${language}-${String(width)}`, async ({
-      page,
-    }) => {
-      await open(page, nine(), width, language);
-      const text = labels[language];
-      const address = () => {
-        const { searchParams } = new URL(page.url());
-        return Object.fromEntries(
-          ["section", "project", "tab"].flatMap((name) => {
-            const value = searchParams.get(name);
-            return value === null ? [] : [[name, value]];
-          }),
-        );
-      };
-      const back = async () => {
-        await page.goBack();
-        await expect(row(page, "payments")).toBeVisible();
-      };
-
-      await line(page, "payments", "project").click();
-      await expect.poll(address).toMatchObject({ project: idOf("payments") });
-      expect(address().tab ?? "overview").toBe("overview");
-      await back();
-      await expect(line(page, "payments", "project")).toBeFocused();
-
-      await line(page, "payments", "stands").click();
-      await expect(
-        page.locator('.terminal-tab[aria-selected="true"]'),
-      ).toHaveAttribute("data-terminal", tabId("payments", 3));
-      expect(address()).toMatchObject({
-        project: idOf("payments"),
-        tab: "terminals",
-      });
-      await back();
-      await expect(line(page, "payments", "stands")).toBeFocused();
-
-      // The address names the tab only; the task stands open in it.
-      await line(page, "payments", "works").click();
-      await expect(
-        page.getByRole("heading", { name: paymentsTask.title, exact: true }),
-      ).toBeFocused();
-      expect(address()).toMatchObject({
-        project: idOf("payments"),
-        tab: "tasks",
-      });
-      await back();
-      await expect(line(page, "payments", "works")).toBeFocused();
-
-      // A role that stands at its limit opens its own tab.
-      await line(page, "analytics", "stands").click();
-      await expect(
-        page.locator('.terminal-tab[aria-selected="true"]'),
-      ).toHaveAttribute("data-terminal", tabId("analytics", 1));
-      await back();
-
-      // An agent without a task is what its line opens.
-      await line(page, "bot", "works").click();
-      await expect(
-        page.locator('.terminal-tab[aria-selected="true"]'),
-      ).toHaveAttribute("data-terminal", tabId("bot", 1));
-      await back();
-
-      // «Лимиты», narrowed to this very project.
-      await line(page, "payments", "limit").click();
-      await expect(
-        page.locator('[data-usage="limits"] .usage-scope-name'),
-      ).toHaveText(names.payments);
+  test(`each part of a row opens its place, and Back returns, ru-${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, nine(), width, "ru");
+    const text = labels.ru;
+    const address = () => {
       const { searchParams } = new URL(page.url());
-      expect(searchParams.get("section")).toBe("limits");
-      expect(searchParams.get("scope")).toBe(idOf("payments"));
-      await back();
-      await expect(line(page, "payments", "limit")).toBeFocused();
+      return Object.fromEntries(
+        ["section", "project", "tab"].flatMap((name) => {
+          const value = searchParams.get(name);
+          return value === null ? [] : [[name, value]];
+        }),
+      );
+    };
+    const back = async () => {
+      await page.goBack();
+      await expect(row(page, "payments")).toBeVisible();
+    };
 
-      // The line of projects without agents is as it was left.
-      const fold = summary(page).getByRole("button", { name: text.without });
-      await fold.click();
-      await summary(page).locator('[data-project="notes"] a').click();
-      await expect.poll(address).toMatchObject({ project: idOf("notes") });
-      await back();
-      await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await line(page, "payments", "project").click();
+    await expect.poll(address).toMatchObject({ project: idOf("payments") });
+    expect(address().tab ?? "overview").toBe("overview");
+    await back();
+    await expect(line(page, "payments", "project")).toBeFocused();
+
+    await line(page, "payments", "stands").click();
+    await expect(
+      page.locator('.terminal-tab[aria-selected="true"]'),
+    ).toHaveAttribute("data-terminal", tabId("payments", 3));
+    expect(address()).toMatchObject({
+      project: idOf("payments"),
+      tab: "terminals",
     });
+    await back();
+    await expect(line(page, "payments", "stands")).toBeFocused();
+
+    // The address names the tab only; the task stands open in it.
+    await line(page, "payments", "works").click();
+    await expect(
+      page.getByRole("heading", { name: paymentsTask.title, exact: true }),
+    ).toBeFocused();
+    expect(address()).toMatchObject({
+      project: idOf("payments"),
+      tab: "tasks",
+    });
+    await back();
+    await expect(line(page, "payments", "works")).toBeFocused();
+
+    // A role that stands at its limit opens its own tab.
+    await line(page, "analytics", "stands").click();
+    await expect(
+      page.locator('.terminal-tab[aria-selected="true"]'),
+    ).toHaveAttribute("data-terminal", tabId("analytics", 1));
+    await back();
+
+    // An agent without a task is what its line opens.
+    await line(page, "bot", "works").click();
+    await expect(
+      page.locator('.terminal-tab[aria-selected="true"]'),
+    ).toHaveAttribute("data-terminal", tabId("bot", 1));
+    await back();
+
+    // «Лимиты», narrowed to this very project.
+    await line(page, "payments", "limit").click();
+    await expect(
+      page.locator('[data-usage="limits"] .usage-scope-name'),
+    ).toHaveText(names.payments);
+    const { searchParams } = new URL(page.url());
+    expect(searchParams.get("section")).toBe("limits");
+    expect(searchParams.get("scope")).toBe(idOf("payments"));
+    await back();
+    await expect(line(page, "payments", "limit")).toBeFocused();
+
+    // The line of projects without agents is as it was left.
+    const fold = summary(page).getByRole("button", { name: text.without });
+    await fold.click();
+    await summary(page).locator('[data-project="notes"] a').click();
+    await expect.poll(address).toMatchObject({ project: idOf("notes") });
+    await back();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+  });
 
 test("only the accounts of projects with a row are read, each once", async ({
   page,

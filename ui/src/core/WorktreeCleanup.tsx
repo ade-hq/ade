@@ -19,7 +19,7 @@ import { terminalName } from "../terminal/agents";
 import { formatDecimalSize } from "../usage/local-model-size";
 import type { FolderTaskRead } from "./WorktreePeople";
 import { describeError } from "./errors";
-import { ErrorMessage, createAction } from "./parts";
+import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import {
   CLEANUP_FEATURE,
   freedBy,
@@ -61,6 +61,7 @@ const createOffer = (core: CoreActions) =>
 /** «Не убирать эту папку» in a folder's own row. */
 export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   const offered = createOffer(props.core);
   let sending = false;
   const pin = async (input: HTMLInputElement) => {
@@ -98,7 +99,9 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
           <span class="badge">{text.pinned}</span>
         </Show>
         <Show when={live(props.core) && action.error()}>
-          {(error) => <ErrorMessage error={error()} plain />}
+          {(error) => (
+            <ErrorMessage error={error()} plain place={answer.place} />
+          )}
         </Show>
       </div>
     </Show>

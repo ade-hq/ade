@@ -65,7 +65,10 @@ const pathMap = [
 
 export const pathMapVersion = 1;
 
-export function gateJobPlan({ event, ref }, { lane, paths, quickRun = "" }) {
+export function gateJobPlan(
+  { event, ref },
+  { lane, paths, quickRun = "", night = false },
+) {
   const refBranch = ref.replace(/^refs\/heads\//, "");
   const branch = workBranchFromFull(refBranch) ?? refBranch;
   const skipped = {};
@@ -95,7 +98,7 @@ export function gateJobPlan({ event, ref }, { lane, paths, quickRun = "" }) {
       }
     }
   }
-  return { version: pathMapVersion, skipped, quickRun };
+  return { version: pathMapVersion, skipped, quickRun, night };
 }
 
 function git(...args) {
@@ -225,10 +228,26 @@ function requireShardOfJob(job, shard) {
     );
 }
 
+// The night run of main: GitHub starts it by schedule, and when GitHub drops
+// one, a manual run with the input `night` stands in for it. Only here is it
+// decided whether a run is the night's; the browser runner and the check of its
+// receipts both get this answer.
+function isNight({ event, ref, shard, night }) {
+  if (event === "schedule") return true;
+  if (event !== "workflow_dispatch" || night !== "true") return false;
+  if (ref !== "refs/heads/main")
+    throw new Error(`The night run takes main only, not ${ref}`);
+  if (shard !== "all")
+    throw new Error(`The night run takes every shard, not shard ${shard}`);
+  return true;
+}
+
 export function chooseLane(
-  { event, ref, job, shard = "all" },
+  { event, ref, job, shard = "all", night },
   { greenRun, mainChanges, workChanges, labels },
 ) {
+  if (isNight({ event, ref, shard, night }))
+    return { lane: "full", night: true };
   switch (event) {
     case "pull_request":
       return { lane: "pr" };
@@ -288,6 +307,7 @@ if (
     ref: process.env.GITHUB_REF || "",
     job: process.env.DIAGNOSTIC_JOB,
     shard: process.env.DIAGNOSTIC_SHARD,
+    night: process.env.NIGHT,
   };
   const result = chooseLane(options, {
     greenRun: greenElsewhere,
@@ -320,6 +340,7 @@ if (
   // full lane, and also when a manual run leaves the shard at `all`.
   console.log(`shards=${JSON.stringify([shard])}`);
   console.log(`job-plan=${JSON.stringify(plan)}`);
+  console.log(`night=${plan.night}`);
   console.log(`skip-browser=${Boolean(skipped["browser-webkit"])}`);
   console.log(`skip-phone=${Boolean(skipped.phone)}`);
   console.log(`skip-desktop=${Boolean(skipped["desktop-core"])}`);

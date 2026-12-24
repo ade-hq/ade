@@ -10,6 +10,7 @@ import {
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import { languageName } from "../core/answer-language";
+import { createAnswerView } from "../core/parts";
 import { permissionName } from "../core/role-permission";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
@@ -1133,6 +1134,7 @@ export function AccountImport(props: { actions: AccountActions }) {
   const [receipt, setReceipt] = createSignal<Receipt>();
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
+  const answer = createAnswerView(failure, busy);
   const [dirty, setDirty] = createSignal(false);
   const [pendingPinReviews, setPendingPinReviews] = createSignal(
     new Set<number>(),
@@ -2142,13 +2144,6 @@ export function AccountImport(props: { actions: AccountActions }) {
                     </fieldset>
                   )}
                 </Show>
-                <Show when={failure()}>
-                  {(error) => (
-                    <p class="accounts-warning" role="alert">
-                      {error().file} {error().field} {reason(error().reason)}
-                    </p>
-                  )}
-                </Show>
                 <Show when={preview()}>
                   <p class="muted">{text.reviewHint}</p>
                 </Show>
@@ -2187,6 +2182,17 @@ export function AccountImport(props: { actions: AccountActions }) {
                     {text.cancel}
                   </button>
                 </div>
+                <Show when={failure()}>
+                  {(error) => (
+                    <p
+                      class="accounts-warning press-answer"
+                      role="alert"
+                      ref={answer.place}
+                    >
+                      {error().file} {error().field} {reason(error().reason)}
+                    </p>
+                  )}
+                </Show>
               </>
             }
           >
@@ -2208,7 +2214,11 @@ export function AccountImport(props: { actions: AccountActions }) {
                 </Show>
                 <Show when={failure()}>
                   {(error) => (
-                    <p class="accounts-warning" role="alert">
+                    <p
+                      class="accounts-warning press-answer"
+                      role="alert"
+                      ref={answer.place}
+                    >
                       {reason(error().reason)}
                     </p>
                   )}

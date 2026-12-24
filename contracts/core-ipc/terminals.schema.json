@@ -328,6 +328,35 @@
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": { "result": { "$ref": "#/$defs/TerminalResult" } }
     },
+    "file_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.file" },
+        "args": {
+          "type": "object",
+          "required": ["terminal_id", "path"],
+          "properties": {
+            "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "path": { "$ref": "common.schema.json#/$defs/DisplayPath" }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "file_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["file"],
+          "properties": {
+            "file": { "oneOf": [{ "$ref": "common.schema.json#/$defs/AbsPath" }, { "type": "null" }] }
+          }
+        }
+      }
+    },
     "close_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

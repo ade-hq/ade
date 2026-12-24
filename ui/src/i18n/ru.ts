@@ -38,6 +38,7 @@ import type {
   Common_AdapterHandoverUnavailable,
   Common_AdapterHandoverWorktreeDetail,
   Common_AccountLimitSource,
+  Common_UsageLimitsAccount,
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
@@ -893,6 +894,8 @@ export const ru: typeof en = {
     unusable: {
       home_missing:
         "Папки аккаунта нет: её удалили, переместили или это не папка",
+      home_changed:
+        "На месте папки аккаунта теперь другая папка. Подтвердите, что это тот же аккаунт: «Настройки» → «Аккаунты».",
       own_home:
         "adehq не запускает роли в вашей собственной папке OpenCode. Добавьте для них отдельный аккаунт OpenCode: «Настройки» → «Аккаунты».",
       client_not_installed: "Клиент этого аккаунта не установлен на компьютере",
@@ -1976,6 +1979,17 @@ export const ru: typeof en = {
       taskOpen: "Не сделано",
       image: "Картинка",
     },
+    links: {
+      address: "Действия со ссылкой",
+      file: "Действия с файлом",
+      openLine: (line: number) => `Открыть в IDE, строка ${line}`,
+      noLine: "Откроется начало файла: этот редактор не принимает номер строки",
+      showFolder: "Показать папку файла",
+      outside: "Файла нет в папках проекта",
+      openFailed:
+        "Не удалось открыть файл. Проверьте редактор в общих настройках.",
+      hint: (key: string) => `${key}+щелчок: действия со ссылкой`,
+    },
     screenReader: "Экранный диктор в терминале",
     attach: "Подключить",
     detach: "Отключить",
@@ -2173,6 +2187,23 @@ export const ru: typeof en = {
       },
     },
     inputError: "Терминал не принял ввод или изменение размера.",
+    /** ADE-463: the size and the font of terminals, chosen on each device. */
+    look: {
+      size: (percent: number) => `Текст ${percent}\u00a0%`,
+      percent: (percent: number, usual: boolean) =>
+        `${percent}\u00a0%${usual ? " (обычный)" : ""}`,
+      keys: (command: string, zero: string) =>
+        `В терминале: ${command} и плюс, ${command} и минус, ${zero} возвращает обычный.`,
+      usual: (font: string) => `${font} (обычный)`,
+      other: "Другой…",
+      nameHint: (font: string) =>
+        `Название установленного моноширинного шрифта. Пусто: ${font}.`,
+      apply: "Применить",
+      unseen: (font: string) =>
+        `${appName} не видит шрифт «${font}» на этом устройстве. Проверьте название.`,
+      uneven: (font: string) =>
+        `У шрифта «${font}» буквы разной ширины, строки в терминале разъедутся. Выберите моноширинный.`,
+    },
     /** ADE-459: a program's OSC 52, where the page may not copy by itself. */
     programCopy: {
       offer: "Программа в терминале хочет скопировать текст.",
@@ -4066,7 +4097,24 @@ export const ru: typeof en = {
       model: "Модель",
       modelDefault: "по умолчанию",
       launchOrder: "по порядку запуска",
-      noAccounts: "Аккаунтов этого клиента нет: добавьте их в Настройках.",
+      /** ADE-664: a missing account or client is solved in the wizard itself. */
+      setup: {
+        add: "Добавить аккаунт",
+        open: "Открыть аккаунты",
+        other: "Выбрать другого агента",
+        title: (client: string) => `Аккаунты ${client}`,
+        kept: "Ваши ответы сохранены. Когда всё будет готово, план проверится сам.",
+        /** On a device other than the computer running adehq. */
+        remote:
+          "Вход идёт на компьютере, где работает adehq: браузер откроется там. Если компьютера нет рядом, выберите другого агента или вернитесь позже, ответы сохранятся.",
+        byHand:
+          "Здесь adehq не ставит клиент сам. Откройте «Как установить», а потом вернитесь в это окно.",
+        solved: "Готово, план проверен заново.",
+      },
+      resumed:
+        "Продолжаем с того места, где вы остановились. «Отмена» начнёт заново.",
+      linkNotKept:
+        "Введите ссылку ещё раз: adehq её не хранит, в ней может быть пароль.",
       planLoading: "Проверяем план…",
       planFailed: "Ядро не вернуло план.",
       writes: "Что сделает adehq",
@@ -5208,6 +5256,7 @@ export const ru: typeof en = {
       /** Beside «Обновить» that can bring nothing. */
       readBar: {
         quota_only: "Qwen Code не отдаёт лимит по запросу",
+        home: "Папка аккаунта недоступна",
         signed_out: "Сначала войдите в этот аккаунт",
         probe_blocked: "Сначала запустите сессию на этом аккаунте",
         probe_not_eligible: "Сначала запустите сессию на этом аккаунте",
@@ -5274,6 +5323,15 @@ export const ru: typeof en = {
         qwen_console_sign_in: "Войдите в Qwen",
         qwen_console_unavailable: "Лимит Qwen не прочитан",
       } satisfies Record<Common_UsageNoneWhy, string>,
+      home: {
+        missing: "Папки аккаунта нет: лимиты не читаются",
+        not_a_directory: "Вместо папки аккаунта файл: лимиты не читаются",
+        changed: "Папку аккаунта заменили: лимиты не читаются",
+      } satisfies Record<
+        NonNullable<Common_UsageLimitsAccount["home"]>,
+        string
+      >,
+      openAccount: "Открыть в «Аккаунтах»",
       agyChecked: (time: string) =>
         `Проверка ${moment(time)} через agy usage: окон нет`,
       agyDetail:
@@ -6403,10 +6461,24 @@ export const ru: typeof en = {
     },
     homeState: {
       missing:
-        "Папки нет на диске: новые вкладки откроются без этого аккаунта. Верните её на место или уберите аккаунт из adehq.",
+        "Папки нет на диске: новые вкладки откроются без этого аккаунта. Верните папку на место или уберите эту запись.",
       not_a_directory:
-        "По этому пути теперь файл, а не папка: новые вкладки откроются без этого аккаунта. Верните папку или уберите аккаунт из adehq.",
+        "По этому пути теперь файл, а не папка: новые вкладки откроются без этого аккаунта. Верните папку на место или уберите эту запись.",
+      changed:
+        "По этому пути теперь другая папка: так бывает после переезда на новый диск или восстановления из копии. Агенты на этом аккаунте не запускаются и лимиты не читаются, пока вы не подтвердите, что аккаунт тот же.",
     },
+    /** In the chip's place, so no green sign-in stands beside such a folder. */
+    homeChip: {
+      missing: "Папки нет",
+      not_a_directory: "Вместо папки файл",
+      changed: "Папка заменена",
+    },
+    sameAccount: "Это тот же аккаунт",
+    anotherAccount:
+      "Если аккаунт другой, уберите эту запись и добавьте папку заново.",
+    anotherPerson: (there: string, own: string) =>
+      `Сейчас в папке вошёл ${there}, а аккаунт записан на ${own}.`,
+    checkingFolder: "Проверяем вход в этой папке",
     signIn: {
       signed_in: "Вход выполнен",
       signed_out: "Вход не выполнен",
@@ -6445,6 +6517,8 @@ export const ru: typeof en = {
     removing: "Убираем аккаунт",
     settingDefault: "Меняем аккаунт по умолчанию",
     signInButton: "Войти",
+    /** ADE-664: under an account in the wizard. */
+    signInLeft: "Остался вход в аккаунт.",
     checkSignIn: "Проверить вход",
     openingSignIn: "Открываем терминал для входа",
     checkingSignIn: "Проверяем вход",
@@ -6480,6 +6554,8 @@ export const ru: typeof en = {
     },
     generators: { rulesync: "Rulesync", unknown: "другая программа" },
     addHome: "Добавить папку",
+    /** ADE-664: under it in the wizard. */
+    addHomeHint: "Если клиент уже настроен в другой папке.",
     newAccount: "Новый аккаунт",
     form: {
       registerTitle: (client: string) => `Добавить папку ${client}`,
@@ -6663,6 +6739,8 @@ export const ru: typeof en = {
       install_elevated:
         "adehq запущен с правами администратора и не станет запускать установщик. Запустите adehq от своего пользователя.",
       client_installed: "Клиент уже установлен",
+      profile_retired:
+        "Эту папку уже заняла другая запись аккаунта. Уберите лишнюю запись.",
     } as Partial<Record<string, string>>,
     start: {
       title: "Аккаунты для запуска",
@@ -6684,6 +6762,7 @@ export const ru: typeof en = {
       },
       reasons: {
         home_missing: "папки аккаунта нет",
+        home_changed: "папку аккаунта заменили",
         own_home: "это ваша собственная папка OpenCode",
         signed_out: "вход не выполнен",
         expired: "вход истёк",
@@ -7167,6 +7246,10 @@ export const ru: typeof en = {
       correctionsPath: "Файл поправок",
       rereadHint: "Подействует после перезапуска роли.",
       rereadSaved: "Настройки перечитывания сохранены.",
+      rereadMissed: (time: string) =>
+        `${capitalized(at(time))} после сжатия контекста агент не получил свои файлы. Проверьте, что они на месте, и попросите агента их прочитать.`,
+      rereadPartial: (time: string, settings: string) =>
+        `${capitalized(at(time))} после сжатия контекста агент получил файлы не целиком: какого-то нет на месте или все не поместились. Проверьте их в меню роли, «${settings}».`,
     },
     projectCompaction: {
       intro:

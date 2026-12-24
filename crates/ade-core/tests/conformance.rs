@@ -591,6 +591,9 @@ fn response(example: &Example) -> Value {
         "terminals.schema.json#/$defs/rename_response" => {
             round_trip::<terminals::RenameResponse>(example)
         }
+        "terminals.schema.json#/$defs/file_response" => {
+            round_trip::<terminals::FileResponse>(example)
+        }
         "terminals.schema.json#/$defs/close_response" => {
             round_trip::<terminals::CloseResponse>(example)
         }

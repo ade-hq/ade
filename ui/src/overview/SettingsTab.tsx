@@ -6,7 +6,7 @@ import { AccountPlanEditor } from "../accounts/AccountPlanEditor";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import { ProjectCleanupSettings } from "../core/CleanupSettings";
-import { createAction, ErrorMessage } from "../core/parts";
+import { createAction, createAnswerView, ErrorMessage } from "../core/parts";
 import { useControlActions } from "../core/ApprovalRows";
 import {
   ProjectCompaction,
@@ -37,6 +37,12 @@ export function SettingsTab(props: {
   const notice = useNotice();
   const remove = createMemo(() => props.remove);
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
+  const refusal = (control: string) => (
+    <Show when={answer.at(control) && action.error()}>
+      {(error) => <ErrorMessage error={error()} plain place={answer.place} />}
+    </Show>
+  );
   // control.md section 10: on a core that offers role control.
   const control = useControlActions();
   const titleId = createUniqueId();
@@ -103,6 +109,7 @@ export function SettingsTab(props: {
                 event.currentTarget.checked = !projectLayout(
                   props.project.id,
                 ).hidden.includes("deploy");
+                answer.pressed("deploy");
                 void action.run(
                   () =>
                     saveDeployPreference(props.core, props.project.id, visible),
@@ -111,6 +118,7 @@ export function SettingsTab(props: {
               }}
             />
           </label>
+          {refusal("deploy")}
           <div class="settings-row">
             <span class="settings-row-text">
               <span>{text.layout}</span>
@@ -123,7 +131,8 @@ export function SettingsTab(props: {
               class="ov-button quiet"
               aria-describedby={resetId}
               disabled={action.running()}
-              onClick={() =>
+              onClick={() => {
+                answer.pressed("layout");
                 void action.run(async () => {
                   await saveDeployPreference(
                     props.core,
@@ -132,15 +141,13 @@ export function SettingsTab(props: {
                   );
                   resetLayout(props.project.id);
                   notice.say(text.layoutReset);
-                })
-              }
+                });
+              }}
             >
               {text.resetLayout}
             </button>
           </div>
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} plain />}
-          </Show>
+          {refusal("layout")}
         </div>
       </section>
       {/* ADE-193: on a core that keeps the history per project. */}

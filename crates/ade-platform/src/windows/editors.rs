@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::Shell::{
 
 use super::paths::known_folder;
 use super::win::{from_wide_ptr, wide};
-use crate::desktop::editors::{EDITORS, Editor, absolute_dirs, custom_editor};
+use crate::desktop::editors::{EDITORS, Editor, absolute_dirs, custom_editor, find, lines_of};
 use crate::portable::win_search;
 
 pub(crate) struct Discovery {
@@ -99,7 +99,7 @@ impl Discovery {
                     .or_else(|| self.executable_beside_shim(id, exe))
                     .or_else(|| registered(exe).filter(|path| native_executable(path)))
                     .or_else(|| installed(&installs, name, exe))?;
-                Some((id, Editor::new(label, program)))
+                Some((id, Editor::new(label, program).taking(lines_of(id))))
             })
             .chain(
                 self.explorer
@@ -108,6 +108,10 @@ impl Discovery {
                     .map(|path| ("system", Editor::new("File Explorer", path.clone()))),
             )
             .collect()
+    }
+
+    pub(crate) fn file_editor(&self, id: &str) -> Option<Editor> {
+        find(self.editors(), id)
     }
 
     pub(crate) fn custom(&self, command: &str) -> Option<Editor> {

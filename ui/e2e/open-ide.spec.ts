@@ -182,223 +182,229 @@ for (const locale of ["en-US", "ru-RU"]) {
   }
 }
 
-test("picking a Code worktree leaves the header pointed at the project folder", async ({
-  page,
-}) => {
-  const worktree: Common_Worktree = {
-    id: "01a254bc-f780-7009-8009-5eed00000268",
-    project_id: teamProject.id,
-    path: "/projects/.worktrees/payments/worktree",
-    canonical_path: "/projects/.worktrees/payments/worktree",
-    location: "sibling",
-    origin: "ade",
-    task: "editor-follow-up",
-    branch: "editor-follow-up",
-    head: "a".repeat(40),
-    base_commit: "a".repeat(40),
-    state: "ready",
-    locked: null,
-    prunable: null,
-    path_issue: null,
-    holders: [],
-    created_at: teamProject.added_at,
-    updated_at: teamProject.added_at,
-  };
-  await addCoreBridge<
-    FixtureBuild & {
-      project: typeof teamProject;
-      worktree: Common_Worktree;
-      epoch: string;
-    }
-  >(
-    page,
-    ({ project, worktree, epoch, build, desktop }) => {
-      const callbacks = new Map<number, (message: unknown) => void>();
-      let channel: ((message: unknown) => void) | undefined;
-      let index = 0;
-      const opened: string[] = [];
-      const decoder = new TextDecoder();
-      const encoder = new TextEncoder();
-      const send = (frame: object) => {
-        const bytes = encoder.encode(JSON.stringify(frame));
-        const message = new Uint8Array(bytes.length + 1);
-        message.set(bytes, 1);
-        channel?.({ index: index++, message });
-      };
-      const limits = {
-        max_frame_bytes: 4194304,
-        max_inflight: 64,
-        max_input_bytes: 65536,
-        input_queue_bytes: 1048576,
-        max_snapshot_bytes: 2097152,
-        max_outbound_bytes: 16777216,
-        journal_events: 10000,
-        journal_ms: 600000,
-        max_sub_pending: 2000,
-        hello_timeout_ms: 5000,
-      };
-      const core = {
-        version: "0.1.0",
-        instance_id: epoch,
-        boot: "fixture",
-        state: "ready",
-        started_at: project.added_at,
-        build,
-      };
-      const status = {
-        core,
-        store: {
-          state: "ok",
-          schema_version: 4,
-          path: "/state/ade.sqlite3",
-          last_backup: null,
-          last_backup_missing: false,
-        },
-        environment: {
-          source: "inherited",
-          warning: null,
-          read_at: project.added_at,
-        },
-        git: { available: true, version: null },
-        projects_root: "/projects",
-      };
-      const replies: Record<string, object> = {
-        "core.status": { ...status, limits },
-        "events.subscribe": {
-          sub: 1,
-          cursor: { epoch, ev: 1 },
-          snapshot: {
-            core: status,
-            projects: [project],
-            terminals: [],
-            operations: [],
-            worktrees: [worktree],
+test(
+  "picking a Code worktree leaves the header pointed at the project folder",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const worktree: Common_Worktree = {
+      id: "01a254bc-f780-7009-8009-5eed00000268",
+      project_id: teamProject.id,
+      path: "/projects/.worktrees/payments/worktree",
+      canonical_path: "/projects/.worktrees/payments/worktree",
+      location: "sibling",
+      origin: "ade",
+      task: "editor-follow-up",
+      branch: "editor-follow-up",
+      head: "a".repeat(40),
+      base_commit: "a".repeat(40),
+      state: "ready",
+      locked: null,
+      prunable: null,
+      path_issue: null,
+      holders: [],
+      created_at: teamProject.added_at,
+      updated_at: teamProject.added_at,
+    };
+    await addCoreBridge<
+      FixtureBuild & {
+        project: typeof teamProject;
+        worktree: Common_Worktree;
+        epoch: string;
+      }
+    >(
+      page,
+      ({ project, worktree, epoch, build, desktop }) => {
+        const callbacks = new Map<number, (message: unknown) => void>();
+        let channel: ((message: unknown) => void) | undefined;
+        let index = 0;
+        const opened: string[] = [];
+        const decoder = new TextDecoder();
+        const encoder = new TextEncoder();
+        const send = (frame: object) => {
+          const bytes = encoder.encode(JSON.stringify(frame));
+          const message = new Uint8Array(bytes.length + 1);
+          message.set(bytes, 1);
+          channel?.({ index: index++, message });
+        };
+        const limits = {
+          max_frame_bytes: 4194304,
+          max_inflight: 64,
+          max_input_bytes: 65536,
+          input_queue_bytes: 1048576,
+          max_snapshot_bytes: 2097152,
+          max_outbound_bytes: 16777216,
+          journal_events: 10000,
+          journal_ms: 600000,
+          max_sub_pending: 2000,
+          hello_timeout_ms: 5000,
+        };
+        const core = {
+          version: "0.1.0",
+          instance_id: epoch,
+          boot: "fixture",
+          state: "ready",
+          started_at: project.added_at,
+          build,
+        };
+        const status = {
+          core,
+          store: {
+            state: "ok",
+            schema_version: 4,
+            path: "/state/ade.sqlite3",
+            last_backup: null,
+            last_backup_missing: false,
           },
-        },
-        "terminal.list": { terminals: [] },
-        "worktree.list": { worktrees: [worktree] },
-      };
-      localStorage.setItem("ade.ui.language.v1", "en");
-      localStorage.setItem(
-        "ade.desktop.editor.v1",
-        JSON.stringify({ id: "code" }),
-      );
-      Object.assign(window, {
-        isTauri: true,
-        ADE_OPENED_FOLDERS: opened,
-        __ADE_DESKTOP__: {
-          locale: "en-US",
-          ownFrame: true,
-          editorSupported: true,
-        },
-        __TAURI_INTERNALS__: {
-          transformCallback(callback: (message: unknown) => void) {
-            const id = callbacks.size + 1;
-            callbacks.set(id, callback);
-            return id;
+          environment: {
+            source: "inherited",
+            warning: null,
+            read_at: project.added_at,
           },
-          unregisterCallback(id: number) {
-            callbacks.delete(id);
+          git: { available: true, version: null },
+          projects_root: "/projects",
+        };
+        const replies: Record<string, object> = {
+          "core.status": { ...status, limits },
+          "events.subscribe": {
+            sub: 1,
+            cursor: { epoch, ev: 1 },
+            snapshot: {
+              core: status,
+              projects: [project],
+              terminals: [],
+              operations: [],
+              worktrees: [worktree],
+            },
           },
-          async invoke(command: string, args: unknown) {
-            switch (command) {
-              case "desktop_build":
-                return desktop;
-              case "list_repositories":
-                return [];
-              case "window_maximized":
-                return false;
-              case "open_editor":
-                opened.push((args as { folder: string }).folder);
-                return null;
-              case "core_open":
-                channel = callbacks.get(
-                  (args as { channel: { id: number } }).channel.id,
-                );
-                return { conn: 1 };
-              case "core_send": {
-                const frame = JSON.parse(
-                  decoder.decode((args as Uint8Array).subarray(1)),
-                ) as { t: string; id: number; op: string };
-                if (frame.t === "hello") {
-                  send({
-                    t: "welcome",
-                    protocol: 1,
-                    core,
-                    limits,
-                    features: [],
-                    principal: { kind: "owner", via: "peer" },
-                    grants: [{ ops: ["*"], scope: { kind: "all" } }],
-                  });
-                } else if (frame.t === "req") {
-                  const result = replies[frame.op];
-                  send({
-                    t: "res",
-                    id: frame.id,
-                    ev: 1,
-                    ok: Boolean(result),
-                    ...(result
-                      ? { result }
-                      : {
-                          error: {
-                            code: "unsupported",
-                            message: frame.op,
-                            retryable: false,
-                            admitted: false,
-                            details: {},
-                          },
-                        }),
-                  });
+          "terminal.list": { terminals: [] },
+          "worktree.list": { worktrees: [worktree] },
+        };
+        localStorage.setItem("ade.ui.language.v1", "en");
+        localStorage.setItem(
+          "ade.desktop.editor.v1",
+          JSON.stringify({ id: "code" }),
+        );
+        Object.assign(window, {
+          isTauri: true,
+          ADE_OPENED_FOLDERS: opened,
+          __ADE_DESKTOP__: {
+            locale: "en-US",
+            ownFrame: true,
+            editorSupported: true,
+          },
+          __TAURI_INTERNALS__: {
+            transformCallback(callback: (message: unknown) => void) {
+              const id = callbacks.size + 1;
+              callbacks.set(id, callback);
+              return id;
+            },
+            unregisterCallback(id: number) {
+              callbacks.delete(id);
+            },
+            async invoke(command: string, args: unknown) {
+              switch (command) {
+                case "desktop_build":
+                  return desktop;
+                case "list_repositories":
+                  return [];
+                case "window_maximized":
+                  return false;
+                case "open_editor":
+                  opened.push((args as { folder: string }).folder);
+                  return null;
+                case "core_open":
+                  channel = callbacks.get(
+                    (args as { channel: { id: number } }).channel.id,
+                  );
+                  return { conn: 1 };
+                case "core_send": {
+                  const frame = JSON.parse(
+                    decoder.decode((args as Uint8Array).subarray(1)),
+                  ) as { t: string; id: number; op: string };
+                  if (frame.t === "hello") {
+                    send({
+                      t: "welcome",
+                      protocol: 1,
+                      core,
+                      limits,
+                      features: [],
+                      principal: { kind: "owner", via: "peer" },
+                      grants: [{ ops: ["*"], scope: { kind: "all" } }],
+                    });
+                  } else if (frame.t === "req") {
+                    const result = replies[frame.op];
+                    send({
+                      t: "res",
+                      id: frame.id,
+                      ev: 1,
+                      ok: Boolean(result),
+                      ...(result
+                        ? { result }
+                        : {
+                            error: {
+                              code: "unsupported",
+                              message: frame.op,
+                              retryable: false,
+                              admitted: false,
+                              details: {},
+                            },
+                          }),
+                    });
+                  }
+                  return null;
                 }
-                return null;
+                default:
+                  return null;
               }
-              default:
-                return null;
-            }
+            },
           },
-        },
-      });
-    },
-    { project: teamProject, worktree, epoch },
-  );
-  await page.goto(`/?project=${teamProject.id}&tab=overview`);
-  const header = page.locator(".project-head-ide");
-  const tabs = page.locator(".project-tabs");
-  await expect(header).toHaveAttribute("title", teamProject.path);
-  await tabs.getByRole("tab", { name: "Code", exact: true }).click();
-  const code = page.getByRole("tabpanel", { name: "Code", exact: true });
-  await code.getByRole("combobox", { name: "Folder" }).click();
-  await code.getByRole("option", { name: /editor-follow-up/ }).click();
-  const codeButton = code.getByRole("button", {
-    name: "Open in IDE · editor-follow-up",
-  });
-  await expect(codeButton).toHaveAttribute("title", worktree.path);
-  await codeButton.click();
-  await tabs.getByRole("tab", { name: "Overview", exact: true }).click();
-  await expect(header).toHaveAttribute("title", teamProject.path);
-  await header.click();
-  await expect
-    .poll(() => page.evaluate(() => Reflect.get(window, "ADE_OPENED_FOLDERS")))
-    .toEqual([worktree.path, teamProject.path]);
-});
+        });
+      },
+      { project: teamProject, worktree, epoch },
+    );
+    await page.goto(`/?project=${teamProject.id}&tab=overview`);
+    const header = page.locator(".project-head-ide");
+    const tabs = page.locator(".project-tabs");
+    await expect(header).toHaveAttribute("title", teamProject.path);
+    await tabs.getByRole("tab", { name: "Code", exact: true }).click();
+    const code = page.getByRole("tabpanel", { name: "Code", exact: true });
+    await code.getByRole("combobox", { name: "Folder" }).click();
+    await code.getByRole("option", { name: /editor-follow-up/ }).click();
+    const codeButton = code.getByRole("button", {
+      name: "Open in IDE · editor-follow-up",
+    });
+    await expect(codeButton).toHaveAttribute("title", worktree.path);
+    await codeButton.click();
+    await tabs.getByRole("tab", { name: "Overview", exact: true }).click();
+    await expect(header).toHaveAttribute("title", teamProject.path);
+    await header.click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => Reflect.get(window, "ADE_OPENED_FOLDERS")),
+      )
+      .toEqual([worktree.path, teamProject.path]);
+  },
+);
 
-test("phone browser omits the editor setting and both launch buttons", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/?project=demo-lotos&tab=code");
-  await expect(
-    page.getByRole("tabpanel", { name: /^(Code|Код)$/ }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", {
-      name: /^(Open in IDE|Открыть в IDE)/,
-      includeHidden: true,
-    }),
-  ).toHaveCount(0);
-  await page.goto("/?section=settings&settings=general");
-  await expect(
-    page.locator('.settings-section[data-settings="general"]'),
-  ).toBeVisible();
-  await expect(page.locator(".editor-setting")).toHaveCount(0);
-});
+test(
+  "phone browser omits the editor setting and both launch buttons",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/?project=demo-lotos&tab=code");
+    await expect(
+      page.getByRole("tabpanel", { name: /^(Code|Код)$/ }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", {
+        name: /^(Open in IDE|Открыть в IDE)/,
+        includeHidden: true,
+      }),
+    ).toHaveCount(0);
+    await page.goto("/?section=settings&settings=general");
+    await expect(
+      page.locator('.settings-section[data-settings="general"]'),
+    ).toBeVisible();
+    await expect(page.locator(".editor-setting")).toHaveCount(0);
+  },
+);

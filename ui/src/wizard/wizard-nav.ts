@@ -3,6 +3,7 @@
 // Each step is a history entry; «Отмена» goes back past all of them.
 import { createSignal, onSettled, type Accessor } from "solid-js";
 import { traverseHistory } from "../actions/arrival";
+import { draft, linkNotKept, resumed } from "./draft";
 
 export const wizardSteps = ["name", "code", "agents", "plan"] as const;
 export type WizardStep = (typeof wizardSteps)[number];
@@ -43,7 +44,7 @@ function stepUrl(step: WizardStep | null): URL {
 
 export interface WizardNav {
   step: Accessor<WizardStep | null>;
-  /** Open the wizard on its first step. */
+  /** Open the wizard on its first step, or where a closed window left it. */
   start(): void;
   go(step: WizardStep): void;
   /** Show `step` in place of the current one, without a history entry. */
@@ -89,6 +90,10 @@ export function createWizardNav(): WizardNav {
       if (readStep()) return;
       history.pushState({ [depthMark]: 1 }, "", stepUrl("name"));
       setStep("name");
+      if (!resumed()) return;
+      // Without its clone link there is no plan to come back to.
+      const kept = draft().step;
+      go(linkNotKept() && kept !== "name" ? "code" : kept);
     },
     replace(next) {
       history.replaceState(history.state, "", stepUrl(next));

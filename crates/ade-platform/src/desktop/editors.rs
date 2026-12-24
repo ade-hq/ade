@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::{env, io};
 use tokio::process::{Child, Command};
 
-use super::EditorOption;
+use super::{EditorOption, FilePlace};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -18,11 +18,25 @@ use linux::Discovery;
 #[cfg(target_os = "macos")]
 use macos::Discovery;
 
+/// How an editor is told the line of a file, by its own documentation (platform.md 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lines {
+    /// `--goto file:line:column`
+    Goto,
+    /// `file:line:column`
+    Suffix,
+    /// `--line line --column column file`
+    Options,
+    /// The file opens at its start.
+    Unknown,
+}
+
 pub(crate) struct Editor {
     label: String,
     pub(crate) program: PathBuf,
     pub(crate) before_folder: Vec<OsString>,
     after_folder: Vec<OsString>,
+    lines: Lines,
 }
 
 impl Editor {
@@ -32,14 +46,49 @@ impl Editor {
             program,
             before_folder: vec![],
             after_folder: vec![],
+            lines: Lines::Unknown,
         }
     }
 
+    pub(crate) fn taking(mut self, lines: Lines) -> Self {
+        self.lines = lines;
+        self
+    }
+
     pub(crate) fn command(&self, folder: &Path) -> Command {
+        self.command_with([folder.into()])
+    }
+
+    fn file_command(&self, file: &Path, place: Option<FilePlace>) -> Command {
+        let with_place = |FilePlace { line, column }: FilePlace| {
+            let mut name = file.as_os_str().to_owned();
+            name.push(format!(":{line}"));
+            if let Some(column) = column {
+                name.push(format!(":{column}"));
+            }
+            name
+        };
+        let arguments = match (self.lines, place) {
+            (Lines::Goto, Some(place)) => vec!["--goto".into(), with_place(place)],
+            (Lines::Suffix, Some(place)) => vec![with_place(place)],
+            (Lines::Options, Some(FilePlace { line, column })) => {
+                let mut options: Vec<OsString> = vec!["--line".into(), line.to_string().into()];
+                if let Some(column) = column {
+                    options.extend(["--column".into(), column.to_string().into()]);
+                }
+                options.push(file.into());
+                options
+            }
+            (Lines::Unknown, _) | (_, None) => vec![file.into()],
+        };
+        self.command_with(arguments)
+    }
+
+    fn command_with(&self, arguments: impl IntoIterator<Item = OsString>) -> Command {
         let mut command = Command::new(&self.program);
         command
             .args(&self.before_folder)
-            .arg(folder)
+            .args(arguments)
             .args(&self.after_folder)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -87,6 +136,31 @@ pub(crate) const EDITORS: &[(&str, &str, &[&str])] = &[
     ("kate", "Kate", &["kate"]),
 ];
 
+pub(crate) fn lines_of(id: &str) -> Lines {
+    match id {
+        "code" | "codium" => Lines::Goto,
+        "zed" => Lines::Suffix,
+        // Gateway opens remote projects and documents no file argument.
+        "gateway" => Lines::Unknown,
+        // Kate and the JetBrains IDEs name the two options alike.
+        _ => Lines::Options,
+    }
+}
+
+/// A known editor behind a person's own command, such as `code --reuse-window`.
+fn lines_of_program(program: &Path) -> Lines {
+    let Some(stem) = program.file_stem().and_then(OsStr::to_str) else {
+        return Lines::Unknown;
+    };
+    let stem = stem.to_ascii_lowercase();
+    // The JetBrains IDEs on Windows: idea64.exe.
+    let stem = stem.strip_suffix("64").unwrap_or(&stem);
+    EDITORS
+        .iter()
+        .find(|(_, label, aliases)| aliases.contains(&stem) || label.eq_ignore_ascii_case(stem))
+        .map_or(Lines::Unknown, |(id, _, _)| lines_of(id))
+}
+
 pub(crate) fn absolute_dirs(value: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
     env::split_paths(value).filter(|path| path.is_absolute())
 }
@@ -97,11 +171,15 @@ pub(crate) fn custom_editor(
     words: impl Fn(&str) -> Option<Vec<OsString>>,
 ) -> Option<Editor> {
     let command = command.trim();
+    let custom = |program: PathBuf| {
+        let lines = lines_of_program(&program);
+        Editor::new("", program).taking(lines)
+    };
     if let Some(program) = executable(OsStr::new(command)) {
-        return Some(Editor::new("", program));
+        return Some(custom(program));
     }
     let mut args = words(command)?.into_iter();
-    let mut editor = Editor::new("", executable(&args.next()?)?);
+    let mut editor = custom(executable(&args.next()?)?);
     editor.before_folder = args.collect();
     Some(editor)
 }
@@ -187,17 +265,62 @@ pub fn open_editor(id: &str, command: Option<&str>, folder: &Path) -> io::Result
     let editor = if id == "other" {
         command.and_then(|command| discovery.custom(command))
     } else {
-        discovery
-            .editors()
-            .into_iter()
-            .find_map(|(key, editor)| (key == id).then_some(editor))
+        find(discovery.editors(), id)
+    };
+    leave_running(editor.ok_or_else(unavailable)?.launch(folder)?);
+    Ok(())
+}
+
+/// Start the chosen editor with a file, at its line when the editor takes one.
+pub fn open_file(
+    id: &str,
+    command: Option<&str>,
+    file: &Path,
+    place: Option<FilePlace>,
+) -> io::Result<()> {
+    if !file.is_absolute() || !file.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the file is unavailable",
+        ));
     }
-    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "editor is unavailable"))?;
-    let mut child = editor.launch(folder)?;
+    if id == "system" {
+        // The system's opener runs a script or a program it is given, so it gets the folder.
+        return open_editor(id, None, file.parent().unwrap_or(file));
+    }
+    let editor = file_editor(id, command).ok_or_else(unavailable)?;
+    leave_running(editor.file_command(file, place).spawn()?);
+    Ok(())
+}
+
+/// Whether the chosen editor opens a file at a line.
+pub fn editor_takes_line(id: &str, command: Option<&str>) -> bool {
+    file_editor(id, command).is_some_and(|editor| editor.lines != Lines::Unknown)
+}
+
+fn file_editor(id: &str, command: Option<&str>) -> Option<Editor> {
+    let discovery = Discovery::current();
+    if id == "other" {
+        discovery.custom(command?)
+    } else {
+        discovery.file_editor(id)
+    }
+}
+
+pub(crate) fn find(editors: Vec<(&'static str, Editor)>, id: &str) -> Option<Editor> {
+    editors
+        .into_iter()
+        .find_map(|(key, editor)| (key == id).then_some(editor))
+}
+
+fn unavailable() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "editor is unavailable")
+}
+
+fn leave_running(mut child: Child) {
     tokio::spawn(async move {
         let _ = child.wait().await;
     });
-    Ok(())
 }
 
 #[cfg(test)]
@@ -224,6 +347,70 @@ pub(crate) mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The arguments an editor gets for a file at a line.
+    pub(crate) fn file_arguments(editor: &Editor, file: &Path, place: FilePlace) -> Vec<OsString> {
+        let command = editor.file_command(file, Some(place));
+        command.as_std().get_args().map(Into::into).collect()
+    }
+
+    #[test]
+    fn each_editor_gets_the_line_in_its_own_form() {
+        let file = Path::new("/work/Мои заметки/app.ts");
+        let place = |column| FilePlace { line: 42, column };
+        for (id, with_column, line_only) in [
+            (
+                "code",
+                vec!["--goto", "/work/Мои заметки/app.ts:42:7"],
+                vec!["--goto", "/work/Мои заметки/app.ts:42"],
+            ),
+            (
+                "zed",
+                vec!["/work/Мои заметки/app.ts:42:7"],
+                vec!["/work/Мои заметки/app.ts:42"],
+            ),
+            (
+                "idea",
+                vec!["--line", "42", "--column", "7", "/work/Мои заметки/app.ts"],
+                vec!["--line", "42", "/work/Мои заметки/app.ts"],
+            ),
+            (
+                "kate",
+                vec!["--line", "42", "--column", "7", "/work/Мои заметки/app.ts"],
+                vec!["--line", "42", "/work/Мои заметки/app.ts"],
+            ),
+            (
+                "gateway",
+                vec!["/work/Мои заметки/app.ts"],
+                vec!["/work/Мои заметки/app.ts"],
+            ),
+        ] {
+            let editor = Editor::new("", "editor".into()).taking(lines_of(id));
+            assert_eq!(file_arguments(&editor, file, place(Some(7))), with_column);
+            assert_eq!(file_arguments(&editor, file, place(None)), line_only);
+            let plain = editor.file_command(file, None);
+            assert_eq!(
+                plain.as_std().get_args().collect::<Vec<_>>(),
+                [file.as_os_str()]
+            );
+        }
+    }
+
+    #[test]
+    fn a_known_editor_in_a_persons_own_command_gets_the_line() {
+        for (program, lines) in [
+            ("code", Lines::Goto),
+            ("Code.exe", Lines::Goto),
+            ("VSCodium.exe", Lines::Goto),
+            ("zeditor", Lines::Suffix),
+            ("idea.sh", Lines::Options),
+            ("idea64.exe", Lines::Options),
+            ("flatpak", Lines::Unknown),
+            ("kitty", Lines::Unknown),
+        ] {
+            assert_eq!(lines_of_program(Path::new(program)), lines, "{program}");
         }
     }
 }

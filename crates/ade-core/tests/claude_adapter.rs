@@ -1450,7 +1450,7 @@ mod compaction {
         )
         .unwrap();
         let clipped = ok(invoke(&mut *peer, compact.clone()));
-        assert_eq!(clipped["status"], "partial");
+        assert_eq!(clipped["status"], "prepared");
         let clipped = clipped["text"].as_str().unwrap();
         assert!(clipped.contains(decisions));
         assert!(!clipped.contains("xxxx"));

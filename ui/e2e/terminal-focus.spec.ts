@@ -473,9 +473,21 @@ test("a link in the terminal still opens", async ({ page }) => {
   ).toHaveCount(1);
   await page.mouse.down();
   await page.mouse.up();
-  await expect(page.locator(".terminal-output-toggle")).toHaveAttribute(
-    "aria-expanded",
-    "true",
+  await expect(page.locator(".link-menu")).toContainText(
+    "https://destination.example/guide",
+  );
+});
+
+test("the output panel opens by its own button", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "a button, in no engine's way");
+  await open(page, [role]);
+  await shown(page, role);
+  await page.getByRole("button", { name: "Действия с выводом" }).click();
+  await expect(page.locator(".terminal-output")).toContainText(
+    "https://destination.example/guide",
   );
 });
 

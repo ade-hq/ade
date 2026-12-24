@@ -15,8 +15,15 @@ pub struct EditorOption {
     label: String,
 }
 
+/// Where in a file an editor puts the caret. Both count from 1.
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct FilePlace {
+    pub line: u32,
+    pub column: Option<u32>,
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub use editors::{editor_options, open_editor};
+pub use editors::{editor_options, editor_takes_line, open_editor, open_file};
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub fn editor_options() -> Vec<EditorOption> {
@@ -30,6 +37,21 @@ pub fn open_editor(
     _folder: &std::path::Path,
 ) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn open_file(
+    _id: &str,
+    _command: Option<&str>,
+    _file: &std::path::Path,
+    _place: Option<FilePlace>,
+) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn editor_takes_line(_id: &str, _command: Option<&str>) -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -382,11 +404,15 @@ pub use crate::macos::message::system_message;
 #[cfg(all(target_os = "windows", feature = "window"))]
 pub use crate::windows::message::system_message;
 #[cfg(all(target_os = "linux", feature = "window"))]
-pub use message::{on_toolkit_end, system_message};
+pub use message::{name_windows, on_toolkit_end, system_message};
 
 /// Only GTK ends the process by itself; elsewhere a lost display is an error or a panic.
 #[cfg(all(not(target_os = "linux"), feature = "window"))]
 pub fn on_toolkit_end(_ended: impl Fn(&str) + Send + Sync + 'static) {}
+
+/// Only a Linux desktop finds a window's icon by the window's name.
+#[cfg(all(not(target_os = "linux"), feature = "window"))]
+pub fn name_windows() {}
 
 /// What a press on a notice opens: an address of ADE's interface, with the activation token the
 /// desktop gave for that press.
