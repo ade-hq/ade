@@ -1,11 +1,11 @@
 name: ADE quick
 
-# A probe branch only, never merged (ADE-644): what decides in which folder a real Antigravity CLI
+# A probe branch only, never merged (ADE-644): whether the folder a model names decides where a real Antigravity CLI
 # runs a command. No account, no secret and, while it runs, no network. The archives come from the
 # vendor's addresses and go into no artifact and no cache.
 on:
   push:
-    branches: ["DXVSI/probe-ade-644-folder"]
+    branches: ["DXVSI/probe-ade-644-cwd"]
 
 permissions:
   contents: read

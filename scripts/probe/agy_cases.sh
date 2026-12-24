@@ -10,8 +10,8 @@ for version in "$@"; do
   [[ $said == "$version" ]] || { echo "SETUP: $version says $said"; exit 1; }
 done
 # shellcheck disable=SC2016 # the inner shell expands these
-for version in "$@"; do for number in $(seq 1 13); do echo "$version $number"; done; done |
+for version in "$@"; do for number in $(seq 1 3); do echo "$version $number"; done; done |
   xargs -P 5 -L 1 sh -c 'timeout 150 python3 -I -u "$1" "$2/agy/$3/antigravity" "$2" "$3" "$4" > "$(printf "%s/out/%s-%02d.txt" "$2" "$3" "$4")" 2>&1 || true' - "$probe" "$scratch"
 grep -h '^RESULT' "$scratch"/out/*.txt || true
 cat "$scratch"/out/*.txt
-[[ $(grep -lx 'RAN TO ITS END' "$scratch"/out/*.txt | wc -l) == $((13 * $#)) ]]
+[[ $(grep -lx 'RAN TO ITS END' "$scratch"/out/*.txt | wc -l) == $((3 * $#)) ]]

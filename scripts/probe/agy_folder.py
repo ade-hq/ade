@@ -14,24 +14,17 @@ FIRST = {"project": "work", "folder": "generation-{}", "trust": "person", "mode"
          "temp": False, "effort": False, "name": "antigravity", "commit": False}
 CORE = {"project": "projects/one", "folder": "state/agents/T/{}", "trust": "launch", "mode": False, "pwd": None, "prompt": "launch",
         "temp": True, "effort": False, "name": "bin/agy", "commit": True}
+PERSON = {**CORE, "project": "home/project/one", "folder": "home/.local/state/ade/agents/T/{}", "temp": False}
 CASES = [
-    ("the first probe", FIRST),
-    ("only the project's name sorts before the added folder", {**FIRST, "project": "a-work"}),
-    ("only the added folder's name sorts after the project", {**FIRST, "folder": "x-generation-{}"}),
-    ("only the trust comes with the launch", {**FIRST, "trust": "launch"}),
-    ("only the mode is not named", {**FIRST, "mode": False}),
-    ("only PWD names the project", {**FIRST, "pwd": "project"}),
-    ("only PWD names another folder", {**FIRST, "pwd": "other"}),
-    ("only the message comes with the launch", {**FIRST, "prompt": "launch"}),
-    ("only the case lies below TMPDIR", {**FIRST, "temp": True}),
-    ("only the project has a commit", {**FIRST, "commit": True}),
-    ("the core's test layout", CORE),
-    ("the core's test layout, only the project's name sorts after the state folder", {**CORE, "project": "work/one"}),
-    ("a person's machine", {**CORE, "project": "home/project/one", "folder": "home/.local/state/ade/agents/T/{}", "temp": False}),
+    ("a person's machine, the model names no folder", {**PERSON, "cwd": None}),
+    ("a person's machine, the model names the project", {**PERSON, "cwd": "project"}),
+    ("a person's machine, the model names the added folder of this launch", {**PERSON, "cwd": "added"}),
 ]
 NAME, HOW = CASES[NUMBER - 1]
 EVENTS = ["SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"]
 asked = set()
+told = []
+named = {}
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -41,11 +34,19 @@ class Model(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
         part = {"text": "Done."}
+        declared = [one for tool in body.get("tools") or [] for one in tool.get("functionDeclarations") or [] if one["name"] == "run_command"]
+        if declared and not told:
+            schema = declared[0].get("parametersJsonSchema") or declared[0].get("parameters") or {}
+            told.append("  declared: required " + json.dumps(schema.get("required")) + ", Cwd " + json.dumps((schema.get("properties") or {}).get("Cwd")))
+            texts = [part.get("text", "") for one in [body.get("systemInstruction") or {}, *(body.get("contents") or [])] for part in one.get("parts") or []]
+            for line in "\n".join(texts).splitlines():
+                if str(root) in line and "RUN " not in line:
+                    told.append("  told the model: " + line.strip().replace(str(root), "<case>")[:300])
         orders = re.findall(r"RUN (/\S+)", json.dumps(body.get("contents")))
         if "run_command" in json.dumps(body.get("tools") or []) and orders and orders[-1] not in asked:
             asked.add(orders[-1])
             part = {"functionCall": {"name": "run_command", "args": {
-                "CommandLine": f"pwd > {orders[-1]}", "WaitMsBeforeAsync": 2000, "toolSummary": "Name the folder"}}}
+                "CommandLine": f"pwd > {orders[-1]}", "WaitMsBeforeAsync": 2000, "toolSummary": "Name the folder", **named}}}
         chunk = json.dumps({"candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP", "index": 0}],
                             "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2}, "modelVersion": "stand-in"})
         self.send_response(200)
@@ -77,6 +78,10 @@ def launch(root, port, number, session):
         settings["trustedWorkspaces"] = [str(work)]
     (generation / "agy-settings.json").write_text(json.dumps(settings))
     message = f"RUN {target} please"
+    named.clear()
+    told.clear()
+    if HOW["cwd"]:
+        named["Cwd"] = str({"project": work, "added": generation / "agy-workspace"}[HOW["cwd"]])
     args = ["--dangerously-skip-permissions", "--settings", str(generation / "agy-settings.json"),
             "--add-dir", str(generation / "agy-workspace"), *(["--conversation", session] if session else []),
             *([f"--prompt-interactive={message}"] if HOW["prompt"] == "launch" else [])]
@@ -139,10 +144,11 @@ def launch(root, port, number, session):
     shutil.rmtree(generation)
     short = lambda value: str(value).replace(str(root), "<case>")
     tool = next(row["payload"] for row in all if row["event"] == "PostToolUse")
-    told = short(target.read_text().strip()) if target.exists() else "no command ran"
+    print("\n".join(told[:14]))
+    ran = short(target.read_text().strip()) if target.exists() else "no command ran"
     print(f"  hook: cwd {short(tool['cwd'])}, workspacePaths {short(tool['workspacePaths'])}, result {short(tool.get('result'))[:160]!r}")
     print(f"RESULT {VERSION} | {NUMBER}. {NAME} | {'start' if number == 1 else 'resume'} | "
-          f"{'in the project' if told == '<case>/' + HOW['project'] else told}")
+          f"{'in the project' if ran == '<case>/' + HOW['project'] else ran}")
     return tool["conversationId"]
 
 
