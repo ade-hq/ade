@@ -952,8 +952,11 @@ function settled(pid, what, right) {
   });
 }
 
-/** Gives the window a size and a place, as another program may. */
-async function placeWindow(pid, wanted) {
+/**
+ * Gives the window a size and a place, as another program may. macOS may `cut`
+ * the height of one that fills the screen by a pixel or so.
+ */
+async function placeWindow(pid, wanted, cut = 0) {
   const { x, y, width, height } = wanted;
   await type(
     pid,
@@ -963,7 +966,10 @@ async function placeWindow(pid, wanted) {
   return settled(
     pid,
     `the window did not become ${boundsOf(wanted)}`,
-    (window) => boundsOf(window) === boundsOf(wanted),
+    (window) =>
+      boundsOf({ ...window, height }) === boundsOf(wanted) &&
+      window.height <= height &&
+      window.height >= height - cut,
   );
 }
 
@@ -1606,9 +1612,15 @@ try {
 
     await type(pid);
     const first = await settled(pid, "the window does not rest", () => true);
+    // On the runner the window fills the screen, where macOS has a say in its
+    // size. This one stands free and has every part of the bar.
+    const free = { x: 12, y: 40, width: 1000, height: 600 };
+    await placeWindow(pid, free);
     const bar = await wholeBar(pid, "header-before.png");
-    say(`the window is ${boundsOf(first)}, its bar ${JSON.stringify(bar)}`);
-    // On the runner the window fills the screen: it needs room to move and zoom.
+    say(
+      `the window was ${boundsOf(first)}; at ${boundsOf(free)} its bar is ${JSON.stringify(bar)}`,
+    );
+    // A smaller one has room to move and to zoom.
     let window = await placeWindow(pid, {
       x: 80,
       y: 60,
@@ -1677,8 +1689,8 @@ try {
     });
     await keepScreen("header-zoom-back.png");
 
-    await placeWindow(pid, first);
     await tried(async () => {
+      await placeWindow(pid, free);
       await toggleFullScreen(pid);
       await settled(
         pid,
@@ -1692,11 +1704,13 @@ try {
       await settled(
         pid,
         "after full screen the window is not where it was",
-        (now) => boundsOf(now) === boundsOf(first),
+        (now) => boundsOf(now) === boundsOf(free),
       );
       const back = await wholeBar(pid, "header-full-back.png", bar);
       say(`after full screen the bar is ${JSON.stringify(back)}`);
     });
+    // For the steps that follow.
+    await tried(() => placeWindow(pid, first, 4));
     if (missed.length) throw new Error(missed.join("; "));
     await stillRuns(core, terminal);
   });
