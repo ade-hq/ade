@@ -528,6 +528,13 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
     refresh_checks(service, target, background, None)
 }
 
+/// What the core reads on its own.
+#[cfg(test)]
+pub(crate) fn read_in_background(service: &Service, project_id: &str, head: &str) -> CiResult {
+    let target = Target::new(project_id, head, TaskWaitForChecks::Merge);
+    refresh(service, &target, true).unwrap()
+}
+
 /// `asked`: what the caller already holds and compares again itself. Else the target's own.
 fn refresh_checks(
     service: &Service,
@@ -603,7 +610,8 @@ fn refresh_checks(
             && reading.receipts.is_empty()
             && old.is_empty()
             && let Some(binding) = &binding
-            && silent::expected(service, &store, &project, binding, target, at) == Ok(false)
+            && silent::expected(service, &store, &project, binding, target, at, background)
+                == Ok(false)
         {
             no_checks = true;
             return Ok(None);
