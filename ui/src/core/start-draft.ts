@@ -32,8 +32,6 @@ export type SessionChoice = {
 /** Each value of a form as a signal, and a way back to the first ones. */
 type Draft<Values> = { [Name in keyof Values]: Signal<Values[Name]> } & {
   clear: () => void;
-  /** A person has typed or chosen something: opening the form alone is nothing. */
-  changed: () => boolean;
 };
 
 function createDraft<Values extends object>(
@@ -44,18 +42,22 @@ function createDraft<Values extends object>(
     ([name, value]) => [name, createSignal<unknown>(value)] as const,
   );
   return {
-    ...(Object.fromEntries(fields) as Omit<Draft<Values>, "clear" | "changed">),
+    ...(Object.fromEntries(fields) as Omit<Draft<Values>, "clear">),
     clear() {
       for (const [name, [, set]] of fields)
         set(() => first[name as keyof Values]);
     },
-    changed: () =>
-      fields.some(
-        ([name, [value]]) =>
-          name !== "opened" && value() !== first[name as keyof Values],
-      ),
   } as Draft<Values>;
 }
+
+const valuesOf = <Values extends object>(draft: Draft<Values>) =>
+  Object.fromEntries(
+    Object.entries(draft).flatMap(([name, field]) =>
+      typeof field === "function"
+        ? []
+        : [[name, (field as Signal<unknown>)[0]()]],
+    ),
+  ) as Values;
 
 type StartValues = {
   opened: boolean;
@@ -110,29 +112,36 @@ type RoleValues = {
   task: string | null;
 };
 
+const newRole: RoleValues = {
+  opened: false,
+  key: undefined,
+  area: "other",
+  name: "",
+  client: undefined,
+  account: undefined,
+  folder: undefined,
+  sandbox: undefined,
+  language: undefined,
+  permission: undefined,
+  managed: false,
+  named: undefined,
+  kind: "worker",
+  task: null,
+};
+
 /** What stands in «Добавить роль». */
 export const createRoleDraft = (saved?: Partial<RoleValues>) =>
-  createDraft<RoleValues>(
-    {
-      opened: false,
-      key: undefined,
-      area: "other",
-      name: "",
-      client: undefined,
-      account: undefined,
-      folder: undefined,
-      sandbox: undefined,
-      language: undefined,
-      permission: undefined,
-      managed: false,
-      named: undefined,
-      kind: "worker",
-      task: null,
-    },
-    saved,
-  );
+  createDraft(newRole, saved);
 
 export type RoleDraft = ReturnType<typeof createRoleDraft>;
+
+/** A person has typed or chosen something: opening the form alone is nothing. */
+export function roleChanged(role: RoleDraft) {
+  const now = { ...valuesOf(role), opened: newRole.opened };
+  return (Object.keys(newRole) as (keyof RoleValues)[]).some(
+    (name) => now[name] !== newRole[name],
+  );
+}
 
 type ReplaceValues = {
   client: Common_AccountClient;
@@ -154,15 +163,6 @@ type ReplaceForm = ReplaceValues & ReplaceProfile;
 
 /** The agent that a replacement form is for: a resumed one goes on with its session. */
 type ReplacedAgent = { generation: number; session: string | null };
-
-const valuesOf = <Values extends object>(draft: Draft<Values>) =>
-  Object.fromEntries(
-    Object.entries(draft).flatMap(([name, field]) =>
-      typeof field === "function"
-        ? []
-        : [[name, (field as Signal<unknown>)[0]()]],
-    ),
-  ) as Values;
 
 // A page loaded again can be a newer version: fields of another shape need a new number.
 const replaceKeys = (projectId: string) => `ade.replaceForm.v1.${projectId}.`;

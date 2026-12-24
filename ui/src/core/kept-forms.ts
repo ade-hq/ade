@@ -8,6 +8,7 @@ import type { ClientPick } from "./launch-account";
 import {
   createRoleDraft,
   createStartDraft,
+  roleChanged,
   type RoleDraft,
   type StartDraft,
 } from "./start-draft";
@@ -50,7 +51,7 @@ export function createKeptForms(projectId: string) {
         overview: setIn(forms.overview),
         agents: setIn(forms.agents),
         terminals: setIn(forms.terminals),
-        role: role.opened[0]() && role.changed() ? setIn(role) : undefined,
+        role: role.opened[0]() && roleChanged(role) ? setIn(role) : undefined,
         client:
           forms.overview.opened[0]() || forms.terminals.opened[0]()
             ? client[0]()
