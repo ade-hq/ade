@@ -960,3 +960,94 @@ async fn a_reset_gives_one_restart_across_a_restart_of_the_core() {
     let sent = reasons(&core, &role);
     assert_eq!(sent.iter().filter(|reason| *reason == "sent").count(), 1);
 }
+
+/// Probe only: the old case, which says what it saw.
+async fn the_old_case_again(n: u8) {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let stop = Parked::of(&core, &role);
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    stop.arrives();
+    account(&core, &pair.first, "limit_ceiling_percent", Some("1"));
+    drop(stop);
+    wait("the recovery", || {
+        (episodes(&core, &role) == 1).then_some(())
+    })
+    .await;
+    assert_eq!(ended(&core, &role, 1).as_deref(), Some("core_stop"));
+    assert_no_launch(&core);
+    account(&core, &pair.first, "limit_ceiling_percent", None);
+    room(&core, &pair, 0);
+    let launched = core.launches.recv_timeout(BOUND).is_ok();
+    let state: (Option<String>, i64, i64, i64, i64) = core
+        .db()
+        .query_row(
+            "SELECT e.wait_reason, COALESCE(e.checked_at, 0), COALESCE(e.due_at, 0), r.read_at,
+                    a.updated_at
+             FROM recovery_episodes e JOIN account_readings r ON r.account_id = ?2
+             JOIN accounts a ON a.id = ?2 WHERE e.role_id = ?1",
+            params![role.id.as_str(), pair.first.id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    let (reason, checked, due, read, updated) = state;
+    let told = format!(
+        "ADE-624 probe {n}: launched={launched} wait={reason:?} read_at={read} checked_at={checked} \
+         checked-read={} due-checked={} updated_at={updated}",
+        checked - read,
+        due - checked,
+    );
+    assert!(launched, "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_case_again_1() {
+    the_old_case_again(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_case_again_2() {
+    the_old_case_again(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_case_again_3() {
+    the_old_case_again(3).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_case_again_4() {
+    the_old_case_again(4).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_case_again_5() {
+    the_old_case_again(5).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_case_again_6() {
+    the_old_case_again(6).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_case_again_7() {
+    the_old_case_again(7).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_case_again_8() {
+    the_old_case_again(8).await;
+}

@@ -846,7 +846,8 @@ fn schedule_wait(
 ) -> Result<()> {
     let changed = episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != until;
     // One that has come since the attempt began is due now.
-    let until = until.filter(|until| *until > began);
+    let _ = (began, seen);
+    let until = until.filter(|until| *until > at);
     let due = if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
@@ -874,7 +875,7 @@ fn schedule_wait(
     episode.wait_reason = Some(reason.into());
     episode.wait_due_at = until;
     // What the attempt saw, not when it ended: a reading can come in between.
-    episode.checked_at = Some(seen.unwrap_or(began));
+    episode.checked_at = Some(at);
     if account.is_some() {
         episode.account_id = account;
     }
