@@ -12,6 +12,7 @@ mod views;
 mod window_close;
 
 use std::{
+    collections::BTreeSet,
     ffi::OsStr,
     fmt,
     net::Ipv4Addr,
@@ -24,8 +25,8 @@ use std::{
 };
 
 use ade_platform::{
-    CanonicalPath, EnvSource, InstanceGuard, InstancePhase, IpcListener, Platform, PlatformError,
-    SHUTDOWN_BUDGET, Stage,
+    CanonicalPath, EnvSource, InstanceGuard, InstancePhase, IpcConnection, IpcListener, Platform,
+    PlatformError, SHUTDOWN_BUDGET, Stage, accept_error_passes,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
@@ -42,6 +43,7 @@ use crate::{
         agents::RolePermission,
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
         events::{CoreData, SubscriptionData},
+        projects::Project,
         session::Limits,
     },
 };
@@ -60,6 +62,8 @@ pub(crate) const HELD_STORE_BOUND: Duration = Duration::from_secs(12);
 const HELD_STORE_PAUSE: Duration = Duration::from_millis(100);
 /// The pause between tries once the core has said that its store is held.
 const HELD_STORE_LATER_PAUSE: Duration = Duration::from_secs(5);
+/// The pause after an accept the system could not finish, as for the LAN listener.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct Options {
@@ -185,6 +189,9 @@ pub(crate) struct Service {
     pub(crate) claude_test_registry: std::sync::OnceLock<url::Url>,
     #[cfg(any(test, feature = "test-loopback"))]
     codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
+    /// Replaces `ACCEPT_PAUSE`, for the test that a stop is taken during the pause.
+    #[cfg(test)]
+    accept_pause: std::sync::OnceLock<Duration>,
     pub(crate) approvals: crate::control::approvals::Approvals,
     pub(crate) approval_pending_ms: i64,
     pub(crate) cli_session_ms: i64,
@@ -352,6 +359,8 @@ impl Service {
             adapter_reports: crate::agents::ReportDiagnostics::default(),
             #[cfg(feature = "test-loopback")]
             hook_test_instance: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            accept_pause: std::sync::OnceLock::new(),
             #[cfg(feature = "test-loopback")]
             claude_test_registry: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-loopback"))]
@@ -373,7 +382,14 @@ impl Service {
     ) -> T {
         let state = self.status_data();
         let projects_root = state.projects_root.as_ref().expect("projects root set");
-        let publish = |data| self.hub.publish(data, None);
+        let publish = |mut data: SubscriptionData| {
+            if let SubscriptionData::ProjectAdded { project }
+            | SubscriptionData::ProjectUpdated { project } = &mut data
+            {
+                self.mark_paused(std::slice::from_mut(project));
+            }
+            self.hub.publish(data, None);
+        };
         let recheck = |generations: &[(String, u64)]| self.pty.recheck(self, store, generations);
         let context = GitContext {
             runner: &self.git,
@@ -385,6 +401,27 @@ impl Service {
             recheck_generations: &recheck,
         };
         call(&context)
+    }
+
+    pub(crate) fn paused_projects(&self) -> BTreeSet<String> {
+        crate::pick::paused_projects(&self.platform.paths.dirs().config)
+    }
+
+    /// `Project.paused` for projects that were read without the policy file.
+    pub(crate) fn mark_paused(&self, projects: &mut [Project]) {
+        let paused = self.paused_projects();
+        for project in projects {
+            project.paused = paused.contains(&project.id).then_some(true);
+        }
+    }
+
+    /// Each project whose pause a written policy changed, given the ones paused before it.
+    pub(crate) fn publish_pauses(&self, store: &Store, before: &BTreeSet<String>) {
+        let after = self.paused_projects();
+        for id in before.symmetric_difference(&after) {
+            // A removed project has no row to show.
+            let _ = crate::project_run::publish(self, store, id);
+        }
     }
 
     pub(crate) fn store_handle(&self) -> Option<Arc<Mutex<Store>>> {
@@ -1153,6 +1190,32 @@ struct Acceptors {
     loopback: Option<(ipc::websocket::Listener, tokio::net::TcpListener)>,
 }
 
+/// The next local connection. An error that passes, such as the limit of open descriptors, does not
+/// end the core with every agent in it: the core waits and accepts again (platform.md 2.2). The
+/// pause belongs to this future, so the loop takes a stop during it. `failing` outlives the future,
+/// which each other event of the loop drops: one trace marker for a row of errors.
+async fn accept_local(
+    service: &Service,
+    listener: &mut dyn IpcListener,
+    pause: Duration,
+    failing: &mut bool,
+) -> Result<IpcConnection, PlatformError> {
+    loop {
+        match listener.accept().await {
+            Err(error) if accept_error_passes(&error) => {
+                if !std::mem::replace(failing, true) {
+                    service.trace("endpoint.accept_waits");
+                }
+                tokio::time::sleep(pause).await;
+            }
+            result => {
+                *failing = false;
+                return result;
+            }
+        }
+    }
+}
+
 async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), StartError> {
     let machine = tokio::spawn(machine::sample(Arc::downgrade(&service)));
     let dispatch_queue = tokio::spawn(crate::pty::watch_dispatch_queue(Arc::downgrade(&service)));
@@ -1194,6 +1257,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         recovery_period,
     );
     recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let accept_pause = ACCEPT_PAUSE;
+    #[cfg(test)]
+    let accept_pause = service.accept_pause.get().copied().unwrap_or(accept_pause);
+    let mut accept_failing = false;
     let result = loop {
         tokio::select! {
             _ = &mut stop => break Ok(()),
@@ -1208,7 +1275,12 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                     service.cleanup.clone(),
                 )));
             }
-            result = io.local.accept() => {
+            result = accept_local(
+                &service,
+                io.local.as_mut(),
+                accept_pause,
+                &mut accept_failing,
+            ) => {
                 match result {
                     Ok(peer) if peer.peer.user == io.user => {
                         clients.spawn(connection(service.clone(), Local::new(peer.stream), Authentication::LocalPeer {

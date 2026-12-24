@@ -104,6 +104,8 @@ export interface Project {
   /** The core's canonical path; the demo has none. */
   canonical_path?: string;
   sandbox?: true;
+  /** The owner's pick policy pauses it (core-ipc 4.3). */
+  paused?: true;
   /** adapters.md 9; a core before S2 sends none. */
   agent_mode?: "single" | "team";
   /** Lines of history per terminal (core-ipc 24.1); an older core sends none. */
@@ -436,9 +438,11 @@ export interface CoreActions {
   /** Leaves a failed restart and connects again. */
   dismissRestart(): void;
   listRepositories(): Promise<readonly Repository[]>;
+  /** `as`: the name and the key a person gave; else the core takes the folder's. */
   registerProject(
     path: string,
     track?: (opId: string) => void,
+    as?: { name: string; key: string },
   ): Promise<Project>;
   removeProject(
     projectId: string,
@@ -504,6 +508,8 @@ export interface CoreActions {
   accounts(): AccountActions | null;
   /** «Новый проект» on this core (projects.md); null without `create_project`. */
   creation(): CreationActions | null;
+  /** The same answer as `CreationActions.roleControl`, on every core. */
+  roleControl(): boolean;
   /** The project's roles (adapters.md 8), the waiting ones included. */
   listRoles(projectId: string): Promise<readonly Common_AdapterRole[]>;
   liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
@@ -645,6 +651,8 @@ export interface AccountActions {
     args: Args<"account.plan.preview">,
   ): Promise<Result<"account.plan.preview">>;
   projectRevision(projectId: string): number | undefined;
+  /** The role's move that ended last, as the core's events tell it, in whatever window it began. */
+  lastMoveEnd(roleId: string): string | undefined;
   /** The project's settings and its current shares (accounts.md 4.4). */
   getProject(projectId: string): Promise<Result<"account.project.get">>;
   setProject(

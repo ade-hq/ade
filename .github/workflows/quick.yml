@@ -110,14 +110,14 @@ jobs:
       # The same fixtures as in gate.yml's plan; scripts/check-policy.mjs keeps the two equal.
       - name: Prove the gate path map and required job results
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-tests}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
 
   unit:
     name: ${{ matrix.name }}
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 27
     strategy:
       fail-fast: false
       matrix:
@@ -126,6 +126,8 @@ jobs:
             name: Unit tests (core library)
           - suite: workspace
             name: Unit tests
+          - suite: core-control
+            name: Unit tests (core library control)
           - suite: loopback-library
             name: Unit tests (core library, loopback)
           - suite: loopback-tasks
@@ -179,18 +181,23 @@ jobs:
         run: bun run test:ui
       - name: Build web assets
         run: bun run build
-      # `test:rust` runs in two parts and `test:rust:loopback` in three, every test in one of them.
+      # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them. The
+      # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
-        timeout-minutes: 14
+        timeout-minutes: 18
         run: bun run test:rust:library
+      - name: Run the core library's Rust tests of control
+        if: matrix.suite == 'core-control'
+        timeout-minutes: 15
+        run: bun run test:rust:library:control
       - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
         timeout-minutes: 17
         run: bun run test:rust:rest
       - name: Run the core library's Rust loopback tests
         if: matrix.suite == 'loopback-library'
-        timeout-minutes: 13
+        timeout-minutes: 20
         run: bun run test:rust:loopback:library
       - name: Run the core library's Rust loopback tests of tasks
         if: matrix.suite == 'loopback-tasks'
@@ -297,6 +304,7 @@ jobs:
       needs.plan.outputs.lane != 'shots-webkit' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Require the quick lane to pass
         shell: bash

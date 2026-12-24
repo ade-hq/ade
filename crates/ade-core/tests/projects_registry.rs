@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use ade_core::git::{self, GitContext, GitRunner, RepositoryQueue};
+use ade_core::pick::{ActivePolicy, POLICY_FILE};
 use ade_core::projects;
 use ade_core::store::{
     Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
@@ -537,6 +538,36 @@ fn restores_the_same_repository_with_its_original_id_and_worktree_rows() {
     assert_eq!(renamed.project.id, *project_id);
     assert_eq!(renamed.project.key, "replacement");
     assert_eq!(renamed.project.name, "Replacement name");
+}
+
+/// The policy names a project by its id, which a restored project keeps (ADE-549).
+#[test]
+fn a_restored_project_answers_with_the_pause_of_the_policy() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let main = f.path("paused");
+    f.init(&main);
+    let first = f.register(&main);
+    assert_eq!(first.project.paused, None);
+    let mut policy = (*ActivePolicy::release()).clone();
+    policy
+        .projects
+        .entry(first.project.id.clone())
+        .or_default()
+        .paused = true;
+    let config = &f.platform.paths.dirs().config;
+    fs::create_dir_all(config).unwrap();
+    fs::write(
+        config.join(POLICY_FILE),
+        serde_json::to_vec(&policy).unwrap(),
+    )
+    .unwrap();
+    f.remove(&first.project.id);
+    let restored = f.register(&main);
+    assert_eq!(restored.outcome, RegisterOutcome::Restored);
+    assert_eq!(restored.project.id, first.project.id);
+    assert_eq!(restored.project.paused, Some(true));
 }
 
 #[test]

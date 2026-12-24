@@ -1,9 +1,15 @@
 import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { CoreError } from "../ipc/client";
-import { language, setLanguage } from "../strings";
+import { catalogs, language, setLanguage } from "../strings";
 import type { Common_Terminal } from "../ipc/wire.generated";
-import { agentLaunchError, agentLaunchRequest, runningAgent } from "./agents";
+import {
+  agentLaunchError,
+  agentLaunchRequest,
+  clientNames,
+  runningAgent,
+  terminalClient,
+} from "./agents";
 
 describe("starting an agent in a project terminal", () => {
   it.each([
@@ -90,5 +96,25 @@ describe("the agent that reads the keys of a terminal", () => {
     ["a shell with a stale title", { title: "✳ Claude Code" }, undefined],
   ] as const)("%s", (_, facts, client) => {
     expect(runningAgent(terminal(facts))).toBe(client);
+  });
+});
+
+describe("a client has one name (ADE-549)", () => {
+  it("on every screen, in both languages", () => {
+    for (const { accounts } of Object.values(catalogs))
+      expect(accounts.clients).toEqual(clientNames);
+  });
+
+  it("and is known by the title that its program sets", () => {
+    for (const [title, client] of [
+      ["Antigravity CLI", "antigravity"],
+      ["✳ Claude Code", "claude_code"],
+    ])
+      expect(
+        terminalClient({
+          shell: { program: "/bin/bash", args: [] },
+          title_program: title,
+        } as unknown as Common_Terminal),
+      ).toBe(client);
   });
 });

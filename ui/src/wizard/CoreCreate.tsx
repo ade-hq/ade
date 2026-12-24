@@ -41,6 +41,12 @@ import type {
 import { Dropdown } from "../shell/Dropdown";
 import type { Hold } from "../shell/press";
 import { strings } from "../strings";
+import {
+  FirstTaskField,
+  IntroductionField,
+  RoleTextField,
+} from "../team/FirstMessage";
+import type { AddedKind, Introduced } from "../team/first-message";
 import { maxRoleName } from "../team/roles";
 import {
   roleAreas,
@@ -57,7 +63,6 @@ import {
   failureActions,
   failureText,
   failedStart,
-  introduction,
   planChanges,
   repositoryChanges,
   plannedSteps,
@@ -76,12 +81,12 @@ import {
   clearDraft,
   draft,
   newPick,
+  startsNobody,
   type AddedRole,
   type AgentKey,
   type AgentMode,
   type AgentPick,
   type Approval,
-  type Introduced,
 } from "./draft";
 import type { WizardStep } from "./wizard-nav";
 
@@ -117,71 +122,8 @@ function accountHint(account: Common_Account): string | undefined {
     : ceilingText(account);
 }
 
-/**
- * The longest first message. The agent's CLI takes it on its command line,
- * and Windows allows 32,767 characters for the whole line.
- */
-const maxFirstMessage = 16_000;
-
 /** The longest introduction of a single agent the core takes (projects.md 1.2). */
 const maxAgentIntroduction = 4_000;
-
-/** A text the role is given, with a line under it that says what becomes of it. */
-function RoleTextField(props: {
-  label: string;
-  hint: string;
-  maxLength: number;
-  value: string;
-  onInput: (value: string) => void;
-}) {
-  const id = createUniqueId();
-  const hint = createUniqueId();
-  return (
-    <div class="single-agent-field wizard-first-task-field">
-      <label for={id}>{props.label}</label>
-      <textarea
-        id={id}
-        class="role-input"
-        rows="10"
-        maxlength={props.maxLength}
-        aria-describedby={hint}
-        value={props.value}
-        onInput={(event) => props.onInput(event.currentTarget.value)}
-      />
-      <p id={hint} class="role-hint">
-        {props.hint}
-      </p>
-    </div>
-  );
-}
-
-/** A role's first message: its introduction until the person changes it. */
-function FirstTaskField(props: {
-  kind: Introduced;
-  /** The role's name when it starts with the creation and answers at once. */
-  startsNow?: string;
-  /** The core offers role control; without it there is no introduction. */
-  control: boolean;
-  prompt: string | null;
-  onPrompt: (prompt: string) => void;
-}) {
-  const message = () => props.prompt ?? introduction(props.kind, props.control);
-  const hintText = () => {
-    if (!props.startsNow) return text.firstTaskHint;
-    return message().trim()
-      ? text.firstTaskNow(props.startsNow)
-      : text.firstTaskNone(props.startsNow);
-  };
-  return (
-    <RoleTextField
-      label={strings.team.roleForm.instruction}
-      hint={hintText()}
-      maxLength={maxFirstMessage}
-      value={message()}
-      onInput={props.onPrompt}
-    />
-  );
-}
 
 /** The single agent's introduction, read with the person's first message. */
 function AgentIntroductionField(props: {
@@ -194,13 +136,11 @@ function AgentIntroductionField(props: {
     <RoleTextField
       label={text.agentIntroduction}
       hint={
-        // The core passes it to every client but OpenCode (adapters.md 4.6), and no real run has
-        // shown yet that Antigravity reads it.
-        props.client === "open_code2"
-          ? text.agentIntroductionNotPassed
-          : props.client === "antigravity"
-            ? text.agentIntroductionUnchecked
-            : text.agentIntroductionHint
+        // The core passes it to every client (adapters.md 4.6), and no real run has shown yet that
+        // Antigravity reads it.
+        props.client === "antigravity"
+          ? text.agentIntroductionUnchecked
+          : text.agentIntroductionHint
       }
       maxLength={maxAgentIntroduction}
       value={props.prompt ?? agentIntroduction(props.control)}
@@ -355,9 +295,12 @@ function AgentRow(props: {
           {(kind) => (
             <FirstTaskField
               kind={kind()}
-              startsNow={props.now ? props.name : undefined}
               control={props.control}
               prompt={props.pick.prompt}
+              hint={
+                props.now ? text.firstTaskNow(props.name) : text.firstTaskHint
+              }
+              emptyHint={props.now ? text.firstTaskNone(props.name) : undefined}
               onPrompt={(prompt) => props.onPick({ prompt })}
             />
           )}
@@ -386,14 +329,12 @@ function AddRoleForm(props: {
     name: createUniqueId(),
     nameHint: createUniqueId(),
     reason: createUniqueId(),
-    introduction: createUniqueId(),
-    introductionHint: createUniqueId(),
     error: createUniqueId(),
   };
   const [area, setArea] = createSignal<RoleArea>("design");
   const [name, setName] = createSignal("");
   const [reason, setReason] = createSignal<StandingReason | "">("");
-  const [kind, setKind] = createSignal<AddedRole["introduction"]>("worker");
+  const [kind, setKind] = createSignal<AddedKind>("worker");
   const [prompt, setPrompt] = createSignal<string | null>(null);
   const [checked, setChecked] = createSignal(false);
   const title = () => addedTitle({ area: area(), name: name() });
@@ -484,28 +425,13 @@ function AddRoleForm(props: {
           />
         </div>
         <Show when={props.control}>
-          <div class="single-agent-field">
-            <label for={ids.introduction}>{text.introduction}</label>
-            <Dropdown
-              id={ids.introduction}
-              label={text.introduction}
-              value={kind()}
-              describedBy={ids.introductionHint}
-              options={(["worker", "reviewer"] as const).map((value) => ({
-                value,
-                label: strings.control.sets[value],
-              }))}
-              onChange={setKind}
-            />
-            <p id={ids.introductionHint} class="role-hint">
-              {text.introductionHint}
-            </p>
-          </div>
+          <IntroductionField kind={kind()} onKind={setKind} />
         </Show>
         <FirstTaskField
           kind={kind()}
           control={props.control}
           prompt={prompt()}
+          hint={text.firstTaskHint}
           onPrompt={setPrompt}
         />
       </div>
@@ -533,6 +459,8 @@ export function CoreAgentsStep(props: {
   accounts: AccountActions | null;
   /** The core offers role control (control.md 3.3). */
   control: boolean;
+  /** The project is being added: its answer clears the draft, so none is given. */
+  busy: boolean;
   hold: Hold;
 }) {
   const ids = {
@@ -571,8 +499,9 @@ export function CoreAgentsStep(props: {
                 type="radio"
                 name={ids.mode}
                 value={choice}
-                checked={draft().mode === choice}
-                onChange={() => changeDraft({ mode: choice })}
+                checked={!startsNobody() && draft().mode === choice}
+                disabled={props.busy}
+                onChange={() => changeDraft({ mode: choice, nobody: false })}
               />
               <span class="choice-text">
                 <span class="choice-label">
@@ -585,45 +514,36 @@ export function CoreAgentsStep(props: {
             </label>
           )}
         </For>
-      </div>
-      <ul class="wizard-team-list" aria-label={strings.wizard.agents.team}>
-        <For each={team()}>
-          {(member) => (
-            <AgentRow
-              agent={member.key}
-              name={member.name}
-              hint={member.hint}
-              now={member.now}
-              introduction={member.key === "agent" ? null : member.key}
-              control={props.control}
-              pick={draft().agents[member.key]}
-              onPick={(patch) => changeAgent(member.key, patch)}
-              accounts={accounts()}
-              choice={choice}
-              actions={props.accounts}
-              hold={props.hold}
+        <Show when={draft().code === "existing"}>
+          <label class="choice">
+            <input
+              type="radio"
+              name={ids.mode}
+              value="nobody"
+              checked={startsNobody()}
+              disabled={props.busy}
+              onChange={() => changeDraft({ nobody: true })}
             />
-          )}
-        </For>
-        <Show when={mode() === "team"}>
-          {/* By position, so a row keeps its open settings while it is edited. */}
-          <For each={draft().added} keyed={false}>
-            {(role, index) => (
+            <span class="choice-text">
+              <span class="choice-label">{text.nobody}</span>
+              <span class="choice-detail">{text.nobodyHint}</span>
+            </span>
+          </label>
+        </Show>
+      </div>
+      <Show when={!startsNobody()}>
+        <ul class="wizard-team-list" aria-label={strings.wizard.agents.team}>
+          <For each={team()}>
+            {(member) => (
               <AgentRow
-                agent={`added-${index}`}
-                name={addedTitle(role())}
-                hint={text.standing(text.reasons[role().reason])}
-                now={false}
-                introduction={role().introduction}
+                agent={member.key}
+                name={member.name}
+                hint={member.hint}
+                now={member.now}
+                introduction={member.key === "agent" ? null : member.key}
                 control={props.control}
-                pick={role().pick}
-                onPick={(patch) => changeAddedPick(index, patch)}
-                onRemove={() => {
-                  changeDraft({
-                    added: draft().added.filter((_, at) => at !== index),
-                  });
-                  focus(ids.add);
-                }}
+                pick={draft().agents[member.key]}
+                onPick={(patch) => changeAgent(member.key, patch)}
                 accounts={accounts()}
                 choice={choice}
                 actions={props.accounts}
@@ -631,9 +551,36 @@ export function CoreAgentsStep(props: {
               />
             )}
           </For>
-        </Show>
-      </ul>
-      <Show when={mode() === "team"}>
+          <Show when={mode() === "team"}>
+            {/* By position, so a row keeps its open settings while it is edited. */}
+            <For each={draft().added} keyed={false}>
+              {(role, index) => (
+                <AgentRow
+                  agent={`added-${index}`}
+                  name={addedTitle(role())}
+                  hint={text.standing(text.reasons[role().reason])}
+                  now={false}
+                  introduction={role().introduction}
+                  control={props.control}
+                  pick={role().pick}
+                  onPick={(patch) => changeAddedPick(index, patch)}
+                  onRemove={() => {
+                    changeDraft({
+                      added: draft().added.filter((_, at) => at !== index),
+                    });
+                    focus(ids.add);
+                  }}
+                  accounts={accounts()}
+                  choice={choice}
+                  actions={props.accounts}
+                  hold={props.hold}
+                />
+              )}
+            </For>
+          </Show>
+        </ul>
+      </Show>
+      <Show when={mode() === "team" && !startsNobody()}>
         <Show
           when={adding()}
           fallback={

@@ -418,6 +418,7 @@ impl Service {
         let paths = self.platform.paths.as_ref();
         // The file may be in place already when only the note about it was lost.
         let in_force = rules::Current::read(self, store).in_force(rules.policy.revision());
+        let paused = self.paused_projects();
         let published = if in_force {
             Ok(())
         } else {
@@ -425,6 +426,7 @@ impl Service {
                 .map_or_else(|| pick::stage(paths, &rules.policy), Ok)
                 .and_then(|staged| staged.publish(paths, store, &rules.expected))
         };
+        self.publish_pauses(store, &paused);
         result.state = match published {
             Ok(()) => ImportedRulesState::Saved,
             Err(PublishError::Io) => ImportedRulesState::NotSaved,

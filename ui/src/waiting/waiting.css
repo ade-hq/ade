@@ -105,15 +105,44 @@
   line-clamp: 3;
 }
 
+/* A question keeps the lines it was asked in. */
 .waiting-title[data-whole] {
   -webkit-line-clamp: none;
   line-clamp: none;
+  white-space: pre-wrap;
 }
 
 .waiting-where {
   color: var(--text-muted);
   font-size: var(--text-xs);
   overflow-wrap: break-word;
+}
+
+.waiting-since {
+  display: none;
+}
+
+.waiting-since > span {
+  white-space: nowrap;
+}
+
+/* In a narrow row an open question takes the width of the time beside it. */
+:is(.waiting-item, .ov-question):has(.waiting-since) {
+  container-type: inline-size;
+}
+
+@container (max-width: 30rem) {
+  .waiting-row:has(.waiting-since) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .waiting-row:has(.waiting-since) > .ov-row-meta {
+    display: none;
+  }
+
+  .waiting-since {
+    display: inline;
+  }
 }
 
 .waiting-row .chevron {

@@ -16,6 +16,12 @@
         "/kinds/review/0/while_lasts": false
       }
     },
+    {"name": "no change of the owner", "raw": "{\"version\": 2}", "same_revision": true},
+    {
+      "name": "one change of the owner",
+      "raw": "{\"version\": 2, \"projects\": {\"0198c000-0000-7000-8000-0000000000a1\": {\"paused\": true}}}",
+      "same_revision": false
+    },
     {"name": "a whole number written as a decimal", "same_revision": true, "set": {"/kinds/review/0/tier": 4.0}},
     {"name": "another order of risks is another policy", "same_revision": false, "set": {"/kinds/research/2/risk": ["medium", "low"]}},
     {
@@ -50,7 +56,7 @@
     {"name": "a missing table", "remove": ["/kinds/design"], "field": "/kinds/design", "reason": "missing_field"},
     {"name": "a missing owner section", "remove": ["/owner"], "field": "/owner", "reason": "missing_field"},
     {"name": "an empty table", "set": {"/kinds/review": []}, "field": "/kinds/review", "reason": "invalid_range"},
-    {"name": "an unknown version", "set": {"/version": 2}, "field": "/version", "reason": "unknown_version"},
+    {"name": "an unknown version", "set": {"/version": 3}, "field": "/version", "reason": "unknown_version"},
     {"name": "a missing version", "remove": ["/version"], "field": "/version", "reason": "missing_field"},
     {"name": "an unknown field", "set": {"/owner/allow_opus": true}, "field": "/owner/allow_opus", "reason": "unknown_field"},
     {"name": "a command has no field", "set": {"/kinds/review/0/command": "true"}, "field": "/kinds/review/0/command", "reason": "unknown_field"},
@@ -152,6 +158,9 @@
       "field": "/kinds/review/0/tier",
       "reason": "duplicate_key"
     },
+    {"name": "a change of an unknown field", "raw": "{\"version\": 2, \"owner\": {\"allow_opus\": true}}", "field": "/owner/allow_opus", "reason": "unknown_field"},
+    {"name": "a change of an unknown section", "raw": "{\"version\": 2, \"command\": \"true\"}", "field": "/command", "reason": "unknown_field"},
+    {"name": "a table changed to nothing", "raw": "{\"version\": 2, \"kinds\": {\"review\": []}}", "field": "/kinds/review", "reason": "invalid_range"},
     {"name": "an unfinished document", "raw": "{\"version\": 1,", "field": "", "reason": "malformed_json"},
     {"name": "two documents", "raw": "{} {}", "field": "", "reason": "malformed_json"}
   ]

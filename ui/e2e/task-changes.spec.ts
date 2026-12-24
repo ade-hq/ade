@@ -1,10 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixtureWelcome } from "../src/ipc/fake/core";
 import type { ClientFrame } from "../src/ipc/wire";
+import type {
+  Common_TaskEvent,
+  Common_TaskSummary,
+  Common_Worktree,
+} from "../src/ipc/wire.generated";
 import type { TaskDiff } from "../src/overview/task-changes";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
+  ago,
   epoch,
+  leadRole,
   roles,
   teamId,
   teamProject,
@@ -67,7 +74,19 @@ type Setup = FixtureBuild & {
   assignment: string;
   role: string;
   epoch: string;
+  /** For the task whose agent goes on after its hand-in; else it has no folder. */
+  folders?: {
+    worktrees: Common_Worktree[];
+    /** The task's own. */
+    own: string;
+    /** What the core offers about them. */
+    features: string[];
+  };
 };
+
+/** What changes of the task, and the journal row that the core writes for it. */
+type TaskChange = Partial<Common_TaskSummary>;
+type TaskStep = Common_TaskEvent["kind"] | null;
 
 // Drive the built shell and its production IPC adapter. Negotiate the feature
 // only if the client actually asks for it. Refuse the first guarded send.
@@ -77,8 +96,16 @@ function bridge(setup: Setup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let sub = 0;
+  let ev = 1;
   let refused = false;
   const { task_id, project_id, base, head } = setup.diff;
+  const worktrees = setup.folders?.worktrees ?? [];
+  // The last commit of the task's branch, and the last one the core has told of.
+  let tip = head;
+  let told = head;
+  // The next merge.check waits for ADE_LATE.
+  let hold = false;
+  let late: (() => void) | undefined;
   const { limits } = setup.welcome;
   const core = { ...setup.welcome.core, boot: "fixture", build: setup.build };
   const status = {
@@ -127,7 +154,7 @@ function bridge(setup: Setup) {
     parent_id: null,
     stacked_on: null,
     report_id: null,
-    worktree_id: null,
+    worktree_id: setup.folders?.own ?? null,
     review: null,
     outcome: null,
     ci: "none",
@@ -150,6 +177,71 @@ function bridge(setup: Setup) {
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
+  /** One event, once for each subscription, as the core sends it. */
+  const tell = (kind: TaskStep, data: Common_TaskEvent["data"] = {}) => {
+    ev++;
+    const event = kind && {
+      n: ev,
+      task_id,
+      project_id,
+      kind,
+      by: { kind: "core" },
+      at: core.started_at,
+      data,
+    };
+    for (let to = 1; to <= sub; to++)
+      send({
+        t: "evt",
+        sub: to,
+        ev,
+        name: "task.updated",
+        data: { task, event },
+      });
+  };
+  function readFolder(worktree_id: string, commits: boolean) {
+    const own = worktree_id === setup.folders?.own;
+    const look = {
+      worktree_id,
+      project_id,
+      branch: own ? task.branch : "main",
+      head: own ? tip : base,
+      read_at: new Date().toISOString(),
+      files: [] as object[],
+      total: 0,
+      truncated: false,
+    };
+    if (!commits) return { ...look, merging: false };
+    const later = own && tip !== task.head;
+    const file = {
+      status: "modified",
+      old_path: "src/items.ts",
+      new_path: "src/items.ts",
+      binary: false,
+      truncated: false,
+      lines: [
+        { kind: "hunk", old_line: null, new_line: null, text: "@@ -7 +7 @@" },
+        { kind: "delete", old_line: 7, new_line: null, text: "return items;" },
+        {
+          kind: "add",
+          old_line: null,
+          new_line: 7,
+          text: "return items.filter(inStock);",
+        },
+      ],
+      omitted: null,
+      count: null,
+    };
+    return {
+      ...look,
+      target: "main",
+      base: own ? task.head : base,
+      since: own ? "handed_in" : "branch",
+      includes_handed_in: false,
+      commits: later ? 1 : 0,
+      files: later ? [file] : [],
+      total: later ? 1 : 0,
+    };
+  }
   function answer(request: Extract<ClientFrame, { t: "req" }>) {
     const { op, id, args } = request;
     const reply = (result: object) =>
@@ -182,7 +274,7 @@ function bridge(setup: Setup) {
             roles: setup.roster,
             terminals: [],
             operations: [],
-            worktrees: [],
+            worktrees,
             accounts: [],
           },
         });
@@ -191,7 +283,12 @@ function bridge(setup: Setup) {
       case "terminal.list":
         return reply({ terminals: [] });
       case "worktree.list":
-        return reply({ worktrees: [] });
+        return reply({ worktrees });
+      case "worktree.changes":
+      case "worktree.commits": {
+        const { worktree_id } = args as { worktree_id: string };
+        return reply(readFolder(worktree_id, operation === "worktree.commits"));
+      }
       case "account.list":
         return reply({ accounts: [] });
       case "role.list":
@@ -203,21 +300,40 @@ function bridge(setup: Setup) {
       case "task.get":
         return reply({ task });
       case "merge.check":
+        // A commit that the core first sees here is told before the answer.
+        if (tip !== task.head && tip !== told) {
+          told = tip;
+          tell("head_changed", { head: tip });
+        }
+        if (hold) {
+          hold = false;
+          late = () => answer(request);
+          return;
+        }
         return reply({
           check: {
             project_id,
-            integration_head: head,
+            integration_head: task.head,
             members: [
               {
                 task_id,
-                subject: { kind: "commit", base, head },
-                items: [{ name: "head_is_tip", state: "pass" }],
+                subject: { kind: "commit", base, head: task.head },
+                items: [
+                  tip === task.head
+                    ? { name: "head_is_tip", state: "pass" }
+                    : {
+                        name: "head_is_tip",
+                        state: "fail",
+                        reason: "moved",
+                        evidence: { commits: [tip] },
+                      },
+                ],
               },
             ],
           },
         });
       case "task.diff":
-        return reply(setup.diff);
+        return reply({ ...setup.diff, head: task.head });
       case "mail.send": {
         if (
           !request.op_id ||
@@ -240,6 +356,20 @@ function bridge(setup: Setup) {
   }
   Object.assign(window, {
     isTauri: true,
+    /** The agent commits; the core has not looked at the branch yet. */
+    ADE_COMMIT: (commit: string) => {
+      tip = commit;
+    },
+    ADE_HOLD: () => {
+      hold = true;
+    },
+    ADE_HELD: () => !!late,
+    ADE_LATE: () => late?.(),
+    ADE_TASK: (change: TaskChange, step: TaskStep) => {
+      Object.assign(task, change);
+      if (step === "head_changed") told = tip;
+      tell(step);
+    },
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const id = callbacks.size + 1;
@@ -268,8 +398,10 @@ function bridge(setup: Setup) {
             send({
               ...setup.welcome,
               core,
-              features: frame.features.filter((name) =>
-                ["agents", "accounts", "tasks", "task_diff"].includes(name),
+              features: frame.features.filter(
+                (name) =>
+                  ["agents", "accounts", "tasks", "task_diff"].includes(name) ||
+                  setup.folders?.features.includes(name),
               ),
             });
           if (frame.t === "req") answer(frame);
@@ -480,4 +612,319 @@ test("a denied line send keeps the original side, draft and keyboard focus targe
   await expect(panel.getByRole("status")).toContainText("queued");
   await expect(field).toHaveCount(0);
   await expect(old).toBeFocused();
+});
+
+const mainFolder = "01a254bc-f780-7050-8010-000000000001";
+const taskFolder = "01a254bc-f780-7050-8010-000000000002";
+
+function worktree(id: string, name: string | null): Common_Worktree {
+  const path = name
+    ? `/projects/.worktrees/payments/${name}`
+    : teamProject.path;
+  return {
+    id,
+    project_id: teamId,
+    path,
+    canonical_path: path,
+    location: name ? "sibling" : "main",
+    origin: name ? "ade" : "discovered",
+    task: name,
+    branch: name ? "feature/items" : "main",
+    head: name ? diff.head : diff.base,
+    base_commit: name ? diff.base : null,
+    state: "ready",
+    locked: null,
+    prunable: null,
+    path_issue: null,
+    holders: [],
+    created_at: ago(600),
+    updated_at: ago(600),
+  };
+}
+
+const after = {
+  en: {
+    wentOn:
+      "The agent is still working after the hand-in. New changes will appear here when it hands in the task again; until then they are in “New commits”.",
+    stale: "The task or comparison changed. Refresh before continuing.",
+    commits: "New commits · items",
+    refresh: "Refresh",
+    folder: "Folder",
+    projectFolder: "Project folder",
+  },
+  ru: {
+    wentOn:
+      "Агент продолжает работу после сдачи. Новые правки появятся здесь, когда он сдаст задачу снова, а пока они в «Новых коммитах».",
+    stale: "Задача или сравнение изменились. Обновите данные.",
+    commits: "Новые коммиты · items",
+    refresh: "Обновить",
+    folder: "Папка",
+    projectFolder: "Папка проекта",
+  },
+};
+
+/** The task was handed in once and is with the agent again. */
+async function openHandedIn(
+  page: Page,
+  language: "en" | "ru",
+  features = ["worktree_changes", "worktree_commits"],
+) {
+  const worktrees = [worktree(mainFolder, null), worktree(taskFolder, "items")];
+  await addCoreBridge<Setup>(page, bridge, {
+    language,
+    welcome: fixtureWelcome,
+    project: {
+      ...teamProject,
+      summary: {
+        ...teamProject.summary,
+        worktrees: {
+          ...teamProject.summary.worktrees,
+          total: worktrees.length,
+          sibling: worktrees.length - 1,
+        },
+      },
+    },
+    roster: roles.filter((role) => role.project_id === teamId),
+    diff,
+    assignment,
+    role: workerRole,
+    epoch,
+    folders: { worktrees, own: taskFolder, features },
+  });
+  await page.goto(`/?project=${teamId}&tab=code`);
+  const tab = page.locator(".project-panel-code");
+  const panel = tab.locator(".task-changes");
+  const picker = panel.getByRole("combobox");
+  await expect(picker).toBeVisible();
+  await picker.press("End");
+  await picker.press("Enter");
+  await expect(panel.locator(".tc-revision")).toContainText(diff.head);
+  const say = after[language];
+  return {
+    tab,
+    panel,
+    commits: tab.locator(".folder-commits"),
+    refresh: panel.getByRole("button", { name: say.refresh }),
+    say,
+  };
+}
+
+const commitNow = (page: Page, commit: string) =>
+  page.evaluate(
+    (commit) =>
+      (Reflect.get(window, "ADE_COMMIT") as (commit: string) => void)(commit),
+    commit,
+  );
+
+const changeTask = (page: Page, change: TaskChange, step: TaskStep) =>
+  page.evaluate(
+    ([change, step]) =>
+      (
+        Reflect.get(window, "ADE_TASK") as (
+          change: TaskChange,
+          step: TaskStep,
+        ) => void
+      )(change, step),
+    [change, step] as const,
+  );
+
+const withLead: TaskChange = {
+  step: "lead",
+  holder: {
+    holder: { kind: "role", role_id: leadRole },
+    assignment_id: "01a254bc-f780-7008-8008-000000000013",
+    purpose: "lead",
+  },
+};
+
+for (const [width, language] of [
+  [390, "ru"],
+  [1024, "ru"],
+  [1200, "ru"],
+  [1440, "ru"],
+  [390, "en"],
+] as const) {
+  test.describe(`After a hand-in at ${width}px`, () => {
+    test.use({
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      isMobile: width === 390,
+      hasTouch: width === 390,
+    });
+
+    test(`says that the agent goes on until it hands in again in ${language}`, async ({
+      page,
+    }, info) => {
+      const { panel, commits, refresh, say } = await openHandedIn(
+        page,
+        language,
+      );
+      const second = "c".repeat(40);
+      await commitNow(page, second);
+      await refresh.click();
+      const words = panel.getByRole("status");
+      await expect(words).toHaveText(say.wentOn);
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+      await expect(panel.locator(".tc-view")).toHaveCount(0);
+
+      // The group that the words name has the commit.
+      await expect(commits.getByRole("heading", { level: 4 })).toHaveText(
+        say.commits,
+      );
+      await commits.getByRole("button", { name: say.refresh }).click();
+      await expect(commits).toContainText("return items.filter(inStock);");
+      const wide = await page.evaluate(
+        () => document.documentElement.scrollWidth,
+      );
+      expect(wide).toBeLessThanOrEqual(width);
+      // The panel of a wide window scrolls by itself; a phone's page is taken whole.
+      await words.evaluate(
+        (node, whole) =>
+          whole
+            ? scrollTo({ top: 0, behavior: "instant" })
+            : node.scrollIntoView({ block: "nearest", behavior: "instant" }),
+        width === 390,
+      );
+      await shot(page, {
+        path: info.outputPath(`task-went-on-${language}-${width}.png`),
+        animations: "disabled",
+        fullPage: width === 390,
+      });
+
+      // Nobody presses a button from here on.
+      await changeTask(page, { status: "waiting" }, null);
+      await changeTask(page, { status: "working" }, null);
+      await expect(words).toHaveText(say.wentOn);
+      await changeTask(
+        page,
+        { ...withLead, status: "waiting", head: second },
+        "returned",
+      );
+      await expect(panel.locator(".tc-revision")).toContainText(second);
+      await expect(panel).toContainText("src/list.ts → src/items.ts");
+      await expect(panel).not.toContainText(say.wentOn);
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+    });
+  });
+}
+
+test("the words go when the task leaves the agent without a hand-in", async ({
+  page,
+}) => {
+  const { panel, refresh, say } = await openHandedIn(page, "en");
+  await commitNow(page, "c".repeat(40));
+  await refresh.click();
+  await expect(panel.getByRole("status")).toHaveText(say.wentOn);
+  await changeTask(page, withLead, "withdrawn");
+  await expect(panel.getByRole("alert")).toHaveText(say.stale);
+  await expect(panel).not.toContainText(say.wentOn);
+  await expect(refresh).toBeEnabled();
+});
+
+for (const [what, change, step] of [
+  ["a status change", { status: "working" }, null],
+  [
+    "a dispatch to the reviewer",
+    {
+      step: "review",
+      holder: {
+        holder: { kind: "role", role_id: leadRole },
+        assignment_id: "01a254bc-f780-7008-8008-000000000014",
+        purpose: "review",
+      },
+    },
+    "dispatched",
+  ],
+] satisfies [string, TaskChange, TaskStep][])
+  test(`${what} during the read after the second hand-in asks for no refresh`, async ({
+    page,
+  }) => {
+    const { panel, refresh, say } = await openHandedIn(page, "en");
+    const second = "c".repeat(40);
+    await commitNow(page, second);
+    await refresh.click();
+    await expect(panel.getByRole("status")).toHaveText(say.wentOn);
+    await page.evaluate(() =>
+      (Reflect.get(window, "ADE_HOLD") as () => void)(),
+    );
+    await changeTask(
+      page,
+      { ...withLead, status: "waiting", head: second },
+      "returned",
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (Reflect.get(window, "ADE_HELD") as () => boolean)(),
+        ),
+      )
+      .toBe(true);
+    await changeTask(page, change, step);
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    await page.evaluate(() =>
+      (Reflect.get(window, "ADE_LATE") as () => void)(),
+    );
+    await expect(panel.locator(".tc-revision")).toContainText(second);
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+  });
+
+test("a change of status or CI leaves the comparison and the draft of a comment", async ({
+  page,
+}) => {
+  const { panel } = await openHandedIn(page, "en");
+  await panel.getByRole("button", { name: /Head 7/ }).press("Enter");
+  const field = panel.getByRole("textbox");
+  await field.fill("Check this return value");
+  await changeTask(page, { status: "waiting" }, null);
+  await changeTask(page, { ci: "running" }, "ci_updated");
+  await expect(panel.locator(".tc-revision")).toContainText(diff.head);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(field).toHaveValue("Check this return value");
+  await expect(
+    panel.getByRole("button", { name: "Send comment" }),
+  ).toBeEnabled();
+});
+
+test("a new commit takes a shown comparison away as before", async ({
+  page,
+}) => {
+  const { panel, refresh, say } = await openHandedIn(page, "en");
+  await commitNow(page, "c".repeat(40));
+  await changeTask(page, {}, "head_changed");
+  await expect(panel.getByRole("alert")).toHaveText(say.stale);
+  await expect(panel.locator(".tc-view")).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+});
+
+test("the words need the task's own folder above them", async ({ page }) => {
+  const { tab, panel, commits, refresh, say } = await openHandedIn(page, "en");
+  await commitNow(page, "c".repeat(40));
+  await refresh.click();
+  await expect(panel.getByRole("status")).toHaveText(say.wentOn);
+  const folder = tab
+    .locator(".tab-actions")
+    .getByRole("combobox", { name: say.folder, exact: true });
+  await folder.click();
+  await page.getByRole("option", { name: say.projectFolder }).click();
+  await expect(commits.getByRole("heading", { level: 4 })).not.toHaveText(
+    say.commits,
+  );
+  await expect(panel.getByRole("alert")).toHaveText(say.stale);
+  await expect(panel).not.toContainText(say.wentOn);
+  await folder.click();
+  await page.getByRole("option", { name: "items" }).click();
+  await expect(panel.getByRole("status")).toHaveText(say.wentOn);
+});
+
+test("an older core without the commits keeps the words of before", async ({
+  page,
+}) => {
+  const { tab, panel, commits, refresh, say } = await openHandedIn(page, "en", [
+    "worktree_changes",
+  ]);
+  await commitNow(page, "c".repeat(40));
+  await refresh.click();
+  await expect(panel.getByRole("alert")).toHaveText(say.stale);
+  await expect(panel).not.toContainText(say.wentOn);
+  await expect(tab.locator(".folder-changes")).toBeVisible();
+  await expect(commits).toHaveCount(0);
 });

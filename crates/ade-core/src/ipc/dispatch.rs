@@ -791,24 +791,14 @@ impl Service {
         match state.core.state {
             CoreState::Stopping => return Err(Fault::ShuttingDown.into_error()),
             CoreState::Starting if !(core_only || status_or_unsubscribe) => {
-                return Err(error(
-                    ErrorCode::NotReady,
-                    "The core is starting",
-                    true,
-                    json!({"retry_after_ms": 100}),
-                ));
+                return Err(Fault::NotReady.into_error());
             }
             CoreState::Degraded
                 if !(core_only
                     || status_or_unsubscribe
                     || matches!(request, Request::CoreReloadEnvironment(_))) =>
             {
-                return Err(error(
-                    ErrorCode::StoreUnavailable,
-                    "The store is unavailable",
-                    false,
-                    json!({"state": state.store.state}),
-                ));
+                return Err(Fault::StoreUnavailable(state.store.state).into_error());
             }
             _ => {}
         }
@@ -1998,11 +1988,15 @@ fn dispatch_module(
             })
         }
         Request::ProjectList(call) => service.with_git_context(store, |context| {
-            git_response(if features.create_project {
+            let mut listed = if features.create_project {
                 crate::projects::list_with_creations(context, call.args)
             } else {
                 crate::projects::list_without_creations(context, call.args)
-            })
+            };
+            if let Ok(list) = &mut listed {
+                service.mark_paused(&mut list.projects);
+            }
+            git_response(listed)
         }),
         Request::ProjectPlan(call) => service.with_git_context(store, |context| {
             git_response(crate::projects::create::plan(service, context, &call.args))

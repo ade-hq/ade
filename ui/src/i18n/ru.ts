@@ -93,6 +93,7 @@ const {
   pluralRules,
   clock,
   moment,
+  wholeDay,
   ago,
   when,
   counted,
@@ -101,6 +102,9 @@ const {
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+/** The same of a `moment` that is ready. */
+const atReady = (time: string) =>
+  /^\d{2}:\d{2}$/.test(time) ? `в ${time}` : time;
 
 /** Behind the reason of a blocked move, or alone where that stands above. */
 const noMoveTarget = "Нет подходящего аккаунта для автоматического переноса.";
@@ -111,6 +115,10 @@ const again = (until?: string) =>
 
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
+
+/** ADE-519: when a start is possible after a slowdown near a limit. */
+const startable = (until?: string) =>
+  until ? ` Запустить можно будет после ${moment(until)}.` : "";
 
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
@@ -255,7 +263,7 @@ export const ru: typeof en = {
     willBe: (language: string) => `Язык ответов: ${language}`,
   },
   rolePermission: {
-    label: "Права",
+    label: "Доступ к компьютеру",
     asClient: "Как у клиента",
     full: "Полный доступ",
     nextStart: "Применится при следующем запуске",
@@ -457,6 +465,8 @@ export const ru: typeof en = {
       strength: "Сила модели для повторов",
       strengthHelp: "Чем выше число, тем сильнее модель.",
       addRule: "Добавить правило",
+      ownList: "Ваш список. Новые модели adehq сюда сам не добавит.",
+      releaseList: "Вернуть список adehq",
       removeRule: "Удалить",
       moveUp: "Выше",
       moveDown: "Ниже",
@@ -861,6 +871,8 @@ export const ru: typeof en = {
         "По плану проекта: модель сейчас перегружена у поставщика",
       byPlanOverloadedLine: (until?: string) =>
         `По плану проекта: модель сейчас перегружена у поставщика.${again(until)}`,
+      byPlanSlowed: (until?: string) =>
+        `По плану проекта: лимит подходящего аккаунта на исходе.${startable(until)}`,
       planPick: (client: string, model: string) =>
         `Клиента и модель выберет план: ${client}, ${model}.`,
       /** ADE-582: the core names nobody, and the plan can give any client. */
@@ -943,6 +955,13 @@ export const ru: typeof en = {
         `Агент не перезапущен и работает как раньше: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
       named: (model: string) =>
         `Модель ${model} сейчас перегружена у поставщика: первый ответ может не прийти.`,
+    },
+    /** ADE-519: only slowing down near a limit keeps the plan's accounts from a start. */
+    slowed: {
+      noneFree: (until?: string) =>
+        `Агент не запущен: лимит подходящего аккаунта на исходе.${startable(until)}`,
+      noneFreeRunning: (until?: string) =>
+        `Агент не перезапущен и работает как раньше: лимит подходящего аккаунта на исходе.${startable(until)}`,
     },
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
@@ -1520,7 +1539,7 @@ export const ru: typeof en = {
       /** ADE-620: beside the one above, opens the setting of the client. */
       changeClient: "Сменить клиента",
       limitLine: (account: string | null, reset: string | null) =>
-        `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс ${at(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
@@ -1798,6 +1817,7 @@ export const ru: typeof en = {
         `Запустить ${client} отдельно от агента проекта`,
       terminalsEmpty: "Терминалов пока нет.",
       waitingNone: "Ждёт вас: ничего",
+      waitingUnknown: "Ждёт вас: нет данных",
       mode: "Режим: один агент",
       team: "Собрать команду",
       teamQuestion: "Перейти в командный режим?",
@@ -2692,7 +2712,7 @@ export const ru: typeof en = {
     /** Local time of an event the concept adds, `HH:MM`. */
     now: () => clock.format(new Date()),
     /** A time the core recorded: «14:05» today, «12 дек., 14:05» before. */
-    at: (iso: string) => moment(iso),
+    at: (iso: string) => wholeDay(moment(iso)),
     ago,
     /** tasks.md 9.2: why the holder of a task stopped. */
     stop: {
@@ -2715,7 +2735,11 @@ export const ru: typeof en = {
       ceiling: "достигнут потолок подписки",
       share: "проект израсходовал свою долю аккаунта",
       overflow: "превышен порог резервного аккаунта",
-      resetsAt: (bound: string, time: string) => `${bound}, сброс в ${time}`,
+      resetsAt: (bound: string, time: string) =>
+        `${bound}, сброс ${atReady(time)}`,
+      /** Behind words that name another time, as of a reset. */
+      stoppedSince: (words: string, time: string) =>
+        `${words}, стоит с ${time}`,
       /** Behind a bound or behind the limit itself. */
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, продолжит сам после ${time ?? "сброса"}`,
@@ -3065,7 +3089,7 @@ export const ru: typeof en = {
           other: "сообщения",
         })} · последнее от ${from}`,
       answer: {
-        label: (asker: string) => `Ваш ответ для ${asker}`,
+        label: (asker: string) => `Ваш ответ роли «${asker}»`,
         send: "Ответить",
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
         // While the text is still being written, and once it was sent
@@ -3457,6 +3481,10 @@ export const ru: typeof en = {
           outside_authority: "Этой сессией управляет программа вне adehq.",
         } as Record<string, string>,
         startNew: "Запустить новую роль",
+        firstTaskNow:
+          "Агент прочитает этот текст сразу после запуска и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
+        firstTaskNone:
+          "Агент запустится без сообщения и будет ждать, пока вы напишете.",
         launchUnavailable: (client: string) =>
           `Запуск роли с клиентом ${client} пока недоступен.`,
         enableTeam: "Перейти в командный режим и добавить роль",
@@ -3553,7 +3581,7 @@ export const ru: typeof en = {
     noAccount: "нет аккаунта",
     stateDetail: (state: string, detail: string) => `${state} · ${detail}`,
     stuckFor: (minutes: number) => `нет вывода ${numbers.format(minutes)} мин`,
-    limitUntil: (time: string) => `сброс в ${time}`,
+    limitUntil: (time: string) => `сброс ${atReady(time)}`,
     agent: {
       role: "Роль",
       model: "Модель",
@@ -3565,7 +3593,7 @@ export const ru: typeof en = {
           `Нет вывода ${numbers.format(minutes)} мин. Обычно помогает перезапуск: сессия и вкладка останутся те же.`,
         limit: (account: string, reset: string | null) =>
           reset
-            ? `Лимит аккаунта ${account} исчерпан, сброс в ${reset}. Можно сменить аккаунт.`
+            ? `Лимит аккаунта ${account} исчерпан, сброс ${atReady(reset)}. Можно сменить аккаунт.`
             : `Лимит аккаунта ${account} исчерпан. Можно сменить аккаунт.`,
         no_account: "Агенту не выбран аккаунт, поэтому он не может работать.",
         stopped:
@@ -3636,7 +3664,7 @@ export const ru: typeof en = {
           `5 ч: ${numbers.format(fiveHour)}% · неделя: ${numbers.format(week)}%`,
         none: "У клиента этого агента нет аккаунтов.",
         exhausted: (reset: string | null) =>
-          reset ? `лимит исчерпан, сброс в ${reset}` : "лимит исчерпан",
+          reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
         confirm: "Сменить аккаунт",
       },
     },
@@ -3732,7 +3760,7 @@ export const ru: typeof en = {
       left: (week: number) =>
         `осталось ${percentOf(Math.max(0, 100 - week))} недели`,
       spent: (reset: string | null) =>
-        reset ? `лимит исчерпан, сброс в ${reset}` : "лимит исчерпан",
+        reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
       noAccounts: (client: string) =>
         `У клиента ${client} нет аккаунтов. Выберите другую модель.`,
       reason: "Почему роль постоянная",
@@ -3768,7 +3796,7 @@ export const ru: typeof en = {
         `${account}: неделя занята на ${percentOf(before)}, с ролью около ${percentOf(after)}`,
       weekUnknown: (account: string) =>
         `${account}: сколько недели займёт роль, пока не знаем`,
-      reset: (time: string) => `сброс в ${time}`,
+      reset: (time: string) => `сброс ${atReady(time)}`,
       money: (usd: number) =>
         `Около ${dollars.format(usd)} за 7 дней по ценам API: медиана постоянных ролей на этой модели.`,
       moneyUnknown:
@@ -3776,7 +3804,7 @@ export const ru: typeof en = {
       idle: "Постоянная сессия тратит токены и в простое.",
       noRoom: (account: string, reset: string | null) =>
         reset
-          ? `На ${account} нет места до сброса в ${reset}. Выберите другой аккаунт.`
+          ? `На ${account} нет места до сброса ${atReady(reset)}. Выберите другой аккаунт.`
           : `На ${account} не хватит места на неделю. Выберите другой аккаунт.`,
       tight: (account: string) =>
         `${account} почти занят: к концу недели места может не хватить.`,
@@ -3939,6 +3967,8 @@ export const ru: typeof en = {
       teamHint: "ПМ начнёт сразу, Разработка подождёт вашего запуска",
       single: "Один агент",
       singleHint: "Один агент без команды",
+      nobody: "Пока никого не запускать",
+      nobodyHint: "Проект появится в списке, агентов можно добавить потом.",
       agent: "Агент",
       agentHint: "работает в папке проекта",
       startsNow: "запустится сразу",
@@ -4064,8 +4094,6 @@ export const ru: typeof en = {
         "Агент прочитает этот текст вместе с вашим первым сообщением. До него агент ничего не делает и не тратит лимит. Текст можно изменить или очистить.",
       agentIntroductionUnchecked:
         "Мы ещё не проверили, читает ли Antigravity эту вводную. Важное напишите агенту первым сообщением.",
-      agentIntroductionNotPassed:
-        "OpenCode эту вводную пока не получает. Важное напишите агенту первым сообщением.",
       repository: {
         branch: (branch: string, head: string) =>
           `Репозиторий: ветка ${branch}, коммит ${head}`,
@@ -4188,6 +4216,7 @@ export const ru: typeof en = {
       close: "Закрыть",
       actions: {
         newProject: "Новый проект",
+        existingProject: "Добавить существующий проект",
         launchClaude: "Запустить Claude",
         launchCodex: "Запустить Codex",
       },
@@ -4249,6 +4278,8 @@ export const ru: typeof en = {
     badge: {
       active: "Активен",
       idle: "Не запущен",
+      paused: "На паузе",
+      away: "Нет связи",
     },
     header: {
       openIde: "Открыть в IDE",
@@ -5170,7 +5201,7 @@ export const ru: typeof en = {
       } as Partial<Record<string, string>>,
       names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
       resets: (time: string) => `сброс ${moment(time)}`,
-      notLater: (time: string) => `не позже ${moment(time)}`,
+      notLater: (time: string) => `сброс не позже ${moment(time)}`,
       wasReset: (time: string) => `окно сброшено ${at(time)}, новых данных нет`,
       ended: (time: string) =>
         `окно закончилось не позже ${moment(time)}, новых данных нет`,
@@ -5536,6 +5567,11 @@ export const ru: typeof en = {
       reviewSubject: "Для ревью ещё не выбран предмет проверки",
       handoverFailed: "Не удалось передать сессию другому аккаунту",
       switched: (to: string, from: string) => `Переключил с ${from} на ${to}`,
+      /** ADE-519: the plan would have taken `from`, which slows down near its limit. */
+      slowedFrom: (to: string, from: string, until?: string) =>
+        `Агент работает на «${to}»: аккаунт «${from}» замедлен до ${until ? moment(until) : "сброса лимита"}.`,
+      claudeReserve:
+        "На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.",
       switchedShare: (to: string, from: string, share: string) =>
         `Переключил на ${to}: ${from} потратил ${share}\u00a0% на этом проекте`,
       title: "План аккаунтов",
@@ -5565,6 +5601,8 @@ export const ru: typeof en = {
       ranking:
         "Сначала adehq выбирает модель под задачу, потом берёт первый аккаунт из списка, где эта модель есть.",
       current: "Сейчас",
+      /** After the account in that row: the person picked it for this agent. */
+      youChose: "выбрали вы",
       next: "Следующий",
       account: "Аккаунт",
       choose: "Выберите аккаунт",
@@ -5749,7 +5787,6 @@ export const ru: typeof en = {
         paused: "на паузе",
         active: "работает",
         pauseHelp: `На паузе ${appName} не запускает агентов по плану.`,
-        createsFile: `Вместе с правилами сохранится нынешний список моделей по видам работы. Новые версии ${appName} его не изменят.`,
         damaged:
           "Файл правил выбора повреждён, перенести правила нельзя. Исправьте его в настройках.",
         saved: (count: number) => `Сохранено правил выбора: ${count}.`,
@@ -6152,7 +6189,7 @@ export const ru: typeof en = {
     gate: {
       ceilingReached: (limit: number, reset: string | null) =>
         reset
-          ? `Потолок ${limit}% достигнут, сброс в ${moment(reset)}`
+          ? `Потолок ${limit}% достигнут, сброс ${at(reset)}`
           : `Потолок ${limit}% достигнут`,
       ceilingUnknown: (limit: number) =>
         `Потолок ${limit}%: расход неизвестен, новые сессии не запускаются`,
@@ -6160,17 +6197,17 @@ export const ru: typeof en = {
         `Потолок ${limit}%, израсходовано ${used}%`,
       shareReached: (limit: number, reset: string | null) =>
         reset
-          ? `Доля проекта ${limit}% достигнута, сброс в ${moment(reset)}`
+          ? `Доля проекта ${limit}% достигнута, сброс ${at(reset)}`
           : `Доля проекта ${limit}% достигнута`,
       shareUnknown: (limit: number) =>
         `Доля проекта ${limit}%: расход неизвестен, новые сессии не запускаются`,
       overflowExceeded: (limit: number, reset: string | null) =>
         reset
-          ? `Порог ${limit}% для резервного списка превышен, сброс в ${moment(reset)}`
+          ? `Порог ${limit}% для резервного списка превышен, сброс ${at(reset)}`
           : `Порог ${limit}% для резервного списка превышен`,
       vendorLimitReached: (reset: string | null) =>
         reset
-          ? `Лимит подписки исчерпан, сброс в ${moment(reset)}`
+          ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
       used: (percent: number, limit: number | null) =>
         limit == null
@@ -7031,7 +7068,7 @@ export const ru: typeof en = {
       },
       openTab: "Открыть вкладку",
       openTabLabel: (title: string) => `Открыть вкладку «${title}»`,
-      changeSet: "Изменить права роли",
+      changeSet: "Права в adehq",
       save: "Сохранить",
       cancel: "Отмена",
       close: "Закрыть",
@@ -7332,6 +7369,7 @@ export const ru: typeof en = {
     keywords: {
       project: ["проект", "открыть"],
       projectNew: ["создать", "добавить", "новый"],
+      projectExisting: ["репозиторий", "папка", "существующий"],
       sandbox: ["песочница", "демо", "попробовать"],
       remove: ["убрать", "удалить"],
       terminal: ["терминал", "шелл", "консоль", "вкладка"],

@@ -76,6 +76,7 @@ export function CodeTab(props: {
             </Show>
             <TaskChanges
               project={project}
+              folder={props.worktree?.id}
               onTask={(task) => props.selectTaskFolder(task.worktree_id)}
             />
           </>

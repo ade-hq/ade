@@ -21,10 +21,12 @@ interface Passing {
 
 /**
  * What keeps a plan's account out by itself and ends without the person: a hold
- * or its overloaded model, the earliest end first.
+ * or its overloaded model, the earliest end first. A slowdown speaks before
+ * both: it names the account that would have started (usage.md 2.8).
  */
-function passing(candidates: unknown): Passing | undefined {
-  if (!Array.isArray(candidates)) return undefined;
+function passing(details: Record<string, unknown>): Passing | undefined {
+  const { candidates, slowed_from } = details;
+  if (!Array.isArray(candidates) || slowed_from) return undefined;
   return candidates
     .flatMap((candidate: unknown): Passing[] => {
       if (typeof candidate !== "object" || candidate === null) return [];
@@ -88,7 +90,7 @@ export function heldText(
   details: Record<string, unknown>,
 ): string | undefined {
   if (code === "no_account") {
-    const first = passing(details.candidates);
+    const first = passing(details);
     if (first?.reason !== "account_held") return undefined;
     const client = chosenClient(details);
     return client
@@ -112,11 +114,28 @@ export function overloadedText(
   details: Record<string, unknown>,
   running = false,
 ): string | undefined {
-  const first = code === "no_account" ? passing(details.candidates) : undefined;
+  const first = code === "no_account" ? passing(details) : undefined;
   if (first?.reason !== "capacity_block" || !first.model) return undefined;
   const { noneFree, noneFreeRunning } = strings.core.overloaded;
   return (running ? noneFreeRunning : noneFree)(
     modelName(first.model),
     first.until,
+  );
+}
+
+/**
+ * ADE-519: the line of a start that only slowing down near a limit refused; undefined for every
+ * other error. `running`: the role's earlier agent works on.
+ */
+export function slowedText(
+  code: string,
+  details: Record<string, unknown>,
+  running = false,
+): string | undefined {
+  if (code !== "no_account" || !details.slowed_from) return undefined;
+  const { retry_at } = details;
+  const { noneFree, noneFreeRunning } = strings.core.slowed;
+  return (running ? noneFreeRunning : noneFree)(
+    typeof retry_at === "string" ? retry_at : undefined,
   );
 }

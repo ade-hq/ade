@@ -576,7 +576,7 @@
   white-space: normal;
 }
 
-.ov-question .waiting-title {
+.ov-question .waiting-title:not([data-whole]) {
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
@@ -590,19 +590,6 @@
 
 .ov-question-body[hidden] {
   display: none;
-}
-
-.ov-question-where {
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  overflow-wrap: anywhere;
-}
-
-.ov-question-text {
-  max-block-size: 12rem;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 
 .ov-question-body > .ov-button {

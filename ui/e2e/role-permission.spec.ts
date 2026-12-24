@@ -34,7 +34,7 @@ import {
 const labels = {
   ru: {
     locale: "ru-RU",
-    label: "Права",
+    label: "Доступ к компьютеру",
     language: "Язык ответов",
     client: "Как у клиента",
     full: "Полный доступ",
@@ -61,7 +61,7 @@ const labels = {
   },
   en: {
     locale: "en-US",
-    label: "Permissions",
+    label: "Access to this computer",
     language: "Answer language",
     client: "As the client",
     full: "Full access",
@@ -613,7 +613,7 @@ for (const language of ["ru", "en"] as const) {
         "Codex",
         full,
         undefined,
-        `${text.label}: ${text.full}`,
+        `${language === "ru" ? "Права" : "Permissions"}: ${text.full}`,
       ],
       [
         "the full access the role keeps on OpenCode",
@@ -621,7 +621,7 @@ for (const language of ["ru", "en"] as const) {
         "OpenCode",
         both,
         undefined,
-        `${text.label}: ${text.full}`,
+        `${language === "ru" ? "Права" : "Permissions"}: ${text.full}`,
       ],
     ] as const)
       test(`the pack's check says ${name}`, async ({ page }) => {

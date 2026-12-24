@@ -1,8 +1,10 @@
+import { flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { createCoreStore } from "./store";
 import { CoreHarness } from "./fake/harness";
 import { fixtureCore, fixtureTerminalId, fixtureWelcome } from "./fake/core";
 import { CoreClient } from "./client";
+import type { Common_AccountMove } from "./wire.generated";
 
 const epoch = fixtureWelcome.core.instance_id;
 const projectId = "01a254bc-f780-7001-8001-5eed00000001";
@@ -294,4 +296,78 @@ it("the fixture returns the requested cursor before replaying its journal and se
   expect(trace.mock.calls).toEqual([[cursor], [1, 1], [2, 0], [3, 1]]);
   unlisten();
   client.close();
+});
+
+it("keeps the last move of each role that ended, and none that still runs", async () => {
+  const store = createCoreStore({ topics: ["terminals"] });
+  const core = new CoreHarness();
+  const client = await core.connect();
+  core.onRequest = (request) =>
+    core.reply(
+      request,
+      { sub: 1, cursor: { epoch, ev: 10 }, snapshot: { terminals: [] } },
+      10,
+    );
+  await store.connect(client);
+  const role = "01a254bc-f780-7003-8003-5eed00000005";
+  const neighbour = "01a254bc-f780-7003-8003-5eed00000006";
+  let ev = 10;
+  const told = (
+    move_id: string,
+    state: Common_AccountMove["state"],
+    role_id: string | null = role,
+  ) => {
+    const at = "2026-12-24T10:00:00.000Z";
+    const move: Common_AccountMove = {
+      move_id,
+      terminal_id: fixtureTerminalId,
+      role_id,
+      client: "claude_code",
+      from_account_id: "01a254bc-f780-7004-8004-5eed00000008",
+      to_account_id: "01a254bc-f780-7004-8004-5eed00000009",
+      trigger: "manual",
+      evidence: null,
+      vendor_session_id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+      state,
+      outcome: null,
+      lost: [],
+      failure: null,
+      created_at: at,
+      updated_at: at,
+    };
+    core.frame({
+      t: "evt",
+      sub: 1,
+      name: "account.move.updated",
+      ev: ++ev,
+      data: { move },
+    });
+  };
+  // A write to a Solid signal is read once the batch is flushed.
+  const seen = (role_id: string, move_id: string) =>
+    vi.waitFor(() => {
+      flush();
+      expect(store.moveEnds().get(role_id)).toBe(move_id);
+    });
+  const [first, second, running, roleless, last] = [1, 2, 3, 4, 5].map(
+    (n) => `01a254bc-f780-7012-8012-5eed0000000${String(n)}`,
+  ) as [string, string, string, string, string];
+
+  // The events come in order, so an end that is seen has the ones before it.
+  told(running, "verifying", neighbour);
+  told(running, "rolling_back", neighbour);
+  told(first, "done");
+  await seen(role, first);
+  expect([...store.moveEnds()]).toEqual([[role, first]]);
+
+  // A tab without a role has no plan to ask about.
+  told(roleless, "done", null);
+  told(second, "failed");
+  await seen(role, second);
+  expect([...store.moveEnds()]).toEqual([[role, second]]);
+
+  told(last, "done", neighbour);
+  await seen(neighbour, last);
+  expect(store.moveEnds().get(role)).toBe(second);
+  core.disconnect();
 });

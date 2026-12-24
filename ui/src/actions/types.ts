@@ -62,6 +62,7 @@ export type ActionId =
   | "project.open"
   | "project.tab"
   | "project.new"
+  | "project.addExisting"
   | "project.sandbox"
   | "project.remove"
   | "project.run"

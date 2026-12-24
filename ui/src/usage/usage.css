@@ -251,16 +251,18 @@
   grid-area: 1 / 4;
 }
 
-/* On the line of the reset, so the name keeps its room above. It spans the
-   flexible column too, so its length does not move the meter of its row. */
-.usage-limit > .usage-chip[data-slowed] {
-  grid-area: 2 / 2 / auto / -1;
-  justify-self: end;
+/* The reset and the pace share a line, so the name keeps its room above. It
+   spans the flexible column too, so its length does not move the meter. */
+.usage-limit-line {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-inline-size: 0;
 }
 
-.usage-limit:has(> .usage-chip[data-slowed]) > .usage-limit-text {
-  grid-area: 2 / 2;
-  margin-inline-end: var(--space-3);
+.usage-limit-line > .usage-chip {
+  margin-inline-start: auto;
 }
 
 .usage-limit-value {
@@ -279,7 +281,6 @@
 }
 
 .usage-limit-text {
-  grid-column: 2 / -1;
   min-inline-size: 0;
   color: var(--text-muted);
   font-size: var(--text-xs);

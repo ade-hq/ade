@@ -250,14 +250,25 @@ const key = (n: number) => `PAY-${String(n + 1)}`;
 const stoppedAt = ago(7.5);
 const silentSince = ago(12.6);
 
-/** The words as a pattern: the times depend on when the case runs. */
+/**
+ * The words as a pattern: the times depend on when the case runs, and what
+ * stands around them is in the language of the words.
+ */
 function pattern(words: string, time = false): RegExp {
+  const russian = /[а-я]/.test(words);
   const moment = "(?:[^·:]{1,12}, )?\\d{2}:\\d{2}";
+  // «в» and "at" stand before a bare time, never before a date (ADE-549).
+  const clock = "\\d{2}:\\d{2}";
+  const day = russian ? "\\d{1,2}\\s[а-я]+\\.?" : "[A-Z][a-z]+\\s\\d{1,2}";
   const text = words
     .replace(/[.*+?^$()|[\]\\]/g, "\\$&")
+    .replace(/(?<=\s)(в|at) \{time\}/, `(?:$1 ${clock}|${day}, ${clock})`)
     .replace("{time}", moment)
     .replace("{n}", "[1-9]\\d");
-  const ends = time && !words.includes("{n}") ? ` · ${moment}` : "";
+  const since = words.includes("{time}")
+    ? `, ${russian ? "стоит с" : "stopped since"} `
+    : " · ";
+  const ends = time && !words.includes("{n}") ? `${since}${moment}` : "";
   return new RegExp(`^${text}${ends}$`);
 }
 
@@ -1031,3 +1042,85 @@ for (const [language, width] of [
     await frame(page, info, `524-tab-${at}`);
   });
 }
+
+test("a reset has «в» before a time and none before a date", () => {
+  for (const [words, right, wrong] of [
+    [
+      "порог превышен, сброс в {time}",
+      ["сброс в 08:40", "сброс 24 дек., 08:40", "сброс 9\u00a0мая, 08:40"],
+      ["сброс в 24 дек., 08:40", "сброс 08:40"],
+    ],
+    [
+      "over its maximum, resets at {time}",
+      ["resets at 08:40", "resets Dec 24, 08:40", "resets May\u00a09, 08:40"],
+      ["resets at Dec 24, 08:40", "resets 08:40"],
+    ],
+  ] as const) {
+    const said = (reset: string) =>
+      pattern(words).test(words.replace(/(сброс|resets) .*$/, reset));
+    expect(right.map(said)).toEqual([true, true, true]);
+    expect(wrong.map(said)).toEqual([false, false]);
+  }
+});
+
+/** Days whose number and month stand on two lines. */
+const brokenDays = (line: Locator) =>
+  line.evaluate((element) => {
+    const broken: string[] = [];
+    let days = 0;
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const text = node.textContent ?? "";
+      for (const day of text.matchAll(
+        /\d{1,2}\s\p{L}+|\p{L}+\s\d{1,2}(?=,)/gu,
+      )) {
+        days += 1;
+        const range = document.createRange();
+        range.setStart(node, day.index);
+        range.setEnd(node, day.index + day[0].length);
+        const tops = [...range.getClientRects()].map(({ top }) =>
+          Math.round(top),
+        );
+        if (new Set(tops).size > 1) broken.push(day[0]);
+      }
+    }
+    return { days, broken };
+  });
+
+for (const [language, width] of [
+  ["ru", 390],
+  ["ru", 1440],
+  ["en", 390],
+] as const)
+  test(`a stop behind a reset says since when it stands, ${language}-${String(width)}`, async ({
+    page,
+  }, info) => {
+    // Read three days later, so that both times have their day.
+    await page.clock.setFixedTime(new Date(Date.now() + 3 * 24 * 60 * 60_000));
+    const height = width === 390 ? 2600 : 1500;
+    await open(page, language, width, height, "agents", ownStops);
+    const since = language === "ru" ? ", стоит с " : ", stopped since ";
+    for (const [n, stop] of ownStops.entries()) {
+      const line = rosterLine(page, n);
+      await expect(line).toHaveText(pattern(stop.words[language], true));
+      const twoTimes = stop.words[language].includes("{time}");
+      expect((await line.innerText()).includes(since)).toBe(twoTimes);
+      expect(await brokenDays(line)).toEqual({
+        days: twoTimes ? 2 : 1,
+        broken: [],
+      });
+    }
+    await expectWholeWords(page.locator(".roster-task-ended"));
+    await frame(page, info, `549-roster-${language}-${String(width)}`);
+
+    // The tab of a stop with two times has the same line.
+    await page.goto(`/?project=${teamId}&tab=terminals&terminal=${tabId(1)}`);
+    const note = page
+      .locator(".project-terminals .role-tab-header .role-tab-notice")
+      .filter({ hasText: key(1) })
+      .locator(".stop-words");
+    await expect(note).toHaveText(pattern(ownStops[1]!.words[language], true));
+    expect(await brokenDays(note)).toEqual({ days: 2, broken: [] });
+    await frame(page, info, `549-tab-${language}-${String(width)}`);
+  });

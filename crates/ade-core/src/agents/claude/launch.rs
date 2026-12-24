@@ -186,7 +186,7 @@ fn client_not_installed(client: AccountClient) -> Error<ErrorCode> {
         match client {
             AccountClient::ClaudeCode => "Claude Code was not found",
             AccountClient::QwenCode => "Qwen Code was not found",
-            AccountClient::Antigravity => "Antigravity CLI was not found",
+            AccountClient::Antigravity => "Antigravity was not found",
             AccountClient::OpenCode2 => "OpenCode 2 was not found",
             AccountClient::Codex => "Codex was not found",
         },
@@ -270,7 +270,9 @@ pub struct LaunchPlan {
     /// More private files of the generation's directory (Antigravity CLI: the hooks plugin,
     /// adapters.md 4.5), by path relative to it.
     pub files: Vec<(PathBuf, Value)>,
-    /// Private text files of the same directory (Antigravity CLI: the introduction's rule).
+    /// Private text files of the same directory (Antigravity CLI: the introduction's rule). One
+    /// with an absolute path lies elsewhere (OpenCode 2: the rules that all launches of a tab
+    /// share, adapters.md 2.2).
     pub texts: Vec<(PathBuf, String)>,
     pub recorded: Value,
     pub(crate) managed_prompt: Option<String>,

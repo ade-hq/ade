@@ -1998,6 +1998,10 @@
         "terminal_history_lines": {
           "description": "The terminal history of the project's terminals (core-ipc 5.1, 24.1). Absent from a core of an older build.",
           "$ref": "#/$defs/TerminalHistoryLines"
+        },
+        "paused": {
+          "description": "Present while the owner's pick policy pauses the project (pick.md, The versioned policy).",
+          "const": true
         }
       }
     },
@@ -3915,12 +3919,28 @@
       "additionalProperties": false
     },
     "AccountPlanBinding": {
+      "description": "The account of the generation that runs now, and why the agent is on it. The stay: the unbroken run of launches on this account up to that generation (pick.md, \"Who chose the account of a running agent\").",
       "type": "object",
       "properties": {
         "account_id": {"$ref": "#/$defs/Uuid7"},
-        "client": {"$ref": "#/$defs/AccountClient"}
+        "client": {"$ref": "#/$defs/AccountClient"},
+        "chosen_by": {"description": "person: this is the account the person chose for the role. plan: it is not, and the plan chose it for a launch of the stay. Omitted when neither holds, and by a core older than the field.", "enum": ["person", "plan"]},
+        "slowed_from": {"description": "Only with chosen_by plan: slowing down changed the newest decision of the stay.", "$ref": "#/$defs/AccountPlanSlowedFrom"}
       },
       "required": ["account_id", "client"],
+      "additionalProperties": false
+    },
+    "AccountPlanSlowedFrom": {
+      "description": "The candidate that would have been chosen if nothing slowed down (pick.md, \"Decision history\"), as a no_account refusal has it in its details. until: null when no reset is known.",
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "reason": {"enum": ["no_room", "reserve_reached", "new_worker_room", "high_risk_margin", "claude_week_spare", "weekly_pace", "claude_reserve"]},
+        "window": {"type": "string"},
+        "used_percent": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "until": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]}
+      },
+      "required": ["account_id", "reason", "window", "used_percent", "until"],
       "additionalProperties": false
     },
     "AccountPlanChoice": {
@@ -4037,7 +4057,7 @@
     "account_plan_preview_result": {
       "type": "object",
       "properties": {
-        "outcome": {"anyOf": [{"$ref": "#/$defs/AccountPlanOutcome"}, {"type": "null"}]},
+        "outcome": {"description": "The last switch of the role's account. Null once it no longer explains the agent: a finished one when the stay it began is over, a failed one from the next launch after it (pick.md, \"Who chose the account of a running agent\").", "anyOf": [{"$ref": "#/$defs/AccountPlanOutcome"}, {"type": "null"}]},
         "active": {"anyOf": [{"$ref": "#/$defs/AccountPlanBinding"}, {"type": "null"}]},
         "next": {"anyOf": [{"$ref": "#/$defs/AccountPlanChoice"}, {"type": "null"}]},
         "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
@@ -4045,6 +4065,7 @@
         "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
         "auto_move": {"type": "boolean"},
         "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}},
+        "slowed_from": {"description": "Only with next null: slowing down is why the plan gives no account now. Computed for this answer, not read from a record.", "$ref": "#/$defs/AccountPlanSlowedFrom"},
         "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]}
       },
       "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],

@@ -26,6 +26,7 @@ import { parseRecent, recentKept, remember, type RecentItem } from "./recent";
 import {
   actionEntry,
   actionRegistry,
+  newTerminalHere,
   renamedActions,
   sameTarget,
   stateOn,
@@ -1464,5 +1465,69 @@ describe("tasks and mail from the core (card B)", () => {
     );
     expect(recent?.rows.map((row) => row.label)).toEqual(["Готово к ревью"]);
     expect(actionEntry("task.open")?.targets(ctx)).toEqual([]);
+  });
+});
+
+// ADE-618: the keys and the macOS menu's «New Terminal» ask the same rule.
+describe("⌘T on the page", () => {
+  const open = { core: true, connected: true, place: { projectId: "lotos" } };
+
+  it("opens a terminal in the open project", () => {
+    const { ctx, calls } = fixture(open);
+    newTerminalHere(ctx)?.();
+    expect(calls).toEqual(['newTerminal ["lotos"]']);
+  });
+
+  it("does nothing without an open project", () => {
+    const { ctx } = fixture({ ...open, place: { projectId: null } });
+    expect(newTerminalHere(ctx)).toBeUndefined();
+  });
+
+  it("does nothing where no terminal can be opened", () => {
+    const cases: Record<string, Fixture> = {
+      "the core is not reached": { ...open, connected: false },
+      "another operation waits": { ...open, busy: true },
+      "the sandbox": { ...open, place: { projectId: "sandbox" } },
+      "a project that left the list": { ...open, place: { projectId: "gone" } },
+      "the demo has no core": { ...open, core: false },
+    };
+    for (const [name, options] of Object.entries(cases))
+      expect(newTerminalHere(fixture(options).ctx), name).toBeUndefined();
+    const { ctx } = fixture(open);
+    const lost = ctx.projects.map((each) => ({ ...each, ok: false }));
+    expect(
+      newTerminalHere({ ...ctx, projects: lost }),
+      "the project's folder is gone",
+    ).toBeUndefined();
+  });
+});
+
+describe("«Добавить существующий проект» (ADE-549)", () => {
+  it("opens the wizard on a folder that exists, found by what the folder is", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx, calls } = fixture({ core: true, connected: true });
+    for (const query of ["Добавить существ", "репозиторий"])
+      expect(
+        flatRows(search(ctx, query)).map((row) => row.id),
+        query,
+      ).toContain("project.addExisting");
+    actionEntry("project.addExisting")?.run(ctx, { kind: "app" });
+    expect(calls).toEqual(['newProject ["existing"]']);
+  });
+
+  it("stands once where «Новый проект» adds nothing but such a folder", () => {
+    const { ctx } = fixture({ core: true, connected: true });
+    const entry = actionEntry("project.addExisting");
+    expect(entry?.targets(ctx)).toEqual([{ kind: "app" }]);
+    ctx.newProject = {
+      label: strings.core.newProject.title,
+      ready: true,
+      foldersOnly: true,
+    };
+    expect(entry?.targets(ctx)).toEqual([]);
+    expect(actionEntry("project.new")?.targets(ctx)).toEqual([{ kind: "app" }]);
+    ctx.newProject = null;
+    expect(entry?.targets(ctx)).toEqual([]);
   });
 });

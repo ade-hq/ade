@@ -67,6 +67,7 @@
   display: inline-flex;
   flex: none;
   align-items: center;
+  justify-content: center;
   gap: var(--space-2);
   padding-inline: var(--space-3);
   border: 0;
@@ -2159,6 +2160,12 @@
 
 textarea.role-input {
   resize: vertical;
+}
+
+/* A role's first message takes the whole row of the fields around it, in the
+   wizard and in «Добавить роль». */
+.wizard-first-task-field {
+  grid-column: 1 / -1;
 }
 
 .role-dropdown {

@@ -153,7 +153,7 @@ fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
             )
         })?;
     runtime.block_on(async {
-        let mut client = Client::connect(&platform, auth).await?;
+        let mut client = Client::open(&platform, auth).await?;
         client.approval_timeout = args.approval_timeout;
         commands::execute(&mut client, args).await
     })
@@ -282,6 +282,24 @@ impl Failure {
                 (6, "Run the same command after the owner decides.")
             }
             "not_found" => (1, "Check the key or id and the selected project."),
+            "not_ready" => (
+                1,
+                "adehq is still starting. Run the command again in a few seconds.",
+            ),
+            // The core opens a store that something else held as soon as it is free (core-ipc 6.2).
+            "store_unavailable"
+                if error
+                    .details
+                    .get("state")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("locked") =>
+            {
+                (
+                    1,
+                    "Another copy of adehq or another program is holding the database. adehq opens it by itself once it is free; run the command again then.",
+                )
+            }
+            "store_unavailable" => (1, "Check the database status in adehq."),
             // The core does not fetch, and `checked` cannot show a remote that was never fetched.
             "branch_not_merged_or_pushed" => (
                 1,

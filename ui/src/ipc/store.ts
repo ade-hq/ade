@@ -151,6 +151,11 @@ export function createCoreStore(
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
   >(new Map());
+  // The move of each role that ended last. That end writes the person's choice of account, and one
+  // that goes back changes nothing else in the role's tab.
+  const [moveEnds, setMoveEnds] = createSignal<ReadonlyMap<string, string>>(
+    new Map(),
+  );
   const [lastExit, setLastExit] =
     createSignal<
       Extract<Wire["subscriptionEvent"], { name: "terminal.exited" }>["data"]
@@ -178,6 +183,7 @@ export function createCoreStore(
     setRolesReady(false);
     setRoles([]);
     setProjectAccountChanges(new Map());
+    setMoveEnds(new Map());
     // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
     // back. An install record seen before it may have missed its end, so views read it again.
     setInstalls(new Map());
@@ -284,6 +290,12 @@ export function createCoreStore(
           new Map(changes).set(event.data.settings.project_id, event.ev),
         );
         break;
+      case "account.move.updated": {
+        const { role_id, move_id, state } = event.data.move;
+        if (role_id && (state === "done" || state === "failed"))
+          setMoveEnds((ends) => new Map(ends).set(role_id, move_id));
+        break;
+      }
       case "control.approval.updated":
         setApprovals((items) => mergeApproval(items, event.data.approval));
         break;
@@ -577,6 +589,7 @@ export function createCoreStore(
     dialogueResync,
     dialogueSnapshots,
     projectAccountChanges,
+    moveEnds,
     projectionChanges,
     lastExit,
     status,

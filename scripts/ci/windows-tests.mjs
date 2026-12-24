@@ -46,14 +46,21 @@ export function readList(text) {
   return { known, flaky };
 }
 
-// One test program: the lines after its `Running`. A test may start the program again and print
-// that run's lines too, so the counts of the first and the last line must agree.
-function readProgram(lines) {
-  const rerun = lines
-    .map((line) =>
-      line.match(/^error: (?:doc)?test failed, to rerun pass `(?:-p )?(.+)`$/),
-    )
-    .find(Boolean)?.[1];
+export const linesOf = (log) =>
+  stripVTControlCharacters(log).replaceAll("\r", "").split("\n");
+
+// The test programs in what `cargo test` printed, each as its lines from `Running` on.
+export function programsOf(lines) {
+  const starts = lines.flatMap((line, at) =>
+    /^ {5}Running .+ \(.+\)$|^ {3}Doc-tests \S+$/.test(line) ? [at] : [],
+  );
+  return starts.map((start, at) => lines.slice(start, starts[at + 1]));
+}
+
+// The number of tests a program announced, and the passed, failed, ignored and measured ones of
+// its result in the line `end`. A test may start the program again and print that run's lines
+// too, so the result is the program's own only when `complete`: the two numbers agree.
+export function countsOf(lines) {
   const announced = lines
     .map((line) => line.match(/^running (\d+) tests?$/))
     .find(Boolean)?.[1];
@@ -64,6 +71,18 @@ function readProgram(lines) {
     )
     ?.slice(1)
     .map(Number);
+  const complete =
+    counts?.reduce((sum, count) => sum + count) === Number(announced);
+  return { announced, end, counts, complete };
+}
+
+function readProgram(lines) {
+  const rerun = lines
+    .map((line) =>
+      line.match(/^error: (?:doc)?test failed, to rerun pass `(?:-p )?(.+)`$/),
+    )
+    .find(Boolean)?.[1];
+  const { announced, end, counts, complete } = countsOf(lines);
   // A program with `harness = false` counts nothing and passes or fails as one.
   if (announced === undefined && !counts)
     return {
@@ -72,8 +91,7 @@ function readProgram(lines) {
       failures: rerun ? [`${rerun}: the whole program`] : [],
     };
   const where = rerun ?? lines[0].trim().replace(/ \(.*\)$/, "");
-  if (!counts || counts.reduce((a, b) => a + b) !== Number(announced))
-    return { rerun, problem: `${where} ended without its result` };
+  if (!complete) return { rerun, problem: `${where} ended without its result` };
   const [passed, failed] = counts;
   const failures = lines
     .slice(lines.lastIndexOf("failures:", end) + 1, end)
@@ -86,13 +104,8 @@ function readProgram(lines) {
 }
 
 function readCargo({ log, exit }) {
-  const lines = stripVTControlCharacters(log).replaceAll("\r", "").split("\n");
-  const starts = lines.flatMap((line, at) =>
-    /^ {5}Running .+ \(.+\)$|^ {3}Doc-tests \S+$/.test(line) ? [at] : [],
-  );
-  const programs = starts.map((start, at) =>
-    readProgram(lines.slice(start, starts[at + 1])),
-  );
+  const lines = linesOf(log);
+  const programs = programsOf(lines).map(readProgram);
   const problems = programs.flatMap(({ problem }) => problem ?? []);
   const broken = lines.find((line) =>
     line.startsWith("error: could not compile "),

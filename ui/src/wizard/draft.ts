@@ -9,6 +9,7 @@ import type {
   Common_AccountClient,
   Common_ProjectCreatePlan,
 } from "../ipc/wire.generated";
+import type { AddedKind } from "../team/first-message";
 import type { RoleChoice } from "../team/roles";
 import type { RoleArea, StandingReason } from "../team/team-source";
 
@@ -18,8 +19,6 @@ export type CodeKind = "new" | "existing" | "clone";
 export type AgentMode = "team" | "single";
 /** The roles the wizard sets up on the real core: a team's two, or the one agent. */
 export type AgentKey = "pm" | "lead" | "agent";
-/** The kinds of role that have an introduction (projects.md 1.1). */
-export type Introduced = "pm" | "lead" | "worker" | "reviewer";
 
 export interface AgentPick {
   client: Common_AccountClient;
@@ -43,7 +42,7 @@ export interface AddedRole {
   name: string;
   reason: StandingReason;
   /** Whose introduction its first message starts from. */
-  introduction: Extract<Introduced, "worker" | "reviewer">;
+  introduction: AddedKind;
   pick: AgentPick;
 }
 
@@ -89,6 +88,8 @@ export interface Draft {
   /** Added roles, on demo data. */
   roles: RoleChoice[];
   mode: AgentMode;
+  /** «Пока никого не запускать», offered for a folder that exists (ADE-549). */
+  nobody: boolean;
   agents: Record<AgentKey, AgentPick>;
   /** Standing roles added to a team on the real core. */
   added: AddedRole[];
@@ -115,6 +116,7 @@ export const emptyDraft: Draft = {
   cloneUrl: "",
   roles: [],
   mode: "team",
+  nobody: false,
   agents: { pm: pick(), lead: pick(), agent: pick() },
   added: [],
   creation: null,
@@ -191,6 +193,21 @@ export const draft = current;
 
 export function changeDraft(patch: Partial<Draft>) {
   keep({ ...current(), ...patch });
+}
+
+/** Only a folder that exists joins the list without a creation. */
+export const startsNobody = () =>
+  current().nobody && current().code === "existing";
+
+/**
+ * «Уже есть репозиторий»; `root` is the core's projects folder, from which the
+ * path of a wizard on the core starts.
+ */
+export function chooseExisting(root: string | null | undefined) {
+  changeDraft({
+    code: "existing",
+    ...(root && !current().source.trim() ? { source: `${root}/` } : {}),
+  });
 }
 
 export function changeAgent(key: AgentKey, patch: Partial<AgentPick>) {

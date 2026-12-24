@@ -81,7 +81,7 @@ This covers every reader of accounts 4.1: Codex and Antigravity windows carry th
 `ends_at` and `ends_by`, the end the gates of accounts 4.4 use (`accounts/gate.rs` `windows`):
 
 - `reset`: the window has a `resets_at`; `ends_at` is that time.
-- `length`: no `resets_at`, but a length is known (`window_minutes`, or the length accounts 4.4 gives a Claude name); `ends_at` is `read_at` plus the length. The window has reset by then at the latest. That is an inference, so the text says «не позже».
+- `length`: no `resets_at`, but a length is known (`window_minutes`, or the length accounts 4.4 gives a Claude name); `ends_at` is `read_at` plus the length. The window has reset by then at the latest. That is an inference, so the text says «сброс не позже».
 - `none`: neither; `ends_at` is null and the window never ends by the clock (Qwen's quota, which a successful turn clears).
 
 `state`: `reset` when `ends_by` is `reset` and `ends_at ≤ as_of`; `ended` when `ends_by` is `length` and `ends_at ≤ as_of`; otherwise `current`. A `reset` or `ended` window's percent belongs to the window before. The row shows «окно сброшено в HH:MM, новых данных нет» or «окно закончилось не позже HH:MM, новых данных нет» in place of the bar. The gates count such a window as 0% (accounts 4.4); the view shows that as reset, never as 0% (2.5).
@@ -130,7 +130,7 @@ A gate's percent is not always an observed use. Each `ceiling` and `share` carri
 | `no_current_window` | The gate has a percent and no `window`: every window of the reading has reset or ended (2.3), and the gate counts that as 0%. | «окна сброшены, новых данных нет», never «0%» |
 | `unknown` | Anything else: the gate is `unknown`, or `none` without a percent. | «нет данных» |
 
-An `at` gate shows when it lifts only when its `resets_at` is not null: «до HH:MM» for a vendor's reset. `inferred_end` is true exactly when the gate is `at`, its `resets_at` is not null, and its named window has no `resets_at` but a known length (`ends_by: length`, 2.3); the gate's `resets_at` is then `read_at` plus that length (`gate.rs` `windows`), and the text says «не позже HH:MM». A window with neither, Qwen's quota, gives an `at` gate with `resets_at` null and `inferred_end` false, and the text names no time.
+An `at` gate shows when it lifts only when its `resets_at` is not null: «до HH:MM» for a vendor's reset. `inferred_end` is true exactly when the gate is `at`, its `resets_at` is not null, and its named window has no `resets_at` but a known length (`ends_by: length`, 2.3); the gate's `resets_at` is then `read_at` plus that length (`gate.rs` `windows`), and the text says «сброс не позже HH:MM». A window with neither, Qwen's quota, gives an `at` gate with `resets_at` null and `inferred_end` false, and the text names no time.
 
 Qwen Code's quota window (2.3) is its own case, since it has no reset, no length and so no start:
 
@@ -203,16 +203,20 @@ The row shows a chip while the account is slowed now or runs at `full`. The deta
 | the same, `no_weekly_window` | «Замедление не снято: для этого аккаунта клиент не сообщает недельный лимит, поэтому неизвестно, когда вернуть замедление.» | “The slowdown is still on: the client reports no weekly limit for this account, so there is no known time to bring the slowdown back.” |
 | the same, `signed_out` | «Замедление не снято: сначала войдите в этот аккаунт.» | “The slowdown is still on: sign in to this account first.” |
 
-At an agent the same reason lines follow these, from `slowed_from` of its decision (pick.md, "Decision history"):
+At an agent the words come from `slowed_from`. Where each stands, and which line gives way to it, is in [pick.md](pick.md#what-the-agents-tab-says).
 
 | Place | Russian | English |
 | --- | --- | --- |
 | started elsewhere | «Агент работает на «{куда}»: аккаунт «{откуда}» замедлен до {время}.» | “The agent runs on “{to}”: account “{from}” is slowed down until {time}.” |
-| start refused, or a task waits | «Агент не запущен: лимит подходящего аккаунта на исходе. Запустить можно будет {время}. Замедление снимается в разделе «Лимиты».» | “The agent did not start: the suitable account is close to its limit. A start is possible {time}. You can turn the slowdown off in Limits.” |
+| start refused | «Агент не запущен: лимит подходящего аккаунта на исходе. Запустить можно будет после {время}. Замедление снимается в разделе «Лимиты».» | “The agent did not start: the suitable account is close to its limit. You can start it after {time}. You can turn the slowdown off in Limits.” |
+| the same, and the role's earlier agent works on | «Агент не перезапущен и работает как раньше: лимит подходящего аккаунта на исходе. Запустить можно будет после {время}. Замедление снимается в разделе «Лимиты».» | “The agent was not restarted and goes on as before: the suitable account is close to its limit. You can start it after {time}. You can turn the slowdown off in Limits.” |
+| before the press, when the plan names no account for that reason | «По плану проекта: лимит подходящего аккаунта на исходе. Запустить можно будет после {время}.» | “By the project plan: the suitable account is close to its limit. You can start it after {time}.” |
 | skipped account of a role that waits | «Лимит этого аккаунта на исходе, остаток сохранён до {время}.» | “This account is close to its limit, and the rest is kept until {time}.” |
 | `claude_reserve` | «На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.» | “Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.” |
 
-The offer to turn the slowdown off appears only for an agent whose start `full` pace covers, and only to a person. Without a known time the sentence with {время} is left out.
+In the first line {время} is `slowed_from.until`. In a refusal and before a press it is `retry_at`, when a start is possible by everything the plan checks; without one that sentence is left out. The time is a bare hour or date, since the sentence has its own «после» (“after”). The words of a slowdown come before those of a hold, an overloaded model or a chosen client, since `slowed_from` names the account that would have started, and after those of a paused project. The account list of a form keeps its short item. In the tab of a stopped agent the line before the press takes the place of the plan's row about no account. The row stays beside a line about the chosen account's own limit, which does not name the reset.
+
+The offer to turn the slowdown off appears only once Limits has the switch, only for an agent whose start `full` pace covers, and only to a person.
 
 ## 3. «Расход»
 
@@ -1103,7 +1107,7 @@ The demo source keeps working: the stand and the developer's demo data get match
 
 ### 6.2 «Лимиты»
 
-At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); then at most five account rows in the order of 2.4, without group headers; then «Ещё N аккаунтов» when more exist. A row is one line: the client's mark, the label (ellipsis, full label in `title`), the headline window as a bar with its percent or the text of 2.3, then «сброс HH:MM», «не позже HH:MM» or the reason of 2.2 in muted text, and a «устарело» chip for `stale`. With a `scope`: at most five of the project's accounts (`place` not `other`), «Ещё N аккаунтов проекта» when it has more, then one row «Другие аккаунты · N».
+At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); then at most five account rows in the order of 2.4, without group headers; then «Ещё N аккаунтов» when more exist. A row is one line: the client's mark, the label (ellipsis, full label in `title`), the headline window as a bar with its percent or the text of 2.3, then «сброс HH:MM», «сброс не позже HH:MM» or the reason of 2.2 in muted text, after the models that share the window where it is not all of them («Gemini · сброс HH:MM»), and a «устарело» chip for `stale`. With a `scope`: at most five of the project's accounts (`place` not `other`), «Ещё N аккаунтов проекта» when it has more, then one row «Другие аккаунты · N».
 
 Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; «Прочитаны не все окна» for a reading marked `incomplete`; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the pace near the limit with its switch (2.8); the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
@@ -1179,7 +1183,7 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | `reached` | «Потолок adehq {N}%: окно исчерпано»; «Доля проекта {N}%: окно исчерпано, на проект пришлось {M}%» |
 | `no_current_window` | «окна сброшены, новых данных нет» |
 | `zero_limit` | «Потолок adehq 0%: роли на этом аккаунте не запускаются»; «Доля проекта 0%: роли проекта на этом аккаунте не запускаются» |
-| gate `at` with a reset | «до {время}»; with `inferred_end` «не позже {время}»; with `resets_at` null no time |
+| gate `at` with a reset | «до {время}»; with `inferred_end` «сброс не позже {время}»; with `resets_at` null no time |
 | Qwen Code quota | ceiling «Потолок adehq {N}%: квота исчерпана, время сброса неизвестно»; share «доля не считается: у квоты Qwen Code нет начала окна» |
 | gate `unknown` | «нет данных» |
 | relations | `allowed` «в списке проекта», `bound` «работает сейчас», `saved` «сохранён у роли», `used` «расход за 30 д» |

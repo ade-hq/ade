@@ -7,13 +7,13 @@ use std::{
 
 use super::{open_code::on_opencode, role_profile::start_args, *};
 
-const MODEL: &str = "standin/one";
+pub(super) const MODEL: &str = "standin/one";
 const SESSION: &str = "ses_fixture";
 
 /// OpenCode as far as a start asks it: its version, the private server of the launch, and the
 /// client. Gives how many servers were started, which is the first step of a launch, and the
 /// clients.
-fn fake_opencode(core: &Core) -> (Arc<AtomicUsize>, mpsc::Receiver<Launch>) {
+pub(super) fn fake_opencode(core: &Core) -> (Arc<AtomicUsize>, mpsc::Receiver<Launch>) {
     let program = core.root.path().join("bin/opencode2");
     fs::write(&program, "").unwrap();
     let servers = Arc::new(AtomicUsize::new(0));

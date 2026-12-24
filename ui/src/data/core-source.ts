@@ -71,6 +71,7 @@ export function toProject(project: Common_Project): Project {
     path: project.path,
     canonical_path: project.canonical_path,
     ...(project.sandbox ? { sandbox: project.sandbox } : {}),
+    ...(project.paused ? { paused: project.paused } : {}),
     ...(project.agent_mode ? { agent_mode: project.agent_mode } : {}),
     ...(project.terminal_history_lines !== undefined
       ? { terminal_history_lines: project.terminal_history_lines }
@@ -702,6 +703,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     previewPlan: (args) => live().request("account.plan.preview", args),
     projectRevision: (projectId) =>
       store.projectAccountChanges().get(projectId),
+    lastMoveEnd: (roleId) => store.moveEnds().get(roleId),
     getProject: (projectId) =>
       live().request("account.project.get", { project_id: projectId }),
     async setProject(args) {
@@ -1022,8 +1024,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         throw new Error("The core has not named the projects folder");
       return options.listRepositories(folder);
     },
-    async registerProject(path, track) {
-      const result = await perform("project.register", { path }, track);
+    async registerProject(path, track, as) {
+      const result = await perform("project.register", { path, ...as }, track);
       return toProject(result.project);
     },
     async removeProject(projectId, track) {
@@ -1134,6 +1136,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       client?.welcome.features.includes(CREATE_FEATURE)
         ? creation
         : null,
+    roleControl,
     async listRoles(projectId) {
       const { roles } = await live().request("role.list", {
         project_id: projectId,

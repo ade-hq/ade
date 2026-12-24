@@ -700,10 +700,16 @@ for (const { width, height } of [
       await row.click();
       await expect(row).toHaveAttribute("aria-expanded", "true");
       const field = questions.getByRole("textbox", {
-        name: "Ваш ответ для Лид",
+        name: "Ваш ответ роли «Лид»",
       });
       await expect(field).toBeFocused();
-      await expect(questions).toContainText("Гранит · F-90 · Лид");
+      await expect(
+        questions.getByRole("button", {
+          name: "Открыть задачу F-90",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(questions).not.toContainText("F-90 · Лид");
       expect(await horizontalOverflow(page), "question").toEqual([]);
       await capture(page, info, "waiting-question", waiting);
 
@@ -727,7 +733,7 @@ for (const { width, height } of [
         "id запроса: путь клиенты и так знают",
       );
       await expect(
-        thread.getByRole("textbox", { name: "Ваш ответ для Лид" }),
+        thread.getByRole("textbox", { name: "Ваш ответ роли «Лид»" }),
       ).toHaveCount(0);
     });
 

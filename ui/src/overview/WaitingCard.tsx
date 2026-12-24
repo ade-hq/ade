@@ -30,12 +30,12 @@ import { KeyText } from "../team/parts";
 import { questionOf } from "../team/task-wire";
 import { moveBlockedText } from "../core/moves";
 import { agentWait, waitTitle } from "../waiting/agent-wait";
-import { noAnswer } from "../waiting/raised";
+import { noAnswer, saysHowLong } from "../waiting/raised";
 import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
 import { useWaiting } from "../waiting/waiting";
 import type { OwnerQuestion } from "../team/team-source";
 import type { WaitingItem, WaitingKind } from "./overview-source";
-import { Card, ListPreview, NoData, PlaceLink } from "./parts";
+import { Card, Empty, ListPreview, PlaceLink } from "./parts";
 import { waitingItems } from "./team-view";
 
 const text = strings.overview.waiting;
@@ -76,13 +76,12 @@ function WaitingRow(props: {
 
 /**
  * A question to the owner, as on «Обзор»: the question itself, and under it
- * who asks and who did not answer. A tap opens it in place with the whole
- * text and the answer field.
+ * who asks and who did not answer. A tap shows the whole question there and
+ * opens the answer field under it.
  */
 function QuestionRow(props: {
   session: TeamSession;
   question: OwnerQuestion;
-  project: string;
   open: boolean;
   onToggle: () => void;
   onOpen: (taskId: string) => void;
@@ -99,10 +98,9 @@ function QuestionRow(props: {
     const pm = by.pm && props.session.partyName(by.pm);
     return noAnswer(props.session.partyName(by.asked), pm, by.sentAt);
   };
-  const where = () =>
-    [props.project, props.question.taskId, asker()]
-      .filter((part): part is string => Boolean(part))
-      .join(" · ");
+  const timed = () =>
+    !waiting?.closedQuestion(props.question.id) &&
+    saysHowLong(props.question.unansweredBy);
   return (
     <li
       class="ov-question"
@@ -118,7 +116,13 @@ function QuestionRow(props: {
       >
         <QuestionIcon />
         <span class="ov-row-main">
-          <RowText title={props.question.text} where={[asker(), silent()]} />
+          <RowText
+            title={props.question.text}
+            whole={open()}
+            where={[asker(), silent()]}
+            minutes={open() && props.question.minutes}
+            timed={timed()}
+          />
         </span>
         <span class="ov-row-meta">
           {strings.overview.ago(props.question.minutes)}
@@ -129,12 +133,6 @@ function QuestionRow(props: {
       </button>
       <div id={panelId} class="ov-question-body" hidden={!open()}>
         <Show when={open()}>
-          <p class="ov-question-where">
-            <KeyText text={where()} />
-          </p>
-          <p class="ov-question-text">
-            <KeyText text={props.question.text} />
-          </p>
           <AnswerForm
             session={props.session}
             questionId={props.question.id}
@@ -161,8 +159,6 @@ function QuestionRow(props: {
 
 export function WaitingCard(props: {
   projectId: string;
-  /** Shown on a question's row (tasks.md 9.2). */
-  projectName?: string;
   session: TeamSession | null;
   hasRoster?: boolean;
   terminals?: readonly Common_Terminal[];
@@ -279,12 +275,12 @@ export function WaitingCard(props: {
       <Show
         when={shown()}
         fallback={
-          <NoData title={strings.page.teamWork.empty} text={text.noTeam} />
+          <Empty title={strings.page.teamWork.empty} text={text.noTeam} />
         }
       >
         <Show
           when={count() > 0 || questionRows().length > 0 || hasConsents()}
-          fallback={<NoData title={text.empty} text={text.emptyText} />}
+          fallback={<Empty title={text.empty} text={text.emptyText} />}
         >
           <Show when={blocked().length}>
             <ul class="ov-rows">
@@ -366,7 +362,6 @@ export function WaitingCard(props: {
                         <QuestionRow
                           session={session()}
                           question={question()}
-                          project={props.projectName ?? ""}
                           open={opened().has(question().id)}
                           onToggle={() => toggle(question().id)}
                           onOpen={props.onOpen}

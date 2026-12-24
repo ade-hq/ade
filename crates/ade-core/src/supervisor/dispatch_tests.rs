@@ -38,6 +38,8 @@ mod service_helpers {
 
 use service_helpers::Core;
 
+#[path = "accept_tests.rs"]
+mod accept;
 #[path = "pty_socket_tests.rs"]
 mod pty_socket;
 

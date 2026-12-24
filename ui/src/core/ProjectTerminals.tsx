@@ -66,6 +66,8 @@ import {
   accountLimitLabel,
   roleStateLabel,
 } from "./RoleTabHeader";
+import { useControlActions } from "./ApprovalRows";
+import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
 import type { AttemptedLaunch } from "./launch-account";
 import { StartError } from "./StartError";
@@ -793,6 +795,8 @@ export function createProjectTerminals(
     terminal,
     terminals,
     roleAvailable,
+    /** Whether `ade` works in the project's tabs: without it no role is introduced. */
+    roleControl: core.roleControl,
     roleTab,
     mutateRole,
     managedLaunchFor,
@@ -967,9 +971,11 @@ export function ProjectTerminals(props: {
     },
   );
   const { action, busy, terminal, terminals, client } = props.controls;
+  const control = useControlActions();
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
     terminal: () => (props.open && !props.sandbox ? terminal() : undefined),
+    refusal: () => props.controls.operationError(),
   });
   // What a new tab gets per client; a client whose program is missing cannot
   // be started by its button (accounts.md 3.3).
@@ -1338,6 +1344,11 @@ export function ProjectTerminals(props: {
       {showRoleEntry && props.roleEntry?.()}
     </div>
   );
+  /** An agent's tab has the name of its role as the lists of agents show it. */
+  const nameOf = (item: Common_Terminal) =>
+    item.agent
+      ? rosterTitle(item.title, control()?.role(item.agent.role_id))
+      : terminalName(item);
   /** The terminals as tabs; on a role's line they come first (ADE-266). */
   const tabList = () => (
     <div
@@ -1350,7 +1361,7 @@ export function ProjectTerminals(props: {
       <For each={terminals()} keyed={(item) => item.id}>
         {(item) => {
           const selected = () => item().id === terminal()?.id;
-          const name = () => text.option(terminalName(item()), item().position);
+          const name = () => text.option(nameOf(item()), item().position);
           return (
             <button
               type="button"
@@ -1692,7 +1703,7 @@ export function ProjectTerminals(props: {
                 aria-pressed={item.id === terminal()?.id ? "true" : "false"}
                 onClick={() => props.controls.setChosen(item.id)}
               >
-                {item.title} · {roleStateLabel(item)}
+                {nameOf(item)} · {roleStateLabel(item)}
               </button>
             )}
           </For>
@@ -1881,7 +1892,6 @@ export function ProjectTerminals(props: {
                   reread={props.controls.dialogueSnapshots}
                   managed={managed()}
                   ended={endedUnreported(current().agent)}
-                  outcome={accountPlan.outcome()}
                   nudge={() => {
                     const agent = current().agent;
                     return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${agent?.notes.includes("launch_shape")}:${props.controls.dialogueResync()}`;

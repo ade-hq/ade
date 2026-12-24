@@ -65,6 +65,9 @@ pub struct Project {
     /// a core of an older build does not send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_history_lines: Option<u32>,
+    /// `true` while the owner's pick policy pauses the project (pick.md); otherwise absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
     pub summary: ProjectSummary,
     pub added_at: String,
 }

@@ -51,6 +51,7 @@ import {
   RoleControlLine,
   RoleSetOptions,
   unverifiedLaunch,
+  rosterTitle,
   useRoleCompaction,
   useRoleControl,
   useRoleSets,
@@ -72,9 +73,9 @@ import {
   moveNoticeText,
   moveErrorText,
   moveSkipText,
-  standingSkips,
   moveStepText,
   moveTargets as targetsOf,
+  noticeSkips,
   originBars,
   ownMoveSpeaks,
   plainHome,
@@ -89,6 +90,8 @@ import {
   launchLine,
   newSessionPair,
   refusedBeforePress,
+  saysSlowdown,
+  shownAccount,
   shownArgs,
   type LaunchSession,
 } from "./launch-account";
@@ -329,6 +332,7 @@ export function RoleTabHeader(props: {
     useRoleAccountPlan({
       actions: props.controls.accounts,
       terminal: () => (props.sandbox ? undefined : props.terminal),
+      refusal: () => props.controls.operationError(),
     });
   const planHref = () =>
     `/?project=${encodeURIComponent(props.controls.projectId())}&tab=settings#project-account-plan`;
@@ -341,6 +345,7 @@ export function RoleTabHeader(props: {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const title = () => rosterTitle(props.terminal.title, control());
   const canSetSandbox = () =>
     !props.sandbox && props.controls.worktreeSandbox() !== undefined;
   const roleSets = useRoleSets(() => props.controls.projectId());
@@ -671,7 +676,9 @@ export function RoleTabHeader(props: {
         .filter((at): at is string => at != null)
         .map((at) => Date.parse(at));
       const report = hookReportDue(hooks(), props.terminal);
-      return [gate, reset, report, ...limits]
+      const slowed = accountPlan.preview.result()?.active?.slowed_from?.until;
+      const room = slowed ? Date.parse(slowed) : null;
+      return [gate, reset, report, room, ...limits]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
     },
@@ -860,7 +867,7 @@ export function RoleTabHeader(props: {
     return current &&
       ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
       ? moveLine()
-      : (accountPlan.outcome() ?? moveLine());
+      : (accountPlan.outcome(clock()) ?? moveLine());
   };
   const target = (): RoleTarget => ({
     role_id: agent().role_id,
@@ -874,8 +881,11 @@ export function RoleTabHeader(props: {
       : count;
   };
   const limitUnknown = () => limitUnread() && !reachedLimit();
+  const badge = () => blocked() ?? roleStateLabel(props.terminal);
   const limit = () => {
-    if (reachedLimit()) return text.limitReached;
+    // The badge of the state says it already.
+    if (reachedLimit())
+      return badge() === text.state.at_limit ? undefined : text.limitReached;
     if (limitUnread()) return text.limitUnknown;
     return accountLimitLabel(readingAccount(), clock());
   };
@@ -913,6 +923,7 @@ export function RoleTabHeader(props: {
           (limitHolds() || managedFallback() ? undefined : sessionReason()) ??
           restoreLimitReason(),
         restore: true,
+        limit: false,
         describes: false,
       };
     const reset = resetWait();
@@ -922,6 +933,7 @@ export function RoleTabHeader(props: {
       return {
         line: why ? `${line} ${text.notRestarted(why)}` : line,
         restore: false,
+        limit: false,
         describes: false,
       };
     }
@@ -937,6 +949,7 @@ export function RoleTabHeader(props: {
     return {
       line: more ? `${line} ${more}` : line,
       restore: false,
+      limit: true,
       describes: stopped,
     };
   };
@@ -1400,6 +1413,26 @@ export function RoleTabHeader(props: {
     stopped() && !managedFallback()
       ? (naming(startSession()) ?? launchAccount(startSession()))
       : undefined;
+  /**
+   * The line of the next start says it, so the plan's own row about no account does not. Beside a
+   * line about the chosen account's limit the row stays: only it names the reset.
+   */
+  const slowdownSaid = () =>
+    startAccount() !== undefined &&
+    saysSlowdown(launchPreviews[startSession()].preview()) &&
+    accountPlan.preview.result()?.slowed_from !== undefined;
+  /**
+   * One press has one answer. While the line above names the account «Запустить» starts on, or is
+   * about to, the plan's row of the next account is left out, whichever it names. When the chosen
+   * account cannot start, the row says what a start by the plan would take.
+   */
+  const nextSaid = () => {
+    if (startAccount() === undefined) return false;
+    if (naming(startSession())) return true;
+    const shown = launchPreviews[startSession()].preview();
+    const cannotStart = shown?.choice?.applies && shown.choice.reason;
+    return shownAccount(shown) !== undefined && !cannotStart;
+  };
   /** Why «Запустить» cannot start now. */
   const startReason = () =>
     (startsResume() ? resumeReason() : busyReason()) ?? naming(startSession());
@@ -1534,7 +1567,7 @@ export function RoleTabHeader(props: {
         {(current) => (
           <LaunchNotice
             launch={current()}
-            title={props.terminal.title}
+            title={title()}
             onOpen={props.onScreen}
           />
         )}
@@ -1807,9 +1840,9 @@ export function RoleTabHeader(props: {
             <h5
               id={heading}
               class={folded() ? "visually-hidden" : undefined}
-              title={props.terminal.title}
+              title={title()}
             >
-              {props.terminal.title}
+              {title()}
             </h5>
             {/* The agent's own region says it has mail, folded or not. */}
             <UnreadMail
@@ -1857,7 +1890,7 @@ export function RoleTabHeader(props: {
                   : undefined
               }
             >
-              {blocked() ?? roleStateLabel(props.terminal)}
+              {badge()}
             </span>
           </div>
           <dl class="role-tab-facts">
@@ -2078,7 +2111,7 @@ export function RoleTabHeader(props: {
                         <Show when={setForm()}>
                           <RoleSetOptions
                             roleId={agent().role_id}
-                            title={props.terminal.title}
+                            title={title()}
                             current={current().set}
                             choices={roleSets()}
                             onClose={() => {
@@ -2267,7 +2300,7 @@ export function RoleTabHeader(props: {
               <RecoveryForm
                 roleId={agent().role_id}
                 projectId={props.controls.projectId()}
-                title={props.terminal.title}
+                title={title()}
                 onClose={() => closeOptions()}
               />
             </Match>
@@ -2463,17 +2496,19 @@ export function RoleTabHeader(props: {
       <Show when={accountPlan.enabled()}>
         <AccountPlanStatus
           preview={accountPlan.preview}
-          role={roleTitle(props.terminal.title)}
+          role={roleTitle(title())}
           name={accountPlan.name}
           editHref={planHref()}
+          nextSaid={nextSaid()}
           showBlocked={
-            (props.terminal.state !== "running" &&
+            !slowdownSaid() &&
+            ((props.terminal.state !== "running" &&
               props.terminal.state !== "starting") ||
-            !!(
-              gateReason() ||
-              reachedLimit() ||
-              props.terminal.account_move_blocked
-            )
+              !!(
+                gateReason() ||
+                reachedLimit() ||
+                props.terminal.account_move_blocked
+              ))
           }
           showUsage
         />
@@ -2488,15 +2523,20 @@ export function RoleTabHeader(props: {
       <Show when={props.terminal.account_move_blocked}>
         <div class="role-tab-notice">
           <p>
-            {moveNoticeText(props.terminal, accountLabel, clock())}
+            {moveNoticeText(
+              props.terminal,
+              accountLabel,
+              clock(),
+              limitNote()?.limit,
+            )}
             <Show when={blockedByHold(props.terminal)}>
               {" "}
               <LiftHoldLink />
             </Show>
           </p>
-          <Show when={standingSkips(props.terminal).length}>
+          <Show when={noticeSkips(props.terminal).length}>
             <ul>
-              {standingSkips(props.terminal).map(
+              {noticeSkips(props.terminal).map(
                 ({ account_id, reason, until }) => (
                   <li>
                     {accountLabel(account_id)} · {moveSkipText(reason, until)}
