@@ -309,6 +309,12 @@
   overflow-wrap: anywhere;
 }
 
+/* Signs and reasons are sentences, not text to copy. */
+.accounts-sentences {
+  font-family: inherit;
+  font-size: var(--text-sm);
+}
+
 .accounts-ordered {
   display: grid;
   gap: var(--space-1);

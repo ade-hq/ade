@@ -13,6 +13,7 @@ use ade_platform::{Environment, LaunchSpec, Platform, is_runnable_file};
 use super::{generator as ownership, scan};
 use crate::{
     clients::start,
+    homes::detect::Sign,
     store::AccountRecord,
     supervisor::{now, timestamp},
     wire::accounts::{
@@ -226,17 +227,7 @@ pub(super) fn detect(
             let legacy = (legacy_global && candidate.found_by == FoundBy::ClientDefault)
                 .then(|| generator(Path::new(&candidate.path), true))
                 .flatten();
-            candidate.generator = match (ownership::hint(&detection, spec), legacy) {
-                (Some(hint), Some(legacy))
-                    if hint
-                        .evidence
-                        .iter()
-                        .all(|line| line.ends_with("holds the Rulesync fence line")) =>
-                {
-                    Some(legacy)
-                }
-                (hint, legacy) => hint.or(legacy),
-            };
+            candidate.generator = found_generator(ownership::hint(&detection, spec), legacy);
         }
     }
     DetectResult {
@@ -280,6 +271,22 @@ fn candidate(
         exists,
         account_id,
         generator: None,
+    }
+}
+
+/// The marker lines and the global setting that `generator` read say more than a hint of fence
+/// lines alone. Any other sign makes the hint the one to keep.
+fn found_generator(
+    hint: Option<ownership::Hint>,
+    legacy: Option<AccountGenerator>,
+) -> Option<AccountGenerator> {
+    match (hint, legacy) {
+        (Some(hint), Some(legacy))
+            if hint.signs().all(|sign| matches!(sign, Sign::Fence { .. })) =>
+        {
+            Some(legacy)
+        }
+        (hint, legacy) => hint.map(AccountGenerator::from).or(legacy),
     }
 }
 

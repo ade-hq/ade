@@ -6306,6 +6306,17 @@ export const ru: typeof en = {
     },
     generator: {
       title: "Кто обновляет эту папку?",
+      signs: {
+        source: (folder: string) =>
+          `Rulesync настроен обновлять файлы этого клиента. Его настройки: ${folder}`,
+        fence: (file: string) =>
+          `В ${file} есть строка, которую Rulesync оставляет в своих файлах`,
+        hooksLock: (file: string) =>
+          `Рядом с ${file} лежит служебный файл Rulesync`,
+        homeLink: (folder: string) =>
+          `Некоторые файлы здесь ведут в папку другого аккаунта: ${folder}`,
+        outsideLink: "Некоторые файлы здесь ведут за пределы этой папки",
+      },
       question: "Кто будет обновлять правила и навыки",
       keep: "Оставить как есть",
       layer: `Добавить слой ${appName}`,

@@ -27,9 +27,8 @@ use std::{
 
 use super::{
     Client, HomeFs,
-    detect::Detection,
+    detect::{Detection, Sign},
     fs::EntryKind,
-    rows::HOOKS_LOCK,
     source::{RefusedItem, RefusedWhy},
 };
 use gate::Gate;
@@ -209,9 +208,8 @@ impl From<RefusedItem> for Skipped {
 /// (which a source without `global: false` may be run in), or in project mode with an output root
 /// that resolves to the parent of the plain home. Second, a link of `home` that resolves into
 /// such a plain home: a profile of another manager reading the same files. Third, the detector's
-/// evidence on a target of the home: a line naming "Rulesync source", the Rulesync fence line in a
-/// root rules file, or the hooks lock file beside a hooks file. The tests derive these lines from
-/// the real detector, so a change of its wording fails them.
+/// signs on a target of the home: a source that names or writes it, the Rulesync fence line in a
+/// root rules file, or the hooks lock file beside a hooks file. A link alone is no hint.
 pub fn has_rulesync_hint(
     fs: &dyn HomeFs,
     detection: &Detection,
@@ -221,18 +219,14 @@ pub fn has_rulesync_hint(
 ) -> bool {
     let resolve = |path: &Path| fs.canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let resolved = resolve(home);
-    let evidence = detection
+    let signed = detection
         .homes
         .iter()
         .filter(|report| report.home == home || resolve(&report.home) == resolved)
         .flat_map(|report| &report.targets)
-        .flat_map(|target| &target.evidence)
-        .any(|line| {
-            line.starts_with("Rulesync source ")
-                || line.contains("holds the Rulesync fence line")
-                || line.starts_with(HOOKS_LOCK)
-        });
-    if evidence {
+        .flat_map(|target| &target.signs)
+        .any(Sign::of_rulesync);
+    if signed {
         return true;
     }
     let plain = resolve(&user_home.join(client.plain_home()));

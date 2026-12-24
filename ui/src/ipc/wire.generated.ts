@@ -2657,6 +2657,11 @@ export type Common_account_generator_get_args = {
 
 export type Common_account_generator_get_result = {
   evidence: string[];
+  signs?: {
+    kind: "source" | "fence" | "hooks_lock" | "home_link" | "outside_link";
+    file?: string;
+    folder?: Common_DisplayPath;
+  }[];
   sources: Common_DisplayPath[];
   layer: Common_GeneratorLayerPlan | null;
   layer_on: boolean;
