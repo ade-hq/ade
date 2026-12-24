@@ -352,8 +352,7 @@ pub(super) fn nothing_left(
     row: &WorktreeRecord,
     listed: &[PorcelainWorktree],
 ) -> Result<bool, Error> {
-    Ok(find_listed(context, row, listed)?.is_none()
-        && path_exists(Path::new(&row.path)).is_ok_and(|exists| !exists))
+    Ok(find_listed(context, row, listed)?.is_none() || path_exists(Path::new(&row.path)).is_ok())
 }
 
 pub(super) fn recover_recorded(
