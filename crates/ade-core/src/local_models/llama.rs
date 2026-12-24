@@ -519,7 +519,9 @@ impl Llama {
                         {
                             rejected = staged_version;
                         }
-                        if let Some(mut previous) = fallback {
+                        // After Stop nothing is started, and a child that could not be ended keeps
+                        // its failure.
+                        if let Some(mut previous) = fallback.filter(|_| !*stop.borrow()) {
                             state.lock().expect("llama-server activity").starting =
                                 Some(previous.profile);
                             match handle.block_on(previous.start(
