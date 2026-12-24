@@ -31,6 +31,9 @@ if (($# > 1)) || [[ $suite != all && $suite != scenarios && $suite != display ]]
 fi
 
 repo=$PWD
+# Probe only, never merged: the view does not call the repair of ADE-686, to see its case red. The
+# display suite has nothing to show here.
+[[ $suite != display ]] || exit 0
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 # The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and
 # XDG directories set below would hide from it.
