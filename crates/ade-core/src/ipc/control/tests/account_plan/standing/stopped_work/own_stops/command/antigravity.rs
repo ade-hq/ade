@@ -214,6 +214,23 @@ async fn a_message_holds_the_stop_of_an_antigravity_agent_and_an_answer_does_not
     stopped(&core, &agent.terminal).await;
 }
 
+/// Event: the agent asks the person something, and they answer with a digit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_question_holds_no_stop_of_an_antigravity_agent() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let agent = Agy::start(&core, &mut owner).await;
+    agent.over_its_ceiling(&core);
+    let question = json!({"toolCall": {"name": "ask_question"}});
+    agent.reports(&core, "PreToolUse", question.clone());
+    agent.shows(&core, "tool_use");
+    agent.types(&core, b"2");
+    agent.is_not_cut(&core, "an answered question").await;
+    agent.reports(&core, "PostToolUse", question);
+    agent.ends(&core, true);
+    stopped(&core, &agent.terminal).await;
+}
+
 /// Event: the agent has pushed and waits for its checks, or its command never ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ceiling_waits_an_hour_at_most_for_the_command_of_an_antigravity_agent() {

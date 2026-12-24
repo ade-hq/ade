@@ -467,6 +467,11 @@ pub(crate) fn dialog_open(body: &JsonObject) -> bool {
         && field(body, "tool_confirmation_pending").as_bool() == Some(true)
 }
 
+/// Whether a tool hook is about the agent's own question, which the status line shows like any tool.
+pub(crate) fn asks_person(body: &JsonObject) -> bool {
+    field(body, "toolCall")["name"] == "ask_question"
+}
+
 impl Generation {
     /// The state table of adapters.md 6.5 for an admitted report of the launched process,
     /// with the binding rules of 5.2. Returns whether the report counts.
