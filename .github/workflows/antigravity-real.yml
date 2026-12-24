@@ -23,6 +23,7 @@ on:
       - crates/ade-core/src/agents/folder_trust.rs
       - crates/ade-core/src/agents/role_profile.rs
       - crates/ade-core/src/pty/lifecycle/roles.rs
+      - crates/ade-core/src/store/claude.rs
       - crates/ade-core/tests/antigravity_real.rs
       - crates/ade-core/tests/fixtures/real_client.rs
       - .github/workflows/antigravity-real.yml
