@@ -46,6 +46,7 @@ mod turn_end;
 mod waits;
 mod worktree_changes;
 mod worktree_cleanup;
+mod worktree_commits;
 
 const BOUND: Duration = Duration::from_secs(10);
 /// More than a start has; a core that repeats a step must not fill the log.

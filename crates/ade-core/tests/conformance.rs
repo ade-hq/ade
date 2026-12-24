@@ -564,6 +564,9 @@ fn response(example: &Example) -> Value {
         "worktrees.schema.json#/$defs/changes_response" => {
             round_trip::<worktrees::ChangesResponse>(example)
         }
+        "worktrees.schema.json#/$defs/commits_response" => {
+            round_trip::<worktrees::CommitsResponse>(example)
+        }
         "terminals.schema.json#/$defs/list_response" => {
             round_trip::<terminals::ListResponse>(example)
         }

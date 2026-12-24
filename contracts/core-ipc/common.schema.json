@@ -5834,6 +5834,21 @@
       "total": { "description": "All changed files, or null when there were too many to count.", "type": ["integer", "null"], "minimum": 0 },
       "truncated": { "type": "boolean" }
     } },
+    "worktree_commits_args": { "type": "object", "required": ["worktree_id"], "properties": { "worktree_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
+    "worktree_commits_result": { "type": "object", "required": ["worktree_id", "project_id", "branch", "head", "target", "base", "since", "includes_handed_in", "commits", "read_at", "files", "total", "truncated"], "properties": {
+      "worktree_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
+      "branch": { "type": ["string", "null"] },
+      "head": { "description": "The folder's last commit, or null before the first one.", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+      "target": { "description": "The branch that the project's tasks go to, with its remote when the folder itself is on that branch.", "type": "string", "minLength": 1, "maxLength": 512 },
+      "base": { "description": "The commit compared from. Null when there is no commit yet, and for the first commit of a history.", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+      "since": { "description": "What the base is (section 4.4.11), or null when there is no commit yet.", "enum": ["branch", "handed_in", "last_commit", null] },
+      "includes_handed_in": { "description": "Changes that were handed in already are among these, because another branch was merged in after the hand-in.", "type": "boolean" },
+      "commits": { "description": "From base to head, merges included.", "type": "integer", "minimum": 0 },
+      "read_at": { "$ref": "#/$defs/Timestamp" },
+      "files": { "type": "array", "maxItems": 128, "items": { "$ref": "#/$defs/WorktreeChange" } },
+      "total": { "description": "All changed files, or null when there were too many to count.", "type": ["integer", "null"], "minimum": 0 },
+      "truncated": { "type": "boolean" }
+    } },
     "task_events_args": { "type": "object", "required": ["task_id"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "before_n": { "type": "integer", "minimum": 1 }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }, "additionalProperties": false },
     "task_events_result": { "type": "object", "required": ["events", "next"], "properties": { "events": { "description": "Newest first.", "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskEvent" } }, "next": { "type": ["integer", "null"], "minimum": 1 } } },
     "task_report_args": { "type": "object", "required": ["report_id"], "properties": { "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },

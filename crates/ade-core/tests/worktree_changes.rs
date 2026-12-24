@@ -31,6 +31,10 @@ struct Client {
 
 impl Client {
     fn connect(platform: &Platform) -> Self {
+        Self::with(platform, &["worktree_changes"])
+    }
+
+    fn with(platform: &Platform, wanted: &[&str]) -> Self {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let stream = runtime
             .block_on(platform.ipc.connect(BOUND))
@@ -40,10 +44,12 @@ impl Client {
         let welcome = client.exchange(&json!({
             "t": "hello", "protocol": {"versions": [1]},
             "client": {"name": "changes-test", "version": "1"},
-            "features": ["worktree_changes"]
+            "features": wanted
         }));
         let features = welcome["features"].as_array().unwrap();
-        assert!(features.contains(&json!("worktree_changes")), "{welcome}");
+        for feature in wanted {
+            assert!(features.contains(&json!(feature)), "{welcome}");
+        }
         client
     }
 
@@ -1069,4 +1075,221 @@ fn a_task_folder_is_read_and_its_end_during_the_read_is_told() {
     assert_eq!(failure["code"], "conflict", "{failure}");
     assert_eq!(failure["details"], json!({"state": "missing"}));
     core.no_copy_is_left();
+}
+
+/// The commits that are not handed in yet (ADE-556, core-ipc.md 4.4.11). Where the comparison starts
+/// is in `src/git/tests/changes/commits.rs`; here the main folder shows its last commit.
+impl Core {
+    fn start_with_commits(files: &[(&str, &str)]) -> Option<Self> {
+        let mut core = Self::start(files)?;
+        core.client = core.another_with_commits();
+        Some(core)
+    }
+
+    fn another_with_commits(&self) -> Client {
+        let platform = native(&self.base, &self.suffix);
+        Client::with(&platform, &["worktree_changes", "worktree_commits"])
+    }
+
+    fn commit(&self) {
+        self.git(&["add", "--all", "--force"]);
+        self.git(&["commit", "-m", "work"]);
+    }
+
+    fn commits(&mut self) -> Value {
+        let args = json!({"worktree_id": self.main});
+        let answer = self.client.call("worktree.commits", args);
+        assert_eq!(answer["ok"], true, "{answer}");
+        answer["result"].clone()
+    }
+}
+
+#[test]
+fn the_last_commit_is_shown_as_git_has_it() {
+    let one = "one\n";
+    let files = [
+        ("binary.bin", "\0one\n"),
+        ("deleted.txt", one),
+        ("moved.txt", "a moved file\n"),
+        ("plain.txt", one),
+        ("run.txt", one),
+    ];
+    let Some(mut core) = Core::start_with_commits(&files) else {
+        return;
+    };
+    let base = core.git(&["rev-parse", "HEAD"]);
+    core.write("binary.bin", "\0two\n");
+    core.write("new/added.txt", "new\n");
+    core.write("plain.txt", "two\n");
+    fs::remove_file(core.repo.join("deleted.txt")).unwrap();
+    core.git(&["mv", "moved.txt", "renamed.txt"]);
+    let made = Command::new("chmod")
+        .arg("+x")
+        .arg(core.repo.join("run.txt"))
+        .status();
+    assert!(made.unwrap().success());
+    core.commit();
+    // Unsaved and new files are for the other answer.
+    core.write("plain.txt", "three\n");
+    core.write("unsaved.txt", one);
+
+    let commits = core.commits();
+    assert_eq!(
+        shown(&commits),
+        [
+            "modified binary.bin, binary",
+            "deleted deleted.txt\n@@ -1 +0,0 @@\n-one",
+            "added new/added.txt\n@@ -0,0 +1 @@\n+new",
+            "modified plain.txt\n@@ -1 +1 @@\n-one\n+two",
+            "renamed moved.txt -> renamed.txt",
+            "modified run.txt\nmode 100644 -> 100755",
+        ]
+    );
+    assert_eq!(commits["worktree_id"], core.main.as_str());
+    assert_eq!(commits["project_id"], core.project.as_str());
+    assert_eq!(commits["branch"], "main");
+    assert_eq!(commits["target"], "main");
+    assert_eq!(commits["head"], core.git(&["rev-parse", "HEAD"]).trim());
+    assert_eq!(commits["base"], base.trim());
+    assert_eq!(commits["since"], "last_commit");
+    assert_eq!(commits["includes_handed_in"], false);
+    assert_eq!(commits["commits"], 1);
+    assert_eq!(commits["total"], 6);
+    assert_eq!(commits["truncated"], false);
+    assert!(commits["read_at"].is_string(), "{commits}");
+}
+
+#[test]
+fn the_content_of_a_committed_file_with_a_key_name_stays_in_the_core() {
+    let mut known: Vec<_> = ["away", "changed", "gone"]
+        .iter()
+        .flat_map(|kind| KEY_NAMES.iter().map(move |name| format!("{kind}/{name}")))
+        .collect();
+    known.extend((0..KEY_NAMES.len()).map(|at| format!("come/plain-{at}.txt")));
+    let texts: Vec<_> = known
+        .iter()
+        .map(|path| format!("{SECRET} {path}\n"))
+        .collect();
+    let files: Vec<_> = known
+        .iter()
+        .map(String::as_str)
+        .zip(texts.iter().map(String::as_str))
+        .collect();
+    let Some(mut core) = Core::start_with_commits(&files) else {
+        return;
+    };
+    // Unlike the files that go, so Git does not take a new one for a renamed one.
+    let new = format!("{SECRET}\n{}", "a line of a new file\n".repeat(20));
+    for (at, name) in KEY_NAMES.iter().enumerate() {
+        core.write(&format!("changed/{name}"), format!("{SECRET} now\n"));
+        fs::remove_file(core.repo.join("gone").join(name)).unwrap();
+        // Out of a key's name and into one.
+        core.git(&[
+            "mv",
+            &format!("away/{name}"),
+            &format!("away/plain-{at}.txt"),
+        ]);
+        let key = format!("come/{name}");
+        fs::create_dir_all(core.repo.join(&key).parent().unwrap()).unwrap();
+        core.git(&["mv", &format!("come/plain-{at}.txt"), &key]);
+        core.write(&format!("new/{name}"), &new);
+    }
+    core.write("new/open.txt", "open\n");
+    core.commit();
+
+    let commits = core.commits();
+    assert!(!commits.to_string().contains(SECRET), "{commits}");
+    let mut rows = shown(&commits);
+    let mut expected: Vec<_> = KEY_NAMES
+        .iter()
+        .enumerate()
+        .flat_map(|(at, name)| {
+            [
+                format!("modified changed/{name}, key_name"),
+                format!("deleted gone/{name}, key_name"),
+                format!("renamed away/{name} -> away/plain-{at}.txt, key_name"),
+                format!("renamed come/plain-{at}.txt -> come/{name}, key_name"),
+                format!("added new/{name}, key_name"),
+            ]
+        })
+        .collect();
+    expected.push("added new/open.txt\n@@ -0,0 +1 @@\n+open".into());
+    rows.sort();
+    expected.sort();
+    assert_eq!(rows, expected);
+    assert_eq!(commits["total"], expected.len());
+    assert_eq!(commits["truncated"], false);
+    assert_eq!(leaks(&core), [] as [PathBuf; 0]);
+}
+
+#[test]
+fn reading_the_commits_changes_nothing_in_the_folder_and_in_git() {
+    let Some(mut core) = Core::start_with_commits(&[("a.txt", "one\n")]) else {
+        return;
+    };
+    core.write("a.txt", "two\n");
+    core.commit();
+    core.write("a.txt", "three\n");
+    core.write("new.txt", "new\n");
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    touch(&core.repo.join("a.txt"), hour_ago);
+    // The agent's own Git is at work the second time.
+    for busy in [false, true] {
+        if busy {
+            core.write(".git/index.lock", "");
+        }
+        let before = entries(&core.repo);
+        let commits = core.commits();
+        assert_eq!(shown(&commits), ["modified a.txt\n@@ -1 +1 @@\n-one\n+two"]);
+        let after = entries(&core.repo);
+        let touched = changed(&before, &after, |(path, ..)| path);
+        assert_eq!(touched, [] as [PathBuf; 0]);
+        assert!(!core.copies().exists(), "the index was copied");
+    }
+}
+
+#[test]
+fn the_commits_wait_for_the_folder_and_count_among_the_four_reads() {
+    let Some(mut core) = Core::start_with_commits(&[("a.txt", "one\n")]) else {
+        return;
+    };
+    core.write("a.txt", "two\n");
+    core.commit();
+    let began = core.home.join("began");
+    core.after("diff", &format!("touch '{}'\nsleep 60\n", began.display()));
+    let clients: Vec<_> = (0..4).map(|_| core.another_with_commits()).collect();
+    let main = core.main.clone();
+    thread::scope(|scope| {
+        let slow = scope.spawn(|| core.client.failure(&main));
+        let deadline = Instant::now() + BOUND;
+        while !began.exists() {
+            assert!(Instant::now() < deadline, "Git did not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let args = json!({"worktree_id": main});
+        let waiting: Vec<_> = clients
+            .into_iter()
+            .map(|mut client| {
+                let args = args.clone();
+                scope.spawn(move || client.call("worktree.commits", args)["error"].clone())
+            })
+            .collect();
+        let mut refused = 0;
+        for answer in waiting {
+            let failure = answer.join().unwrap();
+            if failure["code"] == "too_many_requests" {
+                refused += 1;
+                continue;
+            }
+            assert_eq!(failure["code"], "timeout", "{failure}");
+            let details = json!({"what": "repo_queue", "after_ms": 5000});
+            assert_eq!(failure["details"], details);
+        }
+        assert_eq!(refused, 1);
+        assert_eq!(slow.join().unwrap()["code"], "timeout");
+    });
+    assert_eq!(
+        shown(&core.commits()),
+        ["modified a.txt\n@@ -1 +1 @@\n-one\n+two"]
+    );
 }

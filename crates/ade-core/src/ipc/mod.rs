@@ -324,6 +324,7 @@ pub(crate) const PHONE_OPS: &[&str] = &[
     "worktree.cleanup.plan",
     "worktree.cleanup.log",
     "worktree.changes",
+    "worktree.commits",
     "terminal.list",
     "terminal.create",
     "terminal.attach",
@@ -370,6 +371,7 @@ struct Features {
     owner_pages: bool,
     worktree_cleanup: bool,
     worktree_changes: bool,
+    worktree_commits: bool,
 }
 
 impl Features {
@@ -396,6 +398,7 @@ impl Features {
             owner_pages: has("owner_pages"),
             worktree_cleanup: has(crate::wire::worktrees::CLEANUP_FEATURE),
             worktree_changes: has(crate::wire::worktrees::CHANGES_FEATURE),
+            worktree_commits: has(crate::wire::worktrees::COMMITS_FEATURE),
         }
     }
 }
@@ -420,6 +423,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         owner_pages,
         worktree_cleanup,
         worktree_changes,
+        worktree_commits,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -467,6 +471,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             .filter(|op| project_run || !crate::wire::project_run::OPS.contains(op))
             .filter(|op| worktree_cleanup || !crate::wire::worktrees::CLEANUP_OPS.contains(op))
             .filter(|op| worktree_changes || **op != crate::wire::worktrees::CHANGES_OP)
+            .filter(|op| worktree_commits || **op != crate::wire::worktrees::COMMITS_OP)
             .chain(
                 (owner_pages && principal.kind == PrincipalKind::Phone)
                     .then_some(dispatch::owner_pages::PHONE_OPS)
@@ -544,6 +549,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let project_run = requested.project_run;
     let worktree_cleanup = requested.worktree_cleanup && extension_caller;
     let worktree_changes = requested.worktree_changes && extension_caller;
+    let worktree_commits = requested.worktree_commits && extension_caller;
     let control = requested.control
         && agents
         && accounts
@@ -587,6 +593,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(project_run.then(|| crate::wire::project_run::FEATURE.to_owned()))
             .chain(worktree_cleanup.then(|| crate::wire::worktrees::CLEANUP_FEATURE.to_owned()))
             .chain(worktree_changes.then(|| crate::wire::worktrees::CHANGES_FEATURE.to_owned()))
+            .chain(worktree_commits.then(|| crate::wire::worktrees::COMMITS_FEATURE.to_owned()))
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
@@ -611,6 +618,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 owner_pages,
                 worktree_cleanup,
                 worktree_changes,
+                worktree_commits,
             },
         ),
         session: None,

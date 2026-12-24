@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ade.invalid/core-ipc/v1/worktrees.schema.json",
   "title": "ADE core IPC v1: worktrees family",
-  "description": "worktree.list, worktree.create, worktree.remove (section 4.4), and with feature worktree_cleanup worktree.pin and worktree.cleanup.plan (section 4.4.9), and with feature worktree_changes worktree.changes (section 4.4.10).",
+  "description": "worktree.list, worktree.create, worktree.remove (section 4.4), and with feature worktree_cleanup worktree.pin and worktree.cleanup.plan (section 4.4.9), and with feature worktree_changes worktree.changes (section 4.4.10), and with feature worktree_commits worktree.commits (section 4.4.11).",
   "$defs": {
     "list_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
@@ -438,6 +438,19 @@
     "changes_response": {
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": { "result": { "$ref": "common.schema.json#/$defs/worktree_changes_result" } }
+    },
+    "commits_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "worktree.commits" },
+        "args": { "$ref": "common.schema.json#/$defs/worktree_commits_args" },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "commits_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "common.schema.json#/$defs/worktree_commits_result" } }
     }
   }
 }

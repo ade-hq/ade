@@ -480,6 +480,7 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `worktree.cleanup.plan` | worktrees | read | project | none needed | `cleanup_plan_request` / `cleanup_plan_response` |
 | `worktree.cleanup.log` | worktrees | read | project | none needed | `cleanup_log_request` / `cleanup_log_response` |
 | `worktree.changes` | worktrees | read | worktree | none needed | `changes_request` / `changes_response` |
+| `worktree.commits` | worktrees | read | worktree | none needed | `commits_request` / `commits_response` |
 | `terminal.list` | terminals | read | project or none | none needed | `list_request` / `list_response` |
 | `terminal.create` | terminals | write | project, worktree or none | `op_id` | `create_request` / `create_response` |
 | `terminal.attach` | terminals | read | terminal | connection | `attach_request` / `attach_response` |
@@ -953,7 +954,7 @@ Feature `worktree_commits` (2.7), operation `worktree.commits`, a read. It shows
 | --- | --- | --- |
 | The target branch, twice: the local `refs/heads/<branch>` and `refs/remotes/<remote>/<branch>` as last fetched | `target` of the project's task policy (tasks.md 5.6). When none is stored, the defaults of that table, which this read does not store. The local ref is left out when the folder has this branch checked out. | a team branches from `origin/main` and nobody updates the local one; a lead merges locally and pushes later |
 | The commit the folder was made from | `base_commit` of the row (4.4) | a folder made from an integration branch that is not in the target yet: its commits are other people's |
-| What was handed in from this folder | `head` of the tasks that name the folder, open or closed, the newest 32 | an agent fixes what a review found; a squash merge, after which the branch's own commits never get into the target |
+| What was handed in from this folder | `head` of the tasks that name the folder, open or closed, the 32 that changed last | an agent fixes what a review found; a squash merge, after which the branch's own commits never get into the target |
 | What the folder's work builds on | `head` of the task in `stacked_on` of an open task that names the folder | a second task starts on the branch of the first |
 
 A ref that does not exist is no point, and neither is a commit that Git no longer has (`git rev-list --no-walk --ignore-missing` leaves it out). The answer of `merge-base` decides:

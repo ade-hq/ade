@@ -361,6 +361,11 @@ export type Wire = {
       result: Common_worktree_changes_result;
       idempotent: false;
     };
+    "worktree.commits": {
+      args: Common_worktree_commits_args;
+      result: Common_worktree_commits_result;
+      idempotent: false;
+    };
     "terminal.list": {
       args: {
         project_id?: Common_Uuid7;
@@ -2052,6 +2057,26 @@ export type Common_worktree_changes_result = {
   branch: string | null;
   head: Common_CommitId | null;
   merging: boolean;
+  read_at: Common_Timestamp;
+  files: Common_WorktreeChange[];
+  total: number | null;
+  truncated: boolean;
+};
+
+export type Common_worktree_commits_args = {
+  worktree_id: Common_Uuid7;
+};
+
+export type Common_worktree_commits_result = {
+  worktree_id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  branch: string | null;
+  head: Common_CommitId | null;
+  target: string;
+  base: Common_CommitId | null;
+  since: "branch" | "handed_in" | "last_commit" | null;
+  includes_handed_in: boolean;
+  commits: number;
   read_at: Common_Timestamp;
   files: Common_WorktreeChange[];
   total: number | null;
