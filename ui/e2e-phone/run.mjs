@@ -6,6 +6,7 @@ import { stat, writeFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { startSlowLink } from "./slow-link.mjs";
 import { startRealCore } from "./core.mjs";
 
 const [fixtureBinary, project, build, coreBinary, suite] =
@@ -18,6 +19,7 @@ const suites = [
   "size-owner",
   "control",
   "owner-pages",
+  "return",
 ];
 if (
   !fixtureBinary ||
@@ -26,7 +28,7 @@ if (
   (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|return]]",
   );
 
 const site = resolve(".tmp/phone-site");
@@ -41,6 +43,8 @@ const contentTypes = {
 };
 
 let core;
+/** ADE-658: the relay again, behind a named round trip. */
+let slow;
 const server = createServer(async (request, response) => {
   try {
     const pathname = decodeURIComponent(
@@ -159,6 +163,17 @@ const server = createServer(async (request, response) => {
       response.end(JSON.stringify(result));
       return;
     }
+    if (
+      request.method === "POST" &&
+      pathname === "/_phone-e2e/network" &&
+      slow
+    ) {
+      slow.setRoundTrip(
+        Number(new URL(request.url, "http://localhost").searchParams.get("ms")),
+      );
+      response.writeHead(204).end();
+      return;
+    }
     // ADE-72: the core's trace of the sizes it gave a terminal's PTY.
     if (
       request.method === "POST" &&
@@ -245,13 +260,18 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
+  if (suite === "return") slow = await startSlowLink(relay);
   if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
       accounts:
         suite === "accounts" ||
         suite === "single-agent" ||
+        suite === "return" ||
         suite === "owner-pages",
-      claudeAccount: suite === "single-agent" || suite === "owner-pages",
+      claudeAccount:
+        suite === "single-agent" ||
+        suite === "return" ||
+        suite === "owner-pages",
       control: suite === "control" || suite === "owner-pages",
       ownerPages: suite === "owner-pages",
     });
@@ -266,6 +286,7 @@ try {
         home: core.home,
         realCore: true,
         ...(suite ? { suite } : {}),
+        ...(slow ? { slowRelay: slow.origin } : {}),
       }
     : { endpoint, secret };
   await writeFile(input, JSON.stringify({ origin, relay, build, ...pairing }), {
@@ -290,6 +311,7 @@ try {
   ready.close();
   fixture.kill();
   server.close();
+  slow?.close();
   await core?.close();
   await rm(input, { force: true });
 }
