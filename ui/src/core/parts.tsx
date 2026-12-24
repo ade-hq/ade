@@ -49,8 +49,9 @@ export function useCut(): () => boolean {
 /**
  * No core answers (ADE-549): what runs and who does what is unknown. That holds
  * too while a page that was connected connects anew without a cause, as a
- * phone's page does when it comes back from the background (ADE-651). Before
- * the first snapshot nothing is shown that could be old, and nobody is away.
+ * phone's page does when it comes back from the background (ADE-651), once the
+ * values read last no longer stand (ADE-658, `terminalClient`). Before the
+ * first snapshot nothing is shown that could be old, and nobody is away.
  */
 export function useAway(): () => boolean {
   const core = useCore();
@@ -59,7 +60,8 @@ export function useAway(): () => boolean {
     cut() ||
     Boolean(
       core?.connection().state === "connecting" &&
-      core.cachedProjects() !== null,
+      core.cachedProjects() !== null &&
+      !core.terminalClient(),
     );
 }
 

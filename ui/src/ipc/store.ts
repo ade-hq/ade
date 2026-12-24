@@ -92,8 +92,6 @@ export function createCoreStore(
   const [creations, setCreations] = createSignal<
     readonly Common_ProjectCreation[]
   >([]);
-  // Whether the live subscription carries the accounts topic.
-  const [accountsLive, setAccountsLive] = createSignal(false);
   // control.md 5.3, 3.4, 4.1: the topic has no snapshot, so the lists come
   // from reads after each subscription and the events keep them.
   const [approvals, setApprovals] = createSignal<
@@ -108,8 +106,6 @@ export function createCoreStore(
   >([]);
   const [roles, setRoles] = createSignal<readonly Common_AdapterRole[]>([]);
   const [rolesReady, setRolesReady] = createSignal(false);
-  // Whether the live subscription carries the control and roles topics.
-  const [controlLive, setControlLive] = createSignal(false);
   const [clientVersions, setClientVersions] = createSignal<
     ReadonlyMap<string, EventData<"account.client_version.updated">>
   >(new Map());
@@ -392,8 +388,6 @@ export function createCoreStore(
         unsubscribe(subscription.client, subscription.sub);
     }
     setStatus("offline");
-    setAccountsLive(false);
-    setControlLive(false);
   }
 
   async function subscribe(
@@ -440,8 +434,6 @@ export function createCoreStore(
           cursor = resume ?? result.cursor;
           subscription.sub = result.sub;
           if (!resume && result.snapshot) load(result.snapshot);
-          setAccountsLive(withAccounts);
-          setControlLive(withControl);
           setStatus("live");
           if (synced) {
             setDialogueResync((count) => count + 1);
@@ -534,7 +526,6 @@ export function createCoreStore(
         return [...merged.values()];
       });
     },
-    accountsLive,
     approvals,
     approvalsRead,
     /** Reads the approvals again on the live subscription, after a refusal. */
@@ -551,7 +542,6 @@ export function createCoreStore(
     roles,
     rolesReady,
     rememberRole,
-    controlLive,
     clientVersions,
     installs,
     installsEpoch,

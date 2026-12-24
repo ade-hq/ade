@@ -182,7 +182,9 @@ export function createWaiting(source: ProjectsSource) {
     createEffect(
       () => ({ client: core.terminalClient(), projects: known() }),
       ({ client, projects }) => {
-        if (client !== connection) closeAll();
+        // The next connection reads anew, and the rows stand until it has.
+        const before = client === connection ? undefined : open;
+        if (before) closeAll();
         connection = client;
         const next: typeof open = new Map();
         for (const { id, single } of client ? projects : []) {
@@ -198,10 +200,17 @@ export function createWaiting(source: ProjectsSource) {
             // One agent has no role mail and no merge approval (tasks.md 1).
             tasks: offersTasks(client) && !single,
           };
+          const known = before?.get(id);
           if (offers.proposals || offers.tasks)
             next.set(id, {
               single,
-              reads: openProjectReads(client, id, offers, queues),
+              reads: openProjectReads(
+                client,
+                id,
+                offers,
+                queues,
+                known?.single === single ? known.reads : undefined,
+              ),
             });
         }
         closeAll();

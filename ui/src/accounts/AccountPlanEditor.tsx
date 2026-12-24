@@ -8,6 +8,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { AccountActions, CoreActions } from "../data/projects-source";
+import { notConnected } from "../data/start-reason";
 import { createAction, ErrorMessage } from "../core/parts";
 import { ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
@@ -122,6 +123,7 @@ export function AccountPlanEditor(props: {
       saved(),
       props.actions.list(),
       props.core.liveRoles?.(projectId() ?? ""),
+      props.core.terminalClient(),
     ],
   });
   const limits = () => preview.result()?.limits ?? saved()?.limits ?? [];
@@ -139,6 +141,8 @@ export function AccountPlanEditor(props: {
         project ? props.actions.projectRevision(project) : undefined,
         project ? props.actions.list() : undefined,
         reload(),
+        // Each connection reads the plan anew.
+        props.core.terminalClient(),
       ] as const;
     },
     ([project]) => {
@@ -152,7 +156,7 @@ export function AccountPlanEditor(props: {
             );
         },
         (error: unknown) => {
-          if (active) setLoadError(() => error);
+          if (active && !notConnected(error)) setLoadError(() => error);
         },
       );
       return () => {

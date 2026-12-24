@@ -56,7 +56,7 @@ function NewProjectDialog(props: { core: CoreActions }) {
         type="button"
         class="primary"
         data-new-project=""
-        disabled={props.core.connection().state !== "live"}
+        disabled={!props.core.terminalClient()}
         onClick={show}
       >
         <PlusIcon />
