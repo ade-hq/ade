@@ -30,8 +30,9 @@ test(
     ]);
     await seen.click();
     await expect(kind).toHaveCount(0);
-    expect(await controlRequests(page)).toEqual([
-      { op: "task.not_done.seen", args: { task_id: mergedTask } },
-    ]);
+    // The page reads the approvals and the sessions by itself.
+    expect(
+      (await controlRequests(page)).filter(({ op }) => !op.endsWith(".list")),
+    ).toEqual([{ op: "task.not_done.seen", args: { task_id: mergedTask } }]);
   },
 );

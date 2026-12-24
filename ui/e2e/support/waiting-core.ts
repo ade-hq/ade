@@ -407,6 +407,14 @@ export const partsLeftOut = () => {
       status: "closed",
       outcome: "merged",
       holder: null,
+      board: {
+        status: "done",
+        position: 1024,
+        assignees: [],
+        labels: [],
+        sprint_id: null,
+        archived_at: null,
+      },
       not_done: {
         items: [
           "Выгрузка найденного в таблицу: нужен доступ к хранилищу файлов, а его дают отдельно",
