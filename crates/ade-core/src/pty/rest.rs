@@ -79,7 +79,6 @@ pub(super) fn antigravity_stands(adapter: &Generation, writer: &Writer) -> bool 
         .turn
         .reported_end()
         .is_some_and(|end| writer.entered().is_none_or(|at| at < end))
-        && !writer.line_stands()
 }
 
 /// The refusal of a stop that waited for the agent to stand. It names the draft when that alone

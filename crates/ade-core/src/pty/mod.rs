@@ -686,6 +686,7 @@ impl Manager {
         }
         // Antigravity never confirms idle, so its `Stop` is the moment to look (accounts.md 4.4).
         let ended = state.binding.client == AccountClient::Antigravity
+            && false
             && before.turn.reported_end().is_none()
             && state.turn.reported_end().is_some();
         if ended
