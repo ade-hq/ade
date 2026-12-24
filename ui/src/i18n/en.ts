@@ -2208,6 +2208,8 @@ export const en = {
       },
     },
     inputError: "The terminal rejected input or a resize.",
+    /** ADE-722: a phone's keys under a question; all three for screen readers. */
+    keys: { title: "Keys", up: "Up arrow", down: "Down arrow" },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Text ${percent}%`,

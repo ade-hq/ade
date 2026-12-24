@@ -3,7 +3,7 @@
 // moved on. The core holds each start's reply, so a case acts in between.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
   ago,
@@ -681,4 +681,105 @@ test.describe("on a phone", () => {
     await screen(page).tap({ position: under });
     await expect(input(page)).toBeFocused();
   });
+});
+
+// ADE-722: a phone answers an agent's question without its keyboard.
+test.describe("the keys under a question on a phone", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test(
+    "a press sends one key and takes no focus",
+    // WebKit: touch and focus decide here, and it is the iPhone's engine.
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      const works: Common_Terminal = {
+        ...role,
+        size: { cols: 38, rows: 33 },
+        agent: { ...role.agent!, state: "running" },
+      };
+      const asks: Common_Terminal = {
+        ...works,
+        agent: { ...role.agent!, state: "waiting_approval" },
+        waits: { id: "permission:1", reason: "permission", since: ago(1) },
+      };
+      const question = [
+        "─".repeat(38),
+        " Bash command",
+        "",
+        "   git push origin main",
+        "   Push the branch",
+        "",
+        " Run this command?",
+        " ❯ 1. Yes",
+        "   2. Yes, and allow git push in this",
+        "      project from now on",
+        "   3. No, and say what to do instead",
+        "      (esc)",
+      ];
+      await addCoreBridge(page, bridge, {
+        project: teamProject,
+        terminals: [works],
+        created: claude,
+        roles,
+        accounts,
+        epoch,
+        // The question stands on the last rows, as a client draws it.
+        output: `\x1b[?25l● The tests pass. I will push now.\x1b[22;1H${question.join("\r\n")}`,
+      });
+      await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+      await shown(page, works);
+      const keys = page.getByRole("group", { name: "Клавиши", exact: true });
+      await expect(keys).toHaveCount(0);
+
+      // The person reads the terminal's end as the question comes.
+      await screen(page).evaluate((field) =>
+        field.scrollIntoView({ block: "end" }),
+      );
+      const before = (await screen(page).boundingBox())!;
+      await publish(page, asks);
+      await expect(keys).toBeInViewport({ ratio: 1 });
+      const field = (await screen(page).boundingBox())!;
+      expect(field.height, "the agent's window keeps its size").toBe(
+        before.height,
+      );
+      expect(
+        (await keys.boundingBox())!.y,
+        "nothing of the terminal is covered",
+      ).toBeGreaterThanOrEqual(field.y + field.height);
+      for (const text of ["Bash command", "(esc)"])
+        await expect(
+          page.locator(".xterm-rows > div").filter({ hasText: text }),
+        ).toBeInViewport({ ratio: 1 });
+      const targets = await keys.getByRole("button").evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { top, width, height } = button.getBoundingClientRect();
+          return { top, side: Math.min(width, height) };
+        }),
+      );
+      expect(targets).toHaveLength(8);
+      expect(new Set(targets.map(({ top }) => top)).size, "one line").toBe(1);
+      expect(
+        Math.min(...targets.map(({ side }) => side)),
+        "a finger's target",
+      ).toBeGreaterThanOrEqual(44);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await shot(page, {
+        path: info.outputPath("ade-722-question-ru-390.png"),
+        animations: "disabled",
+      });
+
+      await keys.getByRole("button", { name: "1", exact: true }).tap();
+      await expect.poll(() => sent(page, asks)).toBe("1");
+      // A phone's keyboard comes only with the focus in a text field.
+      await expect(input(page)).not.toBeFocused();
+
+      await publish(page, works);
+      await expect(keys).toHaveCount(0);
+      expect(await sent(page, asks)).toBe("1");
+    },
+  );
 });

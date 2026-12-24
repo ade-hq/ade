@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { KeyLike } from "../actions/keys";
-import { terminalKey } from "./keys";
+import type { Common_Waits } from "../ipc/wire.generated";
+import {
+  asksInTerminal,
+  questionKeyData,
+  questionKeys,
+  terminalKey,
+} from "./keys";
 
 /** «ctrl+shift» with the key, the physical letter and the engine's key code. */
 function press(
@@ -101,5 +107,39 @@ describe("the clipboard keys", () => {
         kind: "copy",
       });
     }
+  });
+});
+
+describe("the keys under an agent's question (ADE-722)", () => {
+  it("send what the keyboard's own keys send", () => {
+    const sent = (applicationCursor: boolean) =>
+      questionKeys.map((key) => questionKeyData(key, applicationCursor));
+    const before = ["1", "2", "3", "4", "\x1b"];
+    expect(sent(false)).toEqual([...before, "\x1b[A", "\x1b[B", "\r"]);
+    // A program that asked for application cursor keys (DECCKM).
+    expect(sent(true)).toEqual([...before, "\x1bOA", "\x1bOB", "\r"]);
+  });
+
+  it("stand only while the client asks in its terminal", () => {
+    const stands: Record<Common_Waits["reason"], boolean> = {
+      permission: true,
+      question: true,
+      hooks_question: true,
+      limit: false,
+      move_blocked: false,
+      start_unconfirmed: false,
+      resumed_idle: false,
+      limit_reset: false,
+    };
+    for (const [reason, stand] of Object.entries(stands))
+      expect(
+        asksInTerminal({
+          id: "wait",
+          reason: reason as Common_Waits["reason"],
+          since: "2026-12-25T09:00:00.000Z",
+        }),
+        reason,
+      ).toBe(stand);
+    expect(asksInTerminal(undefined)).toBe(false);
   });
 });

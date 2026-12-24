@@ -2204,6 +2204,8 @@ export const ru: typeof en = {
       },
     },
     inputError: "Терминал не принял ввод или изменение размера.",
+    /** ADE-722: a phone's keys under a question; all three for screen readers. */
+    keys: { title: "Клавиши", up: "Стрелка вверх", down: "Стрелка вниз" },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Текст ${percent}\u00a0%`,

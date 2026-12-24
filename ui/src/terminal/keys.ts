@@ -3,6 +3,7 @@
 // that is not Latin, so in a Russian layout Ctrl+C sent nothing.
 import { keyLetter, type KeyLike } from "../actions/keys";
 import type { Platform } from "../actions/types";
+import type { Common_Waits } from "../ipc/wire.generated";
 import type { SizeKey } from "./size";
 
 export type TerminalKey =
@@ -82,4 +83,48 @@ export function sizeKey(
   return event.key === "0" || (event.code === "Digit0" && !event.shiftKey)
     ? "usual"
     : undefined;
+}
+
+/** ADE-722: the keys a phone shows under an agent's question, in their order. */
+export const questionKeys = [
+  "1",
+  "2",
+  "3",
+  "4",
+  "Esc",
+  "↑",
+  "↓",
+  "Enter",
+] as const;
+export type QuestionKey = (typeof questionKeys)[number];
+
+/** What xterm sends for the key; an arrow follows the program's cursor mode. */
+export function questionKeyData(
+  key: QuestionKey,
+  applicationCursor: boolean,
+): string {
+  const arrow = applicationCursor ? "\x1bO" : "\x1b[";
+  switch (key) {
+    case "Esc":
+      return "\x1b";
+    case "Enter":
+      return "\r";
+    case "↑":
+      return `${arrow}A`;
+    case "↓":
+      return `${arrow}B`;
+    default:
+      return key;
+  }
+}
+
+const askedInTerminal: ReadonlySet<Common_Waits["reason"]> = new Set([
+  "permission",
+  "question",
+  "hooks_question",
+] as const);
+
+/** The client itself asks in its terminal, so a key there can answer it. */
+export function asksInTerminal(waits: Common_Waits | undefined): boolean {
+  return waits !== undefined && askedInTerminal.has(waits.reason);
 }

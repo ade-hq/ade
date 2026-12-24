@@ -234,6 +234,32 @@
   outline-offset: 2px;
 }
 
+/* ADE-722: the keys under an agent's question, only on a phone's touch screen.
+   There the screen's height comes from the window and the page scrolls, so the
+   row takes room under it and the agent's window keeps its size. The targets
+   touch each other, as on a phone's keyboard: all eight fit in one line. */
+.terminal-keys {
+  display: none;
+}
+
+@media (pointer: coarse) and (max-width: 43.99rem) {
+  .terminal-keys {
+    display: flex;
+    scroll-margin-block-end: calc(
+      env(safe-area-inset-bottom, 0px) + var(--space-2)
+    );
+  }
+
+  .terminal-keys > button {
+    flex: 1 1 var(--touch-target);
+    min-inline-size: 0;
+    padding-inline: 0;
+    border: 2px solid transparent;
+    background: var(--surface-raised);
+    background-clip: padding-box;
+  }
+}
+
 .terminal-error {
   color: var(--danger);
 }
