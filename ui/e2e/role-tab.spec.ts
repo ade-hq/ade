@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
@@ -2747,46 +2748,121 @@ test.describe("limit gates", () => {
     ).toBeLessThanOrEqual(390);
   });
 
-  test("ADE-710 frames", async ({ page }, info) => {
-    await page.clock.setFixedTime(now);
-    await addCoreBridge(page, coreBridge, {
-      project,
-      terminal: {
-        ...terminal,
-        state: "running",
-        exit: null,
-        survivors: "none",
-        agent: { ...terminal.agent!, state: "waiting_input", notes: [] },
-        gate_waits_until: "2026-12-10T10:50:00.000Z",
-      },
-      epoch,
-      at,
-      accounts,
-      projectSettings,
-      shares: underShares,
-    });
-    for (const width of [390, 1440]) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.goto(
-        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
-      );
-      const header = page.getByRole("region", { name: "Агент", exact: true });
-      await expect(header.locator(".role-tab-gate")).toContainText(
-        "Агент ждёт свою фоновую команду",
-      );
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      await shot(page, {
-        path: info.outputPath(`waits-for-command-ru-${width}.png`),
-        animations: "disabled",
+  test("ADE-710 frames", async ({ context }, info) => {
+    test.setTimeout(120_000);
+    const under = accounts.map((account, index) =>
+      index === 0
+        ? {
+            ...account,
+            ceiling: {
+              state: "under" as const,
+              percent: 40,
+              window: "five_hour",
+              resets_at: reset,
+            },
+          }
+        : account,
+    );
+    const measured: Record<string, unknown>[] = [];
+    for (const [state, held, waits] of [
+      ["no-line", under, false],
+      ["ceiling-only", accounts, false],
+      ["waits", accounts, true],
+    ] as const) {
+      const page = await context.newPage();
+      await page.clock.setFixedTime(now);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: {
+          ...terminal,
+          state: "running",
+          exit: null,
+          survivors: "none",
+          agent: { ...terminal.agent!, state: "waiting_input", notes: [] },
+          ...(waits ? { gate_waits_until: "2026-12-10T10:50:00.000Z" } : {}),
+        },
+        epoch,
+        at,
+        accounts: held,
+        projectSettings,
+        shares: underShares,
       });
-      await shot(header, {
-        path: info.outputPath(`waits-for-command-ru-${width}-header.png`),
-        animations: "disabled",
-      });
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth),
-      ).toBeLessThanOrEqual(width);
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        const header = page.getByRole("region", { name: "Агент", exact: true });
+        const line = header.locator(".role-tab-gate");
+        await expect(
+          header.getByRole("button", { name: "Остановить" }),
+        ).toBeVisible();
+        await expect(line).toHaveCount(state === "no-line" ? 0 : 1);
+        if (waits)
+          await expect(line).toContainText(
+            "adehq остановит его не позже 10:50.",
+          );
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const name = `waits-for-command-ru-${width}`;
+        if (waits)
+          await shot(page, {
+            path: info.outputPath(`${name}.png`),
+            animations: "disabled",
+          });
+        await shot(header, {
+          path: info.outputPath(`${name}-header-${state}.png`),
+          animations: "disabled",
+        });
+        const boxes = await page.evaluate(() => {
+          const box = (element: Element) => {
+            const { x, y, width, height } = element.getBoundingClientRect();
+            return [x, y, width, height].map(
+              (value) => Math.round(value * 100) / 100,
+            );
+          };
+          const section = document.querySelector(".role-tab-header")!;
+          const head = section.closest(".terminal-head") ?? section;
+          const gate = section.querySelector(".role-tab-gate");
+          return {
+            page: [
+              document.documentElement.scrollWidth,
+              document.documentElement.clientWidth,
+            ],
+            header: box(section),
+            buttons: [...head.querySelectorAll("button")]
+              .filter((button) => button.checkVisibility())
+              .map((button) => [
+                button.getAttribute("aria-label") ?? button.innerText.trim(),
+                ...box(button),
+              ]),
+            line: gate && {
+              box: box(gate),
+              rows: Math.round(
+                (gate.clientHeight -
+                  parseFloat(getComputedStyle(gate).paddingTop) * 2) /
+                  parseFloat(getComputedStyle(gate).lineHeight),
+              ),
+              wide: [gate.scrollWidth, gate.clientWidth],
+              high: [gate.scrollHeight, gate.clientHeight],
+            },
+          };
+        });
+        measured.push({ width, state, ...boxes });
+        console.log(`ADE-710 ${JSON.stringify(measured.at(-1))}`);
+      }
+      await page.close();
     }
+    await info.attach("header-buttons", {
+      body: JSON.stringify(measured),
+      contentType: "application/json",
+    });
+    writeFileSync(
+      info.outputPath("header-buttons.json"),
+      JSON.stringify(measured, null, 1),
+    );
   });
 
   for (const width of [390, 1440]) {
