@@ -410,8 +410,6 @@ pub enum Change<'a> {
     },
     PutWorktree(&'a WorktreeRecord),
     RemoveWorktree(&'a str),
-    /// Nothing is left that a finished Git step could still change, so its flag goes (§4.4.5).
-    ClearGitSurvivors(Uuid),
     PutTerminal(&'a TerminalRecord),
     SetTerminalAccounts(&'a str, &'a [crate::wire::accounts::AccountBinding]),
     PutGeneration(&'a GenerationRecord),

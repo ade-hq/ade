@@ -114,8 +114,7 @@ impl Store {
     }
 
     /// The finished removals of a project's folders, newest first, after the one that `before`
-    /// names. What the last check refused deleted nothing and is no removal, and neither is the end
-    /// of a row that never had a folder.
+    /// names. What the last check refused deleted nothing and is no removal.
     pub(crate) fn removals(
         &self,
         project: &str,
@@ -129,7 +128,6 @@ impl Store {
                 "SELECT * FROM operations
                  WHERE op = 'worktree.remove' AND finished_at > ?1
                    AND json_extract(scope, '$.project_id') = ?2
-                   AND json_extract(plan, '$.kind') IS NOT 'forget'
                    AND (state = 'succeeded'
                         OR json_extract(error, '$.code') NOT IN {REFUSED_LAST})
                    AND (?3 IS NULL OR (finished_at, op_id) <

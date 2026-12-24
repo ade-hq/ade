@@ -387,13 +387,6 @@ pub(super) fn apply_changes(
             Change::RemoveWorktree(id) => {
                 connection.execute("DELETE FROM worktrees WHERE id = ?1", [id])?;
             }
-            Change::ClearGitSurvivors(op_id) => {
-                connection.execute(
-                    "UPDATE operations SET survivors = 'none'
-                     WHERE op_id = ?1 AND state <> 'running'",
-                    [op_id.to_string()],
-                )?;
-            }
             Change::PutTerminal(record) => put_terminal(connection, record)?,
             Change::SetTerminalAccounts(terminal, bindings) => {
                 super::accounts::set_terminal_accounts(connection, terminal, bindings)?;

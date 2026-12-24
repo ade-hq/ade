@@ -1,25 +1,23 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
 
 use ade_platform::{BootId, ProcessSupervisor, RecordedTree};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::store::{Change, Completion, OperationRecord, ProjectRecord, UnitKind, WorktreeRecord};
+use crate::store::{Change, OperationRecord, ProjectRecord, UnitKind, WorktreeRecord};
 use crate::wire::JsonObject;
 use crate::wire::terminals::Survivors;
 use crate::wire::worktrees::{Holder, State};
 
-use super::create::{owns_creation_lock, path_exists, settle_create};
+use super::create::{owns_creation_lock, settle_create};
 use super::operation::{
     Effect, Pending, UNLOCK_OPERATION, UnlockPlan, is_git_operation, own_request, plan_of,
     publish_removed, publish_worktree,
 };
 use super::registry::{find_listed, reconcile, rev_path, worktree};
 use super::remove::{finish_branch_with_survivors, settle_remove};
-use super::runner::says_it_ended;
 use super::{
     Error, GitContext, PorcelainWorktree, RepositoryTurn, error, internal, now, store_error,
 };
@@ -172,9 +170,7 @@ fn settle(
     let row = worktree(context, id)?;
     let mut operation = Pending::from_record(row, record)?;
     let cause = error("interrupted", "Git operation was interrupted", json!({}));
-    if !tree_ended(context, record, startup)?
-        && !(stored_exit_ended(record) && nothing_left(context, &operation.row, listed)?)
-    {
+    if !tree_ended(context, record, startup)? {
         if row_only {
             return Ok(None);
         }
@@ -219,7 +215,7 @@ fn settle(
             cause,
             row_only,
         ))?,
-        Effect::Mend {} | Effect::Forget {} => {
+        Effect::Mend {} => {
             let row = operation.row.clone();
             settled_result(finish(
                 context,
@@ -326,34 +322,6 @@ fn tree_ended(
         .cloned()
         .collect();
     Ok(trees.is_empty() || recover_recorded(processes, &trees, startup))
-}
-
-/// Whether the failure that a creation stored names an exit that says that Git ended. Earlier
-/// versions did not know the exit of a refused `git worktree add` and kept its flag (§4.4.8). They
-/// also kept the row, which goes only with `nothing_left`.
-fn stored_exit_ended(record: &OperationRecord) -> bool {
-    let Some((_, Completion::Failed(failure))) = &record.finished else {
-        return false;
-    };
-    record.request.op == "worktree.create"
-        && failure.code == "git_failed"
-        && failure.details.get("phase").and_then(Value::as_str) == Some("adding")
-        && says_it_ended(
-            &["worktree".into(), "add".into()],
-            failure.details.get("exit_code").and_then(Value::as_i64),
-        )
-}
-
-/// Whether the core sees neither a record of the worktree in Git's list, just read, nor anything at
-/// its path. A path that cannot be read may hold something, and a folder on a disk that is away is
-/// still in Git's list.
-pub(super) fn nothing_left(
-    context: &GitContext<'_>,
-    row: &WorktreeRecord,
-    listed: &[PorcelainWorktree],
-) -> Result<bool, Error> {
-    Ok(find_listed(context, row, listed)?.is_none()
-        && path_exists(Path::new(&row.path)).is_ok_and(|exists| !exists))
 }
 
 pub(super) fn recover_recorded(

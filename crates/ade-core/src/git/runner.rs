@@ -392,16 +392,13 @@ impl GitRunner {
 ///   also when a later step did. It starts no program.
 /// - `worktree remove`, 255 (builtin/worktree.c:1419, 1473, 1477): something could not be deleted.
 ///   Its only child, `git status`, was waited for before (1405).
-/// - `worktree add`, 255: `git branch` failed (builtin/worktree.c:992), the new record or its HEAD
-///   was not made (551, 557, 565), the checkout did not start (592), or a hook ended with it (621).
-///   Each child was waited for. A checkout that dies gives 128, and a filter may outlive it.
-pub(super) fn says_it_ended(args: &[OsString], code: Option<i64>) -> bool {
+fn says_it_ended(args: &[OsString], code: Option<i64>) -> bool {
     let word = |at: usize| args.get(at).and_then(|word| word.to_str());
     matches!(
         (word(0), word(1), code),
         (_, _, Some(0))
             | (Some("worktree"), Some("repair"), Some(1))
-            | (Some("worktree"), Some("remove" | "add"), Some(255))
+            | (Some("worktree"), Some("remove"), Some(255))
     )
 }
 
