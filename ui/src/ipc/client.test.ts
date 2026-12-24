@@ -188,19 +188,18 @@ describe("IPC requests", () => {
   }
 
   it("sends only reads behind its hello, and takes their answers after the welcome", async () => {
-    const asked: Promise<unknown>[] = [];
+    let outcomes: Promise<PromiseSettledResult<unknown>[]> | undefined;
     const args = { terminal_id: fixtureTerminalId, grace_ms: 3000 };
     const { sent, welcomed, connected, frame } = await early((client) => {
-      asked.push(
+      outcomes = Promise.allSettled([
         client.request("core.status", {}),
         client.request("settings.set", {
           id: "new_roles_permission",
           value: "default",
         }),
         prepareOperation("terminal.close", args).attempt(client),
-      );
+      ]);
     });
-    const outcomes = Promise.allSettled(asked);
     await vi.waitFor(() => expect(sent).toHaveLength(2));
     expect(sent).toMatchObject([
       { t: "hello" },
@@ -211,7 +210,7 @@ describe("IPC requests", () => {
     expect(welcomed).toEqual([fixtureWelcome.core.instance_id]);
     frame({ t: "res", id: 0, ev: 1, ok: true, result: { answered: true } });
     const client = await connected;
-    const [status, setting, close] = await outcomes;
+    const [status, setting, close] = (await outcomes) ?? [];
     expect(status).toEqual({ status: "fulfilled", value: { answered: true } });
     for (const refused of [setting, close])
       expect(refused).toMatchObject({
@@ -223,11 +222,11 @@ describe("IPC requests", () => {
   });
 
   it("answers nothing behind a hello that the core refuses", async () => {
-    const asked: Promise<unknown>[] = [];
+    let status: Promise<PromiseSettledResult<unknown>[]> | undefined;
     const { connected, welcomed, frame } = await early((client) => {
-      asked.push(client.request("core.status", {}));
+      status = Promise.allSettled([client.request("core.status", {})]);
     });
-    const outcomes = Promise.allSettled([connected, ...asked]);
+    const outcome = Promise.allSettled([connected]);
     frame({
       t: "bye",
       code: "unauthenticated",
@@ -235,8 +234,8 @@ describe("IPC requests", () => {
       reconnect_after_ms: null,
       details: {},
     });
-    for (const outcome of await outcomes)
-      expect(outcome.status === "rejected" && outcome.reason).toBeInstanceOf(
+    for (const [ended] of [await outcome, (await status) ?? []])
+      expect(ended?.status === "rejected" && ended.reason).toBeInstanceOf(
         CoreBye,
       );
     expect(welcomed).toEqual([]);
