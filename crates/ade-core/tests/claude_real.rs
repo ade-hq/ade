@@ -399,6 +399,9 @@ fn account(core: &mut Core, word: &str) -> (Value, PathBuf) {
     fs::write(home.join(".claude.json"), state.to_string()).unwrap();
     let id = account["id"].clone();
     assert_eq!(check(core, &id), "signed_in");
+    // New numbers leave nothing to renew, so nothing holds the client.
+    assert!(given(&home) > 0);
+    assert!(asked(&home).is_empty(), "the client is held");
     (id, home)
 }
 
@@ -458,6 +461,8 @@ fn a_slow_renewal_ends_whole_and_its_late_answer_is_stored() {
     let service = stand_in();
     let mut core = core();
     let (id, home) = account(&mut core, "slow");
+    // With a copy of the last minute the client would answer from it.
+    change_kept(&home, |kept| *kept = Value::Null);
     runs_out(&home, "slow");
     service.treat("slow", renews_after(20));
 
@@ -493,6 +498,35 @@ fn a_slow_renewal_ends_whole_and_its_late_answer_is_stored() {
     assert_eq!(service.renewed("slow"), 1);
     assert_eq!(check(&mut core, &id), "signed_in");
     assert!(!service.worked("slow"), "the question has started a turn");
+}
+
+/// The client gives its copy of the last minute before the renewal is over, and would lose the
+/// sign-in if it left then.
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn numbers_from_the_copy_come_at_once_and_the_renewal_ends_whole() {
+    let service = stand_in();
+    let mut core = core();
+    let (id, home) = account(&mut core, "copied");
+    let then = given(&home);
+    runs_out(&home, "copied");
+    service.treat("copied", renews_after(12));
+
+    let since = Instant::now();
+    let reading = limits(&mut core, &id);
+    assert!(since.elapsed() < Duration::from_secs(10));
+    assert_eq!(millis(&reading["read_at"]), then, "{reading}");
+    let client = asked(&home);
+    assert_eq!(client.len(), 1, "{client:?}");
+    assert_eq!(check(&mut core, &id), "signed_in");
+    assert_eq!(asked(&home), client);
+
+    core.until("the client has left", |_| {
+        asked(&home).is_empty().then_some(())
+    });
+    assert!(holds(&home, "copied"), "the sign-in is lost");
+    assert_eq!(service.renewed("copied"), 1);
+    assert_eq!(check(&mut core, &id), "signed_in");
 }
 
 #[test]
@@ -573,6 +607,29 @@ fn a_refusing_service_leaves_the_numbers_their_own_time() {
     assert_eq!(service.told("refused"), told);
 }
 
+/// The input is closed for an old copy, since the client asks the service before it gives one, and
+/// for that it needs the renewed sign-in.
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn an_old_copy_comes_only_after_the_renewal() {
+    let service = stand_in();
+    let mut core = core();
+    let (id, home) = account(&mut core, "refused-late");
+    let then = given(&home) - TimeDelta::minutes(45).num_milliseconds();
+    change_kept(&home, |kept| kept[GIVEN] = json!(then));
+    runs_out(&home, "refused-late");
+    let refuses = Manner {
+        refuses: true,
+        ..renews_after(7)
+    };
+    service.treat("refused-late", refuses);
+
+    let reading = limits(&mut core, &id);
+    assert_eq!(millis(&reading["read_at"]), then, "{reading}");
+    assert!(holds(&home, "refused-late"), "the sign-in is lost");
+    assert_eq!(service.renewed("refused-late"), 1);
+}
+
 #[test]
 #[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
 fn a_lost_sign_in_is_not_signed_in() {
@@ -586,9 +643,22 @@ fn a_lost_sign_in_is_not_signed_in() {
         runs_out(&home, word);
         service.uses_up(word);
 
-        assert!(limits(&mut core, &id).is_null(), "{word}");
+        let reading = limits(&mut core, &id);
+        if keeps {
+            // The client gives its copy of the last minute without a word of the refusal.
+            assert_eq!(millis(&reading["read_at"]), given(&home), "{reading}");
+            core.until("the client has left", |_| {
+                asked(&home).is_empty().then_some(())
+            });
+            assert_eq!(check(&mut core, &id), "signed_out");
+        } else {
+            assert!(reading.is_null(), "{word}: {reading}");
+        }
         let nothing = json!({"state": "none", "why": "signed_out"});
         assert_eq!(page(&mut core, &id), nothing, "{word}");
-        assert_eq!(check(&mut core, &id), "expired", "{word}");
+        // Only where our own question met the refusal does the core know that the sign-in was
+        // refused. Later nobody is signed in, and a person can have signed out as well.
+        let state = if keeps { "signed_out" } else { "expired" };
+        assert_eq!(check(&mut core, &id), state, "{word}");
     }
 }
