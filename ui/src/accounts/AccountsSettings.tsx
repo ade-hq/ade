@@ -269,9 +269,9 @@ function ClientAccounts(props: {
       </div>
       <Show when={openCode}>
         <p>{text.openCode2Description}</p>
-        <p class="muted">{text.openCode2Off}</p>
+        <p class="muted accounts-client-hint">{text.openCode2Off}</p>
         <Show when={!held()}>
-          <p class="muted">{text.openCode2Search}</p>
+          <p class="muted accounts-client-hint">{text.openCode2Search}</p>
         </Show>
       </Show>
       {install.panel()}
@@ -590,7 +590,11 @@ function AccountItem(props: {
       </Show>
       <Show when={signInLeft()}>
         <div class="accounts-note">
-          <p>{text.openCode2SignIn}</p>
+          <p>
+            {account().kind === "subscription"
+              ? text.openCode2SignIn
+              : text.openCode2KeySignIn}
+          </p>
           <Show when={remote()}>
             <p class="muted">{text.signInOnHost}</p>
           </Show>
@@ -827,11 +831,15 @@ function AccountSteps(props: {
   const account = () => props.account;
   const facts = () => clientFacts[account().client];
   const subscription = () => account().kind === "subscription";
+  const setUp = () =>
+    account().sign_in.state === "signed_in" ||
+    account().sign_in.state === "configured";
+  // Another key for OpenCode is typed in its sign-in, which the row's menu keeps.
   const shown = () =>
-    !subscription() ||
-    props.signInAvailable ||
-    (account().sign_in.state !== "signed_in" &&
-      account().sign_in.state !== "configured");
+    !setUp() ||
+    (subscription()
+      ? props.signInAvailable
+      : account().client !== "open_code2");
   const command = () => (subscription() ? facts().signIn : facts().keyCommand);
 
   return (

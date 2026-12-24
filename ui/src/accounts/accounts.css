@@ -279,6 +279,10 @@
   background: color-mix(in srgb, var(--warn) 10%, transparent);
 }
 
+.accounts-client-hint {
+  font-size: var(--text-xs);
+}
+
 .accounts-hint {
   color: var(--warn);
   font-size: var(--text-xs);

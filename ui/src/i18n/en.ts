@@ -5796,6 +5796,8 @@ export const en = {
     openCode2Pending: "Account setup is pending qualification.",
     openCode2SignIn:
       "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
+    openCode2KeySignIn:
+      "One step is left, the sign-in: a terminal opens, and you choose the model provider there and enter the key.",
     openCode2FinishSignIn:
       "Choose a provider in the terminal, then sign in in your browser or type its key. The terminal ends by itself.",
     clients: {
