@@ -78,3 +78,7 @@ test("agent-requests: a row says whether the agent asks or needs a permission", 
 test("opencode-start: the client that a role has now", () => {
   expect(en.handover.now).toBe("now");
 });
+
+test("paused-project: a project where nothing runs", () => {
+  expect(en.shell.badge.idle).toBe("Idle");
+});
