@@ -418,9 +418,12 @@ export function createWaiting(source: ProjectsSource) {
   async function seenNotDone(task: Common_TaskSummary): Promise<void> {
     const client = core?.terminalClient();
     if (!client) throw new CoreNotReady("disconnected");
-    await prepareOperation("task.not_done.seen", { task_id: task.id }).attempt(
-      client,
-    );
+    if (!task.not_done) return;
+    // A list that a return has changed meanwhile stays, and the row shows it.
+    await prepareOperation("task.not_done.seen", {
+      task_id: task.id,
+      at: task.not_done.at,
+    }).attempt(client);
     feeds().get(task.project_id)?.notDone?.refresh();
   }
   const first = takeNamedRow();

@@ -1185,6 +1185,7 @@ function controlBridge(setup: BridgeSetup) {
         requests.push({ op, args });
         const task = waiting.tasks.find((item) => item.id === args.task_id);
         if (!task?.not_done) return () => refuse(id, "not_found");
+        if (args.at !== task.not_done.at) return () => reply(id, { task });
         const at = new Date().toISOString();
         task.not_done.seen_at = at;
         publish("task.updated", {

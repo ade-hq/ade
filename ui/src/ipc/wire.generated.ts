@@ -3484,6 +3484,7 @@ export type Common_task_reopen_args = {
 
 export type Common_task_not_done_seen_args = {
   task_id: Common_Uuid7;
+  at: Common_Timestamp;
 };
 
 export type Common_task_policy_get_args = {

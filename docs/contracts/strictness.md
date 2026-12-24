@@ -186,10 +186,10 @@ The locks change with the press and the text later, so the picker names the role
 
 `task.return` gets the field `not_done`: up to 10 items, each one line of 1 to 300 characters, "what: why". An empty list says that all was done. In `ade`: `--not-done "<what>: <why>"`, repeatable, or `--all-done`. It needs no step.
 
-- **A `ready` return without it is refused** when the connection has the feature `not_done` (`invalid_argument`, `/args/not_done`). `ade` names the missing line and prints the agent's own command again, once with `--all-done` and once with `--not-done "<what>: <why>"`. The core refuses before it writes, so there is no event, notice, attempt or row, and the person never sees that round. An older client passes as today and is shown as "did not say".
+- **A `ready` return without it is refused** when the connection has the feature `not_done` (`invalid_argument`, `/args/not_done`). `ade` names the missing line and prints the agent's own command again, once with `--all-done` and once with `--not-done "<what>: <why>"`. Where the agent's shell would not be sure to give back exactly the same arguments, it prints no command and says to run the same one again with the answer at its end. The core refuses before it writes, so there is no event, notice, attempt or row, and the person never sees that round. An older client passes as today and is shown as "did not say".
 - "Not done: ..." is the first line of the hand-in notice, of the task's page and of `ade task show`, which also prints those of the tasks below, so a PM has every line for its answer to the person.
 - `TaskSummary.not_done` is the list of the newest `ready` return of `work`. A return of a lead or PM adds to it and takes nothing away. Event: the lead returns "all done" over a worker's missing part.
-- Overview shows it at once from the worker's own return: project, task, the first item and the number of the others. The row opens to the whole list with the button «Понятно» under it, since a press on a cut line would clear what nobody read. The row goes when the person presses it or a later return of `work` says that all is done, not with a merge: Overview reads these rows with `not_done: true` of `task.list`, which gives closed tasks too. An item that the person has seen does not come back with the next return. There is no desktop notice.
+- Overview shows it at once from the worker's own return: project, task, the first item and the number of the others. The row opens to the whole list with the button «Понятно» under it, since a press on a cut line would clear what nobody read. The row goes when the person presses it or a later return of `work` says that all is done, not with a merge: Overview reads these rows with `not_done: true` of `task.list`, which gives closed tasks too. The press names the `at` of the list on the screen: when a return has changed the list meanwhile, the core marks nothing, and the row stays with the new list. A next return that names only items of a list the person has pressed under does not bring the row back. One with a new item brings back the whole list, and what is left of it stands until the next press, also when the new item is done by then. There is no desktop notice.
 - The core cannot check the answer. A reviewer is asked to; at `draft` nobody does.
 
 ## 7. Project rules that ask for more
@@ -218,7 +218,7 @@ Two features, both requiring `tasks`. `not_done` adds the field to `task.return`
 
 | Operation | Args |
 | --- | --- |
-| `task.not_done.seen` | `task_id` |
+| `task.not_done.seen` | `task_id`, and `at` of the list that was on the screen |
 | `strictness.get` | `project_id`; gives all steps, with who chose each and when, the makers, and the conflicts |
 | `strictness.set` | `project_id`, one of `branch` and `task_id` or neither, `step` (null takes it away), `own?`, `why?` |
 | `strictness.conflict` | `setting`, `source` |

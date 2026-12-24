@@ -84,18 +84,22 @@ pub(crate) fn settle(
     });
 }
 
-/// The person has seen the list, also after the merge. `None`: there is nothing left to see, as
-/// when they pressed on the phone a moment before.
+/// The person has seen the list of `shown`, also after the merge. `None`: there is nothing to
+/// mark, as when they pressed on the phone a moment before, or when a return has changed the list
+/// that was on the screen.
 pub(crate) fn seen(
     caller: &Caller,
     task: &mut TaskRecord,
+    shown: &str,
     at: Millis,
 ) -> Result<Option<TaskJournalEntry>, TaskFault> {
     if !matches!(caller, Caller::Owner) {
         return Err(denied(caller, NOT_DONE_OP, "owner_only"));
     }
     let Some(listed) = task.summary.not_done.as_mut().filter(|listed| {
-        listed.seen_at.is_none() && listed.items.as_ref().is_some_and(|items| !items.is_empty())
+        listed.at == shown
+            && listed.seen_at.is_none()
+            && listed.items.as_ref().is_some_and(|items| !items.is_empty())
     }) else {
         return Ok(None);
     };

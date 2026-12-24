@@ -251,7 +251,7 @@ fn what_was_left_out_stays_listed_after_the_close_until_the_person_has_seen_it()
             team.dispatch(&team.pm, &team.worker, &task, "work", "");
             team.ready(&team.worker, &task, left_out)
         };
-        work(&["Export: no time"]);
+        let left = work(&["Export: no time"]);
         assert_eq!(team.listed(), ["SHOP-1"]);
         team.call(
             &team.pm,
@@ -261,7 +261,8 @@ fn what_was_left_out_stays_listed_after_the_close_until_the_person_has_seen_it()
         .unwrap();
         assert_eq!(team.listed(), ["SHOP-1"]);
 
-        let seen = |by: &Caller| team.call(by, "task.not_done.seen", json!({"task_id":task}));
+        let args = json!({"task_id":task,"at":left["at"]});
+        let seen = |by: &Caller| team.call(by, "task.not_done.seen", args.clone());
         for role in [&team.pm, &team.worker] {
             let refused = seen(role).unwrap_err();
             assert_eq!(refused.code, ErrorCode::PermissionDenied);
@@ -285,6 +286,37 @@ fn what_was_left_out_stays_listed_after_the_close_until_the_person_has_seen_it()
         assert_eq!(team.listed(), Vec::<Value>::new());
         work(&["Export: no time", "Filter: no index"]);
         assert_eq!(team.listed(), ["SHOP-1"]);
+    });
+}
+
+/// Event: the row stands open while the worker hands in again, and the person presses under the
+/// list they have read.
+#[test]
+fn a_press_marks_only_the_list_that_was_on_the_screen() {
+    run(async {
+        let core = Core::start();
+        let team = Team::new(&core).await;
+        let task = team.task(&team.pm, json!({}));
+        let work = |left_out: &[&str]| {
+            team.dispatch(&team.pm, &team.worker, &task, "work", "");
+            team.ready(&team.worker, &task, left_out)
+        };
+        let press = |list: &Value| {
+            let args = json!({"task_id":task,"at":list["at"]});
+            let pressed = team.call(&Caller::Owner, "task.not_done.seen", args);
+            pressed.unwrap()["task"]["not_done"].clone()
+        };
+        let read = work(&["Export: no time"]);
+        // The lists are told apart by the millisecond of their return.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let newer = work(&["Export: no time", "Filter: no index"]);
+
+        let before = team.rows();
+        assert_eq!(press(&read), newer, "it answers with the list to show");
+        assert_eq!(team.rows(), before);
+        assert_eq!(team.listed(), ["SHOP-1"]);
+        assert!(press(&newer)["seen_at"].is_string());
+        assert_eq!(team.listed(), Vec::<Value>::new());
     });
 }
 

@@ -302,8 +302,16 @@ test("what a return left out is listed past the merge, until the person has seen
   publish(merged);
   expect(shown()).toEqual(["ready", ["open", items]]);
 
+  // The press names the return, so the same list of a later one is read anew.
+  const later = "2026-01-02T00:00:00.000Z";
+  listed = [{ ...merged, not_done: { items, at: later } }];
+  publish(listed[0]!);
+  await expect
+    .poll(() => reads.notDone!.latest().rows[0]?.not_done?.at)
+    .toBe(later);
+
   listed = [];
-  publish({ ...merged, not_done: { items, at, seen_at: at } });
+  publish({ ...merged, not_done: { items, at: later, seen_at: later } });
   await expect.poll(shown).toEqual(["ready"]);
   reads.close();
 });
