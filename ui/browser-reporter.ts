@@ -55,7 +55,7 @@ const fileCosts = new Map<string, [number | undefined, number | undefined]>([
   ["s11-settings", [18, 17]],
   ["setup-checks", [22, 23]],
   ["shell", [36, 28]],
-  ["start-account", [151, 154]],
+  ["start-account", [238, 225]],
   ["task-board", [21, 36]],
   ["team", [50, 84]],
   ["team-tasks", [29, 33]],
