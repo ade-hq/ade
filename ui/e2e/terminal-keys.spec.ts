@@ -1309,3 +1309,77 @@ test("a closed view gives its graphics context back", async ({
   await expect(screen).toHaveCount(0);
   await expect.poll(lost).toBe(true);
 });
+
+// Probe only: the frames of both menus for ADE-460.
+for (const width of [390, 1024, 1200, 1440])
+  test(`frames of the link menus at ${width}`, async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "frames");
+    await page.addInitScript(() => {
+      Object.assign(window, {
+        __ADE_DESKTOP__: { locale: "ru-RU", editorSupported: true },
+      });
+      localStorage.setItem(
+        "ade.desktop.editor.v1",
+        JSON.stringify({ id: "code" }),
+      );
+    });
+    await open(page, shell, {
+      width,
+      files: { "src/app.ts": "/home/user/project/demo/src/app.ts" },
+    });
+    if (width === 390) {
+      // As in a phone's browser: the view is made again outside the window.
+      await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+      await page.evaluate(() => {
+        Object.assign(window, { isTauri: false });
+      });
+      await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
+      await expect(
+        page.locator(".project-terminals .terminal-screen"),
+      ).toHaveAttribute("data-attachment", "attached");
+    }
+    await outputRead(
+      page,
+      [
+        "$ npm run check",
+        "Preview: https://preview.example.org/reports/2026/december?view=summary&branch=feature-links",
+        "",
+        "src/app.ts:42:7: error: Property 'title' is missing",
+        "src/removed.ts:3:1: error: Cannot find name 'open'",
+        "",
+      ].join("\r\n"),
+      "Found 2 errors.",
+    );
+    await page
+      .locator(".project-terminals .terminal-screen")
+      .scrollIntoViewIfNeeded();
+    const menu = page.locator(".link-menu");
+    for (const [name, words] of [
+      ["address", "Preview:"],
+      ["file", "src/app.ts"],
+      ["file-outside", "src/removed.ts"],
+    ] as const) {
+      const box = (await page
+        .locator(".xterm-rows > div")
+        .filter({ hasText: words })
+        .first()
+        .boundingBox())!;
+      await page.mouse.move(
+        box.x + (name === "address" ? 120 : 20),
+        box.y + box.height / 2,
+        { steps: 4 },
+      );
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect(menu).toBeVisible();
+      await expect(menu.locator("button:disabled")).toHaveCount(0);
+      await shot(page, {
+        path: `artifacts/ade-460/${name}-ru-${width}.png`,
+      });
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+    }
+  });
