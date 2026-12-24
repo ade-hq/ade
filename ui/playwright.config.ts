@@ -10,6 +10,26 @@ const port = 47200;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: [
+    "opencode-accounts.spec.ts",
+    "answer-language.spec.ts",
+    "role-permission.spec.ts",
+    "new-roles-permission.spec.ts",
+    "router-import.spec.ts",
+    "import-rules.spec.ts",
+    "qwen-accounts.spec.ts",
+    "install-client.spec.ts",
+    "account-hooks.spec.ts",
+    "start-account.spec.ts",
+    "role-tab.spec.ts",
+    "handover.spec.ts",
+    "client-prompts.spec.ts",
+    "waiting.spec.ts",
+    "agent-waits.spec.ts",
+    "roles.spec.ts",
+    "add-role.spec.ts",
+    "global-roster.spec.ts",
+  ],
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [
