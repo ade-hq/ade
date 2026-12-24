@@ -71,7 +71,7 @@ Below 2.1.335, and where the version is not known, ADE leaves the hook out: an o
 
 One for each `id`, for every client, in the language of the interface, over the channels of core-ipc.md 4.9. The core looks at a running tab once a second and remembers what it has told for the life of the generation: a wait that goes and comes back, as a Claude Code limit does when its tab is read, is told once. A press opens the row: `?section=overview&waiting=<terminal>&wait=<id>`.
 
-These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Waiting for your approval", the limit and five minutes without output.
+These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Needs your permission", the limit and five minutes without output.
 
 **A finished turn** has a notice of its own, «Ход закончен: посмотрите ответ». A press opens the tab: `?project=<project>&tab=worktree&terminal=<terminal>`. Only the single agent of a project and the PM of a team have it, and only for a turn that the person's own message started; where that cannot be known, the single agent still has it and the PM does not (below). A turn from the launch prompt, from mail, a task or a timer is silent, and so is one that ended with an error or that the person interrupted.
 

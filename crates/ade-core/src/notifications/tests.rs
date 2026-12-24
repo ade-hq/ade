@@ -2,6 +2,8 @@ use super::*;
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, net::TcpListener, sync::Notify};
 
+mod language;
+
 #[test]
 fn waiting_and_limit_notify_each_channel_once_per_episode() {
     let channels = Channels {
@@ -379,6 +381,7 @@ async fn pairing_confirms_the_chat_and_dispatch_redacts_a_failed_send() {
     service.notifications.telegram_origin =
         Some(format!("http://{}", listener.local_addr().unwrap()));
     let service = Arc::new(service);
+    language::save(&service, "en");
     let notices = &service.notifications;
     notices
         .configure(

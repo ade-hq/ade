@@ -1139,11 +1139,7 @@ the text. Its link opens the row in the list of what waits over all projects
 (`?section=overview&waiting=<ID>`, with the ID of the message, of the proposal,
 or of the role's terminal; for a terminal `&wait=<ID>` names the one wait, which
 the row's mark follows). The notice of a finished turn opens the tab itself
-(`?project=<ID>&tab=worktree&terminal=<ID>`). These notices are in the language
-of the interface. The core reads the `language` setting, which the window and the phone save with
-`settings.set`; while it is `system` or was never saved, the core takes the
-desktop's message locale on Linux, by the rule the window uses, and English
-elsewhere. The other notices are in English.
+(`?project=<ID>&tab=worktree&terminal=<ID>`).
 
 On Linux, where the desktop's notification service offers actions, a press on
 one of these notices or on an approval's opens the same row in ADE's window. The core
@@ -1151,6 +1147,19 @@ listens for the press and hands the same address, without the link's origin and
 key, to the window over the session bus; without an open window it starts ADE
 on that address (platform.md 17). Nothing of this goes through this protocol,
 and a press answers nothing. A service without actions shows the notice alone.
+
+Every notice is in the language of the interface, with the words of its link. The core reads the
+`language` setting, which the window and the phone save with
+`settings.set`; while it is `system` or was never saved, the core takes the
+desktop's message locale on Linux, by the rule the window uses, and English
+elsewhere. Names stay as they are: the project, the agent, the account, the client. The notice of a
+recovery that failed (recovery.md) gives the reason in the words of the window
+(`control.recovery.reasons`), and none for a code that has no words there. A notice about no known
+project has `adehq` in the project's place.
+
+When Claude Code in a worktree's sandbox ends, its settings may not merge back whole
+(adapters.md 2.1.1). That concerns this machine, so only the desktop channel tells
+it, while its switch is on.
 
 On Linux the desktop channel uses the session bus. Telegram setup is an
 owner-only operation. `notifications.connect_telegram` starts a pairing

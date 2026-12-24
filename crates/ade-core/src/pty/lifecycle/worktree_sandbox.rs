@@ -19,7 +19,7 @@ use ade_platform::{
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
-use crate::{git::GitRunner, wire::agents::AccountClient};
+use crate::{Language, git::GitRunner, wire::agents::AccountClient};
 
 #[derive(Debug)]
 pub(super) struct SetupError(pub &'static str);
@@ -484,6 +484,7 @@ pub(super) fn recover(
     lock: &Mutex<()>,
     owner: &Path,
     state: &Path,
+    language: Language,
 ) -> io::Result<Option<String>> {
     let Some(data) = read_optional(&state.join("projects.json"))? else {
         return Ok(None);
@@ -492,7 +493,7 @@ pub(super) fn recover(
         return Ok(None);
     }
     let [project, checkout]: [PathBuf; 2] = serde_json::from_slice(&data)?;
-    reconcile(paths, lock, owner, state, &project, &checkout)
+    reconcile(paths, lock, owner, state, [&project, &checkout], language)
 }
 
 fn reconcile(
@@ -500,8 +501,8 @@ fn reconcile(
     lock: &Mutex<()>,
     owner: &Path,
     state: &Path,
-    project: &Path,
-    checkout: &Path,
+    [project, checkout]: [&Path; 2],
+    language: Language,
 ) -> io::Result<Option<String>> {
     let Some(base) = read_optional(&state.join("base"))? else {
         return Ok(None);
@@ -552,9 +553,14 @@ fn reconcile(
         if !path.try_exists()? {
             write_private(paths, &path, index.as_bytes())?;
         }
-        return Ok(Some(format!(
-            "Claude Code settings changed in both sessions ({worktree}) {index}"
-        )));
+        return Ok(Some(match language {
+            Language::English => format!(
+                "Claude Code settings changed both inside and outside the sandbox ({worktree}): {index}"
+            ),
+            Language::Russian => format!(
+                "Настройки Claude Code изменились и в песочнице, и вне её ({worktree}): {index}"
+            ),
+        }));
     }
     Err(setup(
         "Claude Code settings kept changing during reconciliation",
