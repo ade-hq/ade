@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 
 // How many shards each browser engine has in a full run. gate.yml cannot import
 // this, so scripts/check-policy.mjs compares its numbers with these.
-export const browserShards = { webkit: 5, chromium: 5 };
+export const browserShards = { webkit: 6, chromium: 5 };
 
 export function shardNumbers(engine) {
   return Array.from({ length: browserShards[engine] }, (_, index) =>

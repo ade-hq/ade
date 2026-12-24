@@ -43,7 +43,7 @@ on:
         description: One shard of a browser job, or the whole job
         type: choice
         default: all
-        options: [all, "1", "2", "3", "4", "5"]
+        options: [all, "1", "2", "3", "4", "5", "6"]
 
 permissions:
   contents: read
@@ -217,7 +217,7 @@ jobs:
   # whole job takes every shard, as the full lane does: one job with all the
   # cases does not end within a shard's limit. A capture stays one job.
   browser-webkit:
-    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/5', matrix.shard) || '' }}
+    name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/6', matrix.shard) || '' }}
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
@@ -232,10 +232,10 @@ jobs:
         shard: >-
           ${{ fromJSON((needs.plan.outputs.lane == 'full' ||
           (needs.plan.outputs.job == 'browser-webkit' && needs.plan.outputs.shards == '["all"]')) &&
-          '["1","2","3","4","5"]' || needs.plan.outputs.shards) }}
+          '["1","2","3","4","5","6"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: webkit
-      ADE_BROWSER_SHARD_TOTAL: "5"
+      ADE_BROWSER_SHARD_TOTAL: "6"
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
