@@ -109,6 +109,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_full_screen,
         window_frame::window_theme,
         opens::window_watch_opens,
         opens::window_badge,
@@ -138,6 +139,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_full_screen,
         window_frame::window_theme,
         opens::window_watch_opens,
         opens::window_badge,
@@ -186,6 +188,7 @@ fn main() {
         .manage(qwen_console::Consoles::default())
         .manage(opens::Opens::default())
         .manage(window_frame::SchemeReads::default())
+        .manage(window_frame::FullScreen::default())
         .manage(app_menu::MenuActions::default())
         .invoke_handler(handlers())
         .setup(move |app| {
@@ -207,6 +210,7 @@ fn main() {
             }
             #[cfg(not(feature = "e2e"))]
             window_close::watch_quit(app.handle());
+            window_frame::watch_full_screen(app.handle());
             // Without it the menu Tauri gives macOS stays, and its Quit, Hide and Edit still work.
             let _ = app_menu::install(app.handle());
             qwen_console::start(app.handle());

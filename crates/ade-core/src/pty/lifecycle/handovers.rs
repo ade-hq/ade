@@ -4,7 +4,9 @@ use std::io::Write;
 
 use crate::{
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
-    store::{HandoverAccount, HandoverRecord, HandoverRequestRecord, PreparedLaunch},
+    store::{
+        HandoverAccount, HandoverRecord, HandoverRequestRecord, PreparedLaunch, ProjectRecord,
+    },
     wire::agents::{
         AdapterHandoverAction as Action, AdapterHandoverFailure, AdapterHandoverKind,
         AdapterHandoverNote as Note, AdapterHandoverNoteMode, AdapterHandoverNoteReason as Reason,
@@ -574,7 +576,7 @@ impl Manager {
                     .or_else(|| args.account_id.clone()),
                 session: AdapterSessionMode::New,
             };
-            let (role, terminal, snapshot, location, sandbox) = {
+            let (role, terminal, snapshot, location, sandbox, project_record) = {
                 let db = store.lock().expect("store poisoned");
                 if let Some(result) = receipt.check(&*db)? {
                     return Ok(result);
@@ -622,7 +624,8 @@ impl Manager {
                     location.cwd.as_path(),
                 )?;
                 refuse_held(&db, snapshot.to.account_id.as_deref())?;
-                (role, terminal, snapshot, location, sandbox)
+                let project = role_project_record(&db, &project)?;
+                (role, terminal, snapshot, location, sandbox, project)
             };
             let session = self.session(&terminal)?;
             super::moves::refuse_moving(&session)?;
@@ -657,11 +660,11 @@ impl Manager {
             request_record.sandbox = args.sandbox.map(|_| sandbox);
             request_record.sandbox_saved = Some(role.sandbox_preference());
             request_record.profile = args.profile;
-            let receipt = role_receipt(receipt, &terminal, &role, location.task);
+            let receipt = role_receipt(receipt, &terminal, &role, location.task.clone());
             let mut row = HandoverRecord {
                 id: id.to_string(),
-                role_id: role.id,
-                terminal_id: terminal.id,
+                role_id: role.id.clone(),
+                terminal_id: terminal.id.clone(),
                 op_id: receipt.request.op_id.to_string(),
                 confirm_op_id: None,
                 kind,
@@ -681,6 +684,10 @@ impl Manager {
                 created_at: now(),
                 ended_at: None,
             };
+            let generation = terminal.generation;
+            #[cfg(test)]
+            self.pass_gate(&row.terminal_id);
+            plan_successor(service, role, terminal, location, &project_record, &row)?;
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
                 &mut row,
@@ -688,8 +695,7 @@ impl Manager {
                 (!wait.is_zero() && session.running().is_some()).then_some(wait),
             );
             let mut db = store.lock().expect("store poisoned");
-            let decision =
-                (picked.as_ref()).and_then(|pick| pick.admitted(None, terminal.generation + 1));
+            let decision = (picked.as_ref()).and_then(|pick| pick.admitted(None, generation + 1));
             let mut changes = vec![Change::PutHandover(&row)];
             changes.extend(managed_plan::history::changes(decision.as_ref()));
             if let Some(result) = receipt.admit(&mut db, &handover_progress(&row), &changes)? {
@@ -1340,7 +1346,7 @@ impl Flow<'_> {
         let turn = repository_turn(self.service, self.store, &project).map_err(|_| stale())?;
         let session = self.session.clone();
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let (mut role, terminal, location, project_record, sandbox) = {
+        let (role, terminal, location, project_record, sandbox) = {
             let db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
             let role = live_role(&db, &self.row.role_id).map_err(|_| stale())?;
@@ -1364,38 +1370,15 @@ impl Flow<'_> {
             let sandbox = self.check_sandbox(&db, &role)?;
             (role, terminal, location, project, sandbox)
         };
-        let to = &self.row.request.to;
-        role.client = to.client;
-        role.model.clone_from(&to.model);
-        role.effort.clone_from(&to.effort);
-        role.patch_profile(self.row.request.profile);
-        let prompt = handover::first_prompt(
-            &role.title,
-            &self.row.request.from,
-            Uuid::parse_str(&self.row.id).map_err(|_| internal())?,
-            self.row.note.state == NoteState::Received,
-        );
-        let account_id = if self.row.request.explicit_account {
-            to.account_id.as_deref()
-        } else {
-            None
-        };
         // Plan before checking the digest so account refresh cannot widen the
         // time between validating the pack and admitting the new generation.
-        let planned = plan_role(
+        let planned = plan_successor(
             self.service,
             role,
             terminal,
             location,
             &project_record,
-            LaunchOptions {
-                managed: None,
-                account_id,
-                registered_role: true,
-                prompt: Some(&prompt),
-                resume: None,
-                gated: true,
-            },
+            &self.row,
         );
         if let Ok(launch) = &planned {
             let db = self.store.lock().expect("store poisoned");
@@ -1425,9 +1408,7 @@ impl Flow<'_> {
             return self.build(true, true);
         }
         let mut launch = planned?;
-        if launch.account.as_ref().map(|account| &account.account_id) != to.account_id.as_ref() {
-            return Err(stale());
-        }
+        let to = &self.row.request.to;
         let from = self.row.request.account_from;
         // A replacement with nobody there keeps the role on the account it went to, which is
         // never a person's choice (`Change::PutRoleAccount`).
@@ -1509,6 +1490,59 @@ fn relaunch_sandbox(
     )?;
     super::roles::sandbox_preflight(service, sandbox.mode, store, worktree)?;
     Ok(sandbox)
+}
+
+/// The launch of the agent that takes the role over. It is planned before the agent stops, so that
+/// whatever refuses the start leaves it working, and again for the start itself.
+fn plan_successor(
+    service: &Service,
+    mut role: AdapterRole,
+    terminal: TerminalRecord,
+    location: Location,
+    project: &ProjectRecord,
+    row: &HandoverRecord,
+) -> Result<RoleLaunch> {
+    let request = &row.request;
+    let to = &request.to;
+    role.client = to.client;
+    role.model.clone_from(&to.model);
+    role.effort.clone_from(&to.effort);
+    role.patch_profile(request.profile);
+    let prompt = handover::first_prompt(
+        &role.title,
+        &request.from,
+        Uuid::parse_str(&row.id).map_err(|_| internal())?,
+        row.note.state == NoteState::Received,
+    );
+    let account_id = to
+        .account_id
+        .as_deref()
+        .filter(|_| request.explicit_account);
+    let launch = plan_role(
+        service,
+        role,
+        terminal,
+        location,
+        project,
+        LaunchOptions {
+            managed: None,
+            account_id,
+            registered_role: true,
+            prompt: Some(&prompt),
+            resume: None,
+            gated: true,
+            codex_rights: None,
+        },
+    )?;
+    // The role's saved account or the default one can change after the handover named it.
+    if launch.account.as_ref().map(|account| &account.account_id) != to.account_id.as_ref() {
+        return Err(stale());
+    }
+    // The role's own server may have named the model, and it ends with the agent.
+    if launch.role.client == crate::wire::agents::AccountClient::OpenCode2 {
+        crate::agents::opencode::server::finds_a_model(&launch.plan).map_err(opencode_refused)?;
+    }
+    Ok(launch)
 }
 
 fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {

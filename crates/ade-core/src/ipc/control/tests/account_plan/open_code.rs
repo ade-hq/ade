@@ -1,6 +1,10 @@
 //! What the replacement of an OpenCode role says before it starts (adapters.md 6.8). OpenCode keeps
 //! a session in the database of the account's home, so there is no file for ADE to look for.
-use super::{role_profile::start_args, *};
+use super::{
+    role_profile::start_args,
+    unknown_cost::{MODEL, fake_opencode_with},
+    *,
+};
 
 /// The role's running agent and its accounts, as the store has them for OpenCode.
 pub(super) fn on_opencode(core: &Core, started: &Value, pair: &Pair) {
@@ -61,6 +65,56 @@ async fn the_preview_calls_no_opencode_session_missing() {
         assert_eq!(resume["available"], available, "{response}");
         assert_eq!(resume["via"], via, "{response}");
     }
+}
+
+/// Event: the person took the model out of their settings file while the agent worked, and only the
+/// settings of the account's sign-in still name one. ADE does not see those, and the role's own
+/// server, which does, ends before the new agent starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_does_not_count_on_the_server_that_it_ends() {
+    let client = AccountClient::OpenCode2;
+    if !client.definition().launch_available {
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let named = json!({"model":MODEL});
+    let (servers, launches) =
+        fake_opencode_with(&core, vec![json!({"type":"document", "info":named})]);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let account = Account::register(&core, &mut owner, "opencode", client, true).await;
+    let settings = account.home.join("config/opencode/opencode.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, named.to_string()).unwrap();
+    let mut args = start_args(&pair, "worker");
+    args["client"] = json!(client);
+    args["account_id"] = json!(account.id);
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    launches.recv_timeout(BOUND).unwrap();
+
+    fs::remove_file(&settings).unwrap();
+    let press = json!({"role_id":started["role"]["id"], "expect_generation":1, "grace_ms":0,
+        "session":"new", "client":client, "account_id":account.id,
+        "handover":{"note":"skip", "confirm":true}});
+    let refused = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "unsupported", "{refused}");
+    let reason = &error["details"]["reason"];
+    assert_eq!(reason, "opencode_model_not_chosen", "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+    assert!(terminal_generation(&core, &started["terminal"], 1).is_some());
+    assert_eq!(servers.load(Ordering::SeqCst), 1);
+    assert!(launches.try_recv().is_err());
+    let handovers = "SELECT count(*) FROM role_handovers";
+    let handovers: i64 = core
+        .db()
+        .query_row(handovers, [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(handovers, 0);
 }
 
 /// Event: the person closes the sign-in with Ctrl+C, tries again and signs in.

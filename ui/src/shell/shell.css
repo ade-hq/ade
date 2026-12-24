@@ -160,9 +160,21 @@ button.primary .icon {
   padding-inline-end: var(--window-reserve);
 }
 
+/* The macOS window's header (ADE-199): the system title bar is hidden over
+   the page, and its traffic lights sit at the start of the first row, where
+   the window puts them (crates/ade-platform/src/desktop.rs). The header
+   starts after them and draws no window buttons. The root has the attribute
+   only while they are there, so not in full screen (traffic-lights.ts). */
+:root[data-traffic-lights] .topbar {
+  /* The lights from the window's edge: a 20 px inset, two 20 px steps and
+     the last 14 px light. */
+  --traffic-lights: 4.625rem;
+  padding-inline-start: calc(var(--traffic-lights) + var(--space-3));
+}
+
 /* The search still takes the row's free space; its smaller basis lets the
    header stay one row down to about the width where today's top bar wraps. */
-.topbar[data-own-frame] .topbar-search {
+.topbar:is([data-own-frame], [data-traffic-lights]) .topbar-search {
   flex-basis: 10rem;
 }
 
@@ -235,6 +247,13 @@ button.primary .icon {
   .wordmark {
     flex: 0 0 calc(var(--sections-width) - var(--space-4) - var(--space-3));
   }
+
+  /* There too after the traffic lights. */
+  :root[data-traffic-lights] .topbar .wordmark {
+    flex-basis: calc(
+      var(--sections-width) - var(--traffic-lights) - 2 * var(--space-3)
+    );
+  }
 }
 
 @media (max-width: 43.99rem) {
@@ -258,22 +277,22 @@ button.primary .icon {
 
 /* The window's title fits beside the controls without the mark. */
 @media (max-width: 25.5rem) {
-  .topbar[data-own-frame] .wordmark {
+  .topbar:is([data-own-frame], [data-traffic-lights]) .wordmark {
     font-size: 1rem;
   }
 
-  .topbar[data-own-frame] .wordmark > .ade-mark {
+  .topbar:is([data-own-frame], [data-traffic-lights]) .wordmark > .ade-mark {
     display: none;
   }
 }
 
 /* At the minimum window width, keep the mark and the accessible name. */
 @media (max-width: 23.5rem) {
-  .topbar[data-own-frame] .wordmark > .ade-mark {
+  .topbar:is([data-own-frame], [data-traffic-lights]) .wordmark > .ade-mark {
     display: block;
   }
 
-  .topbar[data-own-frame] .wordmark > span {
+  .topbar:is([data-own-frame], [data-traffic-lights]) .wordmark > span {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
@@ -480,6 +499,17 @@ button.primary .icon {
   border-inline-end: 1px solid var(--border);
   background: var(--canvas);
   color: var(--text);
+}
+
+/* ADE-199: macOS draws its traffic lights over the window's top start corner,
+   above every surface. A surface that reaches that corner starts below the
+   band they take, which ends 34 px from the top, with room to spare. */
+:root[data-traffic-lights] {
+  --traffic-lights-block: 2.75rem;
+}
+
+:root[data-traffic-lights] .drawer-body {
+  padding-block-start: calc(var(--traffic-lights-block) + var(--space-3));
 }
 
 .drawer::backdrop {

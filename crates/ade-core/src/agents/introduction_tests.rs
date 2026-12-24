@@ -97,7 +97,7 @@ pub(in crate::agents) fn version(client: AccountClient) -> &'static str {
         AccountClient::ClaudeCode => "2.1.345",
         AccountClient::Codex => "codex-cli 0.178.0",
         AccountClient::QwenCode => "0.29.9",
-        _ => "1.5.28",
+        _ => "1.5.32",
     }
 }
 

@@ -39,6 +39,10 @@ import {
 } from "./support/late-answer";
 import { overMidnight, today } from "./support/next-try";
 
+// No case leans on another, so each free worker takes the next one: in one process this file was
+// the longest of its part.
+test.describe.configure({ mode: "parallel" });
+
 type Language = "ru" | "en";
 type Preview = Result<"account.plan.preview">;
 type Relaunch = Args<"agent.relaunch">;
@@ -141,6 +145,11 @@ type Setup = FixtureBuild & {
   secondPlanRead?: "refuse";
   /** The core names an account for a client asked about by itself. */
   resolves?: true;
+  /**
+   * Why the core names no account: by the client for its launch order, by the id for an account that
+   * is asked for. Without it the client's first account is the answer to both.
+   */
+  unusable?: Record<string, Refusal>;
   /** The project has no plan. */
   unplanned?: true;
   /** The accounts that the project's plan names. */
@@ -327,8 +336,26 @@ function bridge(setup: Setup) {
         return name();
       }
       case "account.resolve": {
-        const { client } = args as Args<"account.resolve">;
-        const account = setup.accounts.find((item) => item.client === client);
+        const { client, account_id } = args as Args<"account.resolve">;
+        const refusal = setup.unusable?.[account_id ?? client];
+        if (refusal)
+          return send({
+            t: "res",
+            id,
+            ev: 1,
+            ok: false,
+            error: {
+              ...refusal,
+              message: "refused",
+              retryable: false,
+              admitted: false,
+            },
+          });
+        const account = setup.accounts.find((item) =>
+          setup.unusable && account_id
+            ? item.id === account_id
+            : item.client === client,
+        );
         return result(
           setup.resolves && account
             ? {
@@ -513,7 +540,7 @@ async function open(
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
     Pick<Setup, "byClient" | "past" | "unplanned" | "control" | "planOf"> &
-    Pick<Setup, "planStays"> &
+    Pick<Setup, "planStays" | "unusable"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -2215,8 +2242,13 @@ for (const unseen of ["no room", "a failed answer"] as const)
       hasText: noRoom ? none : ru.terminal.single.limitsUnavailable,
     });
     await expect(field).toContainText(noRoom ? none : ru.accounts.plan.title);
-    await expect(note).toHaveCount(0);
-    await submit.click();
+    if (noRoom) {
+      // ADE-643: the plan has answered, so the button is off and says why.
+      await expect(submit).toBeDisabled();
+    } else {
+      await expect(note).toHaveCount(0);
+      await submit.click();
+    }
     await expect(note).toBeInViewport();
     expect(await view.changed()).toEqual([]);
     await shot(page, {
@@ -2230,23 +2262,34 @@ for (const unseen of ["no room", "a failed answer"] as const)
       await field.click();
       await page.getByRole("option", { name: chosen.label }).click();
       await expect(note).toHaveCount(0);
+      await expect(submit).toBeEnabled();
       await field.click();
       await page.getByRole("option", { name: none }).click();
       await expect(field).toContainText(none);
-      await expect(note).toHaveCount(0);
-      await submit.click();
+      await expect(submit).toBeDisabled();
       await expect(note).toBeInViewport();
-      expect(await view.changed()).toEqual([]);
 
-      // The plan names an account while the button is down.
+      // The plan names an account while a finger is down on the button that is off: the button
+      // comes on after it, and the finger starts nothing.
       await holdAnswers(page, planOp);
       await answerWith(page, planOp, byPlan.resume);
       await publishEvent(page, "account.updated", 2, { account: planned });
       await answerIsLate(page);
-      const moved = await pressThroughAnswer(page, submit, () =>
-        expect(note).toBeVisible(),
+      const before = (await submit.boundingBox())!;
+      await page.mouse.move(
+        before.x + before.width / 2,
+        before.y + before.height / 2,
       );
-      expect(moved).toBeLessThan(1);
+      await page.mouse.down();
+      await releaseAnswers(page);
+      await expect(field).toContainText(view.words.byPlan(own.label));
+      await expect(submit).toBeDisabled();
+      const after = (await submit.boundingBox())!;
+      expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(
+        1,
+      );
+      await page.mouse.up();
+      await expect(submit).toBeEnabled();
     } else {
       await view.nameAccounts();
       await publishEvent(page, "account.updated", 2, { account: planned });
@@ -3464,6 +3507,195 @@ test.describe("accounts that slow down near their limits", () => {
   });
 });
 
+// ADE-631 (pick.md, "What a refusal says"): the plan has accounts, and none of them can start. The
+// window said that the client has no registered account, and the person went to look for one.
+const refusedByPlan = (reasons: string[], retry_at?: string): Refusal => ({
+  code: "no_account",
+  details: {
+    reason: "no_eligible_option",
+    ...(retry_at ? { retry_at } : {}),
+    candidates: [own, planned].map(({ id }) => ({
+      account_id: id,
+      client: "codex",
+      model: sol,
+      effort: "high",
+      reasons,
+    })),
+  },
+});
+const allSpent: Previews = {
+  new: { ...preview(null, "start"), retry_at: today.next },
+  resume: { ...preview(null, "resume"), retry_at: today.next },
+};
+
+test.describe("a plan whose accounts cannot start", () => {
+  test.use({ timezoneId: "UTC" });
+  test.beforeEach(({ page }) => page.clock.setFixedTime(today.now));
+
+  const startForm = async (page: Page, language: Language) => {
+    const { roleForm: form, roster } = catalogs[language].team;
+    await page.getByRole("button", { name: roster.add, exact: true }).click();
+    const opened = page.getByRole("form", { name: form.title });
+    await opened
+      .getByRole("radio", { name: form.areas.design, exact: true })
+      .check();
+    return {
+      account: opened.getByRole("combobox", {
+        name: catalogs[language].terminal.single.account,
+        exact: true,
+      }),
+      start: opened.getByRole("button", {
+        name: roster.live.startShort,
+        exact: true,
+      }),
+    };
+  };
+  const picture = async (page: Page, info: TestInfo, name: string) => {
+    const [seen, width] = await page.evaluate(() => [
+      document.documentElement.scrollWidth,
+      window.innerWidth,
+    ]);
+    expect(seen).toBeLessThanOrEqual(width!);
+    await shot(page, { path: info.outputPath(`ade-631-${name}.png`) });
+  };
+
+  for (const language of ["ru", "en"] as const)
+    for (const width of [390, 1440]) {
+      const words = catalogs[language].core;
+      const at = `${language}-${width}`;
+      const spent = refusedByPlan(["vendor_limit_reached"], today.next);
+      const noRoomNow = `${words.launchAccount.byPlanNone}.${startable[language]}`;
+
+      test(`A first start with every limit used says so and when, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = {
+          previews: byPlan,
+          refusals: [spent],
+          after: allSpent,
+        };
+        const view = await open(page, language, width, scene, "agents");
+        const { account, start } = await startForm(page, language);
+        await expect(account).toContainText(view.words.byPlan(planned.label));
+        await start.click();
+        const refusal = page.getByRole("alert");
+        await expect(refusal.locator("p").first()).toHaveText(
+          words.planRefused.limits(false) + startable[language],
+        );
+        await expect(account).toContainText(view.words.byPlanNone);
+        await refusal.scrollIntoViewIfNeeded();
+        await picture(page, info, `start-refused-${at}`);
+
+        // The line of a press that starts nothing stands in the same place, as far from the buttons.
+        const button = await start.elementHandle();
+        const gap = (line: Locator) =>
+          line.evaluate(
+            (element, above) =>
+              Math.round(
+                element.getBoundingClientRect().top -
+                  above!.getBoundingClientRect().bottom,
+              ),
+            button,
+          );
+        const refused = await gap(refusal);
+        await start.click();
+        const said = page.getByRole("status").filter({ hasText: noRoomNow });
+        await expect(said).toBeInViewport();
+        expect(refused).toBeGreaterThan(0);
+        expect(refused).toBe(await gap(said));
+      });
+
+      test(`A restart with every limit used leaves the agent running, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = {
+          previews: byPlan,
+          refusals: [spent],
+          after: allSpent,
+        };
+        const view = await open(page, language, width, scene);
+        const next = page
+          .locator(".account-plan-status p")
+          .filter({ hasText: catalogs[language].accounts.plan.next });
+        await expect(next).toHaveCount(1);
+        await view.openMenu();
+        await view.press(view.role.newSession);
+        const refusal = page.getByRole("alert");
+        await expect(refusal.locator("p").first()).toHaveText(
+          words.planRefused.limits(true) + startable[language],
+        );
+        // The header asks again, and names no account that could take the agent before then.
+        await expect(next).toHaveCount(0);
+        await expect(
+          page.getByText(catalogs[language].accounts.plan.checking),
+        ).toHaveCount(0);
+        await refusal.scrollIntoViewIfNeeded();
+        await picture(page, info, `restart-refused-${at}`);
+      });
+
+      test(`A stopped agent with every limit used has the time once, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = { previews: allSpent };
+        await open(page, language, width, scene, "terminals", false);
+        await expect(page.locator("[data-launch-account]")).toHaveText(
+          noRoomNow,
+        );
+        // The plan's own row would stand once the header's question, of no session, is answered.
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              (
+                window as unknown as {
+                  ADE_PREVIEWED: () => { role_id?: string; session?: string }[];
+                }
+              )
+                .ADE_PREVIEWED()
+                .some(({ role_id, session }) => role_id && !session),
+            ),
+          )
+          .toBe(true);
+        await picture(page, info, `stopped-${at}`);
+        const status = page.locator(".account-plan-status");
+        await expect(status).toBeAttached();
+        await expect(status.locator("p")).toHaveCount(0);
+      });
+    }
+
+  const { planRefused, noDefaultAccount } = catalogs.ru.core;
+  for (const [name, refusal, line, unplanned] of [
+    [
+      "sign-in",
+      refusedByPlan(["signed_out", "limits_unknown"]),
+      planRefused.signIn(false),
+      undefined,
+    ],
+    [
+      "no-default",
+      {
+        code: "no_account",
+        details: { client: "codex", reason: "no_default" },
+      },
+      noDefaultAccount,
+      true,
+    ],
+  ] as const)
+    test(`A refused start says what to do, ${name}`, async ({ page }, info) => {
+      const scene = {
+        previews: byPlan,
+        refusals: [refusal],
+        ...(unplanned ? { unplanned } : {}),
+      };
+      await open(page, "ru", 390, scene, "agents");
+      const { start } = await startForm(page, "ru");
+      await start.click();
+      const said = page.getByRole("alert");
+      await expect(said.locator("p").first()).toHaveText(line);
+      await said.scrollIntoViewIfNeeded();
+      await picture(page, info, `${name}-ru-390`);
+    });
+});
+
 // ADE-620 (pick.md, "A start on a chosen client"): a person picked Claude Code, left the account to
 // the plan, and Codex started. The client field says that the plan gives the client until a person
 // picks one; the picked client holds, and what cannot start on it is refused by its name.
@@ -4458,5 +4690,280 @@ test.describe("the client a person chose", () => {
       client_chosen: true,
       expect_account_id: claude.id,
     });
+  });
+});
+
+// ADE-643 (handover.md 5.1): the launch order names one account of a client and never goes on to
+// the next. When that one could not start, the client was grey in a replacement, although another
+// account of it could take the role.
+const free: Common_Account = {
+  ...claude,
+  kind: "subscription",
+  overage: "none",
+};
+const second: Common_Account = {
+  ...free,
+  ...account("Claude 2", 7),
+  client: "claude_code",
+};
+const cannotStart = (of: Common_Account, reason: string): Refusal => ({
+  code: "account_unusable",
+  details: { account_id: of.id, reason },
+});
+const noDefault: Refusal = {
+  code: "no_account",
+  details: { client: "claude_code", reason: "no_default" },
+};
+
+// Which clients and accounts the form offers is in ui/src/core/replace-target.test.ts. Here is what
+// the form does with that, on a phone, where it covers the page.
+test.describe("another client in a replacement", () => {
+  const width = 390;
+  test.use({ timezoneId: "UTC" });
+  test.skip(
+    ({ browserName }) => browserName !== "chromium",
+    "nothing here depends on the engine",
+  );
+
+  const replace = async (
+    page: Page,
+    scene: Omit<Parameters<typeof open>[3], "previews"> &
+      Partial<Pick<Setup, "previews">>,
+    running = false,
+  ) => {
+    const view = await open(
+      page,
+      "ru",
+      width,
+      { previews: byPlan, resolves: true, ...scene },
+      "terminals",
+      running,
+    );
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const form = page.locator(".handover-panel");
+    const list = (name: string) =>
+      form.getByRole("combobox", { name, exact: true });
+    return {
+      view,
+      form,
+      client: list(view.handover.client),
+      account: list(view.handover.account),
+      claude: page.getByRole("option", { name: "Claude Code" }),
+      submit: form.getByRole("button", {
+        name: view.handover.submit,
+        exact: true,
+      }),
+      picture: async (info: TestInfo, name: string) => {
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(`ade-643-${name}-ru-${width}.png`),
+        });
+      },
+    };
+  };
+  const sent = async (view: Awaited<ReturnType<typeof open>>) => {
+    await expect.poll(view.relaunches).toHaveLength(1);
+    return (await view.relaunches())[0]!;
+  };
+
+  test("The plan's next account takes the role when its first one is used up", async ({
+    page,
+  }, info) => {
+    const spent = cannotStart(free, "vendor_limit_reached");
+    const { view, client, account, claude, submit, picture } = await replace(
+      page,
+      {
+        accounts: [own, planned, free, second],
+        unusable: { claude_code: spent, [free.id]: spent },
+        byClient: {
+          claude_code: {
+            ...claudeByPlan,
+            next: { ...claudeByPlan.next!, account_id: second.id },
+          },
+        },
+      },
+    );
+    await client.click();
+    await expect(claude).toBeEnabled();
+    await claude.click();
+    await expect(account).toContainText(view.words.byPlan(second.label));
+    await expect(submit).toBeEnabled();
+    await picture(info, "plan-form");
+    await submit.click();
+    const args = await sent(view);
+    expect(args).toMatchObject({
+      session: "new",
+      client: "claude_code",
+      expect_account_id: second.id,
+    });
+    expect(args).not.toHaveProperty("account_id");
+  });
+
+  // A reset passes without an event of the core, so the open form asks the plan by itself.
+  test("A plan without room keeps the button off, and an account that gets room turns it on", async ({
+    page,
+  }, info) => {
+    await page.clock.install({ time: today.now });
+    await addLateAnswers(page);
+    const spent = cannotStart(free, "vendor_limit_reached");
+    const { view, form, client, account, claude, submit, picture } =
+      await replace(page, {
+        accounts: [own, planned, free],
+        unusable: { claude_code: spent, [free.id]: spent },
+        byClient: {
+          claude_code: { ...preview(null, "start"), retry_at: today.next },
+        },
+      });
+    await client.click();
+    await claude.click();
+    await expect(account).toContainText(view.words.byPlanNone);
+    const why = form.locator(".handover-actions").getByRole("status");
+    await expect(why).toHaveText(
+      view.words.chosenClient.noRoom("Claude Code") + tryAgain.ru(today),
+    );
+    await expect(why).toBeInViewport({ ratio: 1 });
+    await expect(submit).toBeDisabled();
+    await picture(info, "plan-spent");
+
+    await answerWith(page, planOp, claudeByPlan);
+    await page.clock.fastForward(60_000);
+    await expect(account).toContainText(view.words.byPlan(free.label));
+    await expect(why).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+    expect(await view.changed()).toEqual([]);
+    await submit.click();
+    expect(await sent(view)).toMatchObject({
+      session: "new",
+      client: "claude_code",
+      expect_account_id: free.id,
+    });
+  });
+
+  test("Without a plan the only account that can start is named and sent", async ({
+    page,
+  }) => {
+    const { view, client, account, claude, submit } = await replace(page, {
+      unplanned: true,
+      accounts: [own, free],
+      unusable: { claude_code: noDefault },
+    });
+    await client.click();
+    await expect(claude).toBeEnabled();
+    await claude.click();
+    await expect(account).toHaveText(free.label);
+    await submit.click();
+    expect(await sent(view)).toMatchObject({
+      session: "new",
+      client: "claude_code",
+      account_id: free.id,
+    });
+  });
+
+  test("Without a plan the person takes one of two accounts", async ({
+    page,
+  }, info) => {
+    const { view, form, client, account, claude, submit, picture } =
+      await replace(page, {
+        unplanned: true,
+        accounts: [own, free, second],
+        unusable: { claude_code: noDefault },
+      });
+    await client.click();
+    await claude.click();
+    await expect(account).toHaveText(view.handover.pickAccount);
+    await expect(
+      form.getByText(view.handover.profile.chooseAccount, { exact: true }),
+    ).toBeInViewport();
+    await expect(submit).toBeDisabled();
+    await picture(info, "two-form");
+    await account.click();
+    await page.getByRole("option", { name: second.label }).click();
+    await expect(account).toContainText(second.label);
+    await submit.click();
+    expect(await sent(view)).toMatchObject({
+      session: "new",
+      client: "claude_code",
+      account_id: second.id,
+    });
+  });
+
+  // On a phone the form covers the page: the refusal stood behind it, and the press seemed to do
+  // nothing.
+  test("A refused replacement says why inside its form", async ({
+    page,
+  }, info) => {
+    const { view, form, submit, picture } = await replace(
+      page,
+      { previews: byChoice, refusals: [refusedChoice, refusedChoice] },
+      true,
+    );
+    const press = async () => {
+      await submit.click();
+      await page
+        .getByRole("button", {
+          name: view.role.confirmYes(view.handover.submit),
+          exact: true,
+        })
+        .click();
+    };
+    const said = page.getByRole("alert");
+    const inForm = form.getByRole("alert");
+    await press();
+    await expect(inForm).toBeInViewport({ ratio: 1 });
+    // The core refused before it stopped anything: the agent works on, and the form says so.
+    const line = view.words.refusedRunning(
+      chosen.label,
+      view.words.reasons.limitUntil(until),
+      true,
+    );
+    await expect(inForm).toContainText(line);
+    const bright = form.locator("button.primary");
+    await expect(bright).toHaveText([view.words.startByPlan(own.label)]);
+    await expect(said).toHaveCount(1);
+    const [refusal, button] = [
+      (await inForm.boundingBox())!,
+      (await submit.boundingBox())!,
+    ];
+    expect(refusal.y + refusal.height).toBeLessThanOrEqual(button.y);
+    await picture(info, "refused-form");
+
+    // The way out it offers leads to the form's own field, and the refusal goes.
+    await inForm
+      .getByRole("button", { name: view.words.chooseAnother, exact: true })
+      .click();
+    await expect(said).toHaveCount(0);
+    await expect(form).toBeVisible();
+    await expect(bright).toHaveText([view.handover.submit]);
+
+    // Once the form is closed the page says it.
+    await press();
+    await expect(inForm).toBeInViewport({ ratio: 1 });
+    await form
+      .getByRole("button", { name: view.role.cancel, exact: true })
+      .click();
+    await expect(form).toHaveCount(0);
+    await expect(said).toHaveCount(1);
+    await expect(said).toContainText(line);
+    expect(await view.changed()).toEqual(["agent.relaunch", "agent.relaunch"]);
+  });
+
+  test("A refusal known before the press of a new session stands in the form", async ({
+    page,
+  }) => {
+    const { view, form, submit } = await replace(page, {
+      previews: choiceFull,
+    });
+    await form
+      .getByRole("radio", { name: view.handover.fresh, exact: true })
+      .click();
+    await submit.click();
+    await expect(form.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("alert")).toHaveCount(1);
+    expect(await view.changed()).toEqual([]);
   });
 });

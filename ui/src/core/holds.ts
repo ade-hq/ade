@@ -107,20 +107,21 @@ export function heldText(
 
 /**
  * The line of a start for which every model left is overloaded; undefined for every other error.
- * `running`: the role's earlier agent works on.
+ * `running`: the role's earlier agent works on. `replacing`: its replacement was refused.
  */
 export function overloadedText(
   code: string,
   details: Record<string, unknown>,
   running = false,
+  replacing = false,
 ): string | undefined {
   const first = code === "no_account" ? passing(details) : undefined;
   if (first?.reason !== "capacity_block" || !first.model) return undefined;
   const { noneFree, noneFreeRunning } = strings.core.overloaded;
-  return (running ? noneFreeRunning : noneFree)(
-    modelName(first.model),
-    first.until,
-  );
+  const model = modelName(first.model);
+  return running
+    ? noneFreeRunning(model, first.until, replacing)
+    : noneFree(model, first.until);
 }
 
 /**
@@ -131,11 +132,135 @@ export function slowedText(
   code: string,
   details: Record<string, unknown>,
   running = false,
+  replacing = false,
 ): string | undefined {
   if (code !== "no_account" || !details.slowed_from) return undefined;
   const { retry_at } = details;
   const { noneFree, noneFreeRunning } = strings.core.slowed;
-  return (running ? noneFreeRunning : noneFree)(
-    typeof retry_at === "string" ? retry_at : undefined,
+  const until = typeof retry_at === "string" ? retry_at : undefined;
+  return running ? noneFreeRunning(until, replacing) : noneFree(until);
+}
+
+/** Out until a reset. */
+const limitReasons = new Set([
+  "vendor_limit_reached",
+  "stopped_at_limit",
+  "ceiling_reached",
+  "share_reached",
+  "overflow_maximum_exceeded",
+  "no_room",
+  "reserve_reached",
+  "new_worker_room",
+  "high_risk_margin",
+]);
+/** Out until the account's limits are read again. */
+const unreadReasons = new Set([
+  "limits_unknown",
+  "vendor_limit_unknown",
+  "ceiling_unknown",
+  "share_unknown",
+  "overflow_maximum_unknown",
+]);
+/** An account is out for its limits, reached or not read. */
+export const isLimitReason = (reason: string) =>
+  limitReasons.has(reason) || unreadReasons.has(reason);
+const otherPassing = new Set(["account_held", "capacity_block", "burst_cap"]);
+const signInReasons = new Set(["signed_out", "expired"]);
+
+/** The plan names no account for a limit, and says when that ends. */
+export const endsWithReset = ({
+  reason,
+  retry_at,
+}: {
+  reason?: string | null;
+  retry_at?: string | null;
+}) => !!retry_at && !!reason && limitReasons.has(reason);
+
+/** Why the project's plan started nothing, and when it could. */
+export type PlanRefusal =
+  | { cause: "limits" | "unread" | "other"; until?: string }
+  | { cause: "sign_in" }
+  /** The only client that was weighed. */
+  | { cause: "no_account"; client: string };
+
+/**
+ * ADE-631: a plan's refusal, or `undefined` for a start without a plan. An account is out for its
+ * limit only when it needs nothing but time, as the core's own `retry_at` counts it.
+ */
+export function planRefusal(
+  code: string,
+  details: Record<string, unknown>,
+): PlanRefusal | undefined {
+  const { reason, candidates, retry_at } = details;
+  if (code !== "no_account" || typeof reason !== "string") return undefined;
+  // Said by a start without a plan (accounts.md 3.1).
+  if (reason === "no_default") return undefined;
+  const rows = (Array.isArray(candidates) ? candidates : []).flatMap(
+    (row: unknown) => {
+      if (typeof row !== "object" || row === null) return [];
+      if (!("reasons" in row) || !Array.isArray(row.reasons)) return [];
+      const client = "client" in row ? row.client : undefined;
+      return [{ reasons: row.reasons as unknown[], client }];
+    },
   );
+  const has = (reasons: unknown[], group: Set<string>) =>
+    reasons.some((each) => typeof each === "string" && group.has(each));
+  const passes = rows.filter(({ reasons }) =>
+    reasons.every(
+      (each) =>
+        typeof each === "string" &&
+        [limitReasons, unreadReasons, otherPassing].some((of) => of.has(each)),
+    ),
+  );
+  const until = typeof retry_at === "string" ? { until: retry_at } : {};
+  if (passes.some(({ reasons }) => has(reasons, limitReasons)))
+    return { cause: "limits", ...until };
+  if (passes.some(({ reasons }) => has(reasons, unreadReasons)))
+    return { cause: "unread", ...until };
+  if (passes.length) return { cause: "other", ...until };
+  if (rows.some(({ reasons }) => has(reasons, signInReasons)))
+    return { cause: "sign_in" };
+  const [first] = rows;
+  const client = Object.entries(clientNames).find(
+    ([key]) => key === first?.client,
+  )?.[1];
+  return client &&
+    rows.every(
+      (row) =>
+        row.client === first?.client &&
+        row.reasons.length === 1 &&
+        row.reasons[0] === "no_account_in_plan",
+    )
+    ? { cause: "no_account", client }
+    : { cause: "other", ...until };
+}
+
+/** The line of a plan's refusal that no hold, overload, slowdown or chosen client explains. */
+export function planRefusalText(
+  code: string,
+  details: Record<string, unknown>,
+  running = false,
+  replacing = false,
+): string | undefined {
+  const refusal = planRefusal(code, details);
+  if (!refusal || details.reason === "project_paused") return undefined;
+  const said =
+    heldText(code, details) ??
+    overloadedText(code, details) ??
+    slowedText(code, details) ??
+    chosenClientText(code, details);
+  if (said !== undefined) return undefined;
+  const words = strings.core.planRefused;
+  switch (refusal.cause) {
+    case "limits":
+      return words.limits(running, refusal.until, replacing);
+    case "unread":
+      return words.unread(running, refusal.until, replacing);
+    case "sign_in":
+      return words.signIn(running, replacing);
+    case "no_account":
+      return chosenWords.noAccount(refusal.client);
+    case "other":
+      return words.other(running, refusal.until, replacing);
+  }
 }

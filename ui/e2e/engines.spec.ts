@@ -509,7 +509,8 @@ const words = {
     cpu: "Можно запустить на процессоре",
     noCpu: "Нужна видеокарта",
     cpuOnly: "Только на процессоре",
-    gpuWait: "Установить и запустить можно будет после проверки на видеокарте.",
+    gpuWait:
+      "Установить и запустить пока нельзя: разработчики adehq ещё не проверили этот движок на видеокарте.",
     ollama: "Ollama под управлением adehq",
     startOllama: "Запустить Ollama",
     installCpu: "Установить для процессора",
@@ -543,7 +544,8 @@ const words = {
     cpu: "Can run on the CPU",
     noCpu: "Needs a GPU",
     cpuOnly: "CPU only",
-    gpuWait: "You can install and run it once it is verified on a GPU.",
+    gpuWait:
+      "You cannot install or run it yet: the adehq developers have not checked this engine on a GPU.",
     ollama: "Ollama managed by adehq",
     startOllama: "Start Ollama",
     installCpu: "Install for the CPU",
@@ -864,6 +866,37 @@ test("a row not verified on a GPU and without a CPU path says when it can be ins
   await expect(engineRow(block, "vLLM").locator("[data-gpu-wait]")).toHaveCount(
     0,
   );
+});
+
+test("vLLM without a CPU path waits for a check on a GPU, as Strata does (ADE-652)", async ({
+  page,
+}) => {
+  const engines = linuxRows().map((item) =>
+    item.engine === "vllm" ? { ...item, cpu_fallback: false } : item,
+  );
+  await addCoreBridge(page, bridge, {
+    reviewedCatalogue,
+    scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
+  });
+  for (const viewport of [sizes[0], sizes[3]]) {
+    await page.setViewportSize(viewport);
+    const body = await visit(page, "linux");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    for (const name of ["Strata", "vLLM"]) {
+      const waiting = engineRow(block, name);
+      await expect(waiting.locator("[data-gpu-wait]")).toHaveText(
+        words.ru.gpuWait,
+      );
+      await expect(waiting.locator("[data-gpu-wait]")).toBeVisible();
+      await expect(waiting.getByRole("button")).toHaveCount(0);
+    }
+    await wordsIntact(block);
+    await capture(page, "gpu-wait");
+    await captureBlock(block, "gpu-wait");
+  }
 });
 
 test("Ollama shows once: its row is inside its own block", async ({ page }) => {

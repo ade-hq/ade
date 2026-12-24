@@ -165,7 +165,7 @@ impl Run {
         let root = tempfile::tempdir().unwrap();
         let plan = plan(
             root.path(),
-            Some("1.5.28"),
+            Some("1.5.32"),
             AccountKind::Subscription,
             None,
             None,
@@ -183,7 +183,7 @@ impl Run {
         let session = verified(id);
         let plan = plan(
             root.path(),
-            Some("1.5.28"),
+            Some("1.5.32"),
             AccountKind::Subscription,
             Some(&session),
             Some("continue"),
@@ -247,7 +247,7 @@ fn launch_adds_the_settings_file_and_the_plugin_folder_and_no_session_id() {
     let root = tempfile::tempdir().unwrap();
     let plan = plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         AccountKind::Subscription,
         None,
         Some("--starts with dashes"),
@@ -354,7 +354,7 @@ fn assert_routes(env: &Environment, present: bool) {
 fn an_api_key_account_keeps_the_owners_provider_and_environment() {
     let root = tempfile::tempdir().unwrap();
     for kind in [AccountKind::ApiKey, AccountKind::Prepaid] {
-        let plan = plan(root.path(), Some("1.5.28"), kind, None, None).unwrap();
+        let plan = plan(root.path(), Some("1.5.32"), kind, None, None).unwrap();
         assert_routes(&plan.spec.env, true);
         let settings = plan.settings.unwrap();
         assert!(settings.get("modelProvider").is_none(), "{kind:?}");
@@ -367,7 +367,7 @@ fn an_api_key_account_keeps_the_owners_provider_and_environment() {
 #[test]
 fn a_subscription_launch_removes_the_key_and_adc_routes_on_every_version() {
     let root = tempfile::tempdir().unwrap();
-    for version in [Some("1.5.28"), Some("1.6.0"), Some("1.5.27"), None] {
+    for version in [Some("1.5.32"), Some("1.6.0"), Some("1.5.27"), None] {
         let plan = plan(root.path(), version, AccountKind::Subscription, None, None).unwrap();
         assert_routes(&plan.spec.env, false);
         let names = plan.recorded["env_names"].as_array().unwrap();
@@ -416,8 +416,8 @@ fn an_old_or_unknown_version_refuses_a_subscription_the_owners_files_could_route
                 assert_routes(&plan.spec.env, true);
             }
         }
-        // 1.5.28 passes its own settings, which outrank the file's provider: no refusal.
-        let plan = plan(root.path(), Some("1.5.28"), subscription, None, None).unwrap();
+        // 1.5.32 passes its own settings, which outrank the file's provider: no refusal.
+        let plan = plan(root.path(), Some("1.5.32"), subscription, None, None).unwrap();
         assert_eq!(plan.settings.unwrap()["modelProvider"], "");
         assert_routes(&plan.spec.env, false);
     }
@@ -454,7 +454,7 @@ fn the_owners_status_line_is_chained_and_keeps_its_layout() {
     .unwrap();
     let plan = plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         AccountKind::Subscription,
         None,
         None,
@@ -476,7 +476,7 @@ fn the_owners_status_line_is_chained_and_keeps_its_layout() {
     .unwrap();
     let plan = self::plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         AccountKind::Subscription,
         None,
         None,
@@ -498,7 +498,7 @@ fn resume_needs_a_verified_conversation_of_this_client_and_passes_its_id() {
     for refused in [&other, &unverified, &text] {
         let error = plan(
             root.path(),
-            Some("1.5.28"),
+            Some("1.5.32"),
             subscription,
             Some(refused),
             None,
@@ -509,7 +509,7 @@ fn resume_needs_a_verified_conversation_of_this_client_and_passes_its_id() {
     let session = verified(OTHER);
     let plan = plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         subscription,
         Some(&session),
         None,
@@ -799,19 +799,21 @@ fn a_resume_of_an_unknown_id_runs_a_new_conversation_and_is_a_mismatch() {
     let mut run = Run::resumed(unknown);
     let events = recorded("unknown_resume");
     // The CLI warned and went on with an empty conversation: no id until the first message.
-    assert!(events[..3].iter().all(|(event, payload)| {
+    let start = events.iter().position(|(event, _)| event == "SessionStart");
+    let start = start.unwrap();
+    assert!(start >= 3);
+    assert!(events[..start].iter().all(|(event, payload)| {
         event == "statusline"
             && payload["conversation_id"]
                 .as_str()
                 .is_none_or(str::is_empty)
     }));
-    run.play(&events[..3]);
+    run.play(&events[..start]);
     assert_eq!(
         run.state.binding.session.verification,
         AdapterVerification::Pending
     );
-    let (event, payload) = &events[3];
-    assert_eq!(event, "SessionStart");
+    let (event, payload) = &events[start];
     assert!(!run.send(event, payload));
     let binding = &run.state.binding;
     assert_eq!(
@@ -825,7 +827,7 @@ fn a_resume_of_an_unknown_id_runs_a_new_conversation_and_is_a_mismatch() {
         run.state.confirmation,
         Some(Confirmation::Mismatch(_))
     ));
-    for (event, payload) in &events[4..] {
+    for (event, payload) in &events[start + 1..] {
         assert!(!run.send(event, payload), "{event}");
     }
     assert_eq!(run.state.binding.state, Unknown);
@@ -1104,7 +1106,7 @@ fn the_registered_commands_run_as_the_cli_runs_them_and_the_status_line_prints_t
     let root = tempfile::tempdir().unwrap();
     let plan = plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         AccountKind::Subscription,
         None,
         None,

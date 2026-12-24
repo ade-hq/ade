@@ -119,6 +119,14 @@ const skillsAndRules = (skills: number, rules: number) =>
 const startable = (until?: string) =>
   until ? ` You can start it after ${moment(until)}.` : "";
 
+/** The role's earlier agent works on. `replacing`: a replacement was refused, not a restart. */
+const worksOn = (replacing?: boolean) =>
+  `The agent was not ${replacing ? "replaced" : "restarted"} and goes on as before`;
+
+/** ADE-631: how a line about a refused start or restart begins. */
+const refusedStart = (running: boolean, replacing?: boolean) =>
+  running ? worksOn(replacing) : "The agent did not start";
+
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
   const day = new Date(version.approved_at);
@@ -281,6 +289,8 @@ export const en = {
       "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
     launcher:
       "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
+    resumeUnread:
+      "adehq could not read the permissions in Codex's settings, so the session was not resumed: it may still have the earlier ones. Try again or start a new session.",
     willBe: (permission: string) => `Permissions: ${permission}`,
     /** The header chip of a role that asks while new roles have full access. */
     chipAsClient: "Permissions as the client",
@@ -859,6 +869,15 @@ export const en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
+    /** An older Antigravity takes the person's own settings, which lead off the subscription. */
+    antigravityRoute: {
+      provider: (version: string) =>
+        `The agent was not started: in this version of Antigravity, your modelProvider setting would move it from the subscription to paying by an API key. Update Antigravity to ${version} or later, or remove modelProvider.`,
+      cloud: (version: string) =>
+        `The agent was not started: in this version of Antigravity, signing in through Google Cloud (the enableAdc setting) would move it from the subscription to paying through Google Cloud. Update Antigravity to ${version} or later, or switch enableAdc off.`,
+      both: (version: string) =>
+        `The agent was not started: in this version of Antigravity, your modelProvider and enableAdc (Google Cloud sign-in) settings would move it from the subscription to paying by an API key or through Google Cloud. Update Antigravity to ${version} or later, or remove both settings.`,
+    },
     /** OpenCode does not start without a model the person chose or set. */
     openCodeModel: {
       notChosen:
@@ -903,6 +922,8 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      byPlanNoneUntil: (until: string) =>
+        `By the project plan: no account has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) =>
         `By the project plan: no ${client} account`,
       byPlanNoModelFor: (client: string) =>
@@ -938,8 +959,8 @@ export const en = {
         `Continues on “${account}”: this conversation cannot move to “${chosen}”. Your choice applies to the next new session.`,
       refused: (account: string, reason: string) =>
         `The agent did not start. You chose “${account}” for it, but ${reason}.`,
-      refusedRunning: (account: string, reason: string) =>
-        `The agent was not restarted and goes on as before. You chose “${account}” for it, but ${reason}.`,
+      refusedRunning: (account: string, reason: string, replacing?: boolean) =>
+        `${worksOn(replacing)}. You chose “${account}” for it, but ${reason}.`,
       reasons: {
         limitUntil: (until: string) =>
           `its subscription limit is used up until ${moment(until)}`,
@@ -973,8 +994,8 @@ export const en = {
       chooseAnother: "Choose another account",
       changed: (from: string, to: string) =>
         `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
-      changedRunning: (from: string, to: string) =>
-        `The agent was not restarted and goes on as before: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+      changedRunning: (from: string, to: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
     },
     /** ADE-489: a start that an account's hold refused. */
     held: {
@@ -989,8 +1010,8 @@ export const en = {
     overloaded: {
       noneFree: (model: string, until?: string) =>
         `The agent did not start: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
-      noneFreeRunning: (model: string, until?: string) =>
-        `The agent was not restarted and goes on as before: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
+      noneFreeRunning: (model: string, until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
       named: (model: string) =>
         `The provider's model ${model} is overloaded right now: the first answer may not come.`,
     },
@@ -998,9 +1019,23 @@ export const en = {
     slowed: {
       noneFree: (until?: string) =>
         `The agent did not start: the suitable account is close to its limit.${startable(until)}`,
-      noneFreeRunning: (until?: string) =>
-        `The agent was not restarted and goes on as before: the suitable account is close to its limit.${startable(until)}`,
+      noneFreeRunning: (until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: the suitable account is close to its limit.${startable(until)}`,
     },
+    /** ADE-631: the project's plan started nothing. `running`: the role's earlier agent works on. */
+    planRefused: {
+      limits: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: the project plan has no account with room in its limits now.${startable(until)}`,
+      unread: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: could not read how much of their limits the plan's accounts have left. Refresh them on the Limits page.${startable(until)}`,
+      signIn: (running: boolean, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: the plan's accounts are not signed in. Sign in under Settings, Accounts.`,
+      other: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: the project plan could not choose an account.${startable(until)}`,
+    },
+    /** ADE-631: without a plan, the client has accounts and none is the default. */
+    noDefaultAccount:
+      "This client has no default account. Choose an account or set one under Settings, Accounts.",
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
       refused:
@@ -1122,6 +1157,7 @@ export const en = {
       notInstalled: "not installed",
       none: "no account",
       unusable: (label: string) => `account “${label}” is unavailable`,
+      allUnusable: "accounts are unavailable",
       unknown: "could not check",
     },
     account: "Account",
@@ -1188,6 +1224,7 @@ export const en = {
       registered: (label: string) =>
         `“${label}” is ready to select in this draft.`,
     },
+    pickAccount: "Choose an account",
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
     limitLine: (value: string) => `Limit: ${value}`,
@@ -1625,6 +1662,7 @@ export const en = {
         }),
       remove: "Remove role",
       more: "More actions",
+      viewChanges: "View changes",
       dialog: "Dialogue",
       cancel: "Cancel",
       account: "Account",
@@ -1769,6 +1807,14 @@ export const en = {
           `${appName} cannot see what the agent is doing: ${client} runs without the ${appName} hooks. Check the ${client} settings and restart the agent.`,
         tooOld: (client: string) =>
           `${appName} cannot see what the agent is doing: the ${client} version is too old or unknown. Update ${client} and restart the agent.`,
+        /** The refusal of a resume: the update alone does not help that session. */
+        tooOldToResume: (client: string) =>
+          `The session was not resumed: the ${client} version is too old or unknown. Update ${client} and start a new session.`,
+        /** The same for a client whose session goes on after the update. */
+        tooOldUntilUpdated: (client: string) =>
+          `The session was not resumed: the ${client} version is too old or unknown. Update ${client} and try again.`,
+        offToResume: (client: string) =>
+          `The session was not resumed: hooks are switched off in the ${client} settings, and without them ${appName} cannot see what the agent does. Switch them on and try again.`,
         beforeStart: `At the start Codex will ask about ${appName}'s hooks: trust them, and ${appName} will see what the agent is doing and when it waits for you.`,
         asks: `The agent waits for your answer: Codex asks whether to trust ${appName}'s hooks. Answer in the agent's tab: through the hooks ${appName} sees what the agent is doing.`,
         asksShort: `Answer Codex about ${appName}'s hooks`,
@@ -4685,7 +4731,8 @@ export const en = {
       requested: (placement: string) => `Chosen: ${placement}`,
       effective: (placement: string) => `Now: ${placement}`,
       placement: (placement: string) => `Device: ${placement}`,
-      gpuWait: "You can install and run it once it is verified on a GPU.",
+      gpuWait:
+        "You cannot install or run it yet: the adehq developers have not checked this engine on a GPU.",
       modelLabel: "Model",
       install_accelerated: "Install",
       install_cpu: "Install for the CPU",

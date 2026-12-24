@@ -13,7 +13,7 @@ import type {
   Common_AdapterRole,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { chosenClientLine } from "./holds";
+import { chosenClientLine, endsWithReset } from "./holds";
 
 const text = strings.core.launchAccount;
 const paused = strings.core.paused;
@@ -94,6 +94,18 @@ export function shownAccount(
   return choice?.applies ? choice.account_id : preview?.next?.account_id;
 }
 
+/**
+ * The core has answered, and a press by this answer would start nobody. A paused project says so
+ * itself, and a chosen account that cannot start has its own refusal.
+ */
+export const startsNobody = (
+  preview: LaunchPreview | undefined,
+  byPlan = false,
+) =>
+  preview !== undefined &&
+  !isPaused(preview) &&
+  shownAccount(preview, byPlan) === undefined;
+
 /** The model and the effort of a role that waits: asked in the preview, then sent by the press. */
 export function namedArgs(role: {
   model?: string | null;
@@ -143,10 +155,13 @@ function noAccount(
 const isSlowed = (preview: LaunchPreview) =>
   !!preview.slowed_from && !isPaused(preview);
 
-/** `launchLine` speaks of the slowdown, and not of an account or of the person's choice. */
-export const saysSlowdown = (preview: LaunchPreview | undefined) =>
+/**
+ * `launchLine` says that no account of the plan has room and when one will, and does not speak of
+ * an account or of the person's choice.
+ */
+export const saysNoRoom = (preview: LaunchPreview | undefined) =>
   preview !== undefined &&
-  isSlowed(preview) &&
+  (isSlowed(preview) || (!isPaused(preview) && endsWithReset(preview))) &&
   shownAccount(preview) === undefined;
 
 /** The same on a line of its own, with the time of the next try. */
@@ -157,7 +172,8 @@ function noAccountLine(
   const until = preview.retry_at ?? undefined;
   if (isSlowed(preview)) return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
-  if (!chosen || isPaused(preview)) return noAccount(preview);
+  if (isPaused(preview)) return noAccount(preview);
+  if (!chosen) return until ? text.byPlanNoneUntil(until) : noAccount(preview);
   // The plan's item locks the model, so only an account can be chosen beside it.
   return chosenClientLine(
     strings.accounts.clients[chosen],
@@ -504,23 +520,33 @@ export function changedOn(
 
 /**
  * A refusal about the account in words; undefined for every other error. `running`: the role's
- * earlier agent works on.
+ * earlier agent works on. `replacing`: its replacement was refused, not a restart.
  */
-export function launchErrorText(error: unknown, name: Name, running = false) {
+export function launchErrorText(
+  error: unknown,
+  name: Name,
+  running = false,
+  replacing = false,
+) {
   const { reason, chosen_by, account_id, expected_account_id, ...rest } =
     details(error);
   if (typeof account_id !== "string") return undefined;
-  if (chosen_by === "person")
-    return (running ? text.refusedRunning : text.refused)(
-      name(account_id),
-      choiceReason(reason, rest.until ?? rest.resets_at ?? rest.retry_at),
+  const account = name(account_id);
+  if (chosen_by === "person") {
+    const why = choiceReason(
+      reason,
+      rest.until ?? rest.resets_at ?? rest.retry_at,
     );
-  return reason === "account_changed" && typeof expected_account_id === "string"
-    ? (running ? text.changedRunning : text.changed)(
-        name(expected_account_id),
-        name(account_id),
-      )
-    : undefined;
+    return running
+      ? text.refusedRunning(account, why, replacing)
+      : text.refused(account, why);
+  }
+  if (reason !== "account_changed" || typeof expected_account_id !== "string")
+    return undefined;
+  const from = name(expected_account_id);
+  return running
+    ? text.changedRunning(from, account, replacing)
+    : text.changed(from, account);
 }
 
 /** The start or the relaunch that was refused, to send it again by the plan. */
@@ -530,4 +556,9 @@ export type AttemptedLaunch =
       args: Args<"agent.start">;
       onSuccess?: (result: Result<"agent.start">) => void;
     }
-  | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
+  | {
+      op: "agent.relaunch";
+      args: Args<"agent.relaunch">;
+      /** Pressed in «Заменить агента», with or without a pack. */
+      replaces?: boolean;
+    };

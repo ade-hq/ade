@@ -105,6 +105,7 @@ pub(crate) struct Manager {
     /// opens and on `settings.set` (core-ipc 24.2, ADE-193).
     histories: Mutex<HashMap<String, usize>>,
     standing: crate::agents::standing::Standings,
+    unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
 }
 
 struct Session {
@@ -753,6 +754,7 @@ impl Manager {
             wait_count: Arc::default(),
             histories: Mutex::default(),
             standing: Default::default(),
+            unanswered: Mutex::default(),
         }
     }
 
