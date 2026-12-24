@@ -31,6 +31,8 @@ export function createPastSessions(
   controls: ProjectTerminalActions,
   client: () => Common_AccountClient | undefined,
   hold: Hold,
+  /** The person asked for a new session, so an answer that comes later selects none. */
+  asksFresh?: () => boolean,
 ) {
   const [revision, refresh] = createSignal(0);
   const scope = createMemo(() => {
@@ -77,7 +79,7 @@ export function createPastSessions(
         if (!current) return;
         const newest = history?.sessions.find((row) => !row.live);
         choose(newest);
-        setFresh(!newest);
+        setFresh(!newest || Boolean(asksFresh?.()));
         setCarry(false);
         setAnswer({ request, history });
       },

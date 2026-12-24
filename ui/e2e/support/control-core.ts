@@ -1435,7 +1435,7 @@ function controlBridge(setup: BridgeSetup) {
               ...start.role,
               id: next,
               project_id: start.project_id,
-              client: start.client,
+              client: start.client ?? "claude_code",
               terminal_id: next,
               state: "starting" as const,
             }

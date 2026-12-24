@@ -217,6 +217,9 @@ wire_struct!(ControlRole {
     corrections_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     compaction: Option<CompactionEvidence>,
+    /// The client that a person chose for the role. Omitted when the plan chooses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chosen_client: Option<AccountClient>,
 });
 
 wire_struct!(CompactionEvidence {
@@ -239,6 +242,7 @@ impl ControlRole {
             restart_path: None,
             corrections_path: None,
             compaction: None,
+            chosen_client: None,
         }
     }
 }

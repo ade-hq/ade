@@ -108,3 +108,102 @@ fn role_start_runs_on_the_named_model_or_says_why_not() {
     let started = start("short", "claude_code", "opus", 0);
     assert_eq!(started["role"]["model"], "opus", "{started}");
 }
+
+/// Event: a lead starts workers with `ade` and names a client only when it wants that one. The plan
+/// has a Claude account and none of Codex.
+#[test]
+fn role_start_holds_the_named_client_and_leaves_the_rest_to_the_plan() {
+    if !waiting::in_delegated_scope(
+        "named_model::role_start_holds_the_named_client_and_leaves_the_rest_to_the_plan",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "lead", "lead");
+    owner.call(
+        "account.update",
+        json!({"account_id":account,"overage":"none"}),
+        None,
+    );
+    let db =
+        rusqlite::Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    db.busy_timeout(BOUND).unwrap();
+    let resets_at = (chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339();
+    let used = |percent: u8| {
+        let now = chrono::Utc::now();
+        let full = percent == 100;
+        let reading = json!({"source":"claude_statusline","read_at":now.to_rfc3339(),
+            "verdict":if full { "full" } else { "room" },
+            "windows":[{"name":"five_hour","used_percent":percent,"reached":full,
+                "window_minutes":300,"resets_at":resets_at}]});
+        db.execute(
+            "INSERT OR REPLACE INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![account, reading.to_string(), now.timestamp_millis()],
+        )
+        .unwrap();
+    };
+    let start = |key: &str, flags: &[&str]| -> Value {
+        let brief = brief.to_str().unwrap();
+        let mut words = vec!["role", "start", key, "--main", "--brief", brief];
+        words.extend(flags);
+        send(&root, "lead", &words);
+        answer(&root, "lead")
+    };
+    let said = |reply: &Value, output: &str| -> Value {
+        serde_json::from_str(reply[output].as_str().unwrap().lines().last().unwrap()).unwrap()
+    };
+
+    // Without a plan nothing else gives the client.
+    let reply = start("worker", &["--json"]);
+    assert_eq!(reply["status"], 1, "{reply}");
+    let refused = said(&reply, "stderr");
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    assert_eq!(refused["details"]["reason"], "client_required", "{refused}");
+
+    let mut planner = plan_owner(&core);
+    let saved = planner.call("account.plan.get", json!({"project_id":project}), None);
+    planner.call(
+        "account.plan.set",
+        json!({"project_id":project,"revision":saved["revision"],"plan":{"auto_move":false,
+            "allowed":[{"account_id":account,"client":"claude_code","spend_cap":null,
+                "limit_share_percent":null,"five_hour_share_percent":null}],"overflow":[]}}),
+        None,
+    );
+    used(10);
+
+    // The plan could run it on Claude, and the caller chose Codex.
+    let reply = start("codex", &["--client", "codex", "--json"]);
+    assert_eq!(reply["status"], 1, "{reply}");
+    let refused = said(&reply, "stderr");
+    assert_eq!(refused["code"], "no_account", "{refused}");
+    let details = &refused["details"];
+    assert_eq!(details["client"], "codex", "{refused}");
+    assert_eq!(details["reason"], "no_account_in_plan", "{refused}");
+    let candidates = details["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1, "{refused}");
+    assert_eq!(candidates[0]["client"], "codex", "{refused}");
+
+    for (key, flags) in [
+        ("any", &["--json"][..]),
+        ("claude", &["--client", "claude_code", "--json"][..]),
+    ] {
+        let reply = start(key, flags);
+        assert_eq!(reply["status"], 0, "{reply}");
+        let started = said(&reply, "stdout");
+        assert_eq!(started["role"]["client"], "claude_code", "{started}");
+    }
+
+    // A person who reads the plain answer sees the client and the time.
+    used(100);
+    let reply = start("later", &["--client", "claude_code"]);
+    assert_eq!(reply["status"], 1, "{reply}");
+    let words = reply["stderr"].as_str().unwrap();
+    assert!(
+        words.contains("no eligible launch on Claude Code"),
+        "{words}"
+    );
+    assert!(words.contains("retry_at: "), "{words}");
+}

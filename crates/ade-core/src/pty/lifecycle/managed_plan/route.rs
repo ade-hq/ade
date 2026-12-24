@@ -23,12 +23,13 @@ use crate::{
 /// The evaluator's reason for an account without room.
 const NO_ROOM: &str = "no_room";
 
-/// What a launch does to the person's choice (accounts.md 3.4).
+/// What a launch does to a choice of the person: the role's account (accounts.md 3.4) or its client
+/// (pick.md, "The client a person chose").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::pty::lifecycle) enum Choice {
     #[default]
     Keep,
-    /// The person named the account.
+    /// The person named it.
     Person,
     /// The person went back to the plan.
     Plan,
@@ -277,7 +278,7 @@ impl Press {
             press.client = args.client;
         }
         press.model = args.model.clone().flatten();
-        press.keep_model_client();
+        press.keep_client(store)?;
         press.effort = args.effort.clone().flatten();
         press.role.patch_profile(args.profile);
         press.managed = args.managed.is_some();
@@ -323,11 +324,16 @@ impl Press {
         })
     }
 
-    /// A model named without a client is a model of the role's own client.
-    fn keep_model_client(&mut self) {
-        if self.source.is_none() && self.model.is_some() {
-            self.client = self.client.or(Some(self.role.client));
+    /// A model named without a client is a model of the role's own client. A new session that names
+    /// neither stays on the client that a person chose.
+    fn keep_client(&mut self, store: &Store) -> Result<()> {
+        if self.source.is_none() && self.client.is_none() {
+            self.client = match self.model {
+                Some(_) => Some(self.role.client),
+                None => chosen_client(store, &self.role)?,
+            };
         }
+        Ok(())
     }
 
     /// Read the session this press goes on with. `false`: it is on no registered account.
@@ -650,8 +656,13 @@ impl Press {
             let model = self.model.as_deref();
             let effort = asked_effort(&self.role, client, model, named)?;
             let unbound = self.role.session.is_none();
-            let asked = (client, model, effort);
-            return Ok(named_start(&self.role.project_id, kind, unbound, asked));
+            let asks = Asks {
+                client,
+                client_chosen: self.client.is_some(),
+                model,
+                effort,
+            };
+            return Ok(named_start(&self.role.project_id, kind, unbound, asks));
         };
         let Some(model) = &self.model else {
             return successor(store, &self.role, kind, source);
@@ -729,9 +740,13 @@ pub(in crate::pty::lifecycle) fn again(
     };
     let excluded = others(&plan, account);
     let (kind, review) = active_route(db, role)?;
-    let level = to.effort.as_deref().and_then(Effort::level);
-    let asked = (to.client, Some(model.as_str()), level);
-    let request = named_start(&role.project_id, kind, false, asked);
+    let asks = Asks {
+        client: to.client,
+        client_chosen: false,
+        model: Some(model.as_str()),
+        effort: to.effort.as_deref().and_then(Effort::level),
+    };
+    let request = named_start(&role.project_id, kind, false, asks);
     let scan = Scan {
         excluded,
         refresh: true,
@@ -765,7 +780,7 @@ pub(super) fn preview_launch(
             press.client = args.client;
         }
         press.model.clone_from(&args.model);
-        press.keep_model_client();
+        press.keep_client(&store)?;
         press.effort.clone_from(&args.effort);
         press
     };

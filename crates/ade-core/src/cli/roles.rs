@@ -32,7 +32,8 @@ pub(super) enum Write {
         title: String,
         set: Option<ControlSet>,
         worktree: Option<String>,
-        client: AccountClient,
+        /// Without one the project's account plan gives it.
+        client: Option<AccountClient>,
         launch: Launch,
         dialogue: bool,
         task: Option<(String, tasks::Assignment)>,
@@ -107,12 +108,17 @@ impl Write {
                 }
                 let client = options
                     .value("--client")
-                    .and_then(|value| serde_json::from_value(json!(value)).ok())
-                    .ok_or_else(|| {
-                        Failure::usage(
-                            "--client needs claude_code, codex, qwen_code or antigravity",
-                        )
-                    })?;
+                    .map(|value| {
+                        serde_json::from_value(json!(value)).map_err(|_| {
+                            Failure::usage(
+                                "--client needs claude_code, codex, qwen_code or antigravity",
+                            )
+                        })
+                    })
+                    .transpose()?;
+                if client.is_none() && (options.has("--account") || options.has("--model")) {
+                    return Err(Failure::usage("--account and --model need --client"));
+                }
                 let set = options
                     .value("--as")
                     .map(|value| {
@@ -361,7 +367,16 @@ pub(super) async fn execute(
                 }
                 None => json!({"kind":"project"}),
             };
-            let mut input = json!({"project_id":project,"role":{"key":key,"title":title},"client":vendor,"cwd":cwd});
+            let mut input =
+                json!({"project_id":project,"role":{"key":key,"title":title},"cwd":cwd});
+            // The caller chose this client: the plan picks within it (pick.md). An account that
+            // the caller names already belongs to its client.
+            if let Some(vendor) = vendor {
+                input["client"] = json!(vendor);
+                if launch.account.is_none() {
+                    input["client_chosen"] = json!(true);
+                }
+            }
             let default_set = task.as_ref().and_then(|(_, assignment)| {
                 (assignment.purpose == "review").then_some(ControlSet::Reviewer)
             });
@@ -745,6 +760,31 @@ mod tests {
         assert!(!start(&[]));
         assert!(start(&["--dialogue"]));
         assert!(Write::parse("relaunch", &["dev", "--new", "--dialogue"], &mut None).is_err());
+    }
+
+    #[test]
+    fn a_start_may_leave_the_client_to_the_plan_but_not_with_a_model_or_an_account() {
+        let start = |flags: &[&str]| {
+            let mut words = vec!["dev", "--main", "--task", "F-1", "--for", "work"];
+            words.extend(flags);
+            match Write::parse("start", &words, &mut None) {
+                Ok(Write::Start { client, .. }) => Ok(client),
+                Ok(_) => panic!("another command"),
+                Err(failure) => Err(failure.error.message),
+            }
+        };
+        assert_eq!(start(&[]), Ok(None));
+        assert_eq!(start(&["--effort", "high"]), Ok(None));
+        let codex = ["--client", "codex", "--model", "gpt-6.2-sol"];
+        assert_eq!(start(&codex), Ok(Some(AccountClient::Codex)));
+        for flags in [["--model", "gpt-6.2-sol"], ["--account", "Fixture"]] {
+            assert_eq!(
+                start(&flags),
+                Err("--account and --model need --client".into())
+            );
+        }
+        let unknown = start(&["--client", "gemini"]).unwrap_err();
+        assert!(unknown.starts_with("--client needs"), "{unknown}");
     }
 
     #[test]

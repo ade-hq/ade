@@ -567,9 +567,30 @@
   grid-column: 1 / -1;
 }
 
+/* The account that starts is read whole, as in the replacement: a value longer than its field wraps
+   inside it. */
+.start-account .dropdown-value {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* ADE-620: too long for one field's column, so it runs under the first row, where the client is.
+   In a single column that is right under the client. */
+.single-agent-fields > .client-stays {
+  grid-row: 2;
+  grid-column: 1 / -1;
+}
+
 /* On its own in the options the field stands outside a form. */
 .role-options-popover
-  > :is(.worktree-sandbox-field, .answer-language-field, .role-permission-field)
+  > :is(
+    .worktree-sandbox-field,
+    .answer-language-field,
+    .role-permission-field,
+    .role-client-field
+  )
   > label {
   font-weight: 600;
 }

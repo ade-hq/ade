@@ -34,7 +34,7 @@ use crate::{
     },
 };
 
-pub(crate) use agent::Agent;
+pub(crate) use agent::{Agent, client_name};
 pub(crate) use stopped::Stopped;
 pub(crate) use turns::Typed;
 pub(crate) use waiting::{Asks, Language};
@@ -319,7 +319,7 @@ impl Notifications {
                         3,
                         format!(
                             "started a new session: ADE cannot resume sessions with this version of {}",
-                            agent::client_name(entry.client)
+                            client_name(entry.client)
                         ),
                     ),
                     RestoreOutcome::Removed => (4, "role or project removed".into()),

@@ -18,7 +18,6 @@ import type {
   Common_AdapterHandover,
   Common_AdapterRole,
   Common_Terminal,
-  Common_RoleProfileInput,
 } from "../ipc/wire.generated";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
@@ -186,6 +185,10 @@ type StartPlace = { element: Element | null; dialogs: ReadonlySet<Element> };
 
 /** An agent a person started in this window, and where they were then. */
 type StartedAgent = { id: string; generation: number; from: StartPlace };
+
+const chosenClient = (roles: readonly Common_AdapterRole[], key: string) =>
+  roles.find((role) => role.key === key || role.id === key)?.control
+    ?.chosen_client;
 
 function startPlace(): StartPlace {
   const element = document.activeElement;
@@ -578,6 +581,8 @@ export function createProjectTerminals(
   const [listedRoles, setListedRoles] = createSignal<
     readonly Common_AdapterRole[]
   >([]);
+  // The list is of this connection. The one before it stays on screen until then.
+  const [rolesListed, setRolesListed] = createSignal(false);
   createEffect(
     () => {
       if (liveRoles() !== null) return null;
@@ -591,13 +596,17 @@ export function createProjectTerminals(
     },
     (source) => {
       const connected = client();
-      if (source === null || !connected) return;
+      if (source === null || !connected) {
+        setRolesListed(false);
+        return;
+      }
       let live = true;
       connected
         .request("role.list", { project_id: projectId() })
         .then(({ roles }) => {
           if (!live) return;
           setListedRoles(roles);
+          setRolesListed(true);
           for (const role of roles) rememberHandover(role.id, role.handover);
         })
         .catch(() => undefined);
@@ -844,7 +853,21 @@ export function createProjectTerminals(
         permission: role?.profile?.permission ?? "default",
       };
     },
-    setProfile(roleId: string, patch: Common_RoleProfileInput) {
+    /** ADE-620: the client that a person chose for the role, in a project with a plan. */
+    savedClient: (key: string) =>
+      chosenClient(liveRoles() ?? listedRoles(), key),
+    /**
+     * The same for a form that holds a pick of its own: `null` while nobody chose, and `undefined`
+     * while the roles are not read on this connection.
+     */
+    savedChoice(key: string): Common_AccountClient | null | undefined {
+      const roles = liveRoles() ?? (rolesListed() ? listedRoles() : undefined);
+      return roles && (chosenClient(roles, key) ?? null);
+    },
+    setProfile(
+      roleId: string,
+      patch: Omit<Args<"role.set_profile">, "role_id">,
+    ) {
       const connected = client();
       if (!connected || busy()) return;
       setActivity("changingRole");

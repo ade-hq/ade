@@ -6,6 +6,7 @@ import type { ErrorTexts } from "./errors";
 import { overloadedText } from "./holds";
 import {
   accountName,
+  askedClient,
   changedAccount,
   createLaunchPreview,
   details,
@@ -59,6 +60,7 @@ function LaunchRefusal(props: {
           project_id,
           role_id,
           session: "new",
+          ...askedClient(attempted.args),
           ...namedArgs(attempted.args),
         };
       const { session, client, model, effort } = attempted.args;

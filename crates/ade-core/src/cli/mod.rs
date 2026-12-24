@@ -343,6 +343,14 @@ impl Failure {
                     }
                 }
             }
+            if let Some(at) = self
+                .error
+                .details
+                .get("retry_at")
+                .and_then(serde_json::Value::as_str)
+            {
+                eprintln!("retry_at: {at}");
+            }
             for (reference, commit) in compared(&self.error.details) {
                 eprintln!("  not in {reference} at {commit}");
             }

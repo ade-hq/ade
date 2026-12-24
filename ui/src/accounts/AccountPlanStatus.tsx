@@ -327,13 +327,37 @@ export function PlanGate(props: { value: Gate }) {
  */
 export type PlanMode = "loading" | "managed" | "none" | "unknown";
 
-export function usePlanMode(input: {
+type PlanInput = {
   actions: () => AccountActions | null;
   projectId: () => string | undefined;
   /** A new value asks once more; the last answer stands until then. */
   asked?: () => unknown;
-}): () => PlanMode {
-  const [read, setRead] = createSignal<{ project: string; mode: PlanMode }>();
+};
+
+export function usePlanMode(input: PlanInput): () => PlanMode {
+  return usePlanRead(input).mode;
+}
+
+/**
+ * What the plan does with an agent at a limit (accounts.md 3.4): the agent `waits` while the plan
+ * switches no accounts, else it moves on its one client or can change it (ADE-620).
+ */
+export type PlanAtLimit = "waits" | "keeps_client" | "changes_client";
+
+const atLimitOf = (plan: Plan): PlanAtLimit => {
+  if (!plan.auto_move) return "waits";
+  const clients = [...plan.allowed, ...plan.overflow].flatMap(
+    ({ client }) => client ?? [],
+  );
+  return new Set(clients).size > 1 ? "changes_client" : "keeps_client";
+};
+
+export function usePlanRead(input: PlanInput) {
+  const [read, setRead] = createSignal<{
+    project: string;
+    mode: PlanMode;
+    atLimit?: PlanAtLimit;
+  }>();
   const { projectId } = input;
   createEffect(
     () => {
@@ -352,11 +376,19 @@ export function usePlanMode(input: {
         return;
       }
       let active = true;
-      const answer = (mode: PlanMode) => {
-        if (active) setRead({ project, mode });
+      const answer = (mode: PlanMode, plan?: Plan | null) => {
+        if (active)
+          setRead({
+            project,
+            mode,
+            atLimit: plan ? atLimitOf(plan) : undefined,
+          });
       };
       void actions.getPlan(project).then(
-        (saved) => answer(saved.mode === "managed" ? "managed" : "none"),
+        (saved) =>
+          saved.mode === "managed"
+            ? answer("managed", saved.plan)
+            : answer("none"),
         () => answer("unknown"),
       );
       return () => {
@@ -364,11 +396,16 @@ export function usePlanMode(input: {
       };
     },
   );
-  return () => {
+  const mode = (): PlanMode => {
     const project = projectId();
     if (!project || !input.actions()?.planAvailable()) return "none";
     const last = read();
     return last?.project === project ? last.mode : "loading";
+  };
+  return {
+    mode,
+    /** Unknown while the plan is not read. */
+    atLimit: () => (mode() === "managed" ? read()?.atLimit : undefined),
   };
 }
 
@@ -377,7 +414,10 @@ export function useRoleAccountPlan(input: {
   terminal: () => Common_Terminal | undefined;
 }) {
   const projectId = () => input.terminal()?.project_id ?? undefined;
-  const mode = usePlanMode({ actions: input.actions, projectId });
+  const { mode, atLimit } = usePlanRead({
+    actions: input.actions,
+    projectId,
+  });
   const enabled = () => mode() === "managed";
   const preview = usePlanPreview({
     actions: input.actions,
@@ -427,6 +467,7 @@ export function useRoleAccountPlan(input: {
   return {
     mode,
     enabled,
+    atLimit,
     preview,
     name,
     outcome,

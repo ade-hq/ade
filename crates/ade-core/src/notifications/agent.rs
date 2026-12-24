@@ -36,7 +36,7 @@ const QUIET_AFTER: Duration = Duration::from_secs(300);
 /// How often a role's tab is asked what it waits for.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-pub(super) fn client_name(client: AccountClient) -> &'static str {
+pub(crate) fn client_name(client: AccountClient) -> &'static str {
     match client {
         AccountClient::ClaudeCode => "Claude Code",
         AccountClient::Codex => "Codex",

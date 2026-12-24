@@ -3198,6 +3198,78 @@ test.describe("account move", () => {
     await expect.poll(asked).toEqual([{ ...pressed, to_account_id: third.id }]);
   });
 
+  // ADE-621: the question about a running agent takes the focus while the key is still down.
+  /** Holds Enter on the button until the answer to its question has met the key's repeats. */
+  const holdEnterThrough = async (
+    page: Page,
+    button: Locator,
+    answer: Locator,
+  ) => {
+    await expect(button).toBeEnabled();
+    await button.focus();
+    await page.keyboard.down("Enter");
+    await expect(answer).toBeFocused();
+    // Down again without an up is the browser's own repeat.
+    for (let repeat = 0; repeat < 5; repeat++)
+      await page.keyboard.down("Enter");
+    await expect(answer).toBeFocused();
+    await page.keyboard.up("Enter");
+  };
+
+  test("a held Enter on the move does not answer the question about a running agent", async ({
+    page,
+  }) => {
+    const { words, move, asked } = await openBillingMove(
+      page,
+      "ru",
+      390,
+      true,
+      stopped,
+    );
+    await holdEnterThrough(
+      page,
+      move,
+      page.getByRole("button", { name: words.confirm, exact: true }),
+    );
+    expect(await asked()).toEqual([]);
+
+    await page.keyboard.press("Enter");
+    await expect.poll(asked).toEqual([relied]);
+  });
+
+  test("a held Enter on the stop does not answer the question about a running agent", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await addLateAnswers(page);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...stopped,
+        agent: {
+          ...stopped.agent!,
+          state: "running",
+          idle_confirmed_at: null,
+          limit: null,
+        },
+      },
+      epoch,
+      at,
+      accounts: [subscription, second],
+    });
+    await page.goto(`/?project=${projectId}`);
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await holdEnterThrough(
+      page,
+      header.getByRole("button", { name: "Остановить", exact: true }),
+      header.getByRole("button", { name: "Да, остановить", exact: true }),
+    );
+    expect(await sentTimes(page, "agent.stop")).toBe(0);
+
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sentTimes(page, "agent.stop")).toBe(1);
+  });
+
   test("the question about a running agent ends when another target is picked", async ({
     page,
   }) => {

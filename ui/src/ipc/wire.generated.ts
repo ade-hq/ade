@@ -2168,7 +2168,8 @@ export type Common_adapter_start_args = {
     title: string;
   };
   cwd?: Common_AdapterCwd;
-  client: Common_AccountClient;
+  client?: Common_AccountClient;
+  client_chosen?: boolean;
   resume_past?: Common_PastSessionRef;
   resume_from_session?: {
     terminal_id: Common_Uuid7;
@@ -2324,6 +2325,7 @@ export type Common_role_set_profile_args = {
   role_id: Common_Uuid7;
   answer_language?: Common_AnswerLanguage | null;
   permission?: Common_RolePermission;
+  client_chosen?: boolean;
 };
 
 export type Common_role_apply_permission_default_args = {
@@ -2437,6 +2439,7 @@ export type Common_account_plan_preview_args =
   | {
       project_id: Common_Uuid7;
       target: "new_agent";
+      client?: Common_AccountClient;
       role_id?: never;
       plan?: never;
     }
@@ -6959,6 +6962,7 @@ export type Common_ControlRole = {
   restart_path?: string;
   corrections_path?: string;
   compaction?: Common_CompactionEvidence;
+  chosen_client?: Common_AccountClient;
 };
 
 export type Common_RoleStanding = {

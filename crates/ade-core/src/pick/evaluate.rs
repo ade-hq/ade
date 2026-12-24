@@ -38,6 +38,10 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 const BURST_SPAN_MS: i64 = 20 * MINUTE_MS;
 /// The blocker of a model whose provider had no capacity.
 pub(crate) const OVERLOADED: &str = "capacity_block";
+/// The plan has no account of the client.
+pub(crate) const NO_ACCOUNT_IN_PLAN: &str = "no_account_in_plan";
+/// The refusal of a chosen client that has no model in the kind's table.
+pub(crate) const CLIENT_NOT_IN_TABLE: &str = "client_not_in_table";
 /// How long a model that refused for lack of capacity stays out.
 pub(crate) const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
 const PACE_SPAN_MS: i64 = 6 * HOUR_MS;
@@ -164,6 +168,8 @@ pub struct Successor {
     pub pairs: Vec<Tuple>,
     /// Whether the table follows. A failback returns with a pair of the agent or not at all.
     pub table: bool,
+    /// The client that a person chose for the agent.
+    pub client: Option<AccountClient>,
     /// Accounts that turned out not to take the session over: the work starts a new one there.
     pub fresh: BTreeSet<String>,
 }
@@ -181,8 +187,11 @@ impl Successor {
 /// What a start names (pick.md, "A start that names a model"). The kind's table gives the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
-    /// The client of the model. Without a model the table chooses the client too.
+    /// The client of the model. Without a model the table chooses the client too, unless
+    /// `client_chosen`.
     pub client: AccountClient,
+    /// Somebody chose the client, so the choice is made within it.
+    pub client_chosen: bool,
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub unbound_worker: bool,
@@ -252,6 +261,20 @@ impl Request {
         let own = self.pairs().iter();
         own.map(|pair| (pair.client, pair.model.as_str()))
             .chain(named)
+    }
+
+    /// The client that somebody chose for the start, or a person for the agent. No other one is
+    /// weighed.
+    pub(crate) fn chosen_client(&self) -> Option<AccountClient> {
+        match &self.intent {
+            Intent::Named(named) if named.client_chosen => Some(named.client),
+            Intent::Successor(successor) => successor.client,
+            _ => None,
+        }
+    }
+
+    fn may_run_on(&self, client: AccountClient) -> bool {
+        self.chosen_client().is_none_or(|chosen| chosen == client)
     }
 
     /// A worker without a task or a session, which the plan can place anywhere.
@@ -1376,8 +1399,16 @@ impl Pick<'_> {
         if let Some(refusal) = refusal {
             return Err(refusal);
         }
+        if let Intent::Named(named) = intent
+            && named.client_chosen
+            && named.model.is_none()
+            && (self.snapshot.accounts.iter()).all(|account| account.client != named.client)
+        {
+            return Err(NO_ACCOUNT_IN_PLAN);
+        }
         let table = |kind| -> Vec<Row> {
             let options = self.policy.options(&self.request.project_id, kind).iter();
+            let options = options.filter(|option| self.request.may_run_on(option.client));
             match intent {
                 Intent::Named(named) => self.named_rows(named, kind, options),
                 _ => options
@@ -1393,17 +1424,30 @@ impl Pick<'_> {
         }
         let (wanted, tier) = match intent {
             Intent::Successor(_) | Intent::Retry(_, Failure::Limit) => {
-                return Ok(self.own_first(rows));
+                let rows = self.own_first(rows);
+                if rows.is_empty() && self.request.chosen_client().is_some() {
+                    return Err(CLIENT_NOT_IN_TABLE);
+                }
+                return Ok(rows);
             }
             Intent::Retry(_, Failure::Model) if !usable(&rows) => return Err("no_stronger_option"),
             Intent::New { .. } | Intent::Retry(..) => return Ok(rows),
             Intent::Named(named) => {
                 if let Some(model) = named.model.as_ref().filter(|_| rows.is_empty()) {
-                    rows.push(self.unlisted(&Tuple {
+                    let mut tuple = Tuple {
                         client: named.client,
                         model: model.clone(),
                         effort: named.effort,
-                    }));
+                    };
+                    // An effort that somebody named stays as it is.
+                    if tuple.effort.is_none() {
+                        tuple.effort = self.own_effort(&tuple);
+                    }
+                    rows.push(self.unlisted(&tuple));
+                }
+                // Nobody named a model, and the table has none of the chosen client.
+                if rows.is_empty() && named.client_chosen {
+                    return Err(CLIENT_NOT_IN_TABLE);
                 }
                 return Ok(rows);
             }
@@ -1473,7 +1517,8 @@ impl Pick<'_> {
     /// The agent's own pairs before the table, which does not offer them a second time.
     fn own_first(&self, mut table: Vec<Row>) -> Vec<Row> {
         let mut rows = Vec::new();
-        for tuple in self.request.pairs() {
+        let pairs = self.request.pairs().iter();
+        for tuple in pairs.filter(|pair| self.request.may_run_on(pair.client)) {
             let option = PickOption {
                 client: tuple.client,
                 model: tuple.model.clone(),
@@ -1499,7 +1544,8 @@ impl Pick<'_> {
     }
 
     /// The effort an agent's own pair runs at: its own, down to the owner's ceiling, at the
-    /// nearest level the model has. The one of an unknown effort is pinned as for the table.
+    /// nearest level the model has. The one of an unknown effort is pinned as for the table. A
+    /// start that names a model alone gets the same when no option of the table has that model.
     fn own_effort(&self, tuple: &Tuple) -> Option<Effort> {
         if encoded(tuple.client, &tuple.model).1.is_some() {
             return tuple.effort;
@@ -1746,7 +1792,7 @@ impl Pick<'_> {
                 let mut item = row.item.clone();
                 // Only an account's own list says which models there are, and none was read.
                 (item.blockers).retain(|blocker| blocker.reason != "model_unsupported");
-                item.blockers.push(Blocker::never("no_account_in_plan"));
+                item.blockers.push(Blocker::never(NO_ACCOUNT_IN_PLAN));
                 unplaced.push(item);
             }
         }

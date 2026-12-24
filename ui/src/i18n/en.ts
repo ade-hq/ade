@@ -854,6 +854,10 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      byPlanNoAccountOf: (client: string) =>
+        `By the project plan: no ${client} account`,
+      byPlanNoModelFor: (client: string) =>
+        `By the project plan: no model for ${client}`,
       byPlanOverloaded:
         "By the project plan: the provider's model is overloaded right now",
       byPlanOverloadedLine: (until?: string) =>
@@ -903,6 +907,18 @@ export const en = {
       planNoRoom: "The plan has no account with room now either.",
       planOverloaded: (until?: string) =>
         `The plan cannot start it now either: the provider's model is overloaded.${again(until)}`,
+      chosenClient: {
+        noRoom: (client: string, until?: string) =>
+          `The project's plan has no ${client} account with room now.${again(until)}`,
+        held: (client: string, until: string) =>
+          `The project's plan has no free ${client} account: a suitable one is on hold until ${moment(until)}.`,
+        noAccount: (client: string) =>
+          `The project's plan has no ${client} account. Choose an account or another client.`,
+        noModel: (client: string) =>
+          `The project's plan has no model for ${client}. Choose a model or an account.`,
+        noModelLocked: (client: string) =>
+          `The project's plan has no model for ${client}. Choose an account.`,
+      },
       chooseAnother: "Choose another account",
       changed: (from: string, to: string) =>
         `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
@@ -1507,6 +1523,7 @@ export const en = {
       newSession: "Restart with a new session",
       start: "Start",
       changeAccount: "Switch account",
+      changeClient: "Switch client",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
@@ -1751,6 +1768,13 @@ export const en = {
       account: "Account",
       model: "Model",
       modelDefault: "The agent's default model",
+      clientByPlan: "By the plan",
+      clientFromPlan:
+        "The project's plan chooses the client: at a limit the agent may also move to an account of another client.",
+      clientStays: (client: string) =>
+        `The agent stays on ${client}: at a limit it moves to another account of this client or waits for the reset. To let it change the client, choose By the plan.`,
+      clientWaits: (client: string) =>
+        `The agent stays on ${client}. At a limit it waits for the reset: automatic account switching is off in the plan.`,
       noAdapter: (client: string) => `${client}: not supported yet`,
       launchOrder: "By launch order",
       launchOrderAccount: (label: string) => `By launch order: “${label}”`,

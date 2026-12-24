@@ -855,6 +855,11 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      /** ADE-620: the person picked the client, and the plan cannot start it. */
+      byPlanNoAccountOf: (client: string) =>
+        `По плану проекта: нет аккаунта ${client}`,
+      byPlanNoModelFor: (client: string) =>
+        `По плану проекта: нет модели для ${client}`,
       byPlanOverloaded:
         "По плану проекта: модель сейчас перегружена у поставщика",
       byPlanOverloadedLine: (until?: string) =>
@@ -904,6 +909,20 @@ export const ru: typeof en = {
       planNoRoom: "По плану сейчас тоже нет аккаунта с запасом.",
       planOverloaded: (until?: string) =>
         `По плану сейчас тоже не запустить: модель перегружена у поставщика.${again(until)}`,
+      /** ADE-620: a start on the chosen client that the plan refuses. */
+      chosenClient: {
+        noRoom: (client: string, until?: string) =>
+          `В плане проекта сейчас нет аккаунта ${client} с запасом.${again(until)}`,
+        held: (client: string, until: string) =>
+          `В плане проекта нет свободного аккаунта ${client}: подходящий на паузе до ${moment(until)}.`,
+        noAccount: (client: string) =>
+          `В плане проекта нет аккаунта ${client}. Выберите аккаунт или другого клиента.`,
+        noModel: (client: string) =>
+          `В плане проекта нет модели для ${client}. Выберите модель или аккаунт.`,
+        /** Where the plan sets the model and the form locks it. */
+        noModelLocked: (client: string) =>
+          `В плане проекта нет модели для ${client}. Выберите аккаунт.`,
+      },
       chooseAnother: "Выбрать другой аккаунт",
       changed: (from: string, to: string) =>
         `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
@@ -1501,6 +1520,8 @@ export const ru: typeof en = {
       newSession: "Перезапустить с новой сессией",
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
+      /** ADE-620: beside the one above, opens the setting of the client. */
+      changeClient: "Сменить клиента",
       limitLine: (account: string | null, reset: string | null) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
@@ -1747,6 +1768,14 @@ export const ru: typeof en = {
       account: "Аккаунт",
       model: "Модель",
       modelDefault: "Модель по умолчанию",
+      /** ADE-620: nobody picked the client, so the project's plan gives it. */
+      clientByPlan: "По плану",
+      clientFromPlan:
+        "Клиента выбирает план проекта: при лимите агент может перейти и на аккаунт другого клиента.",
+      clientStays: (client: string) =>
+        `Агент останется на ${client}: при лимите он перейдёт на другой аккаунт этого клиента или дождётся сброса. Чтобы он мог сменить клиента, выберите «По плану».`,
+      clientWaits: (client: string) =>
+        `Агент останется на ${client}. При лимите он дождётся сброса: автопереключение аккаунтов в плане выключено.`,
       noAdapter: (client: string) => `${client}: пока не поддерживается`,
       launchOrder: "По порядку запуска",
       launchOrderAccount: (label: string) => `По порядку запуска: «${label}»`,
