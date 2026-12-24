@@ -178,7 +178,9 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
   );
 }
 
-function ClientAccounts(props: {
+export function ClientAccounts(props: {
+  /** Outside «Настройки» (the wizard): adding and a sign-in left are in the open. */
+  inPlace?: boolean;
   core: CoreActions;
   actions: AccountActions;
   client: Common_AccountClient;
@@ -265,7 +267,7 @@ function ClientAccounts(props: {
             </Show>
           )}
         </Show>
-        <Show when={!held()}>{add.menu()}</Show>
+        <Show when={!held() && !props.inPlace}>{add.menu()}</Show>
       </div>
       <Show when={openCode}>
         <p>{text.openCode2Description}</p>
@@ -291,6 +293,7 @@ function ClientAccounts(props: {
           <For each={accounts()} keyed={(account) => account.id}>
             {(account) => (
               <AccountItem
+                inPlace={props.inPlace}
                 core={props.core}
                 actions={props.actions}
                 account={account}
@@ -303,6 +306,7 @@ function ClientAccounts(props: {
         </ul>
       </Show>
 
+      <Show when={!held() && props.inPlace}>{add.buttons()}</Show>
       {add.body()}
 
       <Show when={single}>
@@ -338,6 +342,7 @@ function signInText(account: Common_Account): string {
 }
 
 function AccountItem(props: {
+  inPlace?: boolean;
   core: CoreActions;
   actions: AccountActions;
   account: Accessor<Common_Account>;
@@ -417,12 +422,16 @@ function AccountItem(props: {
     details() &&
     canSignIn() &&
     account().sign_in.state === "signed_out";
-  // A new OpenCode folder has one step left, so the row says it in the open.
+  // A new OpenCode folder has one step left, so the row says it in the open;
+  // in the wizard any account that nobody has signed in to does.
   const signInLeft = () =>
-    account().client === "open_code2" &&
     canSignIn() &&
-    account().sign_in.state === "unknown" &&
-    terminalState() !== "running";
+    terminalState() !== "running" &&
+    ((account().client === "open_code2" &&
+      account().sign_in.state === "unknown") ||
+      (props.inPlace === true &&
+        account().sign_in.state !== "signed_in" &&
+        account().sign_in.state !== "configured"));
 
   // Focus after the terminal has rendered, including when the core returns
   // the same tab on a second request.
@@ -591,11 +600,13 @@ function AccountItem(props: {
       <Show when={signInLeft()}>
         <div class="accounts-note">
           <p>
-            {account().kind === "subscription"
-              ? text.openCode2SignIn
-              : text.openCode2KeySignIn}
+            {account().client !== "open_code2"
+              ? text.signInLeft
+              : account().kind === "subscription"
+                ? text.openCode2SignIn
+                : text.openCode2KeySignIn}
           </p>
-          <Show when={remote()}>
+          <Show when={remote() && !props.inPlace}>
             <p class="muted">{text.signInOnHost}</p>
           </Show>
           <div class="core-form-actions">

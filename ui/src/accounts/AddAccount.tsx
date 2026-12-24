@@ -72,25 +72,42 @@ export function createAddAccount(props: {
     }
   }
 
+  const folder = () => (
+    <button
+      type="button"
+      disabled={picking() || form()?.kind === "register"}
+      onClick={() => void addFolder()}
+    >
+      {text.addHome}
+    </button>
+  );
+  const fresh = () => (
+    <button
+      type="button"
+      disabled={form()?.kind === "create"}
+      onClick={() => open({ kind: "create" })}
+    >
+      {text.newAccount}
+    </button>
+  );
+
   /** The client's «⋯»: none for a single-account client. */
   const menu = () => (
     <Show when={!props.single}>
       <MoreMenu label={text.addMenu(text.clients[props.client])}>
-        <button
-          type="button"
-          disabled={picking() || form()?.kind === "register"}
-          onClick={() => void addFolder()}
-        >
-          {text.addHome}
-        </button>
-        <button
-          type="button"
-          disabled={form()?.kind === "create"}
-          onClick={() => open({ kind: "create" })}
-        >
-          {text.newAccount}
-        </button>
+        {folder()}
+        {fresh()}
       </MoreMenu>
+    </Show>
+  );
+
+  /** The same two in the open, where adding is what the person came for. */
+  const buttons = () => (
+    <Show when={!props.single}>
+      <div class="core-form-actions">
+        {fresh()}
+        {folder()}
+      </div>
     </Show>
   );
 
@@ -139,5 +156,5 @@ export function createAddAccount(props: {
     </>
   );
 
-  return { menu, body, addFolder };
+  return { menu, buttons, body, addFolder };
 }

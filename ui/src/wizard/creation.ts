@@ -119,12 +119,19 @@ function ownIntroduction(prompt: string | null, control: boolean) {
 
 /**
  * The answers as `project.plan` and `project.create` take them (projects.md 1);
- * `control` says whether the core offers role control.
+ * `control` says whether the core offers role control, `accounts` which
+ * accounts there are now, once they are known.
  */
 export function draftArgs(
   draft: Draft,
   control: boolean,
+  accounts?: readonly Pick<Common_Account, "id">[],
 ): Common_ProjectCreateDraftArgs {
+  // An account removed since it was chosen: its row says «по порядку запуска» again.
+  const chosen = (id: string) =>
+    id && (!accounts || accounts.some((account) => account.id === id))
+      ? { account_id: id }
+      : {};
   const role = (key: AgentKey, title: string, start: "now" | "later") => {
     const pick = draft.agents[key];
     const model = pick.model.trim();
@@ -134,7 +141,7 @@ export function draftArgs(
       client: pick.client,
       ...(model ? { model } : {}),
       ...(pick.effort ? { effort: pick.effort } : {}),
-      ...(pick.account ? { account_id: pick.account } : {}),
+      ...chosen(pick.account),
       start,
       ...(key === "agent"
         ? ownIntroduction(pick.prompt, control)
@@ -150,7 +157,7 @@ export function draftArgs(
       client: choice.pick.client,
       ...(model ? { model } : {}),
       ...(choice.pick.effort ? { effort: choice.pick.effort } : {}),
-      ...(choice.pick.account ? { account_id: choice.pick.account } : {}),
+      ...chosen(choice.pick.account),
       start: "later" as const,
       standing: { area: choice.area, reason: choice.reason },
       ...firstMessage(choice.introduction, choice.pick.prompt, control),
@@ -358,14 +365,103 @@ export function problemText(problem: Common_ProjectCreateProblem): string {
   return path ? `${known}: ${path}` : known;
 }
 
+/** What a client lacks before a role can start on it (ADE-664). */
+export type SetupNeed = "account" | "sign_in" | "install" | "accounts";
+
+/** The button that solves it in the wizard. */
+export function setupLabel(need: SetupNeed): string {
+  switch (need) {
+    case "account":
+      return text.setup.add;
+    case "sign_in":
+      return strings.accounts.signInButton;
+    case "install":
+      return strings.accounts.installClient.button;
+    case "accounts":
+      return text.setup.open;
+  }
+}
+
 /** Where the wizard sends the owner to fix a problem. */
 export type ProblemAction =
   | { kind: "step"; step: "name" | "code" | "agents" }
+  /** Solved here: the client's accounts open under the problem. */
+  | { kind: "setup"; client: Common_AccountClient; need: SetupNeed }
+  /** The step «Агенты» with this role's settings open. */
+  | { kind: "agent"; role: string }
   | { kind: "open_project"; projectId: string; register: boolean }
   | { kind: "open_as_folder"; path: string };
 
+type PlannedRole = Pick<Common_ProjectCreatePlanRole, "key" | "client">;
+
+/** What the role's client lacks, by the core's refusal (accounts.md 6.4). */
+function setupNeed(problem: Common_ProjectCreateProblem): SetupNeed | null {
+  const reason = detailString(problem.details, "reason");
+  switch (problem.code) {
+    case "client_not_installed":
+      return "install";
+    case "no_account":
+      return reason === "no_default" ? "accounts" : "account";
+    case "account_unusable":
+      if (reason === "client_not_installed") return "install";
+      if (reason === "signed_out" || reason === "expired") return "sign_in";
+      // Your own OpenCode folder starts nothing: only another account does.
+      return reason === "own_home" ? "account" : "accounts";
+    default:
+      return null;
+  }
+}
+
+/** The role a problem is about: the plan names it by its place in the list. */
+function problemRole(
+  problem: Common_ProjectCreateProblem,
+  roles: readonly PlannedRole[],
+): PlannedRole | undefined {
+  const place = /^\/roles\/(\d+)\//.exec(problem.pointer ?? "")?.[1];
+  return place === undefined ? undefined : roles[Number(place)];
+}
+
+/** The clients whose accounts or program stop the plan (ADE-664). */
+export function clientsToSetUp(
+  plan: Pick<Common_ProjectCreatePlan, "problems" | "roles">,
+): Common_AccountClient[] {
+  const clients = plan.problems.flatMap((problem) => {
+    const role = setupNeed(problem) && problemRole(problem, plan.roles);
+    return role ? [role.client] : [];
+  });
+  return [...new Set(clients)];
+}
+
+/** An account a start can use as it is: nobody has to sign in any more. */
+export const signedIn = (account: Common_Account) =>
+  account.sign_in.state === "signed_in" ||
+  account.sign_in.state === "configured";
+
+/**
+ * Nothing is left to set up for the client: it no longer stops the plan, and
+ * each role that starts on it now has an account that is signed in. An
+ * account nobody has checked yet starts too, but its sign-in is still open.
+ */
+export function isSetUp(
+  plan: Pick<Common_ProjectCreatePlan, "problems" | "roles">,
+  client: Common_AccountClient,
+  accounts: readonly Common_Account[],
+): boolean {
+  return (
+    !clientsToSetUp(plan).includes(client) &&
+    plan.roles
+      .filter((role) => role.client === client && role.start === "now")
+      .every((role) =>
+        accounts.some(
+          (account) => account.id === role.account_id && signedIn(account),
+        ),
+      )
+  );
+}
+
 export function problemActions(
   problem: Common_ProjectCreateProblem,
+  roles: readonly PlannedRole[],
 ): ProblemAction[] {
   const { code, details } = problem;
   const projectId = detailString(details, "project_id");
@@ -407,8 +503,16 @@ export function problemActions(
       return [{ kind: "step", step: "code" }];
     case "no_account":
     case "account_unusable":
-    case "client_not_installed":
-      return [{ kind: "step", step: "agents" }];
+    case "client_not_installed": {
+      const role = problemRole(problem, roles);
+      const need = setupNeed(problem);
+      return role && need
+        ? [
+            { kind: "setup", client: role.client, need },
+            { kind: "agent", role: role.key },
+          ]
+        : [{ kind: "step", step: "agents" }];
+    }
     default:
       return [];
   }

@@ -140,6 +140,19 @@
   flex: 1 1 8rem;
 }
 
+/* Switched off, «Да, создать» loses its accent; why stands beside it. */
+.wizard-actions > .team-confirm:disabled {
+  border-color: var(--border);
+  background: transparent;
+}
+
+.wizard-blocked {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
 .wizard-team-step,
 .wizard-team,
 .wizard-role,
@@ -262,6 +275,12 @@
 
   .wizard-actions > button {
     flex: 0 0 auto;
+  }
+
+  .wizard-blocked {
+    flex: 1 1 0;
+    align-self: center;
+    text-align: end;
   }
 
   .wizard-member {
@@ -399,6 +418,38 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+/* A client's part of the accounts screen, opened under what it stops
+   (ADE-664): its own box on the plan, the row's whole width on «Агенты». */
+.accounts.wizard-setup {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+  background: var(--canvas);
+}
+
+.wizard-agent-fields > .accounts.wizard-setup {
+  grid-column: 1 / -1;
+  padding-inline: 0;
+  border-width: 1px 0;
+  border-radius: 0;
+}
+
+.wizard-setup > .accounts-client {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+
+.wizard-setup > .muted,
+.wizard-solved,
+.wizard-resumed {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.wizard-solved {
+  color: var(--ok);
 }
 
 .wizard-progress-steps > li {
