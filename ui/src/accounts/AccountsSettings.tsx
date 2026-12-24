@@ -270,6 +270,9 @@ function ClientAccounts(props: {
       <Show when={openCode}>
         <p>{text.openCode2Description}</p>
         <p class="muted">{text.openCode2Off}</p>
+        <Show when={!held()}>
+          <p class="muted">{text.openCode2Search}</p>
+        </Show>
       </Show>
       {install.panel()}
 

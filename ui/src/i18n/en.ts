@@ -53,6 +53,8 @@ import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 
 const locale = "en-US";
+const withArticle = (name: string) =>
+  `${/^[aeiou]/i.test(name) ? "an" : "a"} ${name}`;
 const utcMonth = new Intl.DateTimeFormat(locale, {
   month: "long",
   year: "numeric",
@@ -5799,6 +5801,8 @@ export const en = {
       "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
     openCode2Off:
       "Image and video generation, OpenCode automations and publishing files to OpenCode Console are off in adehq.",
+    openCode2Search:
+      "At its first web search OpenCode asks in its own tab: allow searching, choose a service, or switch it off. With no answer in a minute, that search is cancelled. The words of an allowed search go to an outside service: OpenCode picks it unless you choose one.",
     openCode2Pending: "Account setup is pending qualification.",
     openCode2SignIn:
       "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
@@ -5880,7 +5884,7 @@ export const en = {
     removeLabel: (label: string) => `Remove from adehq: ${label}`,
     more: (label: string) => `Actions: ${label}`,
     details: (label: string) => `Details: ${label}`,
-    addMenu: (client: string) => `Add a ${client} account`,
+    addMenu: (client: string) => `Add ${withArticle(client)} account`,
     confirmRemove: (label: string, path: string) =>
       `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add it again.`,
     confirmRemoveButton: "Yes, remove",
@@ -5928,7 +5932,7 @@ export const en = {
     addHome: "Add a folder",
     newAccount: "New account",
     form: {
-      registerTitle: (client: string) => `Add a ${client} folder`,
+      registerTitle: (client: string) => `Add ${withArticle(client)} folder`,
       createTitle: (client: string) => `New ${client} account`,
       editTitle: (label: string) => `Edit “${label}”`,
       path: "Absolute path to the client folder",

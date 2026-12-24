@@ -1387,13 +1387,17 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().canonicalize().unwrap();
         let records = pending();
-        let [question, elicitation, read, required] =
-            ["question", "elicitation", "read", "required"].map(|name| json!([records[name]]));
+        let [question, search, elicitation, read, required] =
+            ["question", "search", "elicitation", "read", "required"]
+                .map(|name| json!([records[name]]));
         let none = json!([]);
         for (auto, permissions, forms, expected) in [
             (false, &none, &none, AdapterState::Running),
             (false, &none, &question, AdapterState::WaitingApproval),
             (true, &none, &question, AdapterState::WaitingApproval),
+            (false, &none, &search, AdapterState::WaitingApproval),
+            // Full access does not answer it.
+            (true, &none, &search, AdapterState::WaitingApproval),
             (true, &none, &elicitation, AdapterState::WaitingApproval),
             (false, &read, &none, AdapterState::WaitingApproval),
             (true, &read, &none, AdapterState::Running),

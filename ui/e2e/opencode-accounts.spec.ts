@@ -312,6 +312,7 @@ const words = {
     about: [
       "Текущая версия OpenCode, для новых настроек и плагинов OpenCode 2.",
       "Создание картинок и видео, автоматизации OpenCode и публикация файлов в OpenCode Console в adehq выключены.",
+      "При первом поиске в интернете OpenCode сам спросит в своей вкладке: разрешить поиск, выбрать сервис или выключить его. Если не ответить за минуту, этот поиск отменится. Слова разрешённого поиска уходят в сторонний сервис: его выберет OpenCode, если вы не выбрали сами.",
     ],
     menu: "Добавить аккаунт OpenCode 2",
     add: "Новый аккаунт",
@@ -324,8 +325,9 @@ const words = {
     about: [
       "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
       "Image and video generation, OpenCode automations and publishing files to OpenCode Console are off in adehq.",
+      "At its first web search OpenCode asks in its own tab: allow searching, choose a service, or switch it off. With no answer in a minute, that search is cancelled. The words of an allowed search go to an outside service: OpenCode picks it unless you choose one.",
     ],
-    menu: "Add a OpenCode 2 account",
+    menu: "Add an OpenCode 2 account",
     add: "New account",
     create: "Create",
     step: "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
