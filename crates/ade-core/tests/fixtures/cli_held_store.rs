@@ -177,5 +177,9 @@ fn a_session_command_refused_for_a_held_store_has_not_run() {
     let stranger = result(&mut session(&root, STRANGER, &["context", "--json"]), 3);
     let refusal = cli_error(&stranger);
     assert_eq!(refusal["code"], "unauthenticated");
-    assert_eq!(refusal["message"], "Authentication failed");
+    assert_eq!(
+        refusal["message"],
+        "The session stranger is closed or has run out, open it again with: \
+         ade session open stranger --project KEY --set SET"
+    );
 }

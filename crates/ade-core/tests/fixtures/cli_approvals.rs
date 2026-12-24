@@ -274,6 +274,106 @@ fn denied_cards_are_reused_and_expired_sessions_exit_three() {
     assert_eq!(read_json(&failed.stderr)["code"], "session_expired");
 }
 
+const CONTEXT: &[&str] = &["--session", SESSION, "context", "--json"];
+
+/// What `ade` answers a command of the session, and the command that it names.
+fn told_to_open(root: &Root, what: &str) -> Vec<String> {
+    let refused = result(&mut root.cli(Path::new(CORE), CONTEXT), 3);
+    let message = read_json(&refused.stderr)["message"].clone();
+    let command = format!("ade session open {SESSION} --project KEY --set SET");
+    assert_eq!(message, format!("{what} with: {command}"));
+    command
+        .split(' ')
+        .skip(1)
+        .map(|word| match word {
+            "KEY" => "alpha".into(),
+            "SET" => "lead".into(),
+            word => word.into(),
+        })
+        .collect()
+}
+
+/// The command that `ade` named opens the session once the owner allows it.
+fn opens(root: &Root, owner: &mut Owner, project: &Value, command: &[String]) {
+    let child = root
+        .cli(Path::new(CORE), &["--json", "--timeout", "5"])
+        .args(command)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let card = pending(owner, project);
+    decision(owner, &card["id"], "approve");
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    result(&mut root.cli(Path::new(CORE), CONTEXT), 0);
+}
+
+/// Event: a person closed a lead's session. The lead took "Authentication failed" for a missing
+/// right and wrote a wrong rule into a brief.
+#[test]
+fn a_closed_session_says_so_and_opens_again_under_its_name() {
+    if !delegated("approvals::a_closed_session_says_so_and_opens_again_under_its_name") {
+        return;
+    }
+    let root = Root::new();
+    let core = root.core(Path::new(CORE));
+    let mut owner = core.owner();
+    let (_, project) = project(&root, &mut owner, "alpha");
+    complete_open(&root, &mut owner, &project);
+    owner.call("control.session.end", json!({"name":SESSION}), None);
+    let what = "The session control-lead is closed or has run out, open it again";
+    let command = told_to_open(&root, what);
+    opens(&root, &mut owner, &project, &command);
+}
+
+/// The row of an expired session stays for 30 days, and its name is free.
+#[test]
+fn an_expired_session_says_so_and_opens_again_under_its_name() {
+    if !delegated("approvals::an_expired_session_says_so_and_opens_again_under_its_name") {
+        return;
+    }
+    let root = Root::new();
+    let core = root.core(Path::new(CORE));
+    let mut owner = core.owner();
+    let (_, project) = project(&root, &mut owner, "alpha");
+    complete_open(&root, &mut owner, &project);
+    let db =
+        rusqlite::Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    let ran_out = "UPDATE control_sessions SET expires_at = created_at WHERE name = ?1";
+    assert_eq!(db.execute(ran_out, [SESSION]).unwrap(), 1);
+    drop(db);
+    let what = "The session control-lead is closed or has run out, open it again";
+    let command = told_to_open(&root, what);
+    opens(&root, &mut owner, &project, &command);
+}
+
+/// A role inside ADE did not open its capability, so there the core's words stay.
+#[test]
+fn a_session_that_was_never_opened_says_so_and_a_role_keeps_the_cores_words() {
+    if !delegated(
+        "approvals::a_session_that_was_never_opened_says_so_and_a_role_keeps_the_cores_words",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let _core = root.core(Path::new(CORE));
+    told_to_open(&root, "There is no session control-lead here, open it");
+
+    let capability = root.temp.path().join("capability");
+    fs::write(&capability, STANDARD.encode([7; 32])).unwrap();
+    let refused = result(
+        root.cli(Path::new(CORE), &["context", "--json"])
+            .env("ADE_CONTROL_FILE", &capability),
+        3,
+    );
+    assert_eq!(
+        read_json(&refused.stderr)["message"],
+        "Authentication failed"
+    );
+}
+
 #[test]
 fn worktree_confirmation_needs_one_matching_approval_and_no_receipt_when_refused() {
     if !delegated(

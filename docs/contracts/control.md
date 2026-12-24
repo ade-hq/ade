@@ -52,7 +52,7 @@ A role tab also gets `ADE_CONTROL_FILE`, the path of its capability (3.2). It ca
 
 1. `ADE_CONTROL_FILE` is set: scheme `role-capability` with the file's content. A missing or unreadable file is an error (exit 3), and `--session` beside it is a usage error (exit 2). Event: a worker's command names the lead's session.
 2. `ADE_ROLE_ID` is set without `ADE_CONTROL_FILE`: exit 3, with a line that the tab's variables are incomplete. `ADE_ROLE_ID` exists only in role tabs; the owner's shell tabs carry the other variables and go on to 3 and 4. Event: a client configuration that passes on only some variables.
-3. `--session <name>`: scheme `cli-approval` with the session's stored proof (3.4).
+3. `--session <name>`: scheme `cli-approval` with the session's stored proof (3.4). Without a proof stored under that name `ade` says that there is no such session here and how to open one (exit 3).
 4. Otherwise: scheme `cli-approval` without a proof.
 
 `ade` never sends `peer`.
@@ -79,7 +79,7 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 | 0 | Done. | |
 | 1 | Refused by a check of the operation, or failed. | Read the code on standard error. |
 | 2 | Wrong usage; nothing was sent. | Fix the command. |
-| 3 | Not allowed: `permission_denied`, `unauthenticated`, `capability_revoked`, `session_expired`. | Ask the role whose set allows it. |
+| 3 | Not allowed: `permission_denied`, `unauthenticated`, `capability_revoked`, `session_expired`. | Ask the role whose set allows it. When the line says that the session is closed or has run out, open it again (3.4). |
 | 4 | `ade terminal wait` ended with no event. | Wait again. |
 | 5 | The operation is pending, unknown or unconfirmed. This covers a pending return stop, a stop with possible survivors, an unconfirmed launch brief (6.4), a mail delivery wait that expired (tasks 9.1), or a lost answer. | Look before repeating. |
 | 6 | The owner's approval is pending, denied or expired (section 5). | Run the same command again after the decision. |
@@ -232,6 +232,7 @@ Event: Codex with `shell_environment_policy.inherit = "core"` passes only a shor
 - A session lasts `cli_session_ms` (config, default 7 days) and survives a core restart. The store keeps the SHA-256 of its proof. Opening the same name again replaces it, and the approval then says so (`replaces`, 5.3): the new session takes over the tasks and the mailbox that the name holds in this project (section 11). In another project the same name holds nothing. Event: a second agent asks for a session under the name of the lead that is at work.
 - The owner ends it in Settings (`control.session.end`); its open connections close with `capability_revoked`. After its time it gets `session_expired`.
 - While the core cannot use its store it cannot tell one session from another, and every session gets the core's state instead: `not_ready` or `store_unavailable` (core-ipc 1.3). `session_unknown` and `session_expired` come from an open store only.
+- To the core a closed session and a made-up proof are the same `session_unknown`, so nobody learns which sessions exist. `ade` knows more: a proof lies in `<state>/cli/<name>` only after the session was opened there. So after `session_unknown` or `session_expired` it says that the session is closed or has run out, and names the command that opens it again: `ade session open <name> --project KEY --set SET`. The code, the details and the exit code 3 stay. A session that ends while its command is open gives `capability_revoked`, which has other causes too, so `ade` says `hello` once more and uses these words only after one of the two answers. A role inside ADE did not open its capability and keeps the core's words. Event: a person closed a lead's session, and the lead took "Authentication failed" for a missing right and wrote a wrong rule into a brief.
 
 Event: an agent of another program on the same machine runs an `ade` command it found in a document. Without a session named on the command line it can only read or ask.
 
@@ -506,7 +507,7 @@ The family is `control` (`control.schema.json`). Definitions are `control_<name>
 | `terminal.read` | read | terminal | none needed | `{terminal_id, lines?}` (1 to 2,000, default 100) | `{terminal, seq, screen, lines, truncated}` | `not_found`, `conflict` (`state: "closed"`) |
 | `terminal.wait` | read | terminals | none needed | 7.3 | 7.3 | 7.3 |
 
-- `control.context`: `project` is `{id, key, name, path, default_branch, agent_mode}`, or null for a caller outside without a session; `role` is the caller's `AdapterRole` or null; `operations` lists the names of 4.3 the caller may use, each with `ask: true` where every call needs approval. An operation whose card has not landed is left out.
+- `control.context`: `project` is `{id, key, name, path, default_branch, agent_mode}`, or null for a caller outside without a session; `role` is the caller's `AdapterRole` or null; `operations` lists every operation that the tables of 4.3 and of tasks 7.3 give the caller, each with `ask: true` where every call needs approval. It leaves out what the features of the connection do not offer, and `review.submit` for a session, which holds no review (tasks 7.3). `agent.start` with `task` is a scope of `agent.start` and has no name of its own there. Event: an agent asks what it may do, and the commands for its mail are missing.
 - `control.session.open` carries no `op_id` because its result holds the proof, which must not be kept in a receipt. `session` is `ControlSession`: `name`, `project_id`, `set`, `created_at`, `expires_at`.
 - `project.set_agent_mode` exists because a registered project is `single` and nothing changes that today (section 0), so an existing repository could hold no workers. It restarts nothing. The role `agent` keeps its key, its tab and its set until the owner changes the set.
 - `terminal.read` takes its text from the core's emulator after it has drained the ring: the last `lines` rows of history and screen without colours, trailing empty rows left out. `screen` is `normal` or `alternate`; on the alternate screen there is no history, and `ade dialogue` gives the conversation. The text is at most 256 KiB, the newest kept, with `truncated: true`. A `lost` tab has no text: `lines: []`.
