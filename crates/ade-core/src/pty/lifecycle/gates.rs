@@ -143,10 +143,10 @@ enum Decision {
 /// Why a stop ends a command that still runs.
 #[derive(Clone, Copy)]
 enum Cut {
-    /// It had its hour.
-    HourOver,
+    /// It had its hour, or the account left the plan and nothing waited for it.
+    Ended,
     /// The turn after it could cost money, so nothing waited for it.
-    CanCost,
+    EndedAtCost,
 }
 
 /// Whether an agent over these bounds may have another turn, to read what its command brought.
@@ -531,9 +531,10 @@ impl Manager {
             // An unknown gate never stops a running generation (accounts.md 4.4).
             let unknown = checks.iter().find_map(gate::Check::reason);
             let free = turn_is_free(account.as_ref());
-            // Taking the account out of the plan is the person's own act: nothing waits for a command
-            // or speaks of it. Where a turn is not free nothing waits either, and the notice says so.
-            let asks = !removed && (!free || allows_a_turn(&checks));
+            // Taking the account out of the plan is the person's own act and waits for nothing. There
+            // and where a turn is not free the command is asked after for the notice alone.
+            let holds = !removed && free;
+            let asks = !holds || allows_a_turn(&checks);
             match (removed, gate::stopping(checks)) {
                 (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
                 (removed, check) => {
@@ -568,7 +569,7 @@ impl Manager {
                         .filter(|_| asks && turn_ended && quiet_at.is_none())
                         .and_then(|adapter| process.work_since(service, adapter, &session.id));
                     held = command
-                        .filter(|_| free)
+                        .filter(|_| holds)
                         .and_then(|since| process.command_holds(since, now()));
                     if !turn_ended {
                         Decision::Pending(reason)
@@ -604,7 +605,10 @@ impl Manager {
                             check,
                             account.map(|row| row.account.label),
                             plan.is_some_and(|plan| plan.plan.auto_move),
-                            command.map(|_| if free { Cut::HourOver } else { Cut::CanCost }),
+                            command.map(|_| match removed || free {
+                                true => Cut::Ended,
+                                false => Cut::EndedAtCost,
+                            }),
                         )
                     }
                 }
@@ -674,8 +678,8 @@ impl Manager {
                         Stopped::Gate(check.kind, check.limit, label.unwrap_or_default())
                     });
                     let with_command = cut.map(|cut| match cut {
-                        Cut::HourOver => Stopped::WithCommand(&why),
-                        Cut::CanCost => Stopped::WithCommandAtCost(&why),
+                        Cut::Ended => Stopped::WithCommand(&why),
+                        Cut::EndedAtCost => Stopped::WithCommandAtCost(&why),
                     });
                     agent.gate_stopped(service, with_command.as_ref().unwrap_or(&why), &after);
                 }

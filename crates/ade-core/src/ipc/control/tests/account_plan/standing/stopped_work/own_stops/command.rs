@@ -176,10 +176,34 @@ async fn nothing_waits_for_a_command_where_one_more_turn_can_cost_money() {
         }
         check_gates(&core, &pair.project);
         stopped(&core, &worker.terminal).await;
-        // An account that left the plan is no bound that was reached.
+        // Money is no reason where the person took the account out of the plan.
         let told = stop_notice(&core).await;
-        assert_eq!(told.contains(CUT_AT_COST[0]), column == "overage", "{told}");
+        let cut = match column {
+            "kind" => ". Its background command had not finished and was ended. ",
+            _ => CUT_AT_COST[0],
+        };
+        assert!(told.contains(cut), "{told}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_notice_of_an_account_out_of_the_plan_names_no_command_where_none_ran() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut worker = Worker::verified(&core, &mut owner, &pair).await;
+    nowhere_to_go(&core, &pair, false, None);
+    let count = json!({"prompt": "Count the rows"});
+    worker.reports("UserPromptSubmit", count).await;
+    let nothing_left = json!({"background_tasks": [], "session_crons": []});
+    worker.reports("Stop", nothing_left).await;
+    let worker = worker.stands(&core).await;
+    hear_notices(&core);
+    plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
+    check_gates(&core, &pair.project);
+    stopped(&core, &worker.terminal).await;
+    let told = stop_notice(&core).await;
+    assert!(!told.contains("command"), "{told}");
 }
 
 /// Nobody asked for the return, and the agent's next turn is on the account it runs on now.
