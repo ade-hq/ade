@@ -289,7 +289,7 @@ impl Tree {
         self.lineage
             .lock()
             .expect("tree lineage poisoned")
-            .remember(&members);
+            .remember(&[]);
         (members, finished && stats.finished)
     }
 
