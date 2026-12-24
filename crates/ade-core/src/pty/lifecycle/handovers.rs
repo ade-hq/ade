@@ -628,7 +628,7 @@ impl Manager {
             };
             // A routed account has been weighed. One that the person named, or that the launch order
             // gives without a plan, has not, and the start would refuse it after the agent ended.
-            if route.is_none() {
+            if route.is_none() && args.role_id.is_empty() {
                 refuse_unusable(service, store, &project, &terminal, &snapshot.to, args)?;
             }
             let session = self.session(&terminal)?;
