@@ -397,7 +397,6 @@ fn linked_admins_match(
         .store()?
         .worktrees(&project.id)
         .map_err(store_error)?;
-    let worktrees = project.common_dir.as_path().join("worktrees");
     for item in listed.iter().skip(1) {
         let (Some(path), _) = listed_path(context, item)? else {
             return Ok(false);
@@ -409,11 +408,9 @@ fn linked_admins_match(
         let gone = super::cleanup::git_file_is_gone(path.as_path());
         let current = || rev_path(context.runner, path.as_path(), "--git-dir").ok();
         let matches = match recorded {
-            Some((row, recorded)) if gone => is_kept_at(project, row, recorded),
+            Some(_) if gone => false,
             Some((_, recorded)) => current().as_ref() == Some(recorded),
-            None => {
-                gone || current().is_some_and(|dir| dir.as_path().parent() == Some(&*worktrees))
-            }
+            None => false,
         };
         if !matches {
             return Ok(false);

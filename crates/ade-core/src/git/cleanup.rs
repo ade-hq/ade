@@ -443,7 +443,7 @@ pub(super) fn is_left(
     if found == *recorded {
         return true;
     }
-    if !found.same_object(recorded) {
+    if found != *recorded {
         return false;
     }
     if git_file_is_gone(path) {

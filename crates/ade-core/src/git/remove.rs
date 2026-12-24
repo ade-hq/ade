@@ -533,8 +533,7 @@ pub(super) fn is_checkout_of(
 ) -> bool {
     let same_folder = row.file_id.as_ref().is_some_and(|recorded| {
         *recorded == checkout.file_id
-            || (recorded.same_object(&checkout.file_id)
-                && is_kept_at(project, row, &checkout.admin_dir))
+            || (*recorded == checkout.file_id && is_kept_at(project, row, &checkout.admin_dir))
     });
     same_folder && is_recorded(row, checkout)
 }
