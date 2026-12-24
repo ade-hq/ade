@@ -64,6 +64,13 @@ import type { ErrorTexts } from "./errors";
 import { StartError } from "./StartError";
 import { PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import {
+  accountChoice,
+  folderChoice,
+  goneChoice,
+  goneOption,
+  type Choice,
+} from "./start-draft";
 
 // The clients «Писать в диалоге» is offered for, as the core's
 // `check_launch_client` admits them. A client that gets the mode joins both.
@@ -122,7 +129,17 @@ export function CoreRoleForm(props: {
       : undefined,
   );
   const ownClient = () => picked() ?? props.defaults?.client ?? "claude_code";
-  const [account, setAccount] = createSignal(props.defaults?.account_id ?? "");
+  const [ownAccount, setAccount] = createSignal<Choice | undefined>(
+    props.defaults?.account_id
+      ? {
+          id: props.defaults.account_id,
+          name: accountName(
+            props.controls.accounts(),
+            props.defaults.account_id,
+          ),
+        }
+      : undefined,
+  );
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
   const [language, setLanguage] = createSignal<RoleLanguage>();
   const [permission, setPermission] = createSignal<Common_RolePermission>();
@@ -131,8 +148,11 @@ export function CoreRoleForm(props: {
       ? props.controls.savedProfile("agent", startClient())
       : props.controls.newRoleProfile(startClient());
   const [managed, setManaged] = createSignal(false);
-  const [folder, setFolder] = createSignal("");
+  const [ownFolder, setFolder] = createSignal<Choice>();
+  const folder = () => ownFolder()?.id ?? "";
   const folderId = createUniqueId();
+  const goneAccountId = createUniqueId();
+  const goneFolderId = createUniqueId();
   const mode = () =>
     sandbox() ?? (props.single ? props.controls.savedSandbox("agent") : "off");
   const resume = () => props.defaults?.resume;
@@ -184,9 +204,21 @@ export function CoreRoleForm(props: {
       planGivesClient() ? choice.open() : [ownClient()],
     );
   const pickedAccount = (listed = accounts()) =>
-    listed.find((entry) => entry.id === account());
+    listed.find((entry) => entry.id === ownAccount()?.id);
   const selectedAccount = (listed = accounts()) =>
     pickedAccount(listed)?.id ?? "";
+  const goneAccount = () =>
+    resume()
+      ? undefined
+      : goneChoice(ownAccount(), props.controls.accounts()?.list());
+  const goneFolder = () =>
+    resume()
+      ? undefined
+      : goneChoice(
+          ownFolder(),
+          props.controls.client() && props.controls.worktrees(),
+        );
+  const gone = () => Boolean(goneAccount() || goneFolder());
   /** The client of the form's own fields: an account picked by name brings its client. */
   const client = () => pickedAccount()?.client ?? ownClient();
   const named = createNamedModel(client, props.defaults);
@@ -350,7 +382,7 @@ export function CoreRoleForm(props: {
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
-        submitDisabled={sandboxBlocked() || naming()}
+        submitDisabled={sandboxBlocked() || gone() || naming()}
         onCancel={props.onClose}
         onSubmit={({ area, name }) => {
           key ??= `role-${area}-${newOpId()}`;
@@ -466,7 +498,7 @@ export function CoreRoleForm(props: {
                 onChange={(value) => {
                   setPicked(value || undefined);
                   unnamed.forget();
-                  setAccount("");
+                  setAccount(undefined);
                   named.clear();
                 }}
               />
@@ -478,16 +510,28 @@ export function CoreRoleForm(props: {
                 id={accountId}
                 class="start-account"
                 label={text.account}
-                describedBy={planLine() ? planPickId : undefined}
-                value={selectedAccount()}
+                describedBy={
+                  goneAccount()
+                    ? goneAccountId
+                    : planLine()
+                      ? planPickId
+                      : undefined
+                }
+                value={goneAccount()?.id ?? selectedAccount()}
                 disabled={busy()}
                 options={[
                   { value: "", label: firstAccount() },
                   ...accountOptions(accounts(), planGivesClient()),
+                  ...goneOption(goneAccount()),
                 ]}
-                onChange={setAccount}
+                onChange={(id) => setAccount(accountChoice(accounts(), id))}
               />
-              <Show when={planLine()}>
+              <Show when={goneAccount()}>
+                <small id={goneAccountId} class="handover-why">
+                  {strings.accounts.plan.removed}
+                </small>
+              </Show>
+              <Show when={!goneAccount() && planLine()}>
                 {(line) => (
                   <small id={planPickId} class="handover-why">
                     {line()}
@@ -533,6 +577,7 @@ export function CoreRoleForm(props: {
                 <Dropdown
                   id={folderId}
                   label={strings.terminal.checkout}
+                  describedBy={goneFolder() ? goneFolderId : undefined}
                   value={folder()}
                   disabled={busy()}
                   options={[
@@ -540,9 +585,17 @@ export function CoreRoleForm(props: {
                     ...props.controls
                       .worktrees()
                       .map((tree) => ({ value: tree.id, label: tree.path })),
+                    ...goneOption(goneFolder()),
                   ]}
-                  onChange={setFolder}
+                  onChange={(id) =>
+                    setFolder(folderChoice(props.controls.worktrees(), id))
+                  }
                 />
+                <Show when={goneFolder()}>
+                  <small id={goneFolderId} class="handover-why">
+                    {strings.team.task.folderDeleted}
+                  </small>
+                </Show>
               </div>
             </Show>
             <RoleProfileFields

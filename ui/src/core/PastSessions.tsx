@@ -6,6 +6,8 @@ import {
   createSignal,
   createUniqueId,
   onSettled,
+  untrack,
+  type Signal,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Result } from "../ipc/wire";
@@ -19,6 +21,7 @@ import { agents, type AgentProgram } from "../terminal/agents";
 import { plainHome } from "./moves";
 import { ErrorMessage } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import { sessionOf, type SessionChoice } from "./start-draft";
 
 type History = NonNullable<Result<"terminal.list">["past_sessions"]>;
 const text = strings.terminal.past;
@@ -33,6 +36,10 @@ export function createPastSessions(
   hold: Hold,
   /** The person asked for a new session, so an answer that comes later selects none. */
   asksFresh?: () => boolean,
+  /** The person's own choice: it holds when the list is read again on another connection. */
+  [own, setOwn]: Signal<
+    SessionChoice | undefined
+  > = createSignal<SessionChoice>(),
 ) {
   const [revision, refresh] = createSignal(0);
   const scope = createMemo(() => {
@@ -77,10 +84,15 @@ export function createPastSessions(
     void read().then(
       (history) => {
         if (!current) return;
-        const newest = history?.sessions.find((row) => !row.live);
-        choose(newest);
-        setFresh(!newest || Boolean(asksFresh?.()));
-        setCarry(false);
+        const before = untrack(own);
+        const now = sessionOf(
+          history?.sessions ?? [],
+          before?.client === selected ? before : undefined,
+          asksFresh?.(),
+        );
+        choose(now.chosen);
+        setFresh(now.fresh);
+        setCarry(now.carry);
         setAnswer({ request, history });
       },
       () => {
@@ -116,8 +128,15 @@ export function createPastSessions(
       .accounts()
       ?.list()
       .find((item) => item.id === id);
+  const keep = (fresh: boolean, row = chosen(), carry = false) => {
+    const of = client();
+    if (of) setOwn({ client: of, fresh, row, carry });
+  };
   return {
-    refresh: () => refresh((value) => value + 1),
+    refresh: () => {
+      setOwn(undefined);
+      refresh((value) => value + 1);
+    },
     ready: () => Boolean(result()),
     loading: () => Boolean(scope() && !result()),
     failed: () => result()?.failed,
@@ -127,10 +146,12 @@ export function createPastSessions(
     setFresh(value: boolean) {
       setFresh(value);
       setCarry(false);
+      keep(value);
     },
     select(row: Terminals_PastSession) {
       choose(row);
       setCarry(false);
+      keep(false, row);
     },
     label: (id: string | null) =>
       id === null
@@ -142,7 +163,10 @@ export function createPastSessions(
     },
     plan,
     target,
-    setCarry,
+    setCarry(value: boolean) {
+      setCarry(value);
+      keep(false, chosen(), value);
+    },
     destination: () => (shown().carry ? target() : undefined),
     resume() {
       const row = selected();

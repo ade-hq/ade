@@ -31,6 +31,7 @@ import {
 } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
+import { createStartDraft } from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import {
@@ -171,6 +172,24 @@ export function ProjectPage(props: {
   const roster =
     terminals &&
     createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
+  /** What stands in the start form of each place, until an agent of the project starts. */
+  const startDrafts = {
+    overview: createStartDraft(),
+    agents: createStartDraft(),
+    terminals: createStartDraft(),
+  };
+  createEffect(
+    () =>
+      terminals
+        ?.terminals()
+        .some(
+          ({ agent, state }) =>
+            agent && (state === "starting" || state === "running"),
+        ),
+    (runs) => {
+      if (runs) for (const draft of Object.values(startDrafts)) draft.clear();
+    },
+  );
   const [adding, setAdding] = createSignal(false);
   const [terminalDefaults, setTerminalDefaults] =
     createSignal<RoleLaunchDefaults>();
@@ -544,6 +563,7 @@ export function ProjectPage(props: {
                       onOpenTerminal={(id) => openTerminal(id, "terminal")}
                       onTerminals={() => links.onTab("terminals")}
                       places={rolePlaces}
+                      draft={startDrafts.overview}
                     >
                       {blocks}
                     </SingleAgent>
@@ -606,6 +626,7 @@ export function ProjectPage(props: {
                   }
                   onTerminals={() => tabs.select("terminals")}
                   onStarted={() => tabs.select("terminals")}
+                  draft={startDrafts.agents}
                 />
               </Show>
             ) : undefined
@@ -636,6 +657,7 @@ export function ProjectPage(props: {
                       picked={chosenSingleClient()}
                       selection={singleStart?.()}
                       onClient={setSingleClient}
+                      draft={startDrafts.terminals}
                       compact
                     />
                   </Show>

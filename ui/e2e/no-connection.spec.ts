@@ -2,13 +2,14 @@
 // active, how many terminals run and what an agent does, so the page and the
 // list say «Нет связи» instead. The core is the bridge of `control-core.ts`: no
 // real core, client or account.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Common_AccountLimitReading } from "../src/ipc/wire.generated";
 import { breakable, line } from "./support/connection";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
   mainAccount,
+  nightAccount,
   singleId,
   teamId,
   terminals,
@@ -80,6 +81,8 @@ type Again = {
   open: () => void;
   /** When it closed the last one, by the page's clock. */
   closed: number;
+  /** An account that the core no longer has on the next connection. */
+  gone?: string;
 };
 
 /**
@@ -115,6 +118,23 @@ function connectsAnew() {
         ) as { result?: { store?: { state: string } } };
         if (frame.result?.store) {
           frame.result.store.state = "locked";
+          const body = new TextEncoder().encode(JSON.stringify(frame));
+          callback({
+            ...(raw as object),
+            message: new Uint8Array([0, ...body]),
+          });
+          return;
+        }
+      }
+      if (again.gone && message instanceof Uint8Array && message[0] === 0) {
+        const frame = JSON.parse(
+          new TextDecoder().decode(message.subarray(1)),
+        ) as { result?: { snapshot?: { accounts?: { id: string }[] } } };
+        const snapshot = frame.result?.snapshot;
+        if (snapshot?.accounts) {
+          snapshot.accounts = snapshot.accounts.filter(
+            ({ id }) => id !== again.gone,
+          );
           const body = new TextEncoder().encode(JSON.stringify(frame));
           callback({
             ...(raw as object),
@@ -549,6 +569,148 @@ for (const [language, width] of [
         await expect(badge).not.toHaveText(text.away);
         await expect(answer).toHaveCount(0);
       });
+
+    // ADE-670. The forms are the same at every width and in every engine.
+    if (language === "ru" && width === 390) {
+      const night = "Claude, ночной";
+      const parts = (page: Page) => {
+        const form = page.locator(".single-agent-start:visible");
+        return {
+          badge: page
+            .locator(".project-head .state-badge")
+            .filter({ visible: true }),
+          toggle: page
+            .getByRole("button", { name: "Запустить агента", exact: true })
+            .filter({ visible: true }),
+          form,
+          account: form.getByRole("combobox", { name: "Аккаунт", exact: true }),
+          dialogue: form.getByRole("switch", { name: "Писать в диалоге" }),
+          language: form
+            .locator(".answer-language-field")
+            .getByRole("combobox"),
+        };
+      };
+      const pick = async (page: Page, field: Locator, name: string) => {
+        await field.click();
+        await page.getByRole("option", { name }).click();
+        await expect(field).toContainText(name);
+      };
+      const tenSecondsAway = async (page: Page, meanwhile?: () => unknown) => {
+        const { badge } = parts(page);
+        const strip = page.locator('[data-core="connecting"]');
+        await again(page, "close");
+        await expect(strip).toBeVisible({ timeout: 10_000 });
+        await page.clock.fastForward(10_000);
+        await expect(badge).toHaveText(text.away);
+        await meanwhile?.();
+        await again(page, "open");
+        await expect(badge).not.toHaveText(text.away);
+        await expect(strip).toHaveCount(0);
+      };
+
+      for (const [place, path] of [
+        ["Обзор", `/?project=${singleId}`],
+        ["Терминалы", `/?project=${singleId}&tab=terminals`],
+        ["Агенты", `/?project=${teamId}&tab=agents`],
+      ] as const)
+        test(`the start form on «${place}» comes back with what was chosen`, async ({
+          page,
+          browserName,
+        }, info) => {
+          test.skip(browserName !== "chromium", "one browser checks the forms");
+          await page.clock.install();
+          await open(page, path, { terminals: [] }, connectsAnew);
+          const { toggle, form, account, dialogue, language } = parts(page);
+          // A team's form stands open.
+          if (place !== "Агенты") await toggle.click();
+          await pick(page, account, night);
+          await pick(page, language, "Английский");
+          await dialogue.click();
+          await expect(dialogue).toBeChecked();
+
+          await tenSecondsAway(page, () => expect(form).toHaveCount(0));
+          await expect(form).toBeVisible();
+          await expect(account).toContainText(night);
+          await expect(language).toHaveText("Английский");
+          await expect(dialogue).toBeChecked();
+          await frame(
+            page,
+            info.outputPath(`ade-670-back-${path.split("=").at(-1)}.png`),
+          );
+
+          if (place !== "Обзор") return;
+          // Closed by the person, it forgets them.
+          await toggle.click();
+          await expect(form).toHaveCount(0);
+          await toggle.click();
+          await expect(account).not.toContainText(night);
+          await expect(dialogue).not.toBeChecked();
+        });
+
+      test("the start form says that the chosen account is gone", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        await page.clock.install();
+        await open(page, `/?project=${singleId}`, {}, connectsAnew);
+        const { toggle, form, account } = parts(page);
+        const start = form.getByRole("button", {
+          name: "Запустить Claude Code",
+          exact: true,
+        });
+        await toggle.click();
+        await pick(page, account, night);
+        await expect(start).toBeEnabled();
+        await tenSecondsAway(page, () =>
+          page.evaluate((id) => {
+            (window as unknown as { ADE_AGAIN: Again }).ADE_AGAIN.gone = id;
+          }, nightAccount),
+        );
+        await expect(account).toContainText(night);
+        await expect(account).toHaveAccessibleDescription("Аккаунт удалён");
+        await expect(start).toBeDisabled();
+        await frame(page, info.outputPath("ade-670-gone-ru-390.png"));
+        await pick(page, account, "Claude, основной");
+        await expect(start).toBeEnabled();
+      });
+
+      test("«Добавить роль» keeps what was typed", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        const name = "Верстальщик";
+        const task = "Своя первая задача, набранная до обрыва.";
+        await page.clock.install();
+        // Every connection sets the owner's pages, whose sections hold the form.
+        await open(
+          page,
+          `/?project=${teamId}&tab=agents`,
+          { ownerPages: true },
+          connectsAnew,
+        );
+        const panel = page.getByRole("tabpanel", { name: "Агенты" });
+        await panel
+          .getByRole("button", { name: "Добавить роль", exact: true })
+          .click();
+        const form = panel.getByRole("form", { name: "Добавить роль" });
+        const typed = {
+          name: form.getByRole("textbox", { name: "Название роли" }),
+          kind: form.getByRole("combobox", { name: "Вводная", exact: true }),
+          task: form.getByLabel("Первое задание", { exact: true }),
+        };
+        await typed.name.fill(name);
+        await pick(page, typed.kind, "Ревьюер");
+        await typed.task.fill(task);
+
+        await tenSecondsAway(page);
+        await expect(typed.name).toHaveValue(name);
+        await expect(typed.kind).toHaveText("Ревьюер");
+        await expect(typed.task).toHaveValue(task);
+        await frame(page, info.outputPath("ade-670-role-ru-390.png"));
+      });
+    }
 
     test("a page that connects anew keeps the rows of the list", async ({
       page,
