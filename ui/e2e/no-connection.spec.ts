@@ -3,7 +3,10 @@
 // list say «Нет связи» instead. The core is the bridge of `control-core.ts`: no
 // real core, client or account.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { Common_AccountLimitReading } from "../src/ipc/wire.generated";
+import type {
+  Common_AccountLimitReading,
+  Terminals_PastSession,
+} from "../src/ipc/wire.generated";
 import { breakable, line } from "./support/connection";
 import { shot } from "./support/core-build";
 import {
@@ -83,6 +86,8 @@ type Again = {
   closed: number;
   /** An account that the core no longer has on the next connection. */
   gone?: string;
+  /** The past sessions that the core finds; without them it names none. */
+  sessions?: Terminals_PastSession[];
 };
 
 /**
@@ -126,15 +131,32 @@ function connectsAnew() {
           return;
         }
       }
-      if (again.gone && message instanceof Uint8Array && message[0] === 0) {
+      if (
+        (again.gone || again.sessions) &&
+        message instanceof Uint8Array &&
+        message[0] === 0
+      ) {
         const frame = JSON.parse(
           new TextDecoder().decode(message.subarray(1)),
-        ) as { result?: { snapshot?: { accounts?: { id: string }[] } } };
-        const snapshot = frame.result?.snapshot;
-        if (snapshot?.accounts) {
-          snapshot.accounts = snapshot.accounts.filter(
-            ({ id }) => id !== again.gone,
-          );
+        ) as {
+          result?: {
+            snapshot?: { accounts?: { id: string }[] };
+            terminals?: unknown[];
+            past_sessions?: unknown;
+          };
+        };
+        const { result } = frame;
+        const snapshot = result?.snapshot;
+        if (snapshot?.accounts || result?.terminals) {
+          if (snapshot?.accounts)
+            snapshot.accounts = snapshot.accounts.filter(
+              ({ id }) => id !== again.gone,
+            );
+          else if (result && again.sessions)
+            result.past_sessions = {
+              plan_account_id: null,
+              sessions: again.sessions,
+            };
           const body = new TextEncoder().encode(JSON.stringify(frame));
           callback({
             ...(raw as object),
@@ -673,6 +695,61 @@ for (const [language, width] of [
         await frame(page, info.outputPath("ade-670-gone-ru-390.png"));
         await pick(page, account, "Claude, основной");
         await expect(start).toBeEnabled();
+      });
+
+      test("the start form says that the chosen session is gone", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        const session = (id: string, title: string): Terminals_PastSession => ({
+          client: "claude_code",
+          session_id: id,
+          account_id: mainAccount,
+          worktree_id: null,
+          title,
+          last_activity: "2026-12-24T10:00:00Z",
+          live: false,
+          can_move_to_plan: false,
+        });
+        const newest = session(
+          "49a74f00-4a17-442e-b4ca-d660142e17d2",
+          "Добавить поиск",
+        );
+        const older = session(
+          "49a74f00-4a17-442e-b4ca-d660142e17d3",
+          "Проверить выгрузку",
+        );
+        const found = (sessions: Terminals_PastSession[]) =>
+          page.evaluate((rows) => {
+            (window as unknown as { ADE_AGAIN: Again }).ADE_AGAIN.sessions =
+              rows;
+          }, sessions);
+        await page.clock.install();
+        await open(page, `/?project=${singleId}`, {}, connectsAnew);
+        await found([newest, older]);
+        const { toggle, form } = parts(page);
+        const row = (title: string) =>
+          form.getByRole("button", { name: new RegExp(title) });
+        const start = form.locator('button[type="submit"]');
+        await toggle.click();
+        await expect(row(newest.title)).toHaveAttribute("aria-pressed", "true");
+        await row(older.title).click();
+        await expect(start).toBeEnabled();
+
+        await tenSecondsAway(page, () => found([newest]));
+        await expect(row(older.title)).toContainText("Сессия не найдена");
+        await expect(row(older.title)).toHaveAttribute("aria-pressed", "true");
+        await expect(row(newest.title)).toHaveAttribute(
+          "aria-pressed",
+          "false",
+        );
+        await expect(start).toBeDisabled();
+        await row(older.title).scrollIntoViewIfNeeded();
+        await frame(page, info.outputPath("ade-670-gone-session-ru-390.png"));
+        await row(newest.title).click();
+        await expect(start).toBeEnabled();
+        await expect(row(older.title)).toHaveCount(0);
       });
 
       test("«Добавить роль» keeps what was typed", async ({

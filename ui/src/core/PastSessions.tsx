@@ -36,7 +36,7 @@ export function createPastSessions(
   hold: Hold,
   /** The person asked for a new session, so an answer that comes later selects none. */
   asksFresh?: () => boolean,
-  /** The person's own choice: it holds when the list is read again on another connection. */
+  /** The person's own choice: it holds when the list is read again. */
   [own, setOwn]: Signal<
     SessionChoice | undefined
   > = createSignal<SessionChoice>(),
@@ -108,11 +108,21 @@ export function createPastSessions(
     chosen: chosen(),
     fresh: fresh(),
     carry: carry(),
+    own: own(),
   }));
   const result = () => shown().result;
   const history = () => result()?.history;
   const selected = () =>
     history() && !shown().fresh ? shown().chosen : undefined;
+  /** The person's choice while the last answer does not have it: nothing starts in its place. */
+  const lost = () => {
+    const mine = shown().own;
+    return result() && mine && !mine.fresh && mine.client === client()
+      ? selected()
+        ? undefined
+        : mine.row
+      : undefined;
+  };
   const plan = () => {
     const id = history()?.plan_account_id;
     return id !== selected()?.account_id ? id : undefined;
@@ -133,15 +143,13 @@ export function createPastSessions(
     if (of) setOwn({ client: of, fresh, row, carry });
   };
   return {
-    refresh: () => {
-      setOwn(undefined);
-      refresh((value) => value + 1);
-    },
+    refresh: () => refresh((value) => value + 1),
     ready: () => Boolean(result()),
     loading: () => Boolean(scope() && !result()),
     failed: () => result()?.failed,
     rows: () => history()?.sessions,
     selected,
+    lost,
     available: () => Boolean(history() && shown().chosen),
     setFresh(value: boolean) {
       setFresh(value);
@@ -235,12 +243,14 @@ export function PastSessions(props: {
           {picker.failed() ? text.failed : text.loading}
         </p>
       </Show>
-      <Show when={picker.rows()?.length}>
+      <Show when={picker.rows()?.length || picker.lost()}>
         <div class="past-sessions">
           <div class="segmented" role="group" aria-label={text.session}>
             <button
               type="button"
-              aria-pressed={picker.selected() ? "true" : "false"}
+              aria-pressed={
+                picker.selected() || picker.lost() ? "true" : "false"
+              }
               disabled={props.disabled || !picker.available()}
               onClick={() => picker.setFresh(false)}
             >
@@ -248,7 +258,9 @@ export function PastSessions(props: {
             </button>
             <button
               type="button"
-              aria-pressed={!picker.selected() ? "true" : "false"}
+              aria-pressed={
+                !picker.selected() && !picker.lost() ? "true" : "false"
+              }
               disabled={props.disabled}
               onClick={() => picker.setFresh(true)}
             >
@@ -257,6 +269,22 @@ export function PastSessions(props: {
           </div>
           <Show when={picker.selected() || !picker.available()}>
             <PastSessionList>
+              <Show when={picker.lost()}>
+                {(row) => (
+                  <button type="button" disabled aria-pressed="true">
+                    <span class="past-session-title" title={row().title}>
+                      {row().title || text.untitled}
+                    </span>
+                    <span class="past-session-detail">
+                      {/* A list that was not read says nothing of it. */}
+                      <Show when={!picker.failed()}>
+                        <strong>{strings.terminal.role.blocked.missed}</strong>
+                      </Show>
+                      <span>{picker.label(row().account_id)}</span>
+                    </span>
+                  </button>
+                )}
+              </Show>
               <For each={picker.rows()}>
                 {(row) => (
                   <button
@@ -400,6 +428,7 @@ export function TerminalSessionDialog(props: {
   const shownError = press.hold(gateError);
   const blocked = () =>
     !picker.ready() ||
+    Boolean(picker.lost()) ||
     props.controls.busy() ||
     Boolean(
       props.programBlock ||
@@ -476,7 +505,9 @@ export function TerminalSessionDialog(props: {
         </Show>
         <div class="core-form-actions">
           <button type="submit" class="primary" disabled={blocked()}>
-            {picker.selected() ? text.submit : props.freshLabel}
+            {picker.selected() || picker.lost()
+              ? text.submit
+              : props.freshLabel}
           </button>
           <button type="button" class="quiet" onClick={props.close}>
             {strings.terminal.role.cancel}

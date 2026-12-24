@@ -1254,7 +1254,7 @@ export function StartForm(props: {
           folder(),
           props.controls.client() && props.controls.worktrees(),
         );
-  const gone = () => Boolean(goneAccount() || goneFolder());
+  const gone = () => Boolean(goneAccount() || goneFolder() || past.lost());
   const account = () => pickedAccount()?.id ?? "";
   /** The client of the form's own fields: an account picked by name brings its client. */
   const client = () =>
@@ -1655,7 +1655,7 @@ export function StartForm(props: {
             }
           >
             <ClientMark client={startClient()} />
-            {past.selected()
+            {past.selected() || past.lost()
               ? strings.terminal.past.submit
               : startClient() === "codex"
                 ? strings.shell.palette.actions.launchCodex

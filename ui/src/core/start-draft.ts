@@ -18,7 +18,7 @@ export type Choice = { id: string; name: string };
 export type SessionChoice = {
   client: Common_AccountClient;
   fresh: boolean;
-  row?: Pick<Terminals_PastSession, "session_id" | "account_id">;
+  row?: Pick<Terminals_PastSession, "session_id" | "account_id" | "title">;
   carry: boolean;
 };
 
@@ -91,7 +91,8 @@ export const goneOption = (gone: Choice | undefined) =>
 
 /**
  * What a newly read list of past sessions stands on: the person's own choice,
- * or else the newest session that nobody has open.
+ * or else the newest session that nobody has open. A choice that the list no
+ * longer has gives none: another session is another conversation.
  */
 export function sessionOf(
   sessions: readonly Terminals_PastSession[],
@@ -108,5 +109,6 @@ export function sessionOf(
     );
   if (own?.fresh) return { chosen: same ?? newest, fresh: true, carry: false };
   if (same) return { chosen: same, fresh: false, carry: own.carry };
+  if (own?.row) return { chosen: undefined, fresh: false, carry: false };
   return { chosen: newest, fresh: !newest || asksFresh, carry: false };
 }

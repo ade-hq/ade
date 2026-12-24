@@ -22,7 +22,10 @@ const own = (id: string | undefined, fresh = false, carry = false) => ({
   client: "claude_code" as const,
   fresh,
   carry,
-  row: id === undefined ? undefined : { session_id: id, account_id: null },
+  row:
+    id === undefined
+      ? undefined
+      : { session_id: id, account_id: null, title: id },
 });
 
 test("the newest session that nobody has open is offered until a person chooses", () => {
@@ -56,6 +59,16 @@ test("a person's choice of a session holds in the list that is read again", () =
   // Opened elsewhere meanwhile: its row says so.
   const live = row("older", { live: true });
   expect(sessionOf([row("newest"), live], own("older")).chosen).toBe(live);
+});
+
+test("a chosen session that the list no longer has gives no other one", () => {
+  const none = { chosen: undefined, fresh: false, carry: false };
+  const rows = [row("newest"), row("older", { account_id: "another" })];
+  expect(sessionOf(rows, own("older", false, true))).toEqual(none);
+  expect(sessionOf(rows, own("older"), true)).toEqual(none);
+  expect(sessionOf([], own("older"))).toEqual(none);
+  // Nothing of it is needed for a new session.
+  expect(sessionOf(rows, own("older", true)).fresh).toBe(true);
 });
 
 test("only a list that was read says that a choice is gone", () => {
