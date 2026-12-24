@@ -1603,10 +1603,11 @@ pub(super) async fn cli(core: &Core, proof: &str) -> Client {
     .await
 }
 
-/// The client stops reading, so the next frame to it cannot be written, and
-/// the core's side of the connection ends.
-async fn lose(client: &mut Client) {
+/// The client stops reading before it asks, so the answer cannot be written,
+/// however soon it comes, and the core's side of the connection ends.
+async fn lose(client: &mut Client, request: Value) {
     client.output.close();
+    client.send(request);
     timeout(BOUND, client.input.closed()).await.unwrap();
 }
 
@@ -1624,8 +1625,8 @@ fn an_inbox_answer_that_is_not_written_delivers_nothing() {
         let id = note["id"].as_str().unwrap();
 
         let mut client = cli(&core, &proof).await;
-        client.send(json!({"t":"req","id":1,"op":"mail.inbox","args":{}}));
-        lose(&mut client).await;
+        let inbox = json!({"t":"req","id":1,"op":"mail.inbox","args":{}});
+        lose(&mut client, inbox).await;
         assert_delivery(&core, id, "queued", 0);
 
         // It connects again and gets the message.
