@@ -262,6 +262,8 @@ The same holds for every stop that ADE makes itself at the end of a turn (accoun
 
 `goes_on` of `gate_stop` and of `at_limit` after such a stop is true only when ADE's own recovery brings the agent back (`authority` `ade`, recovery.md); a recovery that an integrated duty asks for promises nothing. `until` is the reset of the window that decided. The agent starts after that time and not at it, since recovery looks at intervals. `account_removed` has neither: no reset brings an account back into the plan.
 
+`no_account` says what ADE will do about it. While ADE's own recovery is open for this stop, `goes_on` is true and `until` is the first known time that can bring an account: the reset that the recovery waits for, the end of a hold, or, where the project lets ADE move its agents, the end of a hold or an overload on another account. Without a recovery, an agent that waits for an overloaded model in such a project has `goes_on` with the end of the overload, since ADE then tries once more ([pick.md](pick.md#an-overloaded-model)). Otherwise nobody goes on by itself, and `until` is the end of a hold. The notice says which of these it is, and the record follows it afterwards without a row or a notice: a hold or an overload that is over leaves no time behind, and when the recovery ends, gives up or is called off, `goes_on` and its time go in the same transaction. A hold that still stands then names its own end again.
+
 An older window shows a reason that it does not know as a stop without a named reason, with its colour from `goes_on`.
 
 **When a turn has ended with nothing handed in.** All of these hold:

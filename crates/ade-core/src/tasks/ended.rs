@@ -15,7 +15,7 @@ use crate::{
     },
     supervisor::{Service, timestamp},
     wire::{
-        accounts::{AccountMoveBlocked, LimitGateKind, MoveSkipReason},
+        accounts::{AccountMoveBlocked, LimitGateKind},
         agents::{
             AccountClient, AdapterLimitKind, AdapterNote, AdapterRole, AdapterState, RecoveryCause,
         },
@@ -27,7 +27,10 @@ use crate::{
 };
 
 mod own;
+mod way_on;
 pub(crate) use own::{goes_on, own_stop, untold};
+use way_on::WayOn;
+pub(crate) use way_on::account_follows;
 
 /// A person at the tab may answer, sign in or write; then nobody else has to hear of it.
 const PERSON_BOUND: Millis = 60_000;
@@ -92,6 +95,8 @@ struct Stop {
     gate: Option<LimitGateKind>,
     goes_on: bool,
     error: Option<String>,
+    /// `no_account`: a model without capacity, and no hold. Only the notice says it.
+    overloaded: bool,
 }
 
 impl Stop {
@@ -111,6 +116,7 @@ impl Stop {
             gate: None,
             goes_on: false,
             error: None,
+            overloaded: false,
         }
     }
 
@@ -229,16 +235,18 @@ impl Look<'_> {
             (Reason::LimitReset, Some(reset)) => reset.at,
             _ => began,
         };
-        let until = if reason == Reason::NoAccount {
-            store
-                .active_move_block(self.terminal)?
-                .and_then(|block| hold_end(&block))
+        let way = if reason == Reason::NoAccount {
+            let block = store.active_move_block(self.terminal)?;
+            let role = &self.adapter.binding.role_id;
+            WayOn::of(store, role, self.terminal, block.as_ref())?
         } else {
-            None
+            WayOn::default()
         };
         Ok(Some(Stop {
             wait: Some(wait.id.clone()),
-            until,
+            until: way.until,
+            goes_on: way.goes_on,
+            overloaded: way.overloaded,
             ..Stop::new(reason, TaskWorkerEndedEvidence::AdapterState, since, began)
         }))
     }
@@ -389,16 +397,6 @@ impl Look<'_> {
     }
 }
 
-/// When the first account that could take the agent is free again, where a hold says it.
-fn hold_end(block: &AccountMoveBlocked) -> Option<Timestamp> {
-    block
-        .skipped
-        .iter()
-        .filter(|skip| skip.reason == MoveSkipReason::AccountHeld)
-        .filter_map(|skip| skip.until.clone())
-        .min_by_key(|until| millis(until).unwrap_or(Millis::MAX))
-}
-
 pub(crate) fn observe(
     service: &Service,
     store: &mut Store,
@@ -515,8 +513,13 @@ fn follow(
     previous: &TaskWorkerEnded,
     stop: &Stop,
 ) -> Result<(), TaskFault> {
+    // A limit keeps its reset; a hold or an overload that is over has no time any more.
+    let known = previous
+        .until
+        .clone()
+        .filter(|_| previous.reason != TaskWorkerEndedReason::NoAccount);
     let now = TaskWorkerEnded {
-        until: stop.until.clone().or_else(|| previous.until.clone()),
+        until: stop.until.clone().or(known),
         goes_on: stop.goes_on.then_some(true),
         ..previous.clone()
     };
@@ -590,6 +593,7 @@ fn tell(
         ended: &ended,
         since: stop.since,
         quiet_ms: service.worker_ended_quiet_ms,
+        overloaded: stop.overloaded,
         review,
     }
     .text();
@@ -654,9 +658,12 @@ pub(crate) fn no_account(
         }) else {
             continue;
         };
+        let way = WayOn::of(store, role, terminal, block).map_err(|_| internal())?;
         let stop = Stop {
             wait: block.map(|block| block.block_id.clone()),
-            until: block.and_then(hold_end),
+            until: way.until,
+            goes_on: way.goes_on,
+            overloaded: way.overloaded,
             ..Stop::new(
                 TaskWorkerEndedReason::NoAccount,
                 TaskWorkerEndedEvidence::AdapterState,

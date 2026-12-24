@@ -1,0 +1,166 @@
+//! Whether an agent that no account can take goes on without anybody, and from when (tasks.md
+//! 2.4). The record of `no_account` follows it, without a row and without a notice.
+use super::*;
+use crate::{
+    supervisor::{duty, now},
+    wire::accounts::MoveSkipReason,
+};
+
+/// The wait of a recovery whose end the tab's block follows, since a hold can be lifted.
+const HELD: &str = "account_held";
+
+#[derive(Default)]
+pub(super) struct WayOn {
+    /// When an account may take the agent.
+    pub(super) until: Option<Timestamp>,
+    /// The core then tries by itself.
+    pub(super) goes_on: bool,
+    /// Nothing but a model without capacity keeps the other accounts away.
+    pub(super) overloaded: bool,
+}
+
+impl WayOn {
+    pub(super) fn of(
+        store: &Store,
+        role: &str,
+        terminal: &str,
+        block: Option<&AccountMoveBlocked>,
+    ) -> Result<Self, StoreError> {
+        let Some(row) = store.terminal(terminal)? else {
+            return Ok(Self::default());
+        };
+        let Some(adapter) = store.claude_generation(terminal, row.generation)? else {
+            return Ok(Self::default());
+        };
+        let ended = store
+            .generation(terminal, row.generation)?
+            .filter(|generation| generation.ended_at.is_some());
+        let ordered = store
+            .recovery_mark(terminal, row.generation)?
+            .stop
+            .is_some();
+        let moves = match &row.project_id {
+            Some(project) => store.moves_by_itself(project)?,
+            None => false,
+        };
+        let recovers = !ordered
+            && match &ended {
+                Some(ended) => duty::brings_back(store, role, ended)?,
+                // The core stops it and then recovers it, or starts it again after its reset.
+                None => {
+                    matches!(
+                        adapter.binding.client,
+                        AccountClient::ClaudeCode | AccountClient::Codex
+                    ) && store
+                        .recovery_policy(role)?
+                        .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
+                }
+            };
+        let open = store.open_episode(role)?;
+        // The end of an overload gives one try (pick.md, "An overloaded model"), and an open
+        // recovery looks by itself.
+        let tries =
+            moves && !ordered && (ended.is_none() || (adapter.stopped_by_plan() && open.is_none()));
+        let held = first_end(block, MoveSkipReason::AccountHeld, true);
+        let overload = first_end(block, MoveSkipReason::ModelOverloaded, true);
+        let (until, goes_on) = if recovers {
+            let wait = open
+                .filter(|_| ended.is_some())
+                .and_then(|episode| Some((episode.wait_reason?, episode.wait_due_at)));
+            let own = match wait {
+                Some((reason, _)) if reason == HELD => None,
+                Some((_, due)) => due.map(timestamp),
+                // It has not looked yet.
+                None => own_reset(&adapter),
+            };
+            // Another account takes the agent only where the project moves its agents.
+            let held = first_end(block, MoveSkipReason::AccountHeld, moves);
+            (first([own, held, overload.filter(|_| moves)]), true)
+        } else if overload.is_some() && tries {
+            (overload, true)
+        } else {
+            (held, false)
+        };
+        let names = |reason: MoveSkipReason| {
+            block.is_some_and(|block| block.skipped.iter().any(|skip| skip.reason == reason))
+        };
+        Ok(Self {
+            until,
+            goes_on,
+            overloaded: names(MoveSkipReason::ModelOverloaded)
+                && !names(MoveSkipReason::AccountHeld),
+        })
+    }
+}
+
+fn own_reset(adapter: &Generation) -> Option<Timestamp> {
+    let binding = &adapter.binding;
+    match &binding.gate_stop {
+        Some(stop) => stop.resets_at.clone(),
+        None => binding.limit.as_ref()?.resets_at.clone(),
+    }
+}
+
+/// When the first account that is skipped for this reason is free again: any of them, or only the
+/// one that the agent ran on.
+fn first_end(
+    block: Option<&AccountMoveBlocked>,
+    reason: MoveSkipReason,
+    any: bool,
+) -> Option<Timestamp> {
+    let block = block?;
+    let skipped = block
+        .skipped
+        .iter()
+        .filter(|skip| skip.reason == reason && (any || skip.account_id == block.from_account_id));
+    first(skipped.map(|skip| skip.until.clone()))
+}
+
+/// The first of these times that is still to come.
+fn first(times: impl IntoIterator<Item = Option<Timestamp>>) -> Option<Timestamp> {
+    let at = now();
+    let ahead = times
+        .into_iter()
+        .flatten()
+        .filter_map(|time| Some((millis(&time).ok().filter(|time| *time > at)?, time)));
+    ahead.min_by_key(|(at, _)| *at).map(|(_, time)| time)
+}
+
+/// The hold, the overload or the recovery behind this tab's `no_account` has changed: what stands
+/// on the work follows. Nobody hears of it a second time.
+pub(crate) fn account_follows(service: &Service, store: &mut Store, terminal: &str) {
+    if follow_account(service, store, terminal).is_err() {
+        service.trace("tasks.account_follow_failed");
+    }
+}
+
+fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Result<(), TaskFault> {
+    let Some(role) = store.role_id(terminal).map_err(|_| internal())? else {
+        return Ok(());
+    };
+    for id in store.task_open_for_role(&role).map_err(|_| internal())? {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let told = assignments.iter().find_map(|one| {
+            let mine = one.state == TaskAssignmentState::Open
+                && matches!(one.purpose, TaskPurpose::Work | TaskPurpose::Review)
+                && matches!(&one.holder, TaskHolder::Role { role_id } if *role_id == role);
+            let ended = one.worker_ended.as_ref().filter(|_| mine)?;
+            (ended.reason == TaskWorkerEndedReason::NoAccount).then_some((one, ended))
+        });
+        let Some((assignment, previous)) = told else {
+            continue;
+        };
+        let block = store.active_move_block(terminal).map_err(|_| internal())?;
+        let way = WayOn::of(store, &role, terminal, block.as_ref()).map_err(|_| internal())?;
+        let ended = TaskWorkerEnded {
+            until: way.until,
+            goes_on: way.goes_on.then_some(true),
+            ..previous.clone()
+        };
+        if ended != *previous {
+            write(service, store, &task, assignment, Some(ended))?;
+        }
+    }
+    Ok(())
+}

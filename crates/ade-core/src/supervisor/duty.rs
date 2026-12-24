@@ -28,6 +28,7 @@ use crate::{
         AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow,
         RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
+    tasks::ended::account_follows,
     wire::{
         JsonObject,
         accounts::parse_limit_timestamp,
@@ -932,7 +933,9 @@ fn schedule_wait(
     } else {
         Vec::new()
     };
-    write(store, &episode, history)
+    write(store, &episode, history)?;
+    account_follows(service, store, &episode.terminal_id);
+    Ok(())
 }
 
 /// The admitted attempt failed: retry after its delay while the budget lasts.
@@ -955,7 +958,9 @@ fn attempt_failed(
     episode.target_generation = None;
     episode.confirmed_at = None;
     episode.due_at = Some(at.saturating_add(service.recovery.retry_delay(episode.attempts)));
-    write(store, &episode, vec![row])
+    write(store, &episode, vec![row])?;
+    account_follows(service, store, &episode.terminal_id);
+    Ok(())
 }
 
 /// What the attempted generation proved about its session.
@@ -1307,6 +1312,8 @@ fn finish_failed(
         at,
     });
     store.apply(&changes)?;
+    // A hold that stands without the recovery still has its end.
+    account_follows(service, store, &episode.terminal_id);
     if let Some((task, _)) = work {
         crate::tasks::ended::show(service, store, &task);
     }
@@ -1346,7 +1353,26 @@ pub(crate) fn finish_cancelled(
     let mut row = HistoryRow::of(episode, RecoveryHistoryKind::Cancelled, at);
     row.reason = Some(reason.into());
     service.trace("recovery.cancelled");
-    write(store, episode, vec![row])
+    store.apply(&[
+        Change::PutRecovery(RecoveryWrite {
+            policy: None,
+            episode: Some(episode),
+            history: &[row],
+            mail: None,
+        }),
+        Change::WaitsNoMore(&episode.role_id),
+    ])?;
+    called_off(service, store, episode);
+    Ok(())
+}
+
+/// Shows the work whose record changed with the end of this episode. A hold that stands without
+/// the recovery still has its end.
+pub(crate) fn called_off(service: &Service, store: &mut Store, episode: &Episode) {
+    account_follows(service, store, &episode.terminal_id);
+    if let Ok(Some((task, _))) = open_work(store, &episode.role_id) {
+        crate::tasks::ended::show(service, store, &task);
+    }
 }
 
 /// The PM role mailbox's notice, or a history row naming the missing recipient.

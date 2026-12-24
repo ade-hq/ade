@@ -349,6 +349,11 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
 }
 
 impl Generation {
+    /// The check of the project's plan stopped this generation at the end of a turn.
+    pub(crate) fn stopped_by_plan(&self) -> bool {
+        self.binding.gate_stop.is_some() || self.removed_from_plan
+    }
+
     pub(crate) fn new_unbound(binding: AdapterBinding, generation: u64, home: PathBuf) -> Self {
         Self {
             binding,

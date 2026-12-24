@@ -842,25 +842,25 @@ impl Manager {
         service: &Arc<Service>,
         store: &SharedStore,
         row: &TerminalRecord,
-    ) {
+    ) -> bool {
         let Ok(session) = self.session(row) else {
-            return;
+            return false;
         };
         let process = session.running();
         let prompt = {
             let store = store.lock().expect("store poisoned");
             let Ok(Some(adapter)) = store.claude_generation(&row.id, row.generation) else {
-                return;
+                return false;
             };
             let recovers = || !matches!(store.open_episode(&adapter.binding.role_id), Ok(None));
             match process {
                 // A line that stands unsent is left alone, and its limit gets a try of its own.
                 Some(process) => match prompt_key(&adapter, &process, now()) {
                     Some(prompt) => Some(prompt),
-                    None => return,
+                    None => return false,
                 },
                 // A recovery that is open looks for an account by itself.
-                None if adapter.binding.gate_stop.is_none() || recovers() => return,
+                None if !adapter.stopped_by_plan() || recovers() => return false,
                 None => None,
             }
         };
@@ -890,6 +890,7 @@ impl Manager {
             }
             service.pty.stays_down(&service, &store, &id);
         }));
+        true
     }
 
     pub(crate) fn preview_account_move(
@@ -1403,7 +1404,7 @@ impl Manager {
                     skipped: skipped_targets,
                     created_at: crate::supervisor::timestamp(at),
                 };
-                if !managed_plan::still_blocked(service, &store, &current, &block.skipped)? {
+                if !managed_plan::still_blocked(service, &mut store, &current, &block.skipped)? {
                     store
                         .record_move_block(&block, &role.id, at)
                         .map_err(store_failure)?;

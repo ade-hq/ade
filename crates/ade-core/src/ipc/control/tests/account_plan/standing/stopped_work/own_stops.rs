@@ -9,16 +9,16 @@ const REMOVED: &str = "adehq stopped it: its account was taken out of the projec
                        It does not go on by itself.";
 
 /// A worker on the first account, with a task and with its turn over.
-struct Worker {
-    started: Value,
+pub(super) struct Worker {
+    pub(super) started: Value,
     terminal: Value,
-    work: Work,
+    pub(super) work: Work,
     launch: Launch,
     peer: Client,
 }
 
 impl Worker {
-    async fn idle(core: &Core, owner: &mut Client, pair: &Pair) -> Self {
+    pub(super) async fn idle(core: &Core, owner: &mut Client, pair: &Pair) -> Self {
         let worker = Self::verified(core, owner, pair).await;
         worker.stands(core).await
     }
@@ -30,6 +30,7 @@ impl Worker {
             .await;
         let work = lead.gives(&started).await;
         let terminal = started["terminal"].clone();
+        counted(&launch);
         let peer = verified_claude(core, &terminal, &launch, false).await;
         Self {
             started,
@@ -50,6 +51,21 @@ impl Worker {
         payload["session_id"] = json!(self.launch.session);
         hook(&mut self.peer, &self.terminal, event, payload).await;
     }
+}
+
+/// The answer in the session's record says what it used. Without that the project's share is unknown,
+/// and an unknown share stops nobody (accounts.md 4.4).
+fn counted(launch: &Launch) {
+    let path = transcript(launch);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let answer = &mut lines[1]["message"];
+    answer["id"] = json!("answer");
+    answer["usage"] = json!({"input_tokens": 100, "output_tokens": 100});
+    fs::write(path, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
 }
 
 fn ceiling(core: &Core, account: &Account, percent: u8) {

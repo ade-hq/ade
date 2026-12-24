@@ -136,7 +136,10 @@ pub(crate) fn own_stop(
         };
         let stop = own.stop(store).map_err(|_| internal())?;
         match &assignment.worker_ended {
-            Some(previous) if matches!(previous.reason, Reason::Exited | Reason::NoAccount) => {}
+            Some(previous) if previous.reason == Reason::Exited => {}
+            Some(previous) if previous.reason == Reason::NoAccount => {
+                account_follows(service, store, terminal);
+            }
             // The same stop, or a limit that it stood at already: only its client no longer goes on
             // by itself.
             Some(previous)
