@@ -157,6 +157,8 @@ const SWITCH_BOUND = 5_000;
 const SWITCHER_TIME = 600;
 /** The window rests after a move, a zoom or the way in or out of full screen. */
 const MOVE_BOUND = 15_000;
+/** The window covers the screen a moment before macOS gives a picture of it. */
+const FULL_PICTURE_BOUND = 5_000;
 /** A zoom or a way into the Dock begins well within this time. */
 const NOTHING_MOVES = 1_500;
 /**
@@ -1739,17 +1741,26 @@ try {
     // From where the mouse left the window: after full screen it loses bounds
     // that a program gave it, with the system's title bar as well (ADE-653).
     window = await settled(pid, "the window does not rest", () => true);
+    const covers = (now) => boundsOf(now) === boundsOf(screen);
     await tried(async () => {
       await toggleFullScreen(pid);
       await settled(
         pid,
         "in full screen the window does not cover the screen",
-        (now) => boundsOf(now) === boundsOf(screen),
+        covers,
       );
       // The room for the traffic lights stays empty there; that is known.
-      const full = await barIn(pid, "header-full.png");
+      const full = await until(
+        "in full screen there was no picture of the window",
+        FULL_PICTURE_BOUND,
+        () => barIn(pid, "header-full.png"),
+      );
       say(`in full screen the bar is ${JSON.stringify(full)}`);
-      await toggleFullScreen(pid);
+    });
+    // After a miss too: what follows needs the window as it was.
+    await tried(async () => {
+      if (covers(await settled(pid, "the window does not rest", () => true)))
+        await toggleFullScreen(pid);
       await settled(
         pid,
         "after full screen the window is not where it was",
