@@ -73,6 +73,94 @@ const reading: Common_AccountLimitReading = {
   ],
 };
 
+type Again = {
+  /** The window closes its connection, within two seconds. */
+  close: () => void;
+  /** Its next connection may open. */
+  open: () => void;
+};
+
+/**
+ * ADE-651: a page that closes its own connection and opens another has no
+ * cause to name meanwhile. A phone's page does so when it comes back from the
+ * background. Here the window does it by itself: until `close()` the core says
+ * that another program holds its store, and once the store is free the window
+ * connects anew (`followHeldStore` in `core-source.ts`). Goes after the fake
+ * core's own bridge.
+ */
+function connectsAnew() {
+  const bridge = (
+    window as unknown as {
+      __TAURI_INTERNALS__: {
+        transformCallback(callback: (message: unknown) => void): number;
+        invoke(command: string, args: unknown): Promise<unknown>;
+      };
+    }
+  ).__TAURI_INTERNALS__;
+  const { invoke, transformCallback } = bridge;
+  let held = true;
+  let opens = 0;
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  bridge.transformCallback = (callback) =>
+    transformCallback((raw) => {
+      const message = (raw as { message?: unknown } | null)?.message;
+      if (held && message instanceof Uint8Array && message[0] === 0) {
+        const frame = JSON.parse(
+          new TextDecoder().decode(message.subarray(1)),
+        ) as { result?: { store?: { state: string } } };
+        if (frame.result?.store) {
+          frame.result.store.state = "locked";
+          const body = new TextEncoder().encode(JSON.stringify(frame));
+          callback({
+            ...(raw as object),
+            message: new Uint8Array([0, ...body]),
+          });
+          return;
+        }
+      }
+      callback(raw);
+    });
+  bridge.invoke = async (command, args) => {
+    if (command === "core_open" && opens++ > 0) await opened;
+    return invoke(command, args);
+  };
+  const again: Again = {
+    close: () => {
+      held = false;
+    },
+    open: () => open(),
+  };
+  Object.assign(window, { ADE_AGAIN: again });
+}
+
+const again = (page: Page, step: keyof Again) =>
+  page.evaluate(
+    (name) => (window as unknown as { ADE_AGAIN: Again }).ADE_AGAIN[name](),
+    step,
+  );
+
+/** Notes whether the page has said `words` at any moment since it loaded. */
+function listenFor(words: string) {
+  const heard = { said: false };
+  Object.assign(window, { ADE_HEARD: heard });
+  new MutationObserver(() => {
+    heard.said ||= Boolean(document.body?.textContent?.includes(words));
+  }).observe(document, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+}
+
+const heard = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { ADE_HEARD: { said: boolean } }).ADE_HEARD.said,
+  );
+
 for (const [language, width] of [
   ["ru", 390],
   ["ru", 1440],
@@ -85,6 +173,7 @@ for (const [language, width] of [
       page: Page,
       path: string,
       more: Partial<ControlSetup> = {},
+      bridge?: () => void,
     ) => {
       await page.addInitScript(
         (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -100,6 +189,7 @@ for (const [language, width] of [
         ...more,
       });
       await page.addInitScript(breakable);
+      if (bridge) await page.addInitScript(bridge);
       await page.goto(path);
       await expect(page.locator("[data-ui-ready]")).toBeVisible();
     };
@@ -284,4 +374,133 @@ for (const [language, width] of [
         await line(page, true);
         await expect(said).toContainText(live, { timeout: 15_000 });
       });
+
+    test("the card of one agent says that nobody knows the agent", async ({
+      page,
+    }, info) => {
+      await open(page, `/?project=${singleId}`);
+      const card = page.locator(".single-agent-card");
+      const agent = card.locator(".single-agent-row");
+      const said = card.locator(".ov-empty");
+      await expect(agent).toBeVisible();
+      await expect(said).toHaveCount(0);
+
+      await line(page, false);
+      await expect(agent).toHaveCount(0);
+      // What stands above the line over the project's mode.
+      await expect
+        .soft(card.locator(":scope > :first-child"))
+        .toHaveText(text.unknown);
+      await card.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await frame(
+        page,
+        info.outputPath(`ade-651-away-agent-${language}-${String(width)}.png`),
+      );
+
+      // The window tries again by itself, at most ten seconds apart.
+      await line(page, true);
+      await expect(agent).toBeVisible({ timeout: 15_000 });
+      await expect(said).toHaveCount(0);
+    });
+
+    test("a page that connects anew does not blame the account", async ({
+      page,
+    }, info) => {
+      await page.addInitScript(listenFor, text.away);
+      await open(page, `/?project=${singleId}`, {}, connectsAnew);
+      const badge = page
+        .locator(".project-head .state-badge")
+        .filter({ visible: true });
+      const card = page.locator(".single-agent-card");
+      const limits = page.locator('[data-block="agent-limits"]');
+      // What stands in the agent's card and in «Лимиты агента», in this order.
+      const said = page.locator(
+        [
+          ".single-agent-card > :is(.single-agent-idle, .ov-empty)",
+          ".single-agent-waiting-none",
+          '[data-block="agent-limits"] :is(.ov-empty, .no-account)',
+        ].join(", "),
+      );
+      const agent = card.locator(".single-agent-row");
+      await expect(agent).toBeVisible();
+      await expect(said).toContainText([
+        "",
+        text.singleNothing,
+        text.noAccount,
+      ]);
+      await expect(badge).not.toHaveText(text.away);
+      // The first connection has nothing old to show, and nothing says so.
+      expect(await heard(page)).toBe(false);
+
+      await again(page, "close");
+      await expect(page.locator('[data-core="connecting"]')).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect
+        .soft(said)
+        .toHaveText([text.unknown, text.singleUnknown, text.unknown]);
+      await expect.soft(limits.getByRole("link")).toHaveCount(0);
+      await expect.soft(badge).toHaveText(text.away);
+      await card.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await frame(
+        page,
+        info.outputPath(`ade-651-anew-${language}-${String(width)}.png`),
+      );
+
+      await again(page, "open");
+      await expect(agent).toBeVisible();
+      await expect(said).toContainText([
+        "",
+        text.singleNothing,
+        text.noAccount,
+      ]);
+      await expect(badge).not.toHaveText(text.away);
+    });
+
+    test("a page that connects anew keeps the rows of the list", async ({
+      page,
+    }, info) => {
+      await open(page, "/", {}, connectsAnew);
+      const list = page.locator(".rail .project-list");
+      const rows = list.getByRole("listitem");
+      const card = page.locator(`.project-item[data-project-id="${teamId}"]`);
+      const active = page.getByRole("button", { name: text.filter });
+      const counts = card.locator(".project-item-counts");
+      const height = () =>
+        list.evaluate((element) => element.getBoundingClientRect().height);
+      await active.click();
+      await expect(rows).toHaveCount(1);
+      await expect(counts).toContainText(text.running);
+      const before = await height();
+
+      await again(page, "close");
+      await expect(page.locator('[data-core="connecting"]')).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect
+        .soft(card.locator(".project-item-line"))
+        .toHaveText(text.line);
+      await expect
+        .soft(card.locator(".project-dot"))
+        .toHaveAttribute("data-tone", "idle");
+      // The choice and the rows are those of the last answer.
+      await expect.soft(rows).toHaveCount(1);
+      await expect.soft(active).toHaveAttribute("aria-pressed", "true");
+      await expect.soft(active).toBeEnabled();
+      await expect.soft(active.locator(".count")).toHaveText("1");
+      expect.soft(await height()).toBe(before);
+      await frame(
+        page,
+        info.outputPath(`ade-651-anew-list-${language}-${String(width)}.png`),
+      );
+
+      await again(page, "open");
+      await expect(counts).toContainText(text.running);
+      await expect(rows).toHaveCount(1);
+      await expect(active).toHaveAttribute("aria-pressed", "true");
+    });
   });

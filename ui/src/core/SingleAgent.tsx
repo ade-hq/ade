@@ -110,9 +110,10 @@ import {
   useAway,
 } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import type { RolePlaces } from "./RolePlace";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import {
-  adoptionReason,
+  adoptionText,
   writesInDialogue,
   type RoleLaunchDefaults,
 } from "./CoreRoleForm";
@@ -136,6 +137,8 @@ export function SingleAgent(props: {
   onOpenTerminal: (id: string) => void;
   /** Opens «Терминалы», where the terminals are. */
   onTerminals: () => void;
+  /** Where the agent works, for its «⋯». */
+  places?: RolePlaces;
   /** The overview's blocks, under the agent's card. */
   children?: JSX.Element;
 }) {
@@ -214,7 +217,11 @@ export function SingleAgent(props: {
         onFocusIn={noteFocus}
       >
         <div class="single-agent-card">
-          <Show when={client()}>
+          <Show
+            when={client()}
+            // ADE-651: a bare line stood here in the agent's place.
+            fallback={<NoData text={strings.usage.problems.offline} />}
+          >
             <Show
               when={props.controls.roleAvailable()}
               fallback={<p class="muted">{text.unavailable}</p>}
@@ -255,6 +262,7 @@ export function SingleAgent(props: {
                     terminal={current()}
                     controls={props.controls}
                     single
+                    places={props.places}
                     onDialog={toDialog}
                     onScreen={toScreen}
                   />
@@ -269,13 +277,13 @@ export function SingleAgent(props: {
               what={strings.terminal[props.controls.activity()]}
             />
           </Show>
-          <Show when={props.controls.operationError()}>
+          <Show when={props.controls.pageError()}>
             {(error) => (
               <div class="press-answer" ref={answer.place}>
                 <StartError
                   controls={props.controls}
                   error={error()}
-                  texts={() => adoptionReason(error())}
+                  texts={adoptionText}
                 />
               </div>
             )}
@@ -907,7 +915,10 @@ export function createSingleStartSelection(
             if (error.code === "no_account") {
               setSelection({
                 again,
-                reason: text.limitsNoAccount(strings.accounts.clients[client]),
+                reason:
+                  error.payload.details.reason === "no_default"
+                    ? strings.core.noDefaultAccount
+                    : text.limitsNoAccount(strings.accounts.clients[client]),
               });
               return;
             }
@@ -1598,7 +1609,7 @@ export function StartForm(props: {
                 <StartError
                   controls={props.controls}
                   error={error()}
-                  texts={() => adoptionReason(error())}
+                  texts={adoptionText}
                 />
               }
             >

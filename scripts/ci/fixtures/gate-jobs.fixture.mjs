@@ -241,9 +241,9 @@ test("a browser suite that was planned fails on missing selections", () => {
   }
 });
 
-// The receipts of a full run: every runner found the same ten tests, and
+// The receipts of a full run: every runner found the same twelve tests, and
 // each took its share of them in order.
-const testIds = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+const testIds = "abcdefghijkl".split("");
 function fullReceipts() {
   return Object.fromEntries(
     Object.entries(browserShards).flatMap(([engine, total]) =>
@@ -282,39 +282,41 @@ function verifyReceipts(receipts, paths = ui) {
   }
 }
 
-test("five WebKit and four Chromium receipts with every test once pass", () => {
+test("six WebKit and five Chromium receipts with every test once pass", () => {
   assert.deepEqual(Object.keys(fullReceipts()), [
-    "ade-shard-selection-webkit-1-of-5",
-    "ade-shard-selection-webkit-2-of-5",
-    "ade-shard-selection-webkit-3-of-5",
-    "ade-shard-selection-webkit-4-of-5",
-    "ade-shard-selection-webkit-5-of-5",
-    "ade-shard-selection-chromium-1-of-4",
-    "ade-shard-selection-chromium-2-of-4",
-    "ade-shard-selection-chromium-3-of-4",
-    "ade-shard-selection-chromium-4-of-4",
+    "ade-shard-selection-webkit-1-of-6",
+    "ade-shard-selection-webkit-2-of-6",
+    "ade-shard-selection-webkit-3-of-6",
+    "ade-shard-selection-webkit-4-of-6",
+    "ade-shard-selection-webkit-5-of-6",
+    "ade-shard-selection-webkit-6-of-6",
+    "ade-shard-selection-chromium-1-of-5",
+    "ade-shard-selection-chromium-2-of-5",
+    "ade-shard-selection-chromium-3-of-5",
+    "ade-shard-selection-chromium-4-of-5",
+    "ade-shard-selection-chromium-5-of-5",
   ]);
   const { status, stdout, stderr } = verifyReceipts(fullReceipts());
   assert.equal(status, 0, stderr);
   assert.equal(
     stdout,
-    "webkit: 10 test IDs across 5 shards\nchromium: 10 test IDs across 4 shards\n",
+    "webkit: 12 test IDs across 6 shards\nchromium: 12 test IDs across 5 shards\n",
   );
 });
 
-const lastWebkit = "ade-shard-selection-webkit-5-of-5";
-const lastChromium = "ade-shard-selection-chromium-4-of-4";
+const lastWebkit = "ade-shard-selection-webkit-6-of-6";
+const lastChromium = "ade-shard-selection-chromium-5-of-5";
 for (const [description, change, message] of [
   [
-    "a missing fifth WebKit receipt",
+    "a missing sixth WebKit receipt",
     (receipts) => delete receipts[lastWebkit],
     `Missing browser receipts: ${lastWebkit}`,
   ],
   [
-    // Its tests are all in the other four, so only the count is wrong.
-    "a missing fifth WebKit receipt whose tests ran elsewhere",
+    // Its tests are all in the other five, so only the count is wrong.
+    "a missing sixth WebKit receipt whose tests ran elsewhere",
     (receipts) => {
-      const third = receipts["ade-shard-selection-webkit-3-of-5"];
+      const third = receipts["ade-shard-selection-webkit-3-of-6"];
       const { selected } = receipts[lastWebkit];
       third.selected = [...third.selected, ...selected].sort();
       delete receipts[lastWebkit];
@@ -322,14 +324,14 @@ for (const [description, change, message] of [
     `Missing browser receipts: ${lastWebkit}`,
   ],
   [
-    "a missing fourth Chromium receipt",
+    "a missing fifth Chromium receipt",
     (receipts) => delete receipts[lastChromium],
     `Missing browser receipts: ${lastChromium}`,
   ],
   [
-    "a missing fourth Chromium receipt whose tests ran elsewhere",
+    "a missing fifth Chromium receipt whose tests ran elsewhere",
     (receipts) => {
-      const third = receipts["ade-shard-selection-chromium-3-of-4"];
+      const third = receipts["ade-shard-selection-chromium-3-of-5"];
       const { selected } = receipts[lastChromium];
       third.selected = [...third.selected, ...selected].sort();
       delete receipts[lastChromium];
@@ -339,22 +341,22 @@ for (const [description, change, message] of [
   [
     "a test in no Chromium shard",
     (receipts) => {
-      receipts[lastChromium].selected = ["d"];
+      receipts[lastChromium].selected = ["e"];
     },
-    "Missing test IDs: h",
+    "Missing test IDs: j",
   ],
   [
-    "a fifth Chromium receipt",
+    "a sixth Chromium receipt",
     (receipts) => {
-      receipts["ade-shard-selection-chromium-5-of-4"] =
-        receipts["ade-shard-selection-chromium-1-of-4"];
+      receipts["ade-shard-selection-chromium-6-of-5"] =
+        receipts["ade-shard-selection-chromium-1-of-5"];
     },
-    "Unexpected browser receipts: ade-shard-selection-chromium-5-of-4",
+    "Unexpected browser receipts: ade-shard-selection-chromium-6-of-5",
   ],
   [
     "a receipt with the wrong total",
     (receipts) => {
-      receipts["ade-shard-selection-webkit-5-of-4"] = receipts[lastWebkit];
+      receipts["ade-shard-selection-webkit-6-of-5"] = receipts[lastWebkit];
       delete receipts[lastWebkit];
     },
     `Missing browser receipts: ${lastWebkit}`,
@@ -362,35 +364,35 @@ for (const [description, change, message] of [
   [
     "a test in two WebKit shards",
     (receipts) => {
-      receipts[lastWebkit].selected = ["c", "e", "j"];
+      receipts[lastWebkit].selected = ["c", "f", "l"];
     },
     "Duplicate test ID c",
   ],
   [
     "a test in no WebKit shard",
     (receipts) => {
-      receipts[lastWebkit].selected = ["e"];
+      receipts[lastWebkit].selected = ["f"];
     },
-    "Missing test IDs: j",
+    "Missing test IDs: l",
   ],
   [
-    "an empty fifth WebKit shard",
+    "an empty sixth WebKit shard",
     (receipts) => {
       receipts[lastWebkit].selected = [];
     },
     "Empty browser shard",
   ],
   [
-    "a fifth WebKit runner that found another list",
+    "a sixth WebKit runner that found another list",
     (receipts) => {
       receipts[lastWebkit].baseline = testIds.toReversed();
     },
     "The runners discovered different unsharded test lists",
   ],
   [
-    "a fifth WebKit shard in another order",
+    "a sixth WebKit shard in another order",
     (receipts) => {
-      receipts[lastWebkit].selected = ["j", "e"];
+      receipts[lastWebkit].selected = ["l", "f"];
     },
     "Browser shard changed test order",
   ],
@@ -441,13 +443,13 @@ test("a manual run refuses a shard that its job does not have", () => {
     ],
     [
       "browser-chromium",
-      "5",
-      "Shard 5 does not fit job browser-chromium: it has shards 1 to 4",
+      "6",
+      "Shard 6 does not fit job browser-chromium: it has shards 1 to 5",
     ],
     [
       "browser-webkit",
-      "6",
-      "Shard 6 does not fit job browser-webkit: it has shards 1 to 5",
+      "7",
+      "Shard 7 does not fit job browser-webkit: it has shards 1 to 6",
     ],
   ]) {
     const { status, outputs, stderr } = manualRun(job, shard);
@@ -527,6 +529,58 @@ test("the chosen shard reaches the browser runner and its receipt", () => {
     assert.ok(
       !runnerArguments(engine, "all").some((arg) => arg.startsWith("--shard")),
     );
+  }
+});
+
+test("a browser part that takes 80% of its limit says so and keeps its result", () => {
+  for (const [engine, minutes] of [
+    ["webkit", 15],
+    ["chromium", 9],
+  ]) {
+    const { env, steps } = workflow.jobs[`browser-${engine}`];
+    const step = steps.find(({ name }) => name === "Run browser e2e");
+    assert.equal(env.ADE_BROWSER_MINUTES, `${minutes}`);
+    assert.equal(
+      step["timeout-minutes"],
+      "${{ fromJSON(env.ADE_BROWSER_MINUTES) }}",
+    );
+    for (const [percent, result, warns] of [
+      [70, 0, false],
+      [80, 0, true],
+      [80, 1, true],
+    ]) {
+      // The stub sets the shell's own clock, which the step reads.
+      const spent = (minutes * 60 * percent) / 100;
+      const { status, stdout } = spawnSync(
+        "bash",
+        [
+          "-euo",
+          "pipefail",
+          "-c",
+          `bun() { SECONDS=${spent}; return ${result}; }\n${step.run}`,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            ...env,
+            LANE: "full",
+            ADE_BROWSER_SHARD: "2",
+          },
+        },
+      );
+      const label = `${engine} at ${percent}% with exit ${result}`;
+      assert.equal(status, result, label);
+      assert.equal(
+        new RegExp(
+          `^::warning title=[^:]+::${engine} part 2 of ${browserShards[engine]} took \\d+ s of its ${minutes * 60} s$`,
+          "m",
+        ).test(stdout),
+        warns,
+        `${label}: ${stdout}`,
+      );
+      if (!warns) assert.ok(!stdout.includes("::warning"), label);
+    }
   }
 });
 

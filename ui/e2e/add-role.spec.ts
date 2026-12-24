@@ -5,6 +5,8 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { en } from "../src/i18n/en";
+import { ru as russian } from "../src/i18n/ru";
 import type { Args } from "../src/ipc/wire";
 import type {
   Common_dialogue_read_result,
@@ -89,7 +91,7 @@ function bridge(
     model: string;
     adoptionSession?: string | null;
     windows?: boolean;
-    singleOverview?: "default" | "missing" | "hand" | "plan";
+    singleOverview?: "default" | "missing" | "no-default" | "hand" | "plan";
     sandbox?: Session_SandboxAvailability;
     worktrees?: Common_Worktree[];
   },
@@ -326,7 +328,10 @@ function bridge(
             message: "No account",
             retryable: false,
             admitted: false,
-            details: { client },
+            details:
+              setup.singleOverview === "no-default"
+                ? { client, reason: "no_default" }
+                : { client },
           },
         });
       }
@@ -613,7 +618,7 @@ async function openProject(
     accountKnown?: boolean;
     windows?: boolean;
     standaloneOnly?: boolean;
-    singleOverview?: "default" | "missing" | "hand" | "plan";
+    singleOverview?: "default" | "missing" | "no-default" | "hand" | "plan";
     worktreeSandbox?: WorktreeSandbox;
   } = {},
 ) {
@@ -706,6 +711,11 @@ async function openProject(
           .filter(
             (account) =>
               singleOverview !== "missing" || account.client !== "claude_code",
+          )
+          .map((account) =>
+            singleOverview === "no-default"
+              ? { ...account, is_default: false }
+              : account,
           )
           .map((account) =>
             account.id === mainAccount ||
@@ -1266,6 +1276,31 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
     }
   }
 }
+
+const catalogs = { en, ru: russian };
+
+// ADE-631 (accounts.md 3.1): the client has accounts and none is the default. The overview said that
+// there is no account, and the person went to add one that is there.
+for (const language of ["ru", "en"] as const)
+  test(`single-agent overview without a default account says so, in ${language}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openProject(page, language, {
+      single: true,
+      singleOverview: "no-default",
+    });
+    const { core, terminal } = catalogs[language];
+    const limits = page.locator('[data-block="agent-limits"]');
+    await expect(limits.getByText(core.noDefaultAccount)).toBeVisible();
+    await expect(
+      limits.getByRole("link", { name: terminal.single.limitsSettings }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(390);
+    await capture(page, info, `ade-631-overview-${language}-390`);
+  });
 
 for (const width of [390, 1024, 1200, 1440, 2576]) {
   for (const language of ["ru", "en"] as const) {

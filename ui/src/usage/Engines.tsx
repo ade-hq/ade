@@ -192,7 +192,7 @@ function EngineItem(props: {
     return (props.models ?? []).filter((model) => model.engine === name);
   };
   // A row that is not verified on a GPU and has no CPU path offers no
-  // install or run yet; one line says when it will (ADE-24).
+  // install or run yet; one line says why (ADE-24, ADE-652).
   const waitsForGpu = () => {
     const now = offer();
     return (

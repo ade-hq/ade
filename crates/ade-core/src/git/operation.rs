@@ -100,6 +100,8 @@ pub(super) enum Effect {
     Unlock(UnlockPlan),
     /// It leaves the row as it is, however it ends.
     Mend {},
+    /// The row of a refused creation goes. Admitted and finished at once, so none is ever settled.
+    Forget {},
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -191,8 +193,32 @@ impl Pending {
         entity: Option<Change<'_>>,
         approval: Option<AdmissionApproval<'_>>,
     ) -> Result<Option<T>, Error> {
-        let before = entity
-            .as_ref()
+        self.admit_changes(context, entity.as_slice(), None, approval)
+    }
+
+    /// Admit an operation that has no step left to do and store its success with its changes, in
+    /// one transaction.
+    pub fn complete_at_once<T: Serialize + DeserializeOwned>(
+        &self,
+        context: &GitContext<'_>,
+        changes: &[Change<'_>],
+        result: T,
+        approval: Option<AdmissionApproval<'_>>,
+    ) -> Result<T, Error> {
+        let completion = Completion::Succeeded(object(&result)?);
+        let replay = self.admit_changes(context, changes, Some(&completion), approval)?;
+        Ok(replay.unwrap_or(result))
+    }
+
+    fn admit_changes<T: DeserializeOwned>(
+        &self,
+        context: &GitContext<'_>,
+        changes: &[Change<'_>],
+        completion: Option<&Completion>,
+        approval: Option<AdmissionApproval<'_>>,
+    ) -> Result<Option<T>, Error> {
+        let before = changes
+            .first()
             .and_then(|_| summary(context, &self.row.project_id));
         let mut store = context.store()?;
         let checked = approval
@@ -215,11 +241,12 @@ impl Pending {
             })
             .transpose()?;
         let admission = store
-            .admit(
+            .admit_operation(
                 &self.request,
                 &self.progress,
                 self.created_at,
-                entity.as_slice(),
+                changes,
+                completion,
             )
             .map_err(store_error)?;
         if matches!(admission, Admission::Admitted)
@@ -230,11 +257,18 @@ impl Pending {
         drop(store);
         match admission {
             Admission::Admitted => {
-                if let Some(change) = entity {
-                    publish_worktree(context, change, self.request.op == "worktree.create");
+                for change in changes {
+                    match change {
+                        Change::RemoveWorktree(_) => publish_removed(context, &self.row),
+                        _ => {
+                            publish_worktree(context, *change, self.request.op == "worktree.create")
+                        }
+                    }
+                }
+                if !changes.is_empty() {
                     publish_summary(context, &self.row.project_id, before);
                 }
-                self.publish(context, self.created_at, None);
+                self.publish(context, self.created_at, completion);
                 Ok(None)
             }
             Admission::Replay(record) => replay(&record, &self.request).map(Some),

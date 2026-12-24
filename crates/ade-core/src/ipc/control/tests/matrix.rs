@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::{
     ipc::{Caller, control::grants},
+    supervisor::duty,
     wire::{
         common::{AuthScheme, ErrorCode, Principal, PrincipalKind},
         control::ControlSet,
@@ -425,6 +426,13 @@ fn conflict_reason(response: &Value) -> &Value {
     &response["error"]["details"]["reason"]
 }
 
+/// Two passes of ADE's own recovery writer, over when this returns.
+fn writer_passes(core: &Core) {
+    for _ in 0..2 {
+        duty::tick(&core.service());
+    }
+}
+
 /// recovery.md, one recovery authority: the assigned integrated duty recovers
 /// a role only through the recovery admission of its open episode, ADE's own
 /// writer launches nothing meanwhile, and taken back the duty is refused.
@@ -535,7 +543,7 @@ async fn an_assigned_duty_recovers_only_through_the_recovery_admission() {
     ok(&relaunched);
     let duty_launch = core.launches.recv_timeout(BOUND).unwrap();
     // The competing writer: ADE's own tick runs and launches nothing.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    writer_passes(&core);
     assert!(
         core.launches.try_recv().is_err(),
         "the native writer launched a role the duty owns"
@@ -760,7 +768,7 @@ async fn overlapping_duty_requests_start_one_resume_and_cancel_nothing() {
     assert_eq!(full["error"]["details"]["wait"], "limit");
     // The writer's ticks keep the scheduled check: no later than the dated
     // recheck, well before the episode's deadline.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    writer_passes(&core);
     let waiting = role_view(&mut owner, &project, &role).await;
     assert_eq!(waiting["recovery"]["waiting"], "limit", "{waiting}");
     let next = waiting["recovery"]["next_check_at"].clone();

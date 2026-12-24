@@ -74,6 +74,7 @@ import {
 import { useControlActions } from "./ApprovalRows";
 import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
+import type { RolePlaces } from "./RolePlace";
 import type { AttemptedLaunch } from "./launch-account";
 import { StartError } from "./StartError";
 import { endedUnreported } from "./ended-unreported";
@@ -472,6 +473,11 @@ export function createProjectTerminals(
   };
   const operationError = () =>
     managedRefusal() || goOnRefusal() ? null : action.error();
+  /**
+   * ADE-643: the role whose open replacement form made the last press. The form stands over the
+   * page, on a phone over all of it, and shows the refusal itself.
+   */
+  const [pressedForm, setPressedForm] = createSignal<string>();
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
@@ -480,6 +486,8 @@ export function createProjectTerminals(
     args: Args<K>,
     onSuccess?: (result: Result<K>) => void,
     onFailure?: () => void,
+    /** A relaunch pressed in «Заменить агента». */
+    replaces = false,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -488,7 +496,7 @@ export function createProjectTerminals(
     if (op === "agent.start" && "role" in args)
       setAttemptedLaunch({ op, args, onSuccess });
     else if (op === "agent.relaunch" && "session" in args)
-      setAttemptedLaunch({ op, args });
+      setAttemptedLaunch({ op, args, replaces });
     else setAttemptedLaunch(undefined);
     if (op === "agent.start" && "role" in args && args.managed) {
       setManagedLaunch({ op, args, onSuccess });
@@ -692,7 +700,7 @@ export function createProjectTerminals(
                 running: false,
                 error,
                 ...(op === "agent.relaunch" && "session" in args
-                  ? { attempted: { op, args } }
+                  ? { attempted: { op, args, replaces: true } }
                   : {}),
               },
         );
@@ -769,6 +777,10 @@ export function createProjectTerminals(
     accounts,
     action,
     operationError,
+    pressedForm,
+    setPressedForm,
+    /** The same for the page, which shows no refusal that an open form shows. */
+    pageError: () => (pressedForm() ? null : operationError()),
     /** Why the role's restart after its limit was refused: its header says so. */
     goOnRefusal: (roleId: string) => goOnRefusal(roleId),
     /** Why the last start of the role was refused, until another operation ends. */
@@ -978,6 +990,8 @@ export function ProjectTerminals(props: {
   agentTab: string;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null;
+  /** Where a role works, for its «⋯». */
+  places?: RolePlaces;
 }) {
   const heading = createUniqueId();
   const panelId = createUniqueId();
@@ -1032,7 +1046,7 @@ export function ProjectTerminals(props: {
     return program ? agentLaunchError(program, action.error()) : null;
   };
   const operationError = (place?: AnswerView["place"]) => (
-    <Show when={props.controls.operationError()}>
+    <Show when={props.controls.pageError()}>
       {(error) => (
         <Show
           when={launchError()}
@@ -1288,7 +1302,7 @@ export function ProjectTerminals(props: {
   const stoppedRefusal = () => {
     const roleId =
       stoppedRole() && terminalShown() ? terminal()?.agent?.role_id : undefined;
-    return roleId && props.controls.operationError()
+    return roleId && props.controls.pageError()
       ? props.controls.roleRefusal("agent.relaunch", roleId)
       : undefined;
   };
@@ -1300,7 +1314,7 @@ export function ProjectTerminals(props: {
     () =>
       !choosing() &&
       !stoppedRefusal() &&
-      (props.controls.operationError() || props.controls.managedLaunchFor()) &&
+      (props.controls.pageError() || props.controls.managedLaunchFor()) &&
       action.error(),
     () => action.running(),
   );
@@ -1504,6 +1518,7 @@ export function ProjectTerminals(props: {
             }
             onScreen={managed() ? undefined : showScreen}
             task={props.taskOf?.(activeAtMount.agent!.role_id)}
+            places={props.places}
           />
         );
       }}

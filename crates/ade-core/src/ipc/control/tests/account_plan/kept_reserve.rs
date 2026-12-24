@@ -204,12 +204,17 @@ impl Agent {
         tab
     }
 
-    /// The core carried the session on in the second account, once.
+    /// The core carried the session on in the second account, once, and has recorded the end of the
+    /// move. That is a step of its own after the session is verified, and it takes the block away.
     async fn goes_on(&self, core: &Core) {
         let next = last_launch(core);
         assert_resume(&next, &self.pair.second, &self.launch);
         let terminal = json!({"id":self.terminal()["id"], "generation":2});
         let _proof = verified_claude(core, &terminal, &next, true).await;
+        wait("the recorded end of the move", || {
+            (move_states(core, self.terminal()) == ["done"]).then_some(())
+        })
+        .await;
         looks(core).await;
         assert_no_launch(core);
         assert!(terminal_generation(core, self.terminal(), 2).is_some());
@@ -245,19 +250,24 @@ async fn a_stopped_agent_gets_one_try_when_the_reserve_ends() {
             before["account_move_blocked"]
         );
 
+        let mut events = terminal_events(&core).await;
         ends(&core, agent.terminal(), || {
             agent.pair.second.reading(&core, 20, now() + HOUR);
         });
         agent.goes_on(&core).await;
         let after = tab(&mut owner, &agent.pair.project, agent.terminal()).await;
         assert!(after["account_move_blocked"].is_null(), "{after}");
+        windows_get_the_end(&mut events, &agent.started).await;
     }
 }
 
 async fn terminal_events(core: &Core) -> Client {
     let (mut events, _) = core.hello(core.owner_pid, None, FEATURES).await;
     ok(&events
-        .req("events.subscribe", json!({"topics":["terminals"]}))
+        .req(
+            "events.subscribe",
+            json!({"topics":["accounts", "roles", "terminals"]}),
+        )
         .await);
     events
 }
@@ -278,6 +288,31 @@ async fn windows_get(events: &mut Client, terminal: &Value, skipped: &Value) {
     };
     let told = tokio::time::timeout(BOUND, told).await;
     assert!(told.is_ok(), "waiting for a tab with {skipped}");
+}
+
+/// Every open window hears that the move is done, and the next it hears of the agent is its tab
+/// without the block. The core holds the tab from the record to its last notice of it, so a later
+/// one, as after a report of the agent, does not count: nothing makes it come.
+async fn windows_get_the_end(events: &mut Client, started: &Value) {
+    let (terminal, role) = (&started["terminal"]["id"], &started["role"]["id"]);
+    let next = async {
+        let mut done = false;
+        loop {
+            let event = events.read().await;
+            let data = &event["data"];
+            if done && (data["terminal"]["id"] == *terminal || data["role"]["id"] == *role) {
+                return event;
+            }
+            done |= event["name"] == "account.move.updated"
+                && data["move"]["terminal_id"] == *terminal
+                && data["move"]["state"] == "done";
+        }
+    };
+    let next = tokio::time::timeout(BOUND, next).await;
+    let next = next.expect("a notice of the agent after the end of its move");
+    assert_eq!(next["name"], "terminal.updated", "{next}");
+    let tab = &next["data"]["terminal"];
+    assert!(tab["account_move_blocked"].is_null(), "{next}");
 }
 
 /// Event: the person switches the project's automatic moves off, or takes the other account out of

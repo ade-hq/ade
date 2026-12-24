@@ -1000,6 +1000,62 @@
   padding-block-start: var(--space-1);
 }
 
+/* ADE-539: where the agent works, over the actions: a label and its value. */
+.role-place dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: var(--space-1) var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.role-place dl > div {
+  display: contents;
+}
+
+.role-place dt {
+  color: var(--text-muted);
+}
+
+.role-place dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  min-inline-size: 0;
+  margin: 0;
+  overflow-wrap: break-word;
+}
+
+.role-place dd > * {
+  min-inline-size: 0;
+}
+
+.role-place .team-link {
+  min-block-size: 2rem;
+  max-inline-size: 100%;
+  margin-inline: 0;
+  padding-inline: 0;
+  overflow-wrap: break-word;
+}
+
+/* Two lines at most, so the actions under them stay in view; the whole text is
+   in the tooltip, in «Worktree» and on the task's page. */
+.role-place-cut {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.role-place > p {
+  padding: 0 var(--space-4) var(--space-1);
+  font-size: var(--text-sm);
+}
+
 /* Why the items under it are grey (ADE-483), in view while the menu scrolls. */
 .role-menu-line {
   position: sticky;

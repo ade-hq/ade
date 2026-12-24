@@ -54,6 +54,7 @@ import {
   unnamedReason,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
+import type { ErrorTexts } from "./errors";
 import { StartError } from "./StartError";
 import { createAnswerView, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -77,14 +78,18 @@ export type RoleLaunchDefaults = {
   >;
 };
 
-export function adoptionReason(error: unknown) {
-  if (!(error instanceof CoreError)) return undefined;
-  const reason = error.payload.details.reason ?? error.payload.code;
+export const adoptionText: ErrorTexts = (code, details) => {
+  const reason = details.reason ?? code;
   const messages = strings.team.roster.live.adoptionErrors;
   return typeof reason === "string" && Object.hasOwn(messages, reason)
     ? messages[reason]
     : undefined;
-}
+};
+
+export const adoptionReason = (error: unknown) =>
+  error instanceof CoreError
+    ? adoptionText(error.payload.code, error.payload.details)
+    : undefined;
 
 export function CoreRoleForm(props: {
   controls: ProjectTerminalActions;
