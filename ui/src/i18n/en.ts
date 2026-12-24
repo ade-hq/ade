@@ -2379,6 +2379,7 @@ export const en = {
       permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
+      notDone: "Not done",
       merges: "Ready to merge",
       ci: "Checks that need you",
     },
@@ -2393,9 +2394,15 @@ export const en = {
       permissions: () => "Could not read what agents ask permission for.",
       approvals: () => "Could not read the approval requests.",
       moves: () => "Could not read the blocked account moves.",
+      notDone: (project: string) =>
+        `Could not check what is not done in “${project}”.`,
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
     },
+    /** Behind the first thing that a return left out. */
+    andMore: (count: number) => `and ${numbers.format(count)} more`,
+    seen: "Got it",
+    seenFailed: "Could not mark it as seen. Try again.",
     /** On a question that went up to the owner. */
     noAnswer: (role: string, minutes: number) =>
       minutes < 60
@@ -3033,6 +3040,7 @@ export const en = {
       raisedToOwner: "No response: you were told",
       system: appName,
       taskArchived: "Archived task",
+      notDoneSeen: "You saw what is not done",
       taskMoved: "Moved task",
       reordered: "Changed position",
       chooseAssignee: "Choose an assignee",
@@ -3131,6 +3139,9 @@ export const en = {
       historyNone: "No handoffs yet.",
       loading: "Loading the task…",
       stackedOn: "Stacked on",
+      notDone: (item: string) => `Not done: ${item}`,
+      /** An older client returned the task without a word on it. */
+      notDoneUnsaid: "The agent did not say whether everything is done",
       pathLine: (holder: string, step: string) => `now: ${holder} · ${step}`,
       request: "Request",
       requestNone: "No request recorded.",

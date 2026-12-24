@@ -34,6 +34,8 @@ export interface ProjectReads {
   /** What happened to tasks and is not read, once the owner has to know. */
   unread: Reader<Common_TaskMail> | null;
   tasks: Reader<Common_TaskSummary> | null;
+  /** Tasks with something left out that the person has not seen, closed ones too. */
+  notDone: Reader<Common_TaskSummary> | null;
   checks: Accessor<ReadonlyMap<string, Check>>;
   /** Reads what failed again. */
   retry(): void;
@@ -70,6 +72,12 @@ export function ciAwaitsOwner(
   return task.ci_told !== undefined && !task.ci_told.some(runs);
 }
 
+/** What a return left out and the person has not seen (strictness.md 6). */
+const leftOut = (task: Common_TaskSummary | undefined): string =>
+  task?.not_done?.items?.length && !task.not_done.seen_at
+    ? JSON.stringify([task.not_done.items, task.title])
+    : "";
+
 /**
  * What of a task «Обзор» shows from the list as it was read: its CI, who
  * holds it, its title, and whether it is open.
@@ -101,7 +109,7 @@ async function readPages<Row, Cursor>(
 export function openProjectReads(
   client: CoreClient,
   projectId: string,
-  offers: { proposals: boolean; tasks: boolean },
+  offers: { proposals: boolean; tasks: boolean; notDone?: boolean },
   queues: { lists: Queue; checks: Queue },
   /** The same on the connection before: its rows stand until the new answers. */
   before?: ProjectReads,
@@ -209,6 +217,25 @@ export function openProjectReads(
       )
     : null;
 
+  const notDone =
+    offers.tasks && offers.notDone
+      ? createReader(
+          queues.lists,
+          () =>
+            readPages(async (before?: string) => {
+              const page = await client.request("task.list", {
+                project_id: projectId,
+                state: "all",
+                not_done: true,
+                limit: TASKS,
+                ...(before ? { before } : {}),
+              });
+              return { rows: page.tasks, next: page.next };
+            }),
+          before?.notDone?.latest().rows,
+        )
+      : null;
+
   // The task's own view asks the same way before its «approve» (tasks.md 5.4).
   const merges = createTaskJournalActions({
     projectId,
@@ -255,7 +282,7 @@ export function openProjectReads(
     putChecks(next);
   }
 
-  const readers = [proposals, questions, unread, tasks].filter(
+  const readers = [proposals, questions, unread, tasks, notDone].filter(
     (reader) => reader !== null,
   );
 
@@ -335,6 +362,8 @@ export function openProjectReads(
             )
         )
           reader.refresh();
+      const listed = notDone?.latest().rows.find((row) => row.id === task.id);
+      if (leftOut(listed) !== leftOut(task)) notDone?.refresh();
       const { rows } = tasks.latest();
       const known = rows.find((row) => row.id === task.id);
       // A task that closed may have moved the branch the others merge into.
@@ -356,6 +385,7 @@ export function openProjectReads(
     questions,
     unread,
     tasks,
+    notDone,
     checks,
     retry() {
       if (sub === undefined) {

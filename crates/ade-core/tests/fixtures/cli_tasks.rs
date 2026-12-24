@@ -803,6 +803,7 @@ fn task_and_mail_commands_use_the_real_journal() {
             "Fixture finished",
             "--report",
             brief,
+            "--all-done",
         ],
         "ALPHA-1",
     );
@@ -1014,7 +1015,7 @@ fn linked_research_launch_combines_task_prompt_and_read_only_brief() {
     let prompt = fs::read_to_string(root.temp.path().join("researcher.brief")).unwrap();
     assert!(prompt.contains("Your task is ALPHA-1: Read the fixture.\n"));
     assert!(prompt.contains(
-        "ade task return ALPHA-1 --ready --summary \"<what changed>\" --report <file>\n"
+        "ade task return ALPHA-1 --ready --summary \"<what changed>\" --report <file> --all-done, or --not-done \"<what>: <why>\" for each thing left out\n"
     ));
     assert!(prompt.contains(
         "task: ALPHA-1\nkind: research\npurpose: work\nread_only: true\ncommit: false\n"
@@ -1088,6 +1089,7 @@ fn report_review_and_commit_merge_commands() {
             "First report",
             "--report",
             source,
+            "--all-done",
         ],
         0,
     );
@@ -1241,6 +1243,7 @@ fn report_review_and_commit_merge_commands() {
             "Fixed",
             "--report",
             fix.to_str().unwrap(),
+            "--all-done",
         ],
         0,
     );
@@ -1364,6 +1367,7 @@ fn report_review_and_commit_merge_commands() {
             "Stale",
             "--head",
             "0000000000000000000000000000000000000000",
+            "--all-done",
         ],
         1,
     );
@@ -1379,6 +1383,7 @@ fn report_review_and_commit_merge_commands() {
             "Done",
             "--head",
             head,
+            "--all-done",
         ],
         0,
     );
@@ -2230,5 +2235,84 @@ setInterval(() => {}, 30_000);
             &result(&mut stop(&root, second_generation), 0),
             second_generation,
         );
+    }
+}
+
+/// Event: the agent forgets the answer, and quoting its own summary again is where it would fail.
+#[test]
+fn a_return_without_an_answer_prints_commands_that_pass_as_printed() {
+    if !delegated("task_commands::a_return_without_an_answer_prints_commands_that_pass_as_printed")
+    {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_repo, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    let said = "A search, and \"next\" on every page.";
+    // A worker stops after its return, so each answer has its own.
+    for (worker, key, answer, first_line) in [
+        (
+            "worker-1",
+            "ALPHA-1",
+            "--not-done",
+            "Not done: <what>: <why>\n",
+        ),
+        ("worker-2", "ALPHA-2", "--all-done", "Not done: nothing\n"),
+    ] {
+        start_owner(&mut owner, &project, &account, worker, "worker");
+        let create = [
+            "task",
+            "create",
+            "--title",
+            "Search",
+            "--kind",
+            "research",
+            "--key",
+            key,
+            "--words",
+            said,
+            "--said-at",
+            "2026-01-05T10:00:00Z",
+            "--source",
+            "The chat",
+        ];
+        tab(&root, "pm", &create, 0);
+        let dispatch = ["task", "dispatch", key, "--to", worker, "--for", "work"];
+        tab(&root, "pm", &dispatch, 0);
+        let silent = [
+            "task",
+            "return",
+            "--ready",
+            "--summary",
+            "Paging: \"next\" isn't there, $HOME stays",
+            "--report",
+            brief.to_str().unwrap(),
+        ];
+        let refused = tab(&root, worker, &silent, 1);
+        let printed: Vec<_> = refused["stderr"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("  ade "))
+            .collect();
+        assert_eq!(printed.len(), 2, "{refused}");
+        let line = printed
+            .iter()
+            .find(|line| line.contains(answer))
+            .expect("one command for each answer");
+        let read = result(
+            Command::new("sh").args(["-c", &format!("printf '%s\\n' {line}")]),
+            0,
+        );
+        let read = String::from_utf8(read.stdout).unwrap();
+        let words: Vec<_> = read.lines().collect();
+        assert_eq!(words[..silent.len()], silent);
+        tab(&root, worker, &words, 0);
+        let shown = tab(&root, "pm", &["task", "show", key], 0);
+        let shown = shown["stdout"].as_str().unwrap();
+        assert!(shown.starts_with(first_line), "{shown}");
+        assert!(shown.contains(said), "{shown}");
     }
 }

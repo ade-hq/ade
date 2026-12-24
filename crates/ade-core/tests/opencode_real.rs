@@ -2060,7 +2060,7 @@ fn the_answer_language_is_told_once_and_a_new_one_takes_its_place() {
 /// Event: a person makes a project with one agent on OpenCode and writes it an introduction. It
 /// costs no turn. The model has it once at every launch and in every session of the tab, and no
 /// other tab has it. What the person tells OpenCode themselves stays. Once the project is a
-/// team's, the introduction does not apply.
+/// team's, the file says so in its place, and OpenCode gives the model that text.
 #[test]
 #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
 fn the_one_agent_reads_its_introduction_once_at_every_launch_and_without_a_turn() {
@@ -2126,13 +2126,17 @@ fn the_one_agent_reads_its_introduction_once_at_every_launch_and_without_a_turn(
         .unwrap();
     assert_eq!(found.status.code(), Some(1), "{found:?}");
 
-    // OpenCode keeps what it told the session, and takes it back in its own words.
+    // OpenCode keeps what it told the session. Of a file that stays it sends the difference or the
+    // new text, the shorter of the two.
     let rule = bench.rule(&project, "opencode-introduction.md");
     bench.becomes_a_team(&project);
     bench.reopens(&project);
     let request = reads(&mut bench, "ECHO");
-    let ended = format!("The instructions from {rule} no longer apply.");
-    assert_eq!(times(&request, &ended), 1, "{request}");
+    let left = format!(
+        "The instructions changed:\nInstructions from: {rule}\nThis project has a team now. What \
+         you were told earlier about being its only agent no longer holds.\n\nDo all that was asked, "
+    );
+    assert_eq!(times(&request, &left), 1, "{request}");
 }
 
 /// A launch is refused as early as it can be: without a model before anything starts, and a

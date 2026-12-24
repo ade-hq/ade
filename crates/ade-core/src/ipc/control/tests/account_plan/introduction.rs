@@ -7,6 +7,11 @@ use crate::wire::agents::AdapterRole;
 
 const TEXT: &str = "Ты единственный агент \"проекта\".\nВторая строка";
 
+/// How agents work follows it (strictness.md 5).
+fn introduced() -> String {
+    format!("{TEXT}\n\nDo all that was asked, ")
+}
+
 fn mode(core: &Core, project: &str, mode: AdapterAgentMode) {
     core.service()
         .store_handle()
@@ -79,7 +84,7 @@ fn assert_introduced(launch: &Launch, times: usize) {
     let passed = launch
         .args
         .windows(2)
-        .filter(|pair| pair[0] == "--append-system-prompt" && pair[1] == TEXT)
+        .filter(|pair| pair[0] == "--append-system-prompt" && pair[1].starts_with(&introduced()))
         .count();
     assert_eq!(passed, times, "{:?}", launch.args);
     let whole = launch.args.iter().filter(|arg| arg.contains(TEXT)).count();
@@ -151,7 +156,11 @@ async fn opencode_finds_the_introduction_beside_the_folders_of_its_launches() {
         .join("agents")
         .join(terminal);
     let rule = tab.join("opencode-introduction.md");
-    assert_eq!(fs::read_to_string(&rule).unwrap(), format!("{TEXT}\n"));
+    assert!(
+        fs::read_to_string(&rule)
+            .unwrap()
+            .starts_with(&introduced())
+    );
     let settings = fs::read(tab.join("1/opencode-settings.json")).unwrap();
     let settings: Value = serde_json::from_slice(&settings).unwrap();
     assert_eq!(settings["instructions"], json!([rule]));
@@ -193,7 +202,119 @@ async fn the_new_session_of_a_handover_has_the_introduction_once() {
     let passed = next
         .args
         .windows(2)
-        .filter(|pair| pair[0] == "--append-system-prompt" && pair[1] == TEXT)
+        .filter(|pair| pair[0] == "--append-system-prompt" && pair[1].starts_with(&introduced()))
         .count();
     assert_eq!(passed, 1, "{:?}", next.args);
+}
+
+/// What a launch of Claude Code tells its agent beside the person's words.
+fn told(launch: &Launch) -> &str {
+    let told: Vec<_> = launch
+        .args
+        .windows(2)
+        .filter(|pair| pair[0] == "--append-system-prompt")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    let [told] = told.as_slice() else {
+        panic!("told once: {:?}", launch.args);
+    };
+    told
+}
+
+/// Event: a person makes the project of one agent a team's. The agent's session still holds that
+/// it is the only one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_introduced_as_the_only_one_is_told_of_the_team() {
+    const NOW: &str = "This project has a team now. What you were told earlier about being its \
+                       only agent no longer holds.\n\nDo all that was asked, ";
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    waiting_agent(&core, &pair.project);
+    let started = start_agent(&mut owner, &pair.project).await;
+    assert!(!told(&last_launch(&core)).contains("has a team now"));
+
+    mode(&core, &pair.project, AdapterAgentMode::Team);
+    relaunch(&mut owner, &started, "new").await;
+    let in_team = last_launch(&core);
+    assert!(told(&in_team).starts_with(NOW), "{}", told(&in_team));
+
+    // Nobody told the others that they were alone.
+    start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
+    let pm = last_launch(&core);
+    assert!(
+        told(&pm).starts_with("Do all that was asked, "),
+        "{}",
+        told(&pm)
+    );
+}
+
+async fn start_pm(owner: &mut Client, project: &str, more: Value) -> Value {
+    let mut args = json!({"project_id":project, "role":{"key":"pm","title":"PM"},
+        "cwd":{"kind":"project"}, "control":{"set":"pm"}});
+    for (name, value) in more.as_object().unwrap() {
+        args[name] = value.clone();
+    }
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    ok(&response).clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_launch_of_a_pm_tells_it_how_to_pass_an_order_on() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let started = start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
+    let first = last_launch(&core);
+    relaunch(&mut owner, &started, "new").await;
+    for launch in [first, last_launch(&core)] {
+        let told = told(&launch);
+        for line in [
+            "Do all that was asked, in its wider reading",
+            "Give a task the person's exact words (--words)",
+            "Begin your answer to the person with what was not done",
+        ] {
+            assert!(told.contains(line), "{line}: {told}");
+        }
+    }
+}
+
+/// Codex reads the text from one key, which the person's own unreadable settings keep from adehq.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_whose_launch_cannot_carry_the_lines_finds_them_once_in_its_mailbox() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    fs::write(
+        account.home.join("config.toml"),
+        "model_catalog_json = 'fixture-models.json'\ndeveloper_instructions = 5\n",
+    )
+    .unwrap();
+    let args = json!({"client":"codex", "account_id":account.id, "model":"gpt-6.2-sol",
+        "effort":"high"});
+    let started = start_pm(&mut owner, &project, args).await;
+    let first = launches.recv_timeout(BOUND).unwrap();
+    relaunch(&mut owner, &started, "new").await;
+    for launch in [first, launches.recv_timeout(BOUND).unwrap()] {
+        assert!(
+            !launch.args.iter().any(|arg| arg.contains("Do all that")),
+            "{:?}",
+            launch.args
+        );
+    }
+    let mail: Vec<String> = core
+        .db()
+        .prepare("SELECT text FROM messages WHERE to_role_id = ?1")
+        .unwrap()
+        .query_map([started["role"]["id"].as_str().unwrap()], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let [lines] = mail.as_slice() else {
+        panic!("one letter: {mail:?}");
+    };
+    assert!(lines.contains("Begin your answer to the person"), "{lines}");
 }

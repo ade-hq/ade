@@ -1,6 +1,6 @@
 # How strictly agents work
 
-Task ADE-687. Contract only: no code yet. A person says once how much care a project, a branch or a task gets, and the agents there work by it. Event: somebody tries an idea where nothing can be lost, and waits for tests, a review and questions meant for real money.
+Task ADE-687. In the core: section 6, and the lines "at every step and without one" of section 5 (ADE-692). The steps have no code yet. A person says once how much care a project, a branch or a task gets, and the agents there work by it. Event: somebody tries an idea where nothing can be lost, and waits for tests, a review and questions meant for real money.
 
 The step lies over the policy of [tasks.md](tasks.md) 5.6 ("tasks N"; "control N" is [control.md](control.md)). Names a person reads live only in `ui/src/i18n/{ru,en}.ts`. The wire, the store and the agents use the fixed ids of section 2.
 
@@ -8,7 +8,7 @@ The step lies over the policy of [tasks.md](tasks.md) 5.6 ("tasks N"; "control N
 
 A **lock** is checked by the core. A **request** is text: a model may not follow it, and the core does not see whether it did. The picker marks which is which.
 
-Read at `0399103dd`, paths under `crates/ade-core/src`:
+Read at `0399103dd`, the rows Questions and Not done after ADE-692; paths under `crates/ade-core/src`:
 
 | Setting | Lock today | Only a request | Missing |
 | --- | --- | --- | --- |
@@ -16,9 +16,9 @@ Read at `0399103dd`, paths under `crates/ade-core/src`:
 | Review | Whether one is needed, and from another role or maker (`tasks/reviews.rs:53`, `tasks/merge/check.rs:424`) | How thorough it is | A choice per branch or task. Two approvals: only the newest review is read (`check.rs:437`). Without a review `files_named` fails (`check.rs:342`). |
 | Rounds | The most reviews per opening (`tasks/reviews.rs:67`) | A second round | A limit per branch |
 | Money | None. The only mark is the kind `critical`, set by the PM or the lead. | Care with money, a test for each amount | Another maker's review for `critical` alone |
-| Questions | None | When to ask, and not to ask twice | The person's `words` are neither in the brief (`tasks/chain.rs:484`) nor in `ade task show` (`cli/tasks.rs:478`) |
+| Questions | None | When to ask, and not to ask twice | |
 | Deleting data | None: the core sees neither a deletion nor a copy | All of it | |
-| Not done | None: `summary` is free text | | Section 6 |
+| Not done | A `ready` return needs the answer (section 6) | Whether the answer is true | |
 | Place | One target branch per project (`tasks/policy.rs:210`, `tasks/merge.rs:379`) | | A target per task |
 
 ## 2. The five steps
@@ -128,7 +128,10 @@ pm, lead     Give a task the person's exact words (--words) and add no condition
 pm           Begin your answer to the person with what was not done, word for word as ade task show prints it: "Not done: <what>: <why>". What you left out of an order yourself stands there too.
 agent        Begin your last message with what you left out: "Not done: <what>: <why>".
 reviewer     Compare the change with the person's words. A part that is missing and not named as not done is a finding.
+once alone   This project has a team now. What you were told earlier about being its only agent no longer holds.
 ```
+
+The last one stands first, in every client, for a role that was introduced as the project's only agent (adapters 4.6) when the project has a team now. Its session may go on and still hold the introduction.
 
 The words are those of the task and of every task above it, the oldest first. Event: the PM keeps them on its own task, the lead splits it, and the worker reads only the lead's shorter version. Over 12,000 characters the brief has the first entry and the newest that fit, and `ade task show` prints all.
 
@@ -186,7 +189,7 @@ The locks change with the press and the text later, so the picker names the role
 - **A `ready` return without it is refused** when the connection has the feature `not_done` (`invalid_argument`, `/args/not_done`). `ade` names the missing line and prints the agent's own command again, once with `--all-done` and once with `--not-done "<what>: <why>"`. The core refuses before it writes, so there is no event, notice, attempt or row, and the person never sees that round. An older client passes as today and is shown as "did not say".
 - "Not done: ..." is the first line of the hand-in notice, of the task's page and of `ade task show`, which also prints those of the tasks below, so a PM has every line for its answer to the person.
 - `TaskSummary.not_done` is the list of the newest `ready` return of `work`. A return of a lead or PM adds to it and takes nothing away. Event: the lead returns "all done" over a worker's missing part.
-- Overview shows it at once from the worker's own return: project, task, the first item and the number of the others. The row goes when the person presses «Видел» or a later return of `work` says that all is done, not with a merge. There is no desktop notice.
+- Overview shows it at once from the worker's own return: project, task, the first item and the number of the others. The row opens to the whole list with the button «Понятно» under it, since a press on a cut line would clear what nobody read. The row goes when the person presses it or a later return of `work` says that all is done, not with a merge: Overview reads these rows with `not_done: true` of `task.list`, which gives closed tasks too. An item that the person has seen does not come back with the next return. There is no desktop notice.
 - The core cannot check the answer. A reviewer is asked to; at `draft` nobody does.
 
 ## 7. Project rules that ask for more
@@ -211,7 +214,7 @@ CREATE TABLE branch_strictness (
 ) STRICT;
 ```
 
-Two features, both requiring `tasks`. `not_done` adds the field to `task.return` and `TaskSummary`, and `task.not_done.seen`. `strictness` adds `target` to the arguments of `task.create` and `task.update`, the step to `TaskSummary` and to the merge receipt's member, the event `strictness.updated` on the topic `tasks`, and the rest:
+Two features, both requiring `tasks`. `not_done` adds the field to `task.return` and `TaskSummary`, `task.not_done.seen`, and `not_done: true` to `task.list`: only the tasks with something left out that the person has not seen. `strictness` adds `target` to the arguments of `task.create` and `task.update`, the step to `TaskSummary` and to the merge receipt's member, the event `strictness.updated` on the topic `tasks`, and the rest:
 
 | Operation | Args |
 | --- | --- |

@@ -9,6 +9,7 @@ mod merge;
 mod output;
 mod owner_pages;
 mod pick;
+mod repeat;
 mod reviews;
 mod roles;
 mod settings;
@@ -60,9 +61,10 @@ pub(crate) fn install(data: &Path) -> std::io::Result<PathBuf> {
 pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
     let raw: Vec<_> = raw.collect();
     let json = raw.iter().any(|arg| arg == "--json");
-    match run(raw, json) {
+    match run(raw.clone(), json) {
         Ok(exit) => exit,
-        Err(failure) => {
+        Err(mut failure) => {
+            repeat::offer(&mut failure, &raw);
             failure.print(json);
             ExitCode::from(failure.exit)
         }
@@ -368,6 +370,9 @@ impl Failure {
                 .and_then(serde_json::Value::as_str)
             {
                 eprintln!("retry_at: {at}");
+            }
+            for line in repeat::lines(&self.error.details) {
+                eprintln!("{line}");
             }
             for (reference, commit) in compared(&self.error.details) {
                 eprintln!("  not in {reference} at {commit}");

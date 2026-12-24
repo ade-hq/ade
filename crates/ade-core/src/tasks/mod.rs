@@ -11,6 +11,7 @@ pub(crate) mod ended;
 pub(crate) mod independence;
 pub(crate) mod mail;
 pub(crate) mod merge;
+pub(crate) mod not_done;
 pub(crate) mod policy;
 mod raised;
 mod raised_text;
@@ -24,6 +25,7 @@ pub(crate) mod vendors;
 pub(crate) mod wait;
 mod warning_text;
 pub(crate) mod warnings;
+mod words;
 
 use serde_json::json;
 
@@ -121,6 +123,7 @@ pub(crate) fn project(
                     | "task.update"
                     | "task.comment"
                     | "task.archive"
+                    | "task.not_done.seen"
                     | "sprint.list"
                     | "sprint.get"
                     | "sprint.create"

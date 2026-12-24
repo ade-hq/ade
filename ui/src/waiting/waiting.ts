@@ -2,8 +2,8 @@
 // tasks.md 9.2, control.md section 10): open proposals, questions, roles that
 // do not read what happened to their tasks, permission requests of running
 // agents, in the dialogue or in the terminal, pending approvals, account moves
-// that are blocked, changes ready to merge, and CI that no agent is there to
-// look at.
+// that are blocked, what a return left out, changes ready to merge, and CI that
+// no agent is there to look at.
 // «Обзор» lists it, the left panel counts it, and a single-agent project
 // shows its own proposals from it.
 //
@@ -61,6 +61,7 @@ export const waitingKinds = [
   "permissions",
   "approvals",
   "moves",
+  "notDone",
   "merges",
   "ci",
 ] as const;
@@ -144,6 +145,7 @@ export const waitsSince = {
   approvals: (row: Common_ControlApproval) => row.created_at,
   moves: (row: Common_Terminal) =>
     row.account_move_blocked?.created_at ?? row.created_at,
+  notDone: (row: Common_TaskSummary) => row.not_done?.at ?? row.updated_at,
   // The core keeps no time of its own for the passing check.
   merges: (row: Common_TaskSummary) => row.updated_at,
   ci: (row: Common_TaskSummary) => row.ci_standing?.since ?? row.updated_at,
@@ -199,6 +201,7 @@ export function createWaiting(source: ProjectsSource) {
             proposals: client.welcome.features.includes("owner_pages"),
             // One agent has no role mail and no merge approval (tasks.md 1).
             tasks: offersTasks(client) && !single,
+            notDone: client.welcome.features.includes("not_done"),
           };
           const known = before?.get(id);
           if (offers.proposals || offers.tasks)
@@ -306,6 +309,9 @@ export function createWaiting(source: ProjectsSource) {
         waitsSince.moves,
       ),
     ),
+    notDone: createMemo(() =>
+      gather((feed) => feed.notDone?.read(), waitsSince.notDone),
+    ),
     merges: createMemo(() =>
       gather((feed) => {
         const read = feed.tasks?.read();
@@ -407,6 +413,15 @@ export function createWaiting(source: ProjectsSource) {
     }).attempt(client);
     feeds().get(mail.project_id)?.questions?.refresh();
     return answerKept(kept);
+  }
+  /** The person has seen what a task's returns left out. */
+  async function seenNotDone(task: Common_TaskSummary): Promise<void> {
+    const client = core?.terminalClient();
+    if (!client) throw new CoreNotReady("disconnected");
+    await prepareOperation("task.not_done.seen", { task_id: task.id }).attempt(
+      client,
+    );
+    feeds().get(task.project_id)?.notDone?.refresh();
   }
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first?.id);
@@ -527,6 +542,7 @@ export function createWaiting(source: ProjectsSource) {
       );
       return tabs.find(({ state }) => state === "running") ?? tabs[0];
     },
+    seenNotDone,
     questionRows,
     closedQuestion,
     /** The owner's answer, as the task's own thread sends it (tasks.md 4.2). */

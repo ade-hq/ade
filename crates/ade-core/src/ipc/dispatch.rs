@@ -330,7 +330,11 @@ impl Service {
                         });
                     }
                     if !features.not_done
-                        && matches!(&request, Request::TaskReturn(call) if call.args.not_done.is_some())
+                        && match &request {
+                            Request::TaskReturn(call) => call.args.not_done.is_some(),
+                            Request::TaskList(call) => call.args.not_done.is_some(),
+                            _ => false,
+                        }
                     {
                         return Err(DecodeError::InvalidArgument {
                             id,

@@ -627,6 +627,7 @@ fn an_older_store_migrates_with_every_role_off() {
              ALTER TABLE tasks DROP COLUMN target;
              ALTER TABLE tasks DROP COLUMN strictness;
              ALTER TABLE projects DROP COLUMN strictness;
+             ALTER TABLE tasks DROP COLUMN not_done;
              ALTER TABLE worktrees DROP COLUMN pinned_at;
              ALTER TABLE worktrees DROP COLUMN finished;
              ALTER TABLE projects DROP COLUMN cleanup_pass;

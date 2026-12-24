@@ -1263,7 +1263,14 @@ mod tests {
             let store = Store::open(paths, &guard).unwrap();
             assert_sandbox_migration_defaults(&store, history);
             assert_eq!(migration_rows(&store.connection), v31_rows);
-            for (backup, version) in backups.iter().zip(28..) {
+            // The very first copy is always among those kept, and it can be read.
+            assert_migration_snapshot(&backups[0], 28, &v28_rows);
+            for (index, (backup, version)) in backups.iter().zip(28..).enumerate() {
+                // This open kept the first backup and the five newest (core-ipc.md 6.4).
+                if index > 0 && backups.len() - index > BACKUPS_TO_KEEP {
+                    assert!(!file_exists(backup).unwrap());
+                    continue;
+                }
                 assert_eq!(
                     verify_backup(backup, Some(version)).unwrap(),
                     Verdict::Valid
@@ -2037,6 +2044,38 @@ mod tests {
     }
 
     #[test]
+    fn a_filled_v34_store_gets_only_the_empty_column_for_what_a_return_left_out() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let old = {
+            // The rows of the fixture fit up to v32.
+            let connection = populated_profile_store(paths, 32);
+            install_v33(&connection).unwrap();
+            install_v34(&connection).unwrap();
+            connection.pragma_update(None, "user_version", 34).unwrap();
+            connection
+                .execute_batch(
+                    "INSERT INTO tasks (id,project_id,key,title,kind,body,words,state,last_step,
+                         created_by,created_at,opened_at,updated_at)
+                     VALUES ('k','p','SHOP-1','Search','implementation','Body',
+                         '[{\"text\":\"With an export\"}]','open','worker','{\"kind\":\"core\"}',1,1,1);",
+                )
+                .unwrap();
+            table_rows(&connection)
+        };
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_table_rows(&store.connection, 36, &old);
+        assert_eq!(
+            profile_rows(&store.connection, "SELECT not_done FROM tasks"),
+            vec![vec![rusqlite::types::Value::Null]]
+        );
+        let backups = assert_migration_backups(&store, &[(34, 35), (35, 36)]);
+        assert_stored_rows(&backups[0], 34, &old);
+    }
+
+    #[test]
     fn profile_history_preserves_v27_bindings_and_restores_the_verified_backup() {
         check_profile_history_upgrade(27);
     }
@@ -2692,6 +2731,7 @@ mod tests {
                 board: None,
                 parent_id: None,
                 holder: None,
+                not_done: None,
                 before: None,
                 limit: None,
             })

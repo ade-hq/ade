@@ -33,6 +33,7 @@ use crate::{
 mod board;
 mod cleanup;
 mod mail;
+mod not_done;
 mod sprints;
 
 const BOUND: Duration = Duration::from_secs(8);
@@ -1509,7 +1510,7 @@ fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
         let research_prompt = dispatch_notice(report_task, &research["assignment_id"]);
         assert!(research_prompt.contains(&format!("Read it first: ade task show {key}\n")));
         assert!(research_prompt.contains(&format!(
-            "ade task return {key} --ready --summary \"<what changed>\" --report <file>\n"
+            "ade task return {key} --ready --summary \"<what changed>\" --report <file> --all-done, or --not-done \"<what>: <why>\" for each thing left out\n"
         )));
         for forbidden in [
             "When you are done, commit.",

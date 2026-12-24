@@ -294,7 +294,7 @@ fn codex_role_pins_no_daemon_and_legacy_overrides() {
         .filter(|pair| pair[0] == "-c")
         .map(|pair| toml::from_str(&pair[1]).unwrap())
         .collect();
-    assert_eq!(overrides.len(), 3);
+    assert_eq!(overrides.len(), 4);
     let project = result["terminal"]["cwd"].as_str().unwrap();
     let trust = overrides[0]["projects"].as_table().unwrap();
     let key = if ade_platform::host_os() == ade_platform::HostOs::Windows {
@@ -304,8 +304,11 @@ fn codex_role_pins_no_daemon_and_legacy_overrides() {
     };
     assert_eq!(trust.len(), 1);
     assert_eq!(trust[&key]["trust_level"].as_str(), Some("trusted"));
-    assert_eq!(overrides[2]["model_reasoning_effort"].as_str(), Some("low"));
-    let notify = overrides[1]["notify"].as_array().unwrap();
+    // What every role is told, whatever the person's own config says.
+    let told = overrides[1]["developer_instructions"].as_str().unwrap();
+    assert!(told.starts_with("Do all that was asked, "), "{told}");
+    assert_eq!(overrides[3]["model_reasoning_effort"].as_str(), Some("low"));
+    let notify = overrides[2]["notify"].as_array().unwrap();
     assert_eq!(
         fs::read_to_string(home.join("config.toml")).unwrap(),
         "notify = ['fixture program', 'two words']\n"
