@@ -3,6 +3,7 @@
 // for that in `sessionStorage`, until the form is closed or an agent has started
 // (ADE-673). Another project has a key of its own and does not see it.
 import { createEffect, createSignal } from "solid-js";
+import { keepEntry, readKept, record } from "./kept-entry";
 import type { ClientPick } from "./launch-account";
 import {
   createRoleDraft,
@@ -13,21 +14,6 @@ import {
 
 // A page loaded again can be a newer version: fields of another shape need a new number.
 const keyOf = (projectId: string) => `ade.startForms.v1.${projectId}`;
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function read(projectId: string): Record<string, unknown> {
-  try {
-    const saved: unknown = JSON.parse(
-      sessionStorage.getItem(keyOf(projectId)) ?? "",
-    );
-    return record(saved) ? saved : {};
-  } catch {
-    return {};
-  }
-}
 
 /** The values that are set; nothing for a form in which none is. */
 function setIn(draft: StartDraft | RoleDraft) {
@@ -43,7 +29,7 @@ function setIn(draft: StartDraft | RoleDraft) {
 
 /** The forms of one project that start an agent, as they were left. */
 export function createKeptForms(projectId: string) {
-  const saved = read(projectId);
+  const saved = readKept(keyOf(projectId)) ?? {};
   const values = (name: string) => {
     const form = saved[name];
     return record(form) ? form : {};
@@ -70,15 +56,7 @@ export function createKeptForms(projectId: string) {
             ? client[0]()
             : undefined,
       }),
-    (now) => {
-      try {
-        // First, so that a full storage keeps no older choices than the form's.
-        sessionStorage.removeItem(keyOf(projectId));
-        if (now !== "{}") sessionStorage.setItem(keyOf(projectId), now);
-      } catch {
-        // Without storage the forms last until the page is loaded again.
-      }
-    },
+    (now) => keepEntry(keyOf(projectId), now === "{}" ? undefined : now),
   );
   return { ...forms, role, client };
 }

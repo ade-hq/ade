@@ -58,6 +58,10 @@ export function agentQuestions(input: string): AgentQuestion[] | null {
   return questions.length > 0 ? questions : null;
 }
 
+/** The person has begun an answer: a choice, or words of their own. */
+export const isBegun = ({ choices, ownChosen, own }: AnswerDraft) =>
+  choices.length > 0 || ownChosen || own !== "";
+
 /** The answer after a press on a choice, or on the own answer (`null`). */
 export function choose(
   several: boolean,

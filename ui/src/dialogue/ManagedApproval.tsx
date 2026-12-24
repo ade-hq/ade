@@ -9,6 +9,7 @@ import {
   createSignal,
   createUniqueId,
   onCleanup,
+  untrack,
 } from "solid-js";
 import { notConnected } from "../data/start-reason";
 import type { CoreClient } from "../ipc/client";
@@ -34,6 +35,7 @@ import {
   type Approval,
   type ApprovalField,
 } from "./approval-input";
+import { dropAnswers, keepAnswers, keptAnswers } from "./kept-answers";
 import {
   keepRequest,
   keptRequest,
@@ -118,6 +120,8 @@ function RequestFields(props: {
 }
 
 type ApprovalProps = {
+  /** The tab whose agent asks: what is typed for it is kept by it. */
+  terminal: Common_Terminal;
   approval: Approval;
   disabled: boolean;
   onDecide: (decision: Decision) => void;
@@ -131,6 +135,7 @@ export function ManagedApproval(props: ApprovalProps) {
       {(requestId) => (
         <RequestCard
           requestId={requestId}
+          terminal={props.terminal}
           approval={props.approval}
           disabled={props.disabled}
           onDecide={props.onDecide}
@@ -158,7 +163,7 @@ function RequestCard(props: ApprovalProps & { requestId: string }) {
     "loading" | "ended" | "failed" | null
   >(null);
   const [answers, setAnswers] = createSignal<readonly AnswerDraft[]>(
-    kept.answers ?? [],
+    kept.answers ?? untrack(() => keptAnswers(props.terminal, props.requestId)),
   );
   let shownNow = true;
   onCleanup(() => {
@@ -229,6 +234,7 @@ function RequestCard(props: ApprovalProps & { requestId: string }) {
   const answered = (next: AnswerDraft[]) => {
     setAnswers(next);
     keepRequest(props.requestId, { answers: next });
+    keepAnswers(props.terminal, props.requestId, next);
   };
 
   const allow = () => {
@@ -423,11 +429,12 @@ export function ManagedRequest(props: {
       [
         props.client,
         props.terminal.id,
+        props.terminal.project_id,
         props.terminal.generation,
         // A new wait is read at once: its title is already in the row.
         props.terminal.waits?.id,
       ] as const,
-    ([client, id, generation]) => {
+    ([client, id, project_id, generation]) => {
       let disposed = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const read = async () => {
@@ -437,6 +444,7 @@ export function ManagedRequest(props: {
           const status = await ask(client, id, generation, { kind: "status" });
           if (current()) {
             setApproval(status.approval);
+            dropAnswers({ id, project_id }, status.approval);
             setFailed((shown) => (shown === "read" ? null : shown));
           }
         } catch (error) {
@@ -459,9 +467,11 @@ export function ManagedRequest(props: {
     setSending(true);
     setFailed(null);
     try {
-      const { id, generation } = props.terminal;
+      const { id, project_id, generation } = props.terminal;
       const next = await ask(props.client, id, generation, decision);
       setApproval(next.approval);
+      // The row can be gone by now, and nothing reads the status for it again.
+      dropAnswers({ id, project_id }, next.approval);
     } catch {
       setFailed("answer");
     } finally {
@@ -475,6 +485,7 @@ export function ManagedRequest(props: {
       <Show when={approval()}>
         {(request) => (
           <ManagedApproval
+            terminal={props.terminal}
             approval={request()}
             disabled={sending()}
             onDecide={(decision) => void decide(decision)}

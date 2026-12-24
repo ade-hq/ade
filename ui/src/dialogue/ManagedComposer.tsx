@@ -5,6 +5,7 @@ import type { Args, Result } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { ManagedApproval } from "./ManagedApproval";
+import { dropAnswers } from "./kept-answers";
 
 const text = strings.terminal.dialogue.composer;
 type Action = Args<"dialogue.turn">["action"];
@@ -54,6 +55,7 @@ export function ManagedComposer(props: {
     requestedId?: string,
   ) {
     setView(result);
+    dropAnswers(props.terminal, result.approval);
     const pending = attempt();
     if (!pending || pending.scope !== readScope || pending.id !== requestedId)
       return;
@@ -183,6 +185,7 @@ export function ManagedComposer(props: {
       <Show when={view()?.approval}>
         {(approval) => (
           <ManagedApproval
+            terminal={props.terminal}
             approval={approval()}
             disabled={sending()}
             onDecide={(decision) => void change(decision)}
