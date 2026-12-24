@@ -822,7 +822,7 @@ pub(crate) fn duty_relaunch(
         // writer; a newer account reading or an owner change wakes it sooner.
         if let Some(due) = episode.due_at
             && due > now()
-            && !newer_evidence(&guard, &episode)
+            && (crate::probe("held-back") || !newer_evidence(&guard, &episode))
         {
             return Err(conflict(
                 "recovery_waiting",

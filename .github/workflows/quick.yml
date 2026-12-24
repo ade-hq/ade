@@ -90,7 +90,7 @@ jobs:
       matrix:
         include:
           - suite: stores
-            name: Probe three cases with their own mistakes
+            name: Probe one case at 50 ms with its own mistakes
     env:
       LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
@@ -151,8 +151,7 @@ jobs:
           }
           all() {
             "$1" seen-at-end account_plan::standing::restart::a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_through &
-            "$1" writer-launches matrix::an_assigned_duty_recovers_only_through_the_recovery_admission &
-            "$1" writer-moves-check matrix::overlapping_duty_requests_start_one_resume_and_cancel_nothing &
+            "$1" held-back account_plan::standing::restart::a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_through &
             wait
           }
           wrong() { ADE_PROBE="$1" run "$1" "mistake-$turn" "$2"; }

@@ -822,12 +822,7 @@ async fn a_reading_that_an_attempt_took_itself_wakes_no_other_attempt() {
 /// The duty is told to wait, and its next request is let through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_through() {
-    let (core, _vendor, mut owner, pair) = with_pair(Core::start_fixture(
-        FakeContainment::Cgroup,
-        "recovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
-        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-    ))
-    .await;
+    let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     let (_, launch) = core
         .launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
