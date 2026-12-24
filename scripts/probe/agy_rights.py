@@ -15,6 +15,8 @@ AGY, SCRATCH, NUMBER = sys.argv[1], sys.argv[2], int(sys.argv[3])
 REPEAT = sys.argv[4] if len(sys.argv) > 4 else None
 ASK = {"toolPermission": "request-review", "agentMode": "", "allowNonWorkspaceAccess": False}
 OPEN = {"toolPermission": "always-proceed", "agentMode": "accept-edits", "allowNonWorkspaceAccess": True}
+# The version that begins the conversation, when another one resumes it: the person updated in between.
+FIRST = os.environ.get("AGY_FIRST", AGY)
 EVENTS = ["SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"]
 WRITERS = ("write_file", "write_to_file")
 calls, schemas, requested, returned = [], {}, set(), []
@@ -154,7 +156,8 @@ class Tab:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(home.work)
-            os.execve(AGY, [AGY, *args], home.env)
+            program = AGY if session else FIRST
+            os.execve(program, [program, *args], home.env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 140, 0, 0))
 
     def pump(self, seconds):
