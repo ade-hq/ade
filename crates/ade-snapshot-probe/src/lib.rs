@@ -130,6 +130,15 @@ mod tests {
         }};
     }
 
+    macro_rules! timed {
+        ($times:expr, $run:expr) => {{
+            let start = Instant::now();
+            let made = std::hint::black_box($run);
+            $times.push(start.elapsed());
+            made
+        }};
+    }
+
     /// The linked text of a snapshot in reading order, with its address.
     fn links(snapshot: &[u8]) -> Value {
         let snapshot = std::str::from_utf8(snapshot).unwrap();
@@ -360,15 +369,6 @@ mod tests {
             times[0].as_secs_f64() * 1e3,
             times[times.len() - 1].as_secs_f64() * 1e3
         )
-    }
-
-    macro_rules! timed {
-        ($times:expr, $run:expr) => {{
-            let start = Instant::now();
-            let made = std::hint::black_box($run);
-            $times.push(start.elapsed());
-            made
-        }};
     }
 
     macro_rules! measure {

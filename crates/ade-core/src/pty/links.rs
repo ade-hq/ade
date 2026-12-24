@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn an_address_comes_back_whole_or_not_at_all() {
-        let address = |length| format!("https://example.com/{}", "a;".repeat(length / 2));
+        let address = |length: usize| format!("https://example.com/{}", "a;".repeat(length / 2));
         for (length, parameters, kept) in [
             (3_000, String::new(), true),
             (9_000, String::new(), false),
@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn the_oldest_addresses_give_way_and_no_label_gets_another_one() {
-        let address = |number| format!("https://example.com/{number}/{}", "a".repeat(8_000));
+        let address = |number: u32| format!("https://example.com/{number}/{}", "a".repeat(8_000));
         let output: String = (0..400)
             .map(|number| label(&address(number), &format!("report {number}")) + "\r\n")
             .collect();
