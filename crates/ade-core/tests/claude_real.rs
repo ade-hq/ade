@@ -43,6 +43,11 @@ struct StandIn {
     limited: Mutex<Vec<String>>,
     /// The messages that each account was asked to answer, the last request only.
     asked: Mutex<HashMap<String, Value>>,
+    /// How often the limits were given. Each answer carries its own number as the used percent, so
+    /// that a number the client says can be traced to the answer it comes from.
+    given: Mutex<u64>,
+    /// The requests since the last look, of every account.
+    seen: Mutex<Vec<String>>,
     reset: chrono::DateTime<Utc>,
 }
 
@@ -58,6 +63,8 @@ fn stand_in() -> &'static StandIn {
     let stand_in = STAND_IN.get_or_init(|| StandIn {
         limited: Mutex::default(),
         asked: Mutex::default(),
+        given: Mutex::default(),
+        seen: Mutex::default(),
         reset: Utc::now() + TimeDelta::hours(3),
     });
     STARTED.get_or_init(|| {
@@ -152,6 +159,11 @@ impl StandIn {
         asked.get(account).map(Value::to_string)
     }
 
+    /// The requests since the last call.
+    fn seen(&self) -> Vec<String> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+
     fn serve(&self, stream: TcpStream, config: Arc<ServerConfig>) -> std::io::Result<()> {
         let connection = ServerConnection::new(config).map_err(std::io::Error::other)?;
         let mut stream = BufReader::new(StreamOwned::new(connection, stream));
@@ -181,15 +193,21 @@ impl StandIn {
         let limited = self.is_limited(&request.account);
         let path = request.line.split(' ').nth(1).unwrap_or_default();
         let path = path.split('?').next().unwrap_or_default();
+        self.seen.lock().unwrap().push(path.to_owned());
         match path {
             "/api/oauth/usage" => {
-                let window = |used: u8, days: i64| {
+                let number = {
+                    let mut given = self.given.lock().unwrap();
+                    *given += 1;
+                    *given
+                };
+                let window = |used: u64, days: i64| {
                     let reset = self.reset + TimeDelta::days(days);
                     json!({"utilization": used,
                         "resets_at": reset.to_rfc3339_opts(SecondsFormat::Secs, true)})
                 };
                 let body = json!({
-                    "five_hour": window(if limited { 100 } else { 10 }, 0),
+                    "five_hour": window(if limited { 100 } else { number }, 0),
                     "seven_day": window(20, 5), "seven_day_oauth_apps": null,
                     "seven_day_opus": null, "seven_day_sonnet": null,
                     "extra_usage": {"is_enabled": false, "monthly_limit": null,
@@ -302,54 +320,86 @@ impl StandIn {
     }
 }
 
-/// What a made-up sign-in holds. The client says that limits are there for the first form, and never
-/// asks for them, so the probe finds the form that makes it ask.
-#[derive(Clone, Copy, Debug)]
-enum Form {
-    /// As ADE-705 recorded the limits of a session with it.
-    Recorded,
-    /// With every scope that the vendor's documents name.
-    Scopes,
-    /// The same, and the account that a sign-in writes beside it.
-    Account,
-}
-
-fn sign_in(home: &Path, word: &str, form: Form) {
-    let mut scopes = vec!["user:inference", "user:profile"];
-    if !matches!(form, Form::Recorded) {
-        scopes.push("user:sessions:claude_code");
-    }
+/// A made-up sign-in with `word`, and the account that a real one writes beside it.
+fn sign_in(home: &Path, word: &str) {
+    let organization = "00000000-0000-4000-8000-000000000002";
     let expires = (Utc::now() + TimeDelta::days(1)).timestamp_millis();
-    let mut sign_in = json!({"claudeAiOauth": {"accessToken": word, "refreshToken": word,
-        "expiresAt": expires, "scopes": scopes,
+    let sign_in = json!({"organizationUuid": organization, "claudeAiOauth": {
+        "accessToken": word, "refreshToken": word, "expiresAt": expires,
+        "scopes": ["user:inference", "user:profile", "user:sessions:claude_code"],
         "subscriptionType": "max", "rateLimitTier": "default_claude_max_5x"}});
     // The questions of a first start, answered beforehand.
-    let mut state = json!({"hasCompletedOnboarding": true, "theme": "dark"});
-    if matches!(form, Form::Account) {
-        let organization = "00000000-0000-4000-8000-000000000002";
-        sign_in["organizationUuid"] = json!(organization);
-        state["oauthAccount"] = json!({
-            "accountUuid": "00000000-0000-4000-8000-000000000001",
-            "emailAddress": "owner@example.invalid", "displayName": "Stand-in",
-            "organizationUuid": organization, "organizationName": "Stand-in",
-            "organizationRole": "admin", "workspaceRole": null,
-            "organizationType": "claude_max", "billingType": "stripe_subscription",
-            "hasExtraUsageEnabled": false,
-        });
-    }
+    let state = json!({"hasCompletedOnboarding": true, "theme": "dark", "oauthAccount": {
+        "accountUuid": "00000000-0000-4000-8000-000000000001",
+        "emailAddress": "owner@example.invalid", "displayName": "Stand-in",
+        "organizationUuid": organization, "organizationName": "Stand-in",
+        "organizationRole": "admin", "workspaceRole": null,
+        "organizationType": "claude_max", "billingType": "stripe_subscription",
+        "hasExtraUsageEnabled": false,
+    }});
+    fs::create_dir_all(home).unwrap();
     fs::write(home.join(".credentials.json"), sign_in.to_string()).unwrap();
     fs::write(home.join(".claude.json"), state.to_string()).unwrap();
 }
 
-/// Asks the client for its limits with the words and the environment of the core
-/// (`accounts/claude_usage.rs`), and gives what it says of them.
-fn asks(core: &Core, name: &str, form: Form, switch: bool, hold: Duration) -> Value {
+/// The name under which Claude Code keeps the last limits it was given.
+const KEPT: &str = "cachedUsageUtilization";
+/// The switch that the core sets for its probe.
+const SWITCH: &str = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
+/// No switch at all.
+const OPEN: [&str; 0] = [];
+/// The vendor's switches for the parts of it that a probe has to keep off.
+const SINGLE: [&str; 4] = [
+    "DISABLE_AUTOUPDATER",
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "CLAUDE_CODE_DISABLE_FEATURE_FLAGS",
+];
+
+fn state(home: &Path) -> Value {
+    let text = fs::read(home.join(".claude.json")).unwrap();
+    serde_json::from_slice(&text).unwrap()
+}
+
+/// Makes the kept answer older, with every time in it. Gives how many times that were.
+fn age(home: &Path, by: TimeDelta) -> usize {
+    fn back(value: &mut Value, by: TimeDelta) -> usize {
+        match value {
+            Value::Array(items) => items.iter_mut().map(|item| back(item, by)).sum(),
+            Value::Object(items) => items.values_mut().map(|item| back(item, by)).sum(),
+            Value::Number(number) => {
+                // Milliseconds of this century, and no percent.
+                let Some(at) = number.as_i64().filter(|at| *at > 1_500_000_000_000) else {
+                    return 0;
+                };
+                *value = json!(at - by.num_milliseconds());
+                1
+            }
+            Value::String(text) => {
+                let Ok(at) = chrono::DateTime::parse_from_rfc3339(text) else {
+                    return 0;
+                };
+                let at = at.with_timezone(&Utc) - by;
+                *value = json!(at.to_rfc3339_opts(SecondsFormat::Millis, true));
+                1
+            }
+            _ => 0,
+        }
+    }
+    let mut whole = state(home);
+    let times = back(&mut whole[KEPT], by);
+    fs::write(home.join(".claude.json"), whole.to_string()).unwrap();
+    times
+}
+
+/// One look at the client's limits, with the words and the environment of the core
+/// (`accounts/claude_usage.rs`) but for the `switches`. `command` asks by `/usage`, the core's
+/// second way.
+fn look(core: &Core, trial: &str, home: &Path, switches: &[&str], command: bool) {
+    let service = stand_in();
     let folder = core.root.join("empty");
-    let home = core.root.join(name);
-    let log = core.root.join(format!("{name}.log"));
+    let log = core.root.join(format!("{trial}.log"));
     fs::create_dir_all(&folder).unwrap();
-    fs::create_dir_all(&home).unwrap();
-    sign_in(&home, name, form);
     let mut client = Command::new("timeout");
     client
         .arg("20")
@@ -360,7 +410,11 @@ fn asks(core: &Core, name: &str, form: Form, switch: bool, hold: Duration) -> Va
         .args([r#"{"disableAllHooks":true}"#, "--strict-mcp-config"])
         .args(["--tools", "", "--print", "--output-format", "stream-json"])
         .args(["--verbose", "--no-session-persistence"])
-        .args(["--input-format", "stream-json"])
+        .args(if command {
+            &["/usage"][..]
+        } else {
+            &["--input-format", "stream-json"][..]
+        })
         .current_dir(&folder)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap())
@@ -369,81 +423,169 @@ fn asks(core: &Core, name: &str, form: Form, switch: bool, hold: Duration) -> Va
         .env("CI", "1")
         .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")
         .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
-        .env("CLAUDE_CONFIG_DIR", &home)
+        .env("CLAUDE_CONFIG_DIR", home)
+        .envs(switches.iter().map(|name| (name, "1")))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if switch {
-        client.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-    }
+    let before = state(home)[KEPT].clone();
+    service.seen();
+    let since = Utc::now();
     let mut child = client.spawn().unwrap();
-    let request = json!({"type": "control_request", "request_id": "ade-usage",
-        "request": {"subtype": "get_usage", "skip_behaviors": true}});
     let mut input = child.stdin.take().unwrap();
-    // A client that ends before it reads has said why in its log.
-    let _ = input.write_all(format!("{request}\n").as_bytes());
-    thread::sleep(hold);
+    if !command {
+        let request = json!({"type": "control_request", "request_id": "ade-usage",
+            "request": {"subtype": "get_usage", "skip_behaviors": true}});
+        // A client that ends before it reads has said why in its log.
+        let _ = input.write_all(format!("{request}\n").as_bytes());
+    }
     drop(input);
     let output = child.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&output.stdout);
-    let limits = said
+    let events = said
         .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|event| event["type"] == "control_response")
-        .map_or(Value::Null, |event| {
-            event["response"]["response"]["rate_limits"].clone()
-        });
-    println!("TRIAL {name}: {}, rate_limits {limits}", output.status);
-    println!("{}", String::from_utf8_lossy(&output.stderr));
-    let log = fs::read_to_string(log).unwrap_or_default();
-    for line in log.lines().take(200) {
-        println!("  {name}| {}", line.chars().take(400).collect::<String>());
-    }
-    limits
-}
-
-/// The first form of a sign-in with which the client gives its limits.
-fn working_form(core: &Core) -> Form {
-    let at_once = Duration::ZERO;
-    let forms = [
-        ("trial-recorded", Form::Recorded),
-        ("trial-scopes", Form::Scopes),
-        ("trial-account", Form::Account),
-    ];
-    let found = forms.map(|(name, form)| {
-        let limits = asks(core, name, form, true, at_once);
-        limits["five_hour"].is_object().then_some(form)
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let report = events.fold(Value::Null, |report, event| {
+        if event["type"] == "control_response" {
+            event["response"]["response"].clone()
+        } else if event["usage_report"].is_object() {
+            event["usage_report"].clone()
+        } else {
+            report
+        }
     });
-    // The core asks in neither of these ways. They say why the forms fail.
-    asks(core, "trial-traffic", Form::Account, false, at_once);
-    let held = Duration::from_secs(4);
-    asks(core, "trial-held", Form::Account, true, held);
-    let form = found.into_iter().flatten().next();
-    println!("FORM {form:?}");
-    form.expect("the client gives its limits with one of these sign-ins")
+    let seen = service.seen();
+    println!("RESULT {trial}: {}, at {since:?}", output.status);
+    println!("  switches   {switches:?}");
+    println!("  the client {}", report["rate_limits"]);
+    println!("  its costs  {}", report["session"]);
+    println!(
+        "  server     limits asked {}, a turn {}, all {seen:?}",
+        seen.iter().any(|path| path == "/api/oauth/usage"),
+        seen.iter().any(|path| path == "/v1/messages"),
+    );
+    println!("  kept then  {before}");
+    println!("  kept now   {}", state(home)[KEPT]);
+    let log = fs::read_to_string(log).unwrap_or_default();
+    let telling = log.lines().filter(|line| {
+        let line = line.to_lowercase();
+        ["utiliz", "usage", "essential", "[error]"]
+            .iter()
+            .any(|word| line.contains(word))
+    });
+    for line in telling.take(20) {
+        println!(
+            "  log        {}",
+            line.chars().take(300).collect::<String>()
+        );
+    }
+    if !output.status.success() {
+        println!("  said       {}", String::from_utf8_lossy(&output.stderr));
+    }
 }
 
-/// An account that the core made and that signs in with `word`.
-fn account(core: &mut Core, word: &str, form: Form) -> Value {
+/// A home whose client has kept an answer of the server, which a look without the switch leaves
+/// there, made older `by` that much.
+fn kept(core: &Core, trial: &str, by: TimeDelta) -> PathBuf {
+    let home = core.root.join(trial);
+    sign_in(&home, trial);
+    look(core, &format!("{trial}-first"), &home, &[], false);
+    println!("AGED {trial}: {} times by {by}", age(&home, by));
+    home
+}
+
+/// ADE-721: what the client says of its limits, and where it has it from.
+fn trials(core: &mut Core) {
+    let (none, minutes) = (TimeDelta::zero(), TimeDelta::seconds(90));
+    let (hours, days) = (TimeDelta::hours(2), TimeDelta::days(3));
+    for (trial, by, switches) in [
+        ("switch-fresh", none, &[SWITCH][..]),
+        ("switch-90s", minutes, &[SWITCH][..]),
+        ("switch-45m", TimeDelta::minutes(45), &[SWITCH][..]),
+        ("switch-2h", hours, &[SWITCH][..]),
+        ("switch-3d", days, &[SWITCH][..]),
+        ("open-fresh", none, &OPEN[..]),
+        ("open-90s", minutes, &OPEN[..]),
+        ("open-2h", hours, &OPEN[..]),
+        ("single-fresh", none, &SINGLE[..]),
+        ("single-90s", minutes, &SINGLE[..]),
+        ("single-3d", days, &SINGLE[..]),
+    ] {
+        let home = kept(core, trial, by);
+        look(core, trial, &home, switches, false);
+    }
+    // Nothing kept, as in an account that nobody has worked with.
+    let mut ways = vec![
+        ("none-switch".to_owned(), vec![SWITCH]),
+        ("none-open".to_owned(), vec![]),
+        ("none-single".to_owned(), SINGLE.to_vec()),
+    ];
+    ways.extend(SINGLE.map(|name| (format!("none-{name}"), vec![name])));
+    for (trial, switches) in &ways {
+        let home = core.root.join(trial);
+        sign_in(&home, trial);
+        look(core, trial, &home, switches, false);
+    }
+    let home = core.root.join("none-command");
+    sign_in(&home, "none-command");
+    look(core, "none-command", &home, &SINGLE, true);
+
+    // The core's own reading, and the time it writes beside it.
+    for (word, by) in [
+        ("core-none", None),
+        ("core-fresh", Some(none)),
+        ("core-2h", Some(hours)),
+        ("core-3d", Some(days)),
+    ] {
+        let (id, home) = create(core, word);
+        if let Some(by) = by {
+            look(core, &format!("{word}-first"), &home, &[], false);
+            println!("AGED {word}: {} times by {by}", age(&home, by));
+        }
+        // Far enough apart to tell the time of the answer from the time of the look.
+        thread::sleep(Duration::from_secs(3));
+        checked(core, &id);
+        let kept = state(&home)[KEPT].clone();
+        stand_in().seen();
+        let read = core.read("account.read_limits", json!({"account_id": id}));
+        println!("CORE {word}: read by {:?}", Utc::now());
+        println!("  the core   {}", read["reading"]);
+        println!("  server     {:?}", stand_in().seen());
+        println!("  kept then  {kept}");
+        println!("  kept now   {}", state(&home)[KEPT]);
+    }
+    println!("TRIALS OVER");
+}
+
+/// An account that the core made and that signs in with `word`: its id and its home.
+fn create(core: &mut Core, word: &str) -> (Value, PathBuf) {
     let args = json!({"client": "claude_code", "label": word, "kind": "subscription",
         "overage": "none"});
     let account = core.write("account.create", args)["account"].clone();
-    sign_in(
-        Path::new(account["home"]["path"].as_str().unwrap()),
-        word,
-        form,
-    );
+    let home = PathBuf::from(account["home"]["path"].as_str().unwrap());
+    sign_in(&home, word);
+    (account["id"].clone(), home)
+}
 
-    let args = json!({"account_id": account["id"]});
-    let checked = core.read("account.check_sign_in", args.clone())["account"].clone();
-    assert_eq!(checked["sign_in"]["state"], "signed_in", "{checked}");
-    assert_eq!(checked["sign_in"]["method"], "claude.ai", "{checked}");
-    let read = core.read("account.read_limits", args);
+fn checked(core: &mut Core, id: &Value) {
+    let args = json!({"account_id": id});
+    let account = core.read("account.check_sign_in", args)["account"].clone();
+    assert_eq!(account["sign_in"]["state"], "signed_in", "{account}");
+    assert_eq!(account["sign_in"]["method"], "claude.ai", "{account}");
+}
+
+/// An account whose limits the core has read. Until ADE-721 its probe says them only from the
+/// client's kept answer, so the client gets one first.
+fn account(core: &mut Core, word: &str) -> Value {
+    let (id, home) = create(core, word);
+    look(core, word, &home, &[], false);
+    checked(core, &id);
+    let read = core.read("account.read_limits", json!({"account_id": id}));
     if read["reading"]["verdict"] != "room" {
         println!("LIMITS {:#}", core.read("usage.limits", json!({})));
         panic!("{word}: the core has no reading with room: {read}");
     }
-    account["id"].clone()
+    id
 }
 
 #[test]
@@ -452,9 +594,9 @@ fn a_worker_at_its_limit_goes_on_with_the_second_account() {
     let vendor = std::env::var("ADE_CLAUDE").expect("ADE_CLAUDE is set by claude-real.yml");
     let service = stand_in();
     let mut core = Core::start("claude", Path::new(&vendor));
-    let form = working_form(&core);
-    let first = account(&mut core, "worker-first", form);
-    let second = account(&mut core, "worker-second", form);
+    trials(&mut core);
+    let first = account(&mut core, "worker-first");
+    let second = account(&mut core, "worker-second");
     let project = core.project("one");
     let allowed = [&first, &second].map(|id| json!({"account_id": id, "spend_cap": null}));
     let args = json!({"project_id": project, "auto_move": true, "allowed": allowed});
