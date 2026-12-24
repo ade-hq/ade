@@ -5671,6 +5671,16 @@ export const ru: typeof en = {
         "На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.",
       switchedShare: (to: string, from: string, share: string) =>
         `Переключил на ${to}: ${from} потратил ${share}\u00a0% на этом проекте`,
+      /** ADE-683: a new session that ADE opened by itself on another model. */
+      modelChanged: (from: string, to: string, reason?: string) =>
+        `Сменил модель с ${from} на ${to}${reason ? `: ${reason}` : ""}.`,
+      modelReasons: {
+        not_allowed: "новые сессии на прежней запрещены в настройках",
+        paused: "прежняя на паузе",
+        not_on_account: "на этом аккаунте прежней нет",
+        no_room: "для прежней не хватило лимита",
+        overloaded: "прежняя была перегружена",
+      },
       title: "План аккаунтов",
       template: "План для новых проектов",
       templateHint: "Новый проект получит копию этого плана.",

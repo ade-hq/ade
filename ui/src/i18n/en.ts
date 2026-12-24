@@ -5620,6 +5620,16 @@ export const en = {
         "Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.",
       switchedShare: (to: string, from: string, share: string) =>
         `Switched to ${to}: ${from} used ${share}% on this project`,
+      /** ADE-683: a new session that ADE opened by itself on another model. */
+      modelChanged: (from: string, to: string, reason?: string) =>
+        `Changed the model from ${from} to ${to}${reason ? `: ${reason}` : ""}.`,
+      modelReasons: {
+        not_allowed: "new sessions on the old one are off in settings",
+        paused: "the old one is paused",
+        not_on_account: "the old one is not on this account",
+        no_room: "too little limit was left for the old one",
+        overloaded: "the old one was overloaded",
+      },
       title: "Account plan",
       template: "Plan for new projects",
       templateHint: "New projects get a copy of this plan.",

@@ -867,13 +867,16 @@ export function RoleTabHeader(props: {
     }
     return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;
   };
-  const switchLine = () => {
+  const ownMoveFirst = () => {
     const current = ownMove();
-    return current &&
-      ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
-      ? moveLine()
-      : (accountPlan.outcome(clock()) ?? moveLine());
+    return (
+      !!current && ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
+    );
   };
+  const switchLine = () =>
+    ownMoveFirst() ? moveLine() : (accountPlan.outcome(clock()) ?? moveLine());
+  const modelLine = () =>
+    ownMoveFirst() ? undefined : accountPlan.otherModel();
   const target = (): RoleTarget => ({
     role_id: agent().role_id,
     expect_generation: props.terminal.generation,
@@ -2615,6 +2618,13 @@ export function RoleTabHeader(props: {
         />
       </Show>
       <Show when={switchLine()}>
+        {(line) => (
+          <p class="role-tab-notice" role="status">
+            {line()}
+          </p>
+        )}
+      </Show>
+      <Show when={modelLine()}>
         {(line) => (
           <p class="role-tab-notice" role="status">
             {line()}

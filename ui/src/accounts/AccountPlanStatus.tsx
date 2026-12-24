@@ -19,7 +19,7 @@ import type {
 } from "../ipc/wire.generated";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
-import { switchLine } from "./switch-line";
+import { modelLine, switchLine } from "./switch-line";
 import "./account-plan.css";
 
 const text = strings.accounts.plan;
@@ -489,6 +489,10 @@ export function useRoleAccountPlan(input: {
     const blocked = Boolean(input.terminal()?.account_move_blocked);
     return shown && switchLine(shown, name, now, blocked);
   };
+  const otherModel = () => {
+    const shown = preview.result();
+    return shown && modelLine(shown);
+  };
   return {
     mode,
     enabled,
@@ -496,5 +500,6 @@ export function useRoleAccountPlan(input: {
     preview,
     name,
     outcome,
+    otherModel,
   };
 }
