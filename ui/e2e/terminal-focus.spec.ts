@@ -937,10 +937,12 @@ test.describe("the keys under a question on a phone", () => {
       await expect(strip).toHaveCount(0);
       await expect(keys).toBeInViewport({ ratio: 1 });
       await frame("refused-several");
+      // Enter keeps to the half second after the answer as well.
+      await page.waitForTimeout(600);
       await keys.getByRole("button", { name: "Enter", exact: true }).tap();
+      await expect.poll(() => sent(page, works)).toBe("\r");
       await expect(line).toHaveText("");
       await expect(keys).toHaveCount(0);
-      expect(await sent(page, works)).toBe("\r");
 
       const colour: Common_AgentQuestion = {
         id: "permission:1:three",

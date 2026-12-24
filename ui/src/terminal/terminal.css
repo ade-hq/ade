@@ -319,6 +319,7 @@
 
 .terminal-answer-choices > button {
   flex: 1 1 auto;
+  justify-content: center;
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
@@ -330,6 +331,7 @@
 
 .terminal-answer[data-kind="question"] > .terminal-answer-choices > button {
   display: grid;
+  justify-content: start;
   gap: var(--space-1);
   text-align: start;
 }
