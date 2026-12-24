@@ -14,6 +14,8 @@ export type PairingLink = {
 export type SavedCore = {
   core: RemoteCore;
   paired: boolean;
+  /** The build this phone was last live with on that core. */
+  build?: string;
 };
 
 export class PhoneStorageError extends Error {}
@@ -84,17 +86,51 @@ export function readCore(): SavedCore | null {
     )
       return null;
     const core = coreFromLink(saved.endpoint, saved.relay);
-    return core ? { core, paired: saved.paired === true } : null;
+    if (!core) return null;
+    const build = "build" in saved ? saved.build : undefined;
+    return {
+      core,
+      paired: saved.paired === true,
+      ...(typeof build === "string" ? { build } : {}),
+    };
   } catch {
     return null;
   }
 }
 
-export function saveCore(core: RemoteCore, paired: boolean): void {
+export function saveCore(
+  core: RemoteCore,
+  paired: boolean,
+  build?: string,
+): void {
   try {
-    localStorage.setItem(targetStorage, JSON.stringify({ ...core, paired }));
+    localStorage.setItem(
+      targetStorage,
+      JSON.stringify({ ...core, paired, build }),
+    );
   } catch {
     throw new PhoneStorageError();
+  }
+}
+
+/** What is saved about `core`, if this phone is paired with it. */
+export function pairedWith(core: RemoteCore): SavedCore | null {
+  const saved = readCore();
+  return saved?.paired &&
+    saved.core.endpoint === core.endpoint &&
+    saved.core.relay === core.relay
+    ? saved
+    : null;
+}
+
+/** Keeps the build whose app the next opening starts with. */
+export function keepBuild(core: RemoteCore, build: string | undefined): void {
+  // Another tab may have paired this phone with another core meanwhile.
+  if (!pairedWith(core)) return;
+  try {
+    saveCore(core, true, build);
+  } catch {
+    // The next opening asks the core for its build first.
   }
 }
 

@@ -310,3 +310,111 @@ PhoneStream.prototype.receive_frame = async function (limit) {
     });
   });
 }
+
+test("an update of adehq while the phone is away: the new version opens by itself and the typed text stays (ADE-677)", async ({
+  page,
+  request,
+  browserName,
+}, info) => {
+  test.skip(browserName !== "chromium", "one browser goes through an update");
+  const before = "before-the-update";
+  const current = `/ui/${encodeURIComponent(fixture.build)}/`;
+  let updated = false;
+  // Until the update the core names another build, whose folder has the same
+  // files. The page notes what each of its connections sends.
+  await page.route(`**/ui/${before}/**`, async (route) => {
+    const url = route.request().url().replace(`/ui/${before}/`, current);
+    await route.fulfill({ response: await route.fetch({ url }) });
+  });
+  await page.route("**/ade_phone.js", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      body: `${await response.text()}
+const sendFrame = PhoneStream.prototype.send_frame;
+const receiveFrame = PhoneStream.prototype.receive_frame;
+const decoder = new TextDecoder();
+const connections = new Map();
+globalThis.phoneFrames = [];
+PhoneStream.prototype.send_frame = function (body, limit) {
+  if (!connections.has(this)) {
+    connections.set(this, []);
+    globalThis.phoneFrames.push(connections.get(this));
+  }
+  if (body[0] === 0) {
+    const frame = JSON.parse(decoder.decode(body.subarray(1)));
+    connections.get(this).push(frame.op ?? frame.t);
+  }
+  return sendFrame.call(this, body, limit);
+};
+PhoneStream.prototype.receive_frame = async function (limit) {
+  const body = await receiveFrame.call(this, limit);
+  if (${String(updated)} || body[0] !== 0) return body;
+  const frame = JSON.parse(decoder.decode(body.subarray(1)));
+  if (frame.t !== "welcome" || frame.principal.kind !== "phone") return body;
+  frame.core.build = ${JSON.stringify(before)};
+  const payload = new TextEncoder().encode(JSON.stringify(frame));
+  const renamed = new Uint8Array(payload.length + 1);
+  renamed.set(payload, 1);
+  return renamed;
+};`,
+    });
+  });
+  const sent = () =>
+    page.evaluate(() => Reflect.get(globalThis, "phoneFrames") as string[][]);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const offer = await request.post("/_phone-e2e/offer");
+  expect(offer.ok()).toBe(true);
+  const { link } = (await offer.json()) as { link: string };
+  try {
+    await page.goto(link);
+  } catch {
+    throw new Error("The test browser could not open the pairing offer");
+  }
+  await expect(
+    page
+      .locator("#projects .project-item")
+      .filter({ has: page.getByText(fixture.projectName, { exact: true }) }),
+  ).toBeVisible({ timeout: 20_000 });
+
+  const sockets: string[] = [];
+  page.on("websocket", (socket) => sockets.push(socket.url()));
+  await page.goto("/?new=name");
+  const title = page.getByRole("textbox", {
+    name: "Project name",
+    exact: true,
+  });
+  await title.fill("Typed before the update", { timeout: 20_000 });
+  expect(sockets.length, "a second load connects once").toBe(1);
+
+  // The phone throws the page away, adehq is updated, the person comes back.
+  updated = true;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**${current}app.js`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  const handover = page.waitForRequest(
+    (asked) => new URL(asked.url()).pathname === `${current}app.js`,
+  );
+  await page.reload({ waitUntil: "commit" });
+  await handover;
+  expect(await sent(), "the old version only said hello").toEqual([["hello"]]);
+  await expect(page.locator(".phone-pairing [role='status']")).toBeVisible();
+  await expect(title).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("update-waiting.png") });
+
+  release();
+  await expect(title).toHaveValue("Typed before the update", {
+    timeout: 20_000,
+  });
+  await page.screenshot({ path: info.outputPath("update-done.png") });
+  const frames = await sent();
+  expect(frames).toHaveLength(2);
+  expect(frames[0]).toEqual(["hello"]);
+  expect(sockets.length, "one connection of each version").toBe(3);
+});

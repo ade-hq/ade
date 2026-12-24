@@ -7,12 +7,37 @@ export function buildPath(build: string | undefined): string {
   return `/ui/${encodeURIComponent(id)}/`;
 }
 
-export async function loadPhoneApp(build: string | undefined) {
+type PhoneModule = typeof import("./app");
+
+/** What an app offers a page. Apps from before ADE-677 have no `openPhoneApp`. */
+export type PhoneVersion = Pick<PhoneModule, "mountPhoneApp"> &
+  Partial<Pick<PhoneModule, "openPhoneApp">>;
+
+export type PhoneApp = PhoneVersion & {
+  /** Until then the page may still turn out to need another build's app. */
+  applyStyle(): void;
+  removeStyle(): void;
+};
+
+export function phoneVersion(module: Partial<PhoneModule>): PhoneVersion {
+  const { phoneMountVersion, mountPhoneApp, openPhoneApp } = module;
+  if (phoneMountVersion !== 1 || typeof mountPhoneApp !== "function")
+    throw new PhoneBuildError();
+  return typeof openPhoneApp === "function"
+    ? { mountPhoneApp, openPhoneApp }
+    : { mountPhoneApp };
+}
+
+export async function loadPhoneApp(
+  build: string | undefined,
+): Promise<PhoneApp> {
   const path = buildPath(build);
   const script = `${path}app.js`;
   const css = document.createElement("link");
   css.rel = "stylesheet";
   css.href = `${path}app.css`;
+  // Loaded now, in force only once the app is shown.
+  css.media = "not all";
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const loaded = new Promise<void>((resolve, reject) => {
@@ -25,17 +50,18 @@ export async function loadPhoneApp(build: string | undefined) {
     document.head.append(css);
     const [module] = await Promise.race([
       Promise.all([
-        import(/* @vite-ignore */ script) as Promise<typeof import("./app")>,
+        import(/* @vite-ignore */ script) as Promise<Partial<PhoneModule>>,
         loaded,
       ]),
       deadline,
     ]);
-    if (
-      module.phoneMountVersion !== 1 ||
-      typeof module.mountPhoneApp !== "function"
-    )
-      throw new PhoneBuildError();
-    return { mount: module.mountPhoneApp, removeStyle: () => css.remove() };
+    return {
+      ...phoneVersion(module),
+      applyStyle: () => {
+        css.media = "all";
+      },
+      removeStyle: () => css.remove(),
+    };
   } catch {
     css.remove();
     throw new PhoneBuildError();
