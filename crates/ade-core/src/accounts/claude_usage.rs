@@ -389,7 +389,6 @@ enum Kind {
 struct ControlReport {
     session: ControlSession,
     /// Null when nobody is signed in. Without the field the answer is not recognised.
-    #[serde(deserialize_with = "Deserialize::deserialize")]
     subscription_type: Option<String>,
     rate_limits_available: bool,
     rate_limits: Option<ControlLimits>,
