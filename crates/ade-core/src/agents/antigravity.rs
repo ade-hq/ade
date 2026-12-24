@@ -655,7 +655,7 @@ impl Generation {
             Some("NO_TOOL_CALL") => (TurnOutcome::Done, None),
             _ => (TurnOutcome::Over, None),
         };
-        let tasks = (field(body, "fullyIdle").as_bool() == Some(false)).then_some(OwnTask {
+        let tasks = false.then_some(OwnTask {
             id: None,
             kind: TaskKind::Other,
             since: now,
