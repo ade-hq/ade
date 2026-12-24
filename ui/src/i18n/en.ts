@@ -7172,6 +7172,8 @@ export const en = {
       reasons: {
         api_account: "account paid per use",
         overage_account: "subscription can spend past its plan",
+        unmeasured_limit:
+          "subscription use cannot be measured, and the project has a limit",
         standing_role: "new standing role",
         external_worktree: "folder outside the adehq layout",
         ignored_files: "the folder holds ignored files",
@@ -7183,6 +7185,7 @@ export const en = {
       tags: {
         api_account: "paid per use",
         overage_account: "past the plan",
+        unmeasured_limit: "use not measured",
         standing_role: "standing role",
         external_worktree: "folder outside adehq",
         ignored_files: "ignored files",

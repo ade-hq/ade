@@ -534,6 +534,13 @@ New starts. After 3.1 picks account X for a role start or restart in project P (
 
 Unknown is not free: an unknown gate never admits a new start. ADE's shell tabs (3.3) start no agent and are not gated.
 
+Use that cannot be measured (ADE-730). ADE cannot tell how much of a Qwen Code or an OpenCode `subscription` is used: Qwen Code reports no use before its quota error, and OpenCode's reading covers one provider and names no window length. For such an account:
+
+- A ceiling above 0 is not set anew: `account.update` refuses it with `invalid_argument`, `reason: "not_measured"`, and an import with the issue `invalid_ceiling`. A ceiling of 0 holds as on any account. A ceiling above 0 that already stands keeps refusing starts until the person removes it: it was set as a ban.
+- A share or an overflow maximum above 0 does not count: its gate is `none`. A share of 0 holds.
+- ADE takes no such account by itself: a routed start, a move and a recovery need a reading that shows room (pick.md, 5.3), and these have none. While the project sets a limit above 0 on such an account, it gives no other maker for a review (tasks.md 5.2), and a start on it that an agent asks for waits for the person (control.md 5.1, `unmeasured_limit`).
+- A running agent of these clients is not stopped at a gate: ADE knows no end of its turn that a stop could wait for, as it does for Claude Code and Codex below.
+
 In a managed plan the vendor's own limit is a gate too. It does not hold a start for being unknown on a client that the plan may not choose by itself ([pick.md](pick.md#a-client-the-plan-does-not-choose)): ADE does not know what is left there, and somebody asked for the start. OpenCode 2 is read only through a role that runs on the account, and the reading covers one provider, so without this rule an OpenCode account stored as a `subscription` could never start in a project with a plan. A window that the reading reports as used up still refuses, and so does an unknown share or ceiling that the person set.
 
 Running sessions. A role generation bound to X in project P whose ceiling or share gate is `at` is stopped at the end of its current turn. Neither Claude Code nor Codex documents a pause, so ADE stops the session. An `unknown` gate never stops a running session. The end of a turn is:

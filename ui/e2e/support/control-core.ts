@@ -434,6 +434,26 @@ export function eachReason(): Record<
         replaces: { created_at: ago(6 * 24 * 60), open_tasks: 2 },
       },
     }),
+    unmeasured_limit: approval(40, {
+      requester: leadAsks,
+      op: "agent.start",
+      reasons: ["unmeasured_limit"],
+      subject: {
+        terms: {
+          set: "worker",
+          client: "qwen_code",
+          // Not in the list above, so the card's terms are not compared with a Claude account.
+          account_id: "01a254bc-f780-7004-8004-5eed0000000e",
+          account_kind: "subscription",
+          overage: "none",
+          model: null,
+          effort: null,
+        },
+        role_key: "dev-4",
+        role_title: "Разработчик 4",
+        account_label: "Qwen Code",
+      },
+    }),
   };
 }
 

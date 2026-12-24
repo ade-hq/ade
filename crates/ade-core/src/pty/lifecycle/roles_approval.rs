@@ -143,9 +143,9 @@ impl LaunchApproval {
             subject.terms.account_id = Some(id);
             subject.terms.account_kind = Some(account.account.kind);
             subject.terms.overage = Some(account.account.overage);
-            if let Some(reason) = consent::launch_reason(store, &role.project_id, &account)? {
-                terms.reasons.push(reason);
-            }
+            terms
+                .reasons
+                .extend(consent::launch_reasons(store, &role.project_id, &account)?);
         }
         Ok(terms)
     }

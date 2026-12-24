@@ -471,10 +471,13 @@ impl<'a> Accounts<'a> {
         {
             return Ok(Some("hold_requires_zero_or_skip"));
         }
-        if choice
-            .ceiling
-            .is_some_and(|cap| cap > 100 || view.kind != Some(AccountKind::Subscription))
-        {
+        // A ceiling that can never be measured is not set anew (accounts.md 4.4); 0 pauses.
+        let measured = client.definition().capabilities.use_measured;
+        if choice.ceiling.is_some_and(|cap| {
+            cap > 100
+                || view.kind != Some(AccountKind::Subscription)
+                || (!measured && cap > 0 && view.current_ceiling != Some(cap))
+        }) {
             return Ok(Some("invalid_ceiling"));
         }
         let mut record = if let Some(row) = existing {

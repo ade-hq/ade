@@ -7842,6 +7842,7 @@ export type Common_ControlRequester =
 export type Common_ControlApprovalReason =
   | "api_account"
   | "overage_account"
+  | "unmeasured_limit"
   | "standing_role"
   | "external_worktree"
   | "ignored_files"

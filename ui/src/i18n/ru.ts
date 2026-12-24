@@ -7213,6 +7213,8 @@ export const ru: typeof en = {
       reasons: {
         api_account: "аккаунт с оплатой за использование",
         overage_account: "подписка может тратить сверх плана",
+        unmeasured_limit:
+          "расход подписки не измерить, а у проекта стоит предел",
         standing_role: "новая постоянная роль",
         external_worktree: "папка вне раскладки adehq",
         ignored_files: "в папке есть игнорируемые файлы",
@@ -7224,6 +7226,7 @@ export const ru: typeof en = {
       tags: {
         api_account: "оплата за использование",
         overage_account: "сверх плана",
+        unmeasured_limit: "расход не измерить",
         standing_role: "постоянная роль",
         external_worktree: "папка вне adehq",
         ignored_files: "игнорируемые файлы",

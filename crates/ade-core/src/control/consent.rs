@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::ipc::{Fault, error, internal, not_found};
 use crate::{
+    accounts::gate,
     store::Store,
     supervisor::{Service, now},
     wire::{
@@ -87,23 +88,36 @@ fn invalid_account(reason: &str) -> Error<ErrorCode> {
 /// The current account kind and policy decide whether the owner must be asked. ADE does not
 /// know the cost of a client that the plan may not choose by itself or what is left, whatever kind
 /// its account was stored with.
-pub(crate) fn launch_reason(
+pub(crate) fn launch_reasons(
     store: &Store,
     project: &str,
     account: &crate::store::AccountRecord,
-) -> Result<Option<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
+) -> Result<Vec<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
     use crate::wire::{accounts::AccountOverage, control::ControlApprovalReason};
     let client = account.account.client.definition();
     if account.account.kind != AccountKind::Subscription || !client.capabilities.plan_may_choose {
-        return Ok(Some(ControlApprovalReason::ApiAccount));
+        return Ok(vec![ControlApprovalReason::ApiAccount]);
     }
-    if account.account.overage == AccountOverage::None {
-        return Ok(None);
+    let mut reasons = Vec::new();
+    if account.account.overage != AccountOverage::None {
+        let allowed = store
+            .control_consents(project)
+            .map_err(|_| internal())?
+            .iter()
+            .any(|consent| consent.account_id == account.account.id && consent.in_force);
+        if !allowed {
+            reasons.push(ControlApprovalReason::OverageAccount);
+        }
     }
-    let allowed = store
-        .control_consents(project)
-        .map_err(|_| internal())?
-        .iter()
-        .any(|consent| consent.account_id == account.account.id && consent.in_force);
-    Ok((!allowed).then_some(ControlApprovalReason::OverageAccount))
+    // A limit of the project does not hold a start on an account whose use cannot be measured, so
+    // the person is asked before an agent's start (accounts.md 4.4). Both reasons stand on one
+    // card: the consent to overage takes one away and leaves the other as the person saw it.
+    if gate::unmeasured(&account.account)
+        && gate::project_limit(store, account, project)
+            .map_err(|_| internal())?
+            .is_some()
+    {
+        reasons.push(ControlApprovalReason::UnmeasuredLimit);
+    }
+    Ok(reasons)
 }

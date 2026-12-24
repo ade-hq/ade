@@ -501,6 +501,7 @@ const why: Record<string, string> = {
   ignored_files: "В папке есть игнорируемые файлы",
   cli_write: "Запрос из командной строки без сессии",
   cli_session: "Доступ из командной строки на неделю",
+  unmeasured_limit: "расход подписки не измерить, а у проекта стоит предел",
 };
 
 /** The same reasons, short, as the closed row names them. */
@@ -512,16 +513,18 @@ const tags: Record<string, string> = {
   ignored_files: "игнорируемые файлы",
   cli_write: "без сессии",
   cli_session: "сессия на неделю",
+  unmeasured_limit: "расход не измерить",
 };
 
 type ApprovalReason = keyof ReturnType<typeof eachReason>;
 
-// A single pass over all seven rows can exhaust the test budget on slow runners.
+// A single pass over all eight rows can exhaust the test budget on slow runners.
 const reasonGroups = {
   "account and role approvals": [
     "overage_account",
     "api_account",
     "standing_role",
+    "unmeasured_limit",
   ],
   "worktree and command-line approvals": [
     "external_worktree",
@@ -611,9 +614,9 @@ for (const width of widths) {
         approvals: Object.values(approvals),
       });
       const card = waitingCard(page);
-      await expect(card.locator(".count").first()).toHaveText("7");
-      await card.getByRole("button", { name: "Показать все (7)" }).click();
-      await expect(card.locator(".approval-row")).toHaveCount(7);
+      await expect(card.locator(".count").first()).toHaveText("8");
+      await card.getByRole("button", { name: "Показать все (8)" }).click();
+      await expect(card.locator(".approval-row")).toHaveCount(8);
       for (const reason of reasons) {
         const { id } = approvals[reason];
         const item = approvalItem(card, id);
