@@ -97,7 +97,7 @@ fn ended(stored: &AccountSignIn, refused: bool, at: i64) -> AccountSignIn {
 /// A lost sign-in stays lost until a new one: after the refusal the client says no more than that
 /// nobody is signed in.
 pub(super) fn still_lost(stored: &AccountSignIn, told: AccountSignIn) -> AccountSignIn {
-    if stored.state == SignInState::Expired && told.state == SignInState::SignedOut {
+    if stored.state == SignInState::Unknown && told.state == SignInState::SignedOut {
         AccountSignIn {
             state: SignInState::Expired,
             ..told

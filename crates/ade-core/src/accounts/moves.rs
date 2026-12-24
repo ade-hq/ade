@@ -259,10 +259,7 @@ impl Service {
         if view.home.state != HomeState::Ok {
             return Err(skipped(id, MoveSkipReason::Home));
         }
-        if matches!(
-            view.sign_in.state,
-            SignInState::SignedOut | SignInState::Expired
-        ) {
+        if matches!(view.sign_in.state, SignInState::SignedOut) {
             return Err(skipped(id, MoveSkipReason::SignedOut));
         }
         // 2. A departure holds until its window resets. One without an end

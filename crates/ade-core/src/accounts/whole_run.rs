@@ -22,7 +22,7 @@ use super::probe::STOP_GRACE;
 
 /// Claude Code gives a renewal up after 30 s and may try once more. A client that runs longer than
 /// both is told in the trace, and goes on.
-const ENDLESS: Duration = Duration::from_secs(90);
+const ENDLESS: Duration = Duration::from_secs(1);
 /// How long the rest of the output may take after the client's end.
 const OUTPUT_END: Duration = Duration::from_secs(2);
 
@@ -200,6 +200,7 @@ fn to_its_end(
                 told = true;
                 let marker = "account.client_does_not_end";
                 trace.emit("ade-core", None, Stage::Core(marker));
+                let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
             }
             Ok(None) => {}
             // Only its end frees the folder, so the question is asked again.

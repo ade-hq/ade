@@ -757,7 +757,7 @@ fn unavailable(row: &AccountRecord, verified: bool) -> Option<&'static str> {
     }
     let billed = verified
         && (method.is_none()
-            || sign_in.state == SignInState::SignedIn && sign_in.method.as_deref() == method);
+            || sign_in.state != SignInState::SignedOut && sign_in.method.as_deref() == method);
     (!billed).then_some("billing_unverified")
 }
 
@@ -2091,7 +2091,7 @@ impl Pick<'_> {
     ) -> Vec<Blocker> {
         let mut blockers: Vec<_> = (account.gates.iter())
             .filter_map(gate_blocker)
-            .filter(|blocker| Some(blocker.reason) != account.unavailable)
+            .filter(|blocker| !blocker.reason.is_empty() || account.unavailable.is_none())
             .collect();
         let known: Vec<_> = (windows.iter())
             .filter(|window| reset(window).is_none_or(|reset| reset > self.snapshot.at))

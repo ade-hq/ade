@@ -1289,7 +1289,6 @@ pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
         (HomeState::Missing | HomeState::NotADirectory, _) => Some("home_missing"),
         _ if account.home.changed => Some("home_changed"),
         (_, SignInState::SignedOut) => Some("signed_out"),
-        (_, SignInState::Expired) => Some("expired"),
         _ => None,
     }
 }
