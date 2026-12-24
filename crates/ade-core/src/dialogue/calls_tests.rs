@@ -206,7 +206,7 @@ fn a_new_session_is_read_from_its_beginning_and_a_resumed_one_from_where_it_was(
 
     let folder = tempfile::tempdir().unwrap();
     let id = "10000000-0000-4000-8000-000000000001";
-    let path = folder.path().join("sessions").join(format!("{id}.jsonl"));
+    let path = folder.path().join(format!("sessions/rollout-{id}.jsonl"));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let meta = json!({"type": "session_meta", "payload": {"id": id}}).to_string() + "\n";
     fs::write(&path, &meta).unwrap();
@@ -234,8 +234,9 @@ fn a_new_session_is_read_from_its_beginning_and_a_resumed_one_from_where_it_was(
         assert_eq!(watch.grown(&state, 250), Some(2 * old));
         let next = watch.unread().unwrap();
         assert_eq!(next.from, old);
-        // Another place was read meanwhile, so this one stays unread.
-        watch.read(&first, 0, false);
+        // What was read is another place, so this one stays unread.
+        let other = Place { from: 1, ..first };
+        watch.read(&other, 0, false);
         assert_eq!(watch.unread(), Some(next));
         fs::write(&path, &meta).unwrap();
     }

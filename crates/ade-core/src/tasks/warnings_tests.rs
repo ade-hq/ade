@@ -143,6 +143,38 @@ fn a_refusal_is_told_once_and_not_to_a_later_assignment() {
     assert_eq!(registry.standing("work"), Some(warning(kind)));
 }
 
+#[test]
+fn refusals_before_the_task_are_told_only_when_they_go_on_inside_it() {
+    let registry = Registry::default();
+    let since_the_task = || {
+        let case = registry.refusals(TAB, "work", 10)?;
+        Some((case.op, case.count, case.since))
+    };
+    for at in 1..=3 {
+        refuse(&registry, "agent.start", at);
+        refuse(&registry, "agent.stop", at);
+    }
+    assert_eq!(since_the_task(), None, "a task that starts tells nothing");
+    refuse(&registry, "agent.stop", 11);
+    assert_eq!(since_the_task(), Some(("agent.stop".into(), 4, 1)));
+    let told = registry.refusals(TAB, "work", 10).unwrap().case();
+    let kind = TaskWorkerWarningKind::Refusals;
+    registry.told(TAB, ("task", "work"), told, warning(kind));
+
+    registry.request(TAB, "mail.send", true, Ok(()), 12);
+    refuse(&registry, "agent.start", 13);
+    refuse(&registry, "agent.start", 14);
+    assert_eq!(since_the_task(), None, "two are no row");
+    refuse(&registry, "agent.start", 15);
+    assert_eq!(since_the_task(), Some(("agent.start".into(), 3, 13)));
+
+    // Once in the generation: the next task hears nothing of what was told.
+    for at in 21..=23 {
+        refuse(&registry, "agent.stop", at);
+    }
+    assert_eq!(registry.refusals(TAB, "next", 20), None);
+}
+
 /// The same call `times`, one in each millisecond from `from`.
 fn call(registry: &Registry, input: u8, times: u64, from: Millis) {
     let calls = (from..).take(times as usize).map(|at| {
@@ -176,7 +208,7 @@ fn twenty_equal_calls_in_one_turn_are_a_case_also_with_others_between() {
     assert_eq!(repeated(&registry), Some((20, 1)));
     // One notice for the turn: the other call belongs to the same loop.
     call(&registry, 2, 5, 60);
-    assert_eq!(repeated(&registry), Some((20, 1)));
+    assert_eq!(repeated(&registry), Some((24, 1)));
 }
 
 #[test]
@@ -218,6 +250,21 @@ fn a_loop_is_told_once_in_its_turn_and_stands_until_the_turn_ends() {
     // The next turn is a case of its own.
     call(&registry, 1, REPEATED, 80);
     assert!(registry.repeats(TAB, "work", 10).is_some());
+}
+
+/// An agent takes its task in the middle of a turn, with `ade event wait`.
+#[test]
+fn a_loop_before_the_task_is_told_only_when_it_goes_on_inside_it() {
+    let registry = Registry::default();
+    let kind = TaskWorkerWarningKind::Repeating;
+    call(&registry, 1, REPEATED, 1);
+    assert_eq!(registry.repeats(TAB, "work", 30), None);
+    call(&registry, 1, 1, 31);
+    let case = registry.repeats(TAB, "work", 30).unwrap();
+    assert_eq!((case.count, case.since), (REPEATED + 1, 1));
+    registry.told(TAB, ("task", "work"), case.case(), warning(kind));
+    call(&registry, 1, 1, 41);
+    assert_eq!(registry.repeats(TAB, "next", 40), None);
 }
 
 #[test]

@@ -86,8 +86,8 @@ struct Calls {
     reached: Option<Repeats>,
 }
 
-/// One case of `repeating`, as it was when it reached its bound. A turn has one at most, whatever
-/// else it repeats.
+/// One case of `repeating`, as it was at the last call over its bound before somebody was told. A
+/// turn has one at most, whatever else it repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Repeats {
     turn: u64,
@@ -113,17 +113,17 @@ impl Calls {
         }
     }
 
-    fn step(&mut self, step: Step) {
+    fn step(&mut self, step: Step, untold: bool) {
         match step {
             Step::Turn => self.turn_over(),
             Step::Result(id) => {
                 self.running.remove(&id);
             }
-            Step::Call(call) => self.made(call),
+            Step::Call(call) => self.made(call, untold),
         }
     }
 
-    fn made(&mut self, call: Call) {
+    fn made(&mut self, call: Call, untold: bool) {
         if let Some(id) = call.id.filter(|_| call.command) {
             self.running.insert(id, call.at);
         }
@@ -132,7 +132,7 @@ impl Calls {
         };
         let (count, since) = self.made.entry(digest).or_insert((0, call.at));
         *count += 1;
-        if *count >= REPEATED && self.reached.is_none() {
+        if *count >= REPEATED && untold {
             self.reached = Some(Repeats {
                 turn: self.turn,
                 count: *count,
@@ -155,7 +155,7 @@ struct Refused {
     reached: Option<Refusals>,
 }
 
-/// One case of `refusals`, as it was when it reached its bound.
+/// One case of `refusals`, as it was at the last refusal over its bound before somebody was told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Refusals {
     pub(crate) op: String,
@@ -227,7 +227,7 @@ impl Registry {
             }
             tab.life = tab.life.max(Some(at));
             if let Some(step) = calls::reported(report, at) {
-                tab.calls.step(step);
+                tab.step(step);
             }
         });
     }
@@ -236,7 +236,7 @@ impl Registry {
     pub(crate) fn recorded(&self, (terminal, generation): (&str, u64), steps: Vec<Step>) {
         self.tab(terminal, generation, |tab| {
             for step in steps {
-                tab.calls.step(step);
+                tab.step(step);
             }
         });
     }
@@ -411,6 +411,17 @@ impl Registry {
 }
 
 impl Tab {
+    /// Nobody was told of the case in this generation. Until then each further one over the bound
+    /// renews it: it can have reached its bound before the task was given out.
+    fn untold(&self, case: &Case) -> bool {
+        self.told.iter().all(|told| told.case != *case)
+    }
+
+    fn step(&mut self, step: Step) {
+        let untold = self.untold(&Case::Repeating(self.calls.turn));
+        self.calls.step(step, untold);
+    }
+
     fn said(&self, assignment: &str, case: &Case) -> Option<usize> {
         self.told
             .iter()
@@ -429,6 +440,7 @@ impl Tab {
     }
 
     fn refuse(&mut self, op: &str, reason: &str, at: Millis) {
+        let untold = self.untold(&Case::Refusals(op.into(), reason.into()));
         let known = self
             .refused
             .iter()
@@ -452,7 +464,7 @@ impl Tab {
         one.row += 1;
         one.all += 1;
         let in_a_row = one.row >= REFUSED_IN_A_ROW;
-        if one.reached.is_none() && (in_a_row || one.all >= REFUSED_IN_ALL) {
+        if untold && (in_a_row || one.all >= REFUSED_IN_ALL) {
             one.reached = Some(Refusals {
                 op: op.into(),
                 reason: reason.into(),
