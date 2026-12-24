@@ -1,14 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ClosedHere,
+  CoreBye,
   CoreClient,
   prepareOperation,
   RequestLost,
 } from "./client";
-import { bridgeCarrier } from "./carriers";
+import { bridgeCarrier, type CarrierHandlers } from "./carriers";
 import { CoreHarness } from "./fake/harness";
 import { fixtureTerminalId, fixtureWelcome } from "./fake/core";
-import { base64, utf8 } from "./wire";
+import { base64, utf8, type ClientFrame, type ServerFrame } from "./wire";
 
 describe("IPC requests", () => {
   it("reuses the original UUIDv7 and argument values after an ambiguous disconnect", async () => {
@@ -156,5 +157,88 @@ describe("IPC requests", () => {
     expect(sent).toHaveLength(3);
     expect(JSON.parse(sent[2] ?? "")).toMatchObject({ args: { seq: 20 } });
     client.close();
+  });
+
+  /** A connection whose hello went out with `ask` behind it, not answered yet. */
+  async function early(ask: (client: CoreClient) => void) {
+    const sent: ClientFrame[] = [];
+    let handlers: CarrierHandlers | undefined;
+    const welcomed: string[] = [];
+    const connected = CoreClient.connect(
+      {
+        open: async (opened) => {
+          handlers = opened;
+        },
+        send: async (text) => {
+          sent.push(JSON.parse(text) as ClientFrame);
+        },
+        close: () => {},
+      },
+      undefined,
+      {
+        after: fixtureWelcome,
+        ask,
+        welcomed: ({ core }) => welcomed.push(core.instance_id),
+      },
+    );
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+    const frame = (value: ServerFrame) =>
+      handlers?.frame(JSON.stringify(value));
+    return { sent, welcomed, connected, frame };
+  }
+
+  it("sends only reads behind its hello, and takes their answers after the welcome", async () => {
+    const asked: Promise<unknown>[] = [];
+    const args = { terminal_id: fixtureTerminalId, grace_ms: 3000 };
+    const { sent, welcomed, connected, frame } = await early((client) => {
+      asked.push(
+        client.request("core.status", {}),
+        client.request("settings.set", {
+          id: "new_roles_permission",
+          value: "default",
+        }),
+        prepareOperation("terminal.close", args).attempt(client),
+      );
+    });
+    const outcomes = Promise.allSettled(asked);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent).toMatchObject([
+      { t: "hello" },
+      { t: "req", id: 0, op: "core.status" },
+    ]);
+    expect(welcomed).toEqual([]);
+    frame(fixtureWelcome);
+    expect(welcomed).toEqual([fixtureWelcome.core.instance_id]);
+    frame({ t: "res", id: 0, ev: 1, ok: true, result: { answered: true } });
+    const client = await connected;
+    const [status, setting, close] = await outcomes;
+    expect(status).toEqual({ status: "fulfilled", value: { answered: true } });
+    for (const refused of [setting, close])
+      expect(refused).toMatchObject({
+        status: "rejected",
+        reason: { message: expect.stringContaining("welcome") },
+      });
+    expect(sent).toHaveLength(2);
+    client.close();
+  });
+
+  it("answers nothing behind a hello that the core refuses", async () => {
+    const asked: Promise<unknown>[] = [];
+    const { connected, welcomed, frame } = await early((client) => {
+      asked.push(client.request("core.status", {}));
+    });
+    const outcomes = Promise.allSettled([connected, ...asked]);
+    frame({
+      t: "bye",
+      code: "unauthenticated",
+      message: "This phone is not paired",
+      reconnect_after_ms: null,
+      details: {},
+    });
+    for (const outcome of await outcomes)
+      expect(outcome.status === "rejected" && outcome.reason).toBeInstanceOf(
+        CoreBye,
+      );
+    expect(welcomed).toEqual([]);
   });
 });

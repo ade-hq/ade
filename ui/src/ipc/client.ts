@@ -58,6 +58,25 @@ export class RequestLost extends Error {
   }
 }
 
+/** What may go out before the `welcome`: reads, and nothing a press asks for. */
+const EARLY: ReadonlySet<Operation> = new Set<Operation>([
+  "core.status",
+  "events.subscribe",
+  "account.plan.get",
+  "account.plan.preview",
+  "account.resolve",
+]);
+
+/** A return to a core that is known: its first reads go out behind the hello. */
+export interface EarlyReads {
+  /** The welcome before this one; it stands until the new one is here. */
+  after: Wire["welcome"];
+  /** The hello is on its way. */
+  ask: (client: CoreClient) => void;
+  /** Called with the welcome, before any answer behind it is read. */
+  welcomed: (welcome: Wire["welcome"]) => void;
+}
+
 /** How long the core may take from an open connection to its `welcome`. */
 const WELCOME_BOUND_MS = 15_000;
 
@@ -137,6 +156,7 @@ export class CoreClient {
     reject: (error: Error) => void;
   };
   private negotiated?: Wire["welcome"];
+  private early?: EarlyReads;
   private failure?: Error;
   private sends = Promise.resolve();
   private nextId = 0;
@@ -162,8 +182,10 @@ export class CoreClient {
   static async connect(
     carrier: Carrier,
     auth?: Wire["hello"]["auth"],
+    early?: EarlyReads,
   ): Promise<CoreClient> {
     const client = new CoreClient(carrier);
+    client.early = early;
     const signal = deferred<Wire["welcome"]>();
     client.handshake = signal;
     const hello: Wire["hello"] = {
@@ -209,7 +231,9 @@ export class CoreClient {
           clearTimeout(timeout);
           timeout = bound("Core welcome timed out", WELCOME_BOUND_MS);
         }
-        return client.send(hello);
+        const sent = client.send(hello);
+        if (!client.failure) early?.ask(client);
+        return sent;
       })
       .catch((error: unknown) => client.fail(asError(error)));
     try {
@@ -221,8 +245,9 @@ export class CoreClient {
   }
 
   get welcome(): Wire["welcome"] {
-    if (!this.negotiated) throw new Error("Core has not negotiated a session");
-    return this.negotiated;
+    const welcome = this.negotiated ?? this.early?.after;
+    if (!welcome) throw new Error("Core has not negotiated a session");
+    return welcome;
   }
 
   onEvent(listener: Listener<EventFrame>) {
@@ -276,6 +301,10 @@ export class CoreClient {
     accept?: Listener<Result<K>>,
   ): Promise<Result<K>> {
     if (this.failure) return Promise.reject(unanswered(this.failure, false));
+    if (!this.negotiated && (opId !== undefined || !EARLY.has(op)))
+      return Promise.reject(
+        new Error(`${op} has to wait for the core's welcome`),
+      );
     if (this.pending.size >= this.welcome.limits.max_inflight)
       return Promise.reject(new Error("Core request limit reached"));
     const id = this.nextId;
@@ -359,6 +388,7 @@ export class CoreClient {
         if (frame.t !== "welcome") throw new Error("Core frame before welcome");
         this.carrier.setFrameLimit?.(frame.limits.max_frame_bytes);
         this.negotiated = frame;
+        this.early?.welcomed(frame);
         this.handshake?.resolve(frame);
         this.handshake = undefined;
       } else if (frame.t === "res") {

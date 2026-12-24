@@ -1,9 +1,11 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../ipc/carriers";
-import { CoreClient, CoreError } from "../ipc/client";
+import type { CarrierHandlers } from "../ipc/carriers";
+import { CoreClient, CoreError, type EarlyReads } from "../ipc/client";
 import { CoreHarness, type Request } from "../ipc/fake/harness";
 import { fixtureWelcome } from "../ipc/fake/core";
+import type { ClientFrame, ServerFrame } from "../ipc/wire";
 import type {
   Common_AdapterRole,
   Common_Project,
@@ -981,20 +983,23 @@ describe("a return to the same core asks for everything at once (ADE-661)", () =
     await vi.advanceTimersByTimeAsync(ms);
     flush();
   };
-  const ops = (core: CoreHarness) => core.requests.map(({ op }) => op);
-  function last(core: CoreHarness, op: string): Request {
+  type Core = Pick<CoreHarness, "requests" | "reply" | "refuse">;
+  const ops = (core: Core) => core.requests.map(({ op }) => op);
+  function last(core: Core, op: string): Request {
     const request = core.requests.filter((item) => item.op === op).at(-1);
     if (!request) throw new Error(`No ${op} request`);
     return request;
   }
-  const refused = (code: "store_unavailable" | "not_ready") => ({
+  const refused = (
+    code: "store_unavailable" | "not_ready" | "cursor_expired",
+  ) => ({
     code,
     message: "not now",
     details: {},
     retryable: false,
     admitted: false,
   });
-  const accept = (core: CoreHarness) =>
+  const accept = (core: Core) =>
     core.reply(
       last(core, "events.subscribe"),
       { sub: 1, cursor: { epoch, ev: 5 } },
@@ -1009,18 +1014,55 @@ describe("a return to the same core asks for everything at once (ADE-661)", () =
     return seen;
   }
 
+  /** A core that has not answered the hello; `frame` is what it says. */
+  function silent() {
+    let handlers: CarrierHandlers | undefined;
+    const requests: Request[] = [];
+    const frame = (value: ServerFrame) =>
+      handlers?.frame(JSON.stringify(value));
+    return {
+      requests,
+      frame,
+      reply: (request: Request, result: object, ev = 0) =>
+        frame({ t: "res", id: request.id, ev, ok: true, result }),
+      refuse: (request: Request, error: ReturnType<typeof refused>, ev = 0) =>
+        frame({ t: "res", id: request.id, ev, ok: false, error }),
+      connect: (early?: EarlyReads) =>
+        CoreClient.connect(
+          {
+            open: async (opened) => {
+              handlers = opened;
+            },
+            close: () => {
+              handlers = undefined;
+            },
+            send: async (text) => {
+              const sent = JSON.parse(text) as ClientFrame;
+              if (sent.t === "req") requests.push(sent);
+            },
+          },
+          undefined,
+          early,
+        ),
+    };
+  }
+
   /**
    * A page that knows its plan is `mode`, back on its next connection: it has
-   * asked again, and `next` has answered nothing yet.
+   * asked again, and `next`, or `core` instead, has answered nothing yet.
    */
-  async function returned(mode: "managed" | "legacy") {
+  async function returned(
+    mode: "managed" | "legacy",
+    core?: ReturnType<typeof silent>,
+  ) {
     vi.useFakeTimers();
     const first = new CoreHarness();
     serve(first);
     const next = new CoreHarness();
-    let core = first;
+    let connect: (early?: EarlyReads) => Promise<CoreClient> = () =>
+      first.connect(welcome);
     const source = createCoreSource({
-      connect: () => core.connect(welcome),
+      connect: (early) => connect(early),
       listRepositories: async () => [],
     });
     source.start();
@@ -1043,7 +1085,7 @@ describe("a return to the same core asks for everything at once (ADE-661)", () =
     await passed(0);
     first.reply(last(first, "account.plan.get"), { mode });
     await passed(0);
-    core = next;
+    connect = core ? core.connect : () => next.connect(welcome);
     before.close();
     source.core.retry();
     await passed(0);
@@ -1194,4 +1236,108 @@ describe("a return to the same core asks for everything at once (ADE-661)", () =
       }
     },
   );
+
+  it("asks behind the hello where the connection can, before the core has said anything", async () => {
+    const core = silent();
+    const { source, before, from, seen } = await returned("managed", core);
+    try {
+      expect(ops(core)).toEqual(asked);
+      expect(source.core.terminalClient()).toBe(before);
+      core.frame(welcome);
+      core.reply(last(core, "core.status"), status("ready"));
+      accept(core);
+      core.reply(last(core, "account.plan.get"), { mode: "managed" });
+      core.reply(last(core, "account.plan.preview"), planned);
+      await passed(0);
+      expect(source.core.connection()).toEqual({ state: "live" });
+      expect(source.core.terminalClient()).toBe(from);
+      expect(seen).toEqual({ answer: { preview: planned } });
+      expect(ops(core).filter((op) => asked.includes(op))).toEqual(asked);
+    } finally {
+      source.stop();
+    }
+  });
+
+  it("drops what it asked behind the hello when another core answers it", async () => {
+    const core = silent();
+    const { source, seen } = await returned("managed", core);
+    const instance_id = "01a254bc-f780-7000-8000-00000000000b";
+    try {
+      const early = last(core, "events.subscribe");
+      core.frame({ ...welcome, core: { ...welcome.core, instance_id } });
+      core.refuse(early, refused("cursor_expired"));
+      core.reply(last(core, "account.plan.get"), { mode: "managed" });
+      core.reply(last(core, "account.plan.preview"), planned);
+      await passed(0);
+      expect(notConnected(seen.error)).toBe(true);
+      expect(source.core.terminalClient()).toBeUndefined();
+      expect(ops(core)).toEqual([...asked, "core.status"]);
+      core.reply(last(core, "core.status"), status("ready"));
+      await passed(0);
+      expect(ops(core)).toEqual([...asked, "core.status", "events.subscribe"]);
+      expect(last(core, "events.subscribe").args).toMatchObject({
+        snapshot: true,
+      });
+      core.reply(last(core, "events.subscribe"), {
+        sub: 1,
+        cursor: { epoch: instance_id, ev: 1 },
+        snapshot: { projects: [beta], worktrees: [], operations: [] },
+      });
+      await passed(0);
+      expect(source.core.connection()).toEqual({ state: "live" });
+      expect(source.core.cachedProjects()?.map(({ name }) => name)).toEqual([
+        "beta",
+      ]);
+    } finally {
+      source.stop();
+    }
+  });
+
+  it("asks once more behind the welcome when the same core offers other features", async () => {
+    const core = silent();
+    const { source, seen } = await returned("managed", core);
+    try {
+      const early = last(core, "events.subscribe");
+      core.frame({ ...welcome, features: ["accounts"] });
+      core.reply(early, { sub: 7, cursor: { epoch, ev: 5 } }, 5);
+      await passed(0);
+      expect(notConnected(seen.error)).toBe(true);
+      expect(last(core, "events.unsubscribe").args).toEqual({ sub: 7 });
+      expect(ops(core).filter((op) => asked.includes(op))).toEqual([
+        ...asked,
+        "core.status",
+        "events.subscribe",
+      ]);
+      core.reply(last(core, "core.status"), status("ready"));
+      accept(core);
+      await passed(0);
+      expect(source.core.connection()).toEqual({ state: "live" });
+    } finally {
+      source.stop();
+    }
+  });
+
+  it("says why the hello was refused, and shows none of what went out behind it", async () => {
+    const core = silent();
+    const { source, before, seen } = await returned("managed", core);
+    try {
+      core.frame({
+        t: "bye",
+        code: "unauthenticated",
+        message: "This phone is not paired",
+        reconnect_after_ms: null,
+        details: {},
+      });
+      await passed(0);
+      expect(source.core.connection()).toMatchObject({
+        state: "failed",
+        error: { name: "Error" },
+      });
+      expect(source.core.terminalClient()).toBeUndefined();
+      expect(source.core.terminalClient()).not.toBe(before);
+      expect(notConnected(seen.error)).toBe(true);
+    } finally {
+      source.stop();
+    }
+  });
 });

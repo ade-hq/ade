@@ -698,6 +698,53 @@ fn a_paired_endpoint_gets_the_core_protocol_and_a_secret_pairs_once() {
     });
 }
 
+/// ADE-661: a phone that comes back does not wait for the welcome before it asks.
+#[test]
+fn requests_right_behind_the_hello_are_answered_after_the_welcome_or_not_at_all() {
+    runtime().block_on(async {
+        let (_relay, url) = relay().await;
+        let core = Core::start(&url);
+        let mut owner = core.owner().await;
+        let offer = owner.call("remote.pairing_offer", json!({})).await;
+        let (endpoint, secret) = link_parts(offer["result"]["link"].as_str().unwrap());
+        let phone = Phone::new(&url, &endpoint).await;
+        let hello = json!({"t": "hello", "protocol": {"versions": [1]}, "client": {"name": "ade-ui", "version": "0.1.0"}, "features": [], "auth": {"scheme": "remote-session"}});
+        let reads = [
+            json!({"t": "req", "id": 1, "op": "core.status", "args": {}}),
+            json!({"t": "req", "id": 2, "op": "events.subscribe", "args": {"topics": ["core", "projects"], "snapshot": true}}),
+            json!({"t": "req", "id": 3, "op": "project.list", "args": {}}),
+        ];
+
+        let mut stranger = phone.dial().await;
+        stranger.write(&hello).await;
+        for read in &reads {
+            stranger.write(read).await;
+        }
+        let bye = stranger.read().await;
+        stranger.refused(&bye, "unauthenticated", 1008).await;
+
+        let mut pairing = phone.dial().await;
+        pairing.hello("remote-pairing").await;
+        let paired = pairing
+            .call("remote.pair", json!({"secret": secret, "name": "Телефон"}))
+            .await;
+        assert_eq!(paired["ok"], true, "{paired}");
+
+        let mut session = phone.dial().await;
+        session.write(&hello).await;
+        for read in &reads {
+            session.write(read).await;
+        }
+        let welcome = session.read().await;
+        assert_eq!(welcome["t"], "welcome", "{welcome}");
+        for id in 1..=3 {
+            let answer = session.read().await;
+            assert_eq!(answer["id"], id, "{answer}");
+            assert_eq!(answer["ok"], true, "{answer}");
+        }
+    });
+}
+
 /// `lan.json` stays exactly as a core before §4.8 reads and writes it, so going back to such a
 /// core and forward again keeps every pairing; phones paired through the relay are in
 /// `remote.json`.
