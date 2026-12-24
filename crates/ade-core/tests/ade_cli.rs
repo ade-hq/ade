@@ -688,6 +688,9 @@ mod waiting;
 #[path = "fixtures/cli_approvals.rs"]
 mod approvals;
 
+#[path = "fixtures/cli_held_store.rs"]
+mod held_store;
+
 #[path = "fixtures/cli_writes.rs"]
 mod writes;
 

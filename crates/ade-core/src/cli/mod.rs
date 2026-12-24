@@ -153,7 +153,7 @@ fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
             )
         })?;
     runtime.block_on(async {
-        let mut client = Client::connect(&platform, auth).await?;
+        let mut client = Client::open(&platform, auth).await?;
         client.approval_timeout = args.approval_timeout;
         commands::execute(&mut client, args).await
     })

@@ -32,6 +32,11 @@ pub(super) struct Client<'a> {
 }
 
 impl<'a> Client<'a> {
+    /// Probe only: the base connects once.
+    pub async fn open(platform: &'a Platform, auth: Auth) -> Result<Self, Failure> {
+        Self::connect(platform, auth).await
+    }
+
     pub async fn connect(platform: &'a Platform, auth: Auth) -> Result<Self, Failure> {
         let connection = platform
             .ipc
@@ -445,6 +450,73 @@ mod tests {
             assert!(messages.insert(failure.error.message));
         }
     }
+
+    /// Only a held store opens by itself, so only its answer may promise that.
+    #[test]
+    fn an_unusable_store_is_promised_to_open_only_when_it_is_held() {
+        for state in [
+            "store_too_new",
+            "migration_failed",
+            "foreign",
+            "locked",
+            "unavailable",
+        ] {
+            let failure = bye_error(
+                json!({
+                    "t":"bye","code":"store_unavailable","message":"test",
+                    "reconnect_after_ms":null,"details":{"state":state}
+                }),
+                true,
+            )
+            .unwrap();
+            assert_eq!(failure.error.code, "store_unavailable");
+            assert_eq!(failure.exit, 1);
+            assert_eq!(
+                failure.hint.contains("opens it by itself"),
+                state == "locked",
+                "{state}"
+            );
+        }
+    }
+
+    /// Event: a start takes longer than a command waits, as with a long migration.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_waits_for_a_starting_core_for_thirty_seconds() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) =
+            ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut listener = platform.ipc.bind(&guard).unwrap();
+        let server = tokio::spawn(async move {
+            let bye = json!({
+                "t":"bye","code":"not_ready","message":"The core is starting",
+                "reconnect_after_ms":250,"details":{"retry_after_ms":100}
+            })
+            .to_string();
+            loop {
+                let mut wire = Local::new(listener.accept().await.unwrap().stream);
+                // The last hello is given up at the deadline, before its answer.
+                if receive(&mut wire, HELLO_BYTES).await.is_some() {
+                    let _ = wire.send(&bye).await;
+                }
+            }
+        });
+        let auth = Auth {
+            scheme: AuthScheme::CliApproval,
+            proof: Some("c2Vzc2lvbg==".into()),
+        };
+        let started = Instant::now();
+        let failure = Client::open(&platform, auth).await.err().unwrap();
+        let waited = started.elapsed();
+        assert_eq!(failure.error.code, "not_ready");
+        assert_eq!(failure.exit, 1);
+        assert!(
+            (RETRY_BOUND..RETRY_BOUND + CONNECT_BOUND).contains(&waited),
+            "{waited:?}"
+        );
+        server.abort();
+    }
+
     #[tokio::test]
     async fn lost_write_reply_and_revoked_bye_replay_the_identical_request() {
         let root = tempfile::tempdir().unwrap();
