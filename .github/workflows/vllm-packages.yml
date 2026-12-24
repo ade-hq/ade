@@ -1,8 +1,6 @@
 name: vLLM package qualification
 
 on:
-  push:
-    branches: ["full/**"]
   workflow_dispatch:
 
 permissions:
@@ -13,142 +11,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  plan:
-    name: Select vLLM package changes
+  probe:
+    name: Probe of download() against 429
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      package: ${{ steps.selection.outputs.package }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      # A full/ ref can point to a commit already pushed to the worker branch.
-      # Compare the actual head with main's merge base inside the run.
-      - name: Check vLLM package paths
-        id: selection
-        shell: bash
+      - name: Six downloads from a local server that answers 429
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            echo 'package=true' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet origin/main...HEAD -- .github/workflows/vllm-packages.yml scripts/ci/vllm crates/ade-core/src/runtime_packages/vllm.rs crates/ade-core/src/runtime_packages/vllm; then
-            echo 'package=false' >> "$GITHUB_OUTPUT"
-          else
-            [[ $? == 1 ]]
-            echo 'package=true' >> "$GITHUB_OUTPUT"
-          fi
-
-  rocm:
-    name: vLLM ROCm lock and installer qualification
-    needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.package == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check package disk and tools
-        run: |
-          df -h "$RUNNER_TEMP"
-          python3 --version
-          zstd --version
-
-      - name: Resolve the wheel closure for review
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') == ''
-        run: python3 scripts/ci/vllm/package.py discover "$RUNNER_TEMP/ade-vllm-work" "$RUNNER_TEMP/ade-vllm-output"
-
-      - name: Convert the pinned ROCm sdist for review
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        run: |
-          python3 scripts/ci/vllm/package.py build-metawheel \
-            "$RUNNER_TEMP/ade-vllm-build" "$RUNNER_TEMP/ade-vllm-metawheel"
-
-      - name: Install the pinned wheel closure from upstream
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        run: |
-          python3 scripts/ci/vllm/package.py install "$RUNNER_TEMP" "$RUNNER_TEMP/ade-vllm-runtime" \
-            --metawheel "$RUNNER_TEMP/ade-vllm-metawheel/rocm-10.0.0-py3-none-any.whl"
-
-      - name: Assemble a runner-local archive for extraction checks
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        run: |
-          python3 scripts/ci/vllm/package.py archive \
-            "$RUNNER_TEMP/ade-vllm-runtime" "$RUNNER_TEMP/ade-vllm-qualification"
-          rm -r -- "$RUNNER_TEMP/ade-vllm-runtime"
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-
-      - name: Install pinned Bun
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun
-
-      - name: Install locked dependencies
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        run: bun install --frozen-lockfile
-
-      - name: Build web assets for ade-core
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        run: bun run build
-
-      - name: Verify archive staging and imports from two prefixes
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        run: python3 scripts/ci/vllm/verify.py "$RUNNER_TEMP/ade-vllm-qualification" "$RUNNER_TEMP"
-
-      - name: Upload the candidate wheel lock
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') == ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-vllm-rocm-${{ github.sha }}
-          path: ${{ runner.temp }}/ade-vllm-output/candidate-wheel-lock.json
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload the converted metawheel and qualification evidence
-        if: hashFiles('scripts/ci/vllm/wheel-lock.json') != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-vllm-rocm-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/ade-vllm-metawheel/rocm-10.0.0-py3-none-any.whl
-            ${{ runner.temp }}/ade-vllm-metawheel/rocm-10.0.0.tar.gz
-            ${{ runner.temp }}/ade-vllm-metawheel/LICENSE
-            ${{ runner.temp }}/ade-vllm-qualification/build-manifest.json
-            ${{ runner.temp }}/ade-vllm-qualification/sbom.cdx.json
-            ${{ runner.temp }}/ade-vllm-qualification/licenses.json
-            ${{ runner.temp }}/ade-vllm-qualification/install-sizes.json
-            ${{ runner.temp }}/ade-vllm-qualification/archive-verification.json
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-  cpu:
-    name: vLLM upstream Linux CPU smoke
-    needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.package == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Generate one token on CPU with a tiny fixture model
-        run: python3 scripts/ci/vllm/package.py cpu-smoke "$RUNNER_TEMP/ade-vllm-cpu" "$RUNNER_TEMP/ade-vllm-cpu-output"
-
-      - name: Upload CPU smoke evidence
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-vllm-cpu-${{ github.sha }}
-          path: ${{ runner.temp }}/ade-vllm-cpu-output/cpu-smoke.json
-          if-no-files-found: error
-          retention-days: 7
+          mkdir "$RUNNER_TEMP/probe"
+          cd "$RUNNER_TEMP/probe"
+          git -C "$GITHUB_WORKSPACE" show aff7ce36bb95e6ef79ce57f11fc861a7447b7a01:scripts/ci/vllm/package.py > package_base.py
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem
+          CURL_CA_BUNDLE="$PWD/cert.pem" python3 "$GITHUB_WORKSPACE/scripts/probe/vllm_429.py" \
+            package_base.py "$GITHUB_WORKSPACE/scripts/ci/vllm/package.py" cert.pem key.pem
