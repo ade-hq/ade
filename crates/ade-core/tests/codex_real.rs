@@ -108,13 +108,17 @@ impl Bench {
         let mut core = Core::start("codex", Path::new(&vendor));
         let args = json!({"client": "codex", "label": "Stand-in", "kind": "subscription"});
         let account = core.write("account.create", args)["account"].clone();
-        let bench = Self {
+        let mut bench = Self {
             core,
             home: PathBuf::from(account["home"]["path"].as_str().unwrap()),
             account: account["id"].clone(),
             provider,
         };
         bench.own_settings("");
+        // Without a sign-in an account starts only when its provider asks for none.
+        let args = json!({"account_id": bench.account});
+        let account = bench.core.read("account.check_sign_in", args)["account"].clone();
+        assert_eq!(account["sign_in"]["state"], "unknown", "{account}");
         bench
     }
 
