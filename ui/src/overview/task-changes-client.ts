@@ -48,9 +48,6 @@ export function watchChanges(
     update?: Common_task_updated_data,
   ) => void,
 ) {
-  // Each subscription of the window to the project's tasks brings the same
-  // event with the same number. The second must not undo what the first began.
-  let last: number | undefined;
   const close = client.onClose(() => invalidate("offline"));
   const stop = client.onEvent((event) => {
     if (!task()) return;
@@ -58,10 +55,8 @@ export function watchChanges(
     else if (
       event.name === "task.updated" &&
       event.data.task.project_id === project &&
-      event.data.task.id === task() &&
-      event.ev !== last
+      event.data.task.id === task()
     ) {
-      last = event.ev;
       invalidate("stale", event.data);
     }
   });

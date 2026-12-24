@@ -12,7 +12,6 @@ import { isRendered } from "../format";
 import type {
   Common_AdapterRole,
   Common_TaskSummary,
-  Common_task_updated_data,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { opensInPlace } from "../shell/Sections";
@@ -23,7 +22,6 @@ import {
   compare,
   complete,
   fitsMail,
-  inWork,
   issueOf,
   sendComment,
   stillAnchored,
@@ -120,30 +118,6 @@ export function TaskChanges(props: {
 
   const chosen = () => tasks().find((task) => task.id === selected());
 
-  /** The core told something about the chosen task, or the connection ended. */
-  function follow(
-    reason: "stale" | "offline",
-    update?: Common_task_updated_data,
-  ) {
-    const wentOn = issue() === "wentOn";
-    // An agent at work changes its status often, and the words stay true.
-    if (
-      wentOn &&
-      update &&
-      inWork(update.task) &&
-      update.task.head === chosen()?.head
-    )
-      return;
-    // The hand-in that the words promise, or the end of the work. And the core
-    // tells of a new commit that it first saw while it answered this read.
-    if (
-      update &&
-      (wentOn || (loading() && update.event?.kind === "head_changed"))
-    )
-      return void load(selected());
-    invalidate(reason);
-  }
-
   createEffect(liveRoster, (roles) => {
     if (roles) setFallbackRoster(undefined);
   });
@@ -155,7 +129,7 @@ export function TaskChanges(props: {
       setTasks([]);
       setNext(null);
       if (!raw || blocked()) return;
-      onCleanup(watchChanges(raw, project, selected, follow));
+      onCleanup(watchChanges(raw, project, selected, invalidate));
       void load(selected());
     },
   );

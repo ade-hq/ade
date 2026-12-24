@@ -159,10 +159,6 @@ export function revisionOf(
       commit.test(member.subject.base) &&
       member.subject.base.length === member.subject.head.length,
   );
-  // The branch has another commit than the one that was handed in. Without an
-  // agent at work that can be a lead's rebase or the work on another task.
-  if (tip?.state === "fail" && tip.reason === "moved" && inWork(task))
-    throw new WentOnError();
   requireCurrent(tip?.state === "pass");
   const { base, head } = member.subject;
   return { project_id: project, task_id: task.id, base, head };
