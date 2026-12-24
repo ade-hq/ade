@@ -7,7 +7,8 @@ const text = strings.accounts.unmeasured;
 
 /**
  * In the place of the ceiling of a subscription whose use is never measured (accounts.md 4.4):
- * only the pause, and a ceiling above 0 that already stands, with its removal where it can be.
+ * the pause, and either why there is no ceiling or, while one above 0 still stands, that ceiling
+ * with its removal where it can be. The two lines never stand together.
  */
 export function UnmeasuredCeiling(props: {
   client: Common_AccountClient;
@@ -20,11 +21,17 @@ export function UnmeasuredCeiling(props: {
 }) {
   return (
     <>
-      <p class="muted">{text.note(unmeasuredName(props.client))}</p>
-      <Show when={props.standing}>
+      <Show
+        when={props.standing}
+        fallback={
+          <p class="muted">{text.note(unmeasuredName(props.client))}</p>
+        }
+      >
         {(percent) => (
           <>
-            <p role="status">{text.standing(percent())}</p>
+            <p class="muted" role="status">
+              {text.standing(percent())}
+            </p>
             <Show when={props.remove}>
               <button
                 type="button"
