@@ -32,7 +32,7 @@ import {
 } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
-import { createKeptForms } from "../core/kept-forms";
+import { createKeptForms, roleStarted } from "../core/kept-forms";
 import { createHandDraft } from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
@@ -208,16 +208,16 @@ export function ProjectPage(props: {
   const [terminalDefaults, setTerminalDefaults] =
     createSignal<RoleLaunchDefaults>();
   // The page was loaded again before the answer to a start came: once the role
-  // runs, its form has nothing left to do.
+  // has started, its form has nothing left to do.
   const sentBefore = untrack(roleDraft.key[0]);
   createEffect(
     () =>
       sentBefore !== undefined &&
-      core
-        ?.liveRoles?.(projectId)
-        ?.some(
-          ({ key, state }) => key === sentBefore && state !== "never_started",
-        ),
+      roleStarted(
+        sentBefore,
+        core?.liveRoles?.(projectId) ?? [],
+        terminals?.terminals() ?? [],
+      ),
     (started) => {
       if (started && untrack(roleDraft.key[0]) === sentBefore) addRole(false);
     },

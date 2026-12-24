@@ -2,7 +2,7 @@
 // again, for the same project only, until a form is closed or its agent starts.
 import { createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createKeptForms } from "./kept-forms";
+import { createKeptForms, roleStarted } from "./kept-forms";
 
 let stored: Map<string, string>;
 beforeEach(() => {
@@ -113,4 +113,42 @@ test("without storage the forms work until the page is loaded again", () => {
   forms.role.name[1]("Ревьюер");
   flush();
   expect(forms.role.name[0]()).toBe("Ревьюер");
+});
+
+test("a storage that got full leaves no older choices", () => {
+  const before = load("one");
+  const { role } = before.forms;
+  role.opened[1](true);
+  role.task[1]("Look at the export");
+  flush();
+  expect(stored.size).toBe(1);
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: () => {
+      throw new Error("full");
+    },
+    removeItem: (key: string) => stored.delete(key),
+  });
+  role.task[1]("Look at the export of December");
+  flush();
+  expect(role.task[0]()).toBe("Look at the export of December");
+  expect(load("one").forms.role.opened[0]()).toBe(false);
+});
+
+test("a sent role has started once its agent has, not when it could not be", () => {
+  const roles = [{ id: "r", key: "role-other-1" }];
+  const tab = (state: string, reason?: string) =>
+    [
+      { agent: { role_id: "r" }, state, exit: reason ? { reason } : null },
+    ] as unknown as Parameters<typeof roleStarted>[2];
+  const started = (tabs: Parameters<typeof roleStarted>[2]) =>
+    roleStarted("role-other-1", roles, tabs);
+  // Refused before the core made the role, or the lists are not read yet.
+  expect(roleStarted("role-other-1", [], tab("running"))).toBe(false);
+  expect(started([])).toBe(false);
+  expect(started(tab("starting"))).toBe(false);
+  expect(started(tab("exited", "spawn_failed"))).toBe(false);
+  expect(started(tab("running"))).toBe(true);
+  expect(started(tab("exited", "exited"))).toBe(true);
+  expect(roleStarted("role-other-2", roles, tab("running"))).toBe(false);
 });
