@@ -697,188 +697,210 @@ test.describe("the folder", () => {
     });
   });
 
-  test("follows a chosen task, to the main folder when it has none", async ({
-    page,
-  }) => {
-    const group = await open(page, "en", looks(), false, {
-      worktrees: [
-        { ...worktree(gone, "gone-fix", "gone-fix"), state: "missing" },
-      ],
-      tasks: [
-        { ...task, id: id(42, 2), key: "WEB-2", worktree_id: null },
-        { ...task, id: id(42, 3), key: "WEB-3", worktree_id: gone },
-      ],
-    });
-    await expect(group).toContainText("in-main.txt");
-    const choose = async (key: string) => {
-      const tasks = page.locator(".project-panel-code .task-changes");
-      await tasks.getByRole("combobox").click();
-      await tasks.getByRole("option", { name: key }).click();
-    };
-    for (const key of ["WEB-2", "WEB-3"]) {
-      await choose("WEB-1");
-      await expect(group).toContainText("in-receipts.txt");
-      await expect(picker(page)).toContainText("a-receipts");
-      await choose(key);
-      await expect(group).toContainText("in-main.txt");
-      await expect(picker(page)).toContainText("Project folder");
-    }
-  });
-
-  test("follows a chosen agent, not a look at a plain shell", async ({
-    page,
-  }) => {
-    const shell = terminal(shellTab, "Shell", null, 2);
-    const group = await open(page, "en", looks(), false, {
-      terminals: [{ ...shell, agent: undefined }],
-    });
-    await expect(group).toContainText("in-main.txt");
-    await picker(page).click();
-    await page.getByRole("option", { name: "a-receipts" }).click();
-    await expect(group).toContainText("in-receipts.txt");
-
-    const visit = async (terminalId: string) => {
-      await openTab(page, "Terminals");
-      const tab = page.locator(`[role="tab"][data-terminal="${terminalId}"]`);
-      await tab.click();
-      await expect(tab).toHaveAttribute("aria-selected", "true");
-      await openTab(page, "Code");
-    };
-    await visit(shellTab);
-    await expect(picker(page)).toContainText("a-receipts");
-    await expect(group).toContainText("in-receipts.txt");
-    await visit(mainTab);
-    await expect(group).toContainText("in-main.txt");
-    await visit(agentTab);
-    await expect(group).toContainText("in-cart.txt");
-    await expect(picker(page)).toContainText("cart-fix");
-  });
-});
-
-test("a late answer about the folder before leaves the chosen one as it is", async ({
-  page,
-}) => {
-  const group = await open(page, "en", {
-    [main]: [
-      look(main, "main", one("in-main.txt")),
-      look(main, "main", one("late.txt")),
-    ],
-    [cart]: [look(cart, "cart-fix", one("in-cart.txt"))],
-  });
-  await expect(group).toContainText("in-main.txt");
-  await page.evaluate(() => (Reflect.get(window, "ADE_HOLD") as () => void)());
-  await group.getByRole("button", { name: "Refresh" }).click();
-  await expect(group).toHaveAttribute("aria-busy", "true");
-  await expect(group).toContainText("in-main.txt");
-
-  await picker(page).click();
-  await page.getByRole("option", { name: "cart-fix" }).click();
-  await expect(group.locator(".tc-file h5")).toHaveText("Added · in-cart.txt");
-  await expect(group.getByRole("heading", { level: 4 })).toHaveText(
-    "Not saved in Git · cart-fix",
-  );
-  await expect(group.locator(".tc-facts")).toContainText("Branch cart-fix");
-  await expect(group).not.toHaveAttribute("aria-busy", "true");
-  const before = await group.innerText();
-  // Two frames later the page has drawn whatever the answer changed.
-  await page.evaluate(async () => {
-    (Reflect.get(window, "ADE_LATE") as () => void)();
-    for (let frame = 0; frame < 2; frame++)
-      await new Promise((drawn) => requestAnimationFrame(drawn));
-  });
-  expect(await group.innerText()).toBe(before);
-  expect(await reads(page)).toEqual([main, main, cart]);
-});
-
-test("the same folder is read again on the way back to Code", async ({
-  page,
-}) => {
-  const group = await open(page, "en", {
-    [main]: [
-      look(main, "main", one("before.txt")),
-      look(main, "main", one("after.txt")),
-    ],
-  });
-  await expect(group).toContainText("before.txt");
-  await openTab(page, "Terminals");
-  await expect(group).toBeHidden();
-  await openTab(page, "Code");
-  await expect(group).toContainText("after.txt");
-  await expect(group).not.toContainText("before.txt");
-  expect(await reads(page)).toEqual([main, main]);
-});
-
-test("a commit during the read is met with one more read, not two", async ({
-  page,
-}) => {
-  const changed = { code: "conflict", details: { reason: "changed" } };
-  const group = await open(page, "en", {
-    [main]: [
-      changed,
-      look(main, "main", one("after-one.txt")),
-      changed,
-      changed,
-      look(main, "main", one("after-two.txt")),
-    ],
-  });
-  await expect(group).toContainText("after-one.txt");
-  await expect(group.getByRole("alert")).toHaveCount(0);
-  expect(await reads(page)).toHaveLength(2);
-  const refresh = group.getByRole("button", { name: "Refresh" });
-  await refresh.click();
-  await expect(group.getByRole("alert")).toHaveText(
-    "The commit or branch in the folder changed while we were reading. Refresh.",
-  );
-  await expect(group).not.toContainText("after-one.txt");
-  expect(await reads(page)).toHaveLength(4);
-  await refresh.click();
-  await expect(group).toContainText("after-two.txt");
-  await expect(group.getByRole("alert")).toHaveCount(0);
-});
-
-test("says why a folder was not read in ru", async ({ page }) => {
-  const say = words.ru;
-  const state = (name: string) => ({
-    code: "conflict",
-    details: { state: name },
-  });
-  const group = await open(page, "ru", {
-    [main]: [
-      { code: "timeout", details: { what: "repo_queue", after_ms: 5000 } },
-      { code: "timeout", details: { what: "git", after_ms: 10_000 } },
-      { code: "too_many_requests", details: {} },
-      state("missing"),
-      state("creating"),
-      state("removing"),
-      state("failed"),
-      { code: "git_failed", details: {} },
-      look(main, "receipts", {
-        head: null,
-        files: [
-          change("added", "src/first.ts"),
-          change("added", "cache/", { omitted: "folder" }),
+  test(
+    "follows a chosen task, to the main folder when it has none",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const group = await open(page, "en", looks(), false, {
+        worktrees: [
+          { ...worktree(gone, "gone-fix", "gone-fix"), state: "missing" },
         ],
-        total: null,
-        truncated: true,
-      }),
-    ],
-  });
-  const refresh = group.getByRole("button", { name: say.refresh });
-  for (const text of say.refusals) {
-    await expect(group.getByRole("alert")).toHaveText(text);
-    await refresh.click();
-  }
-  // Before the first commit, with a folder too big to count.
-  await expect(group.getByRole("alert")).toHaveCount(0);
-  await expect(group.locator(".tc-facts")).toHaveText(say.fresh);
-  await expect(group).toContainText(say.many);
-  await expect(group).toContainText(say.unknown);
+        tasks: [
+          { ...task, id: id(42, 2), key: "WEB-2", worktree_id: null },
+          { ...task, id: id(42, 3), key: "WEB-3", worktree_id: gone },
+        ],
+      });
+      await expect(group).toContainText("in-main.txt");
+      const choose = async (key: string) => {
+        const tasks = page.locator(".project-panel-code .task-changes");
+        await tasks.getByRole("combobox").click();
+        await tasks.getByRole("option", { name: key }).click();
+      };
+      for (const key of ["WEB-2", "WEB-3"]) {
+        await choose("WEB-1");
+        await expect(group).toContainText("in-receipts.txt");
+        await expect(picker(page)).toContainText("a-receipts");
+        await choose(key);
+        await expect(group).toContainText("in-main.txt");
+        await expect(picker(page)).toContainText("Project folder");
+      }
+    },
+  );
+
+  test(
+    "follows a chosen agent, not a look at a plain shell",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const shell = terminal(shellTab, "Shell", null, 2);
+      const group = await open(page, "en", looks(), false, {
+        terminals: [{ ...shell, agent: undefined }],
+      });
+      await expect(group).toContainText("in-main.txt");
+      await picker(page).click();
+      await page.getByRole("option", { name: "a-receipts" }).click();
+      await expect(group).toContainText("in-receipts.txt");
+
+      const visit = async (terminalId: string) => {
+        await openTab(page, "Terminals");
+        const tab = page.locator(`[role="tab"][data-terminal="${terminalId}"]`);
+        await tab.click();
+        await expect(tab).toHaveAttribute("aria-selected", "true");
+        await openTab(page, "Code");
+      };
+      await visit(shellTab);
+      await expect(picker(page)).toContainText("a-receipts");
+      await expect(group).toContainText("in-receipts.txt");
+      await visit(mainTab);
+      await expect(group).toContainText("in-main.txt");
+      await visit(agentTab);
+      await expect(group).toContainText("in-cart.txt");
+      await expect(picker(page)).toContainText("cart-fix");
+    },
+  );
 });
 
-test("says that an older core cannot read folders in ru", async ({ page }) => {
-  const say = words.ru;
-  const group = await open(page, "ru", {}, true);
-  await expect(group.getByRole("alert")).toHaveText(say.older);
-  await expect(group.getByRole("button")).toHaveCount(0);
-  expect(await reads(page)).toEqual([]);
-});
+test(
+  "a late answer about the folder before leaves the chosen one as it is",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const group = await open(page, "en", {
+      [main]: [
+        look(main, "main", one("in-main.txt")),
+        look(main, "main", one("late.txt")),
+      ],
+      [cart]: [look(cart, "cart-fix", one("in-cart.txt"))],
+    });
+    await expect(group).toContainText("in-main.txt");
+    await page.evaluate(() =>
+      (Reflect.get(window, "ADE_HOLD") as () => void)(),
+    );
+    await group.getByRole("button", { name: "Refresh" }).click();
+    await expect(group).toHaveAttribute("aria-busy", "true");
+    await expect(group).toContainText("in-main.txt");
+
+    await picker(page).click();
+    await page.getByRole("option", { name: "cart-fix" }).click();
+    await expect(group.locator(".tc-file h5")).toHaveText(
+      "Added · in-cart.txt",
+    );
+    await expect(group.getByRole("heading", { level: 4 })).toHaveText(
+      "Not saved in Git · cart-fix",
+    );
+    await expect(group.locator(".tc-facts")).toContainText("Branch cart-fix");
+    await expect(group).not.toHaveAttribute("aria-busy", "true");
+    const before = await group.innerText();
+    // Two frames later the page has drawn whatever the answer changed.
+    await page.evaluate(async () => {
+      (Reflect.get(window, "ADE_LATE") as () => void)();
+      for (let frame = 0; frame < 2; frame++)
+        await new Promise((drawn) => requestAnimationFrame(drawn));
+    });
+    expect(await group.innerText()).toBe(before);
+    expect(await reads(page)).toEqual([main, main, cart]);
+  },
+);
+
+test(
+  "the same folder is read again on the way back to Code",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const group = await open(page, "en", {
+      [main]: [
+        look(main, "main", one("before.txt")),
+        look(main, "main", one("after.txt")),
+      ],
+    });
+    await expect(group).toContainText("before.txt");
+    await openTab(page, "Terminals");
+    await expect(group).toBeHidden();
+    await openTab(page, "Code");
+    await expect(group).toContainText("after.txt");
+    await expect(group).not.toContainText("before.txt");
+    expect(await reads(page)).toEqual([main, main]);
+  },
+);
+
+test(
+  "a commit during the read is met with one more read, not two",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const changed = { code: "conflict", details: { reason: "changed" } };
+    const group = await open(page, "en", {
+      [main]: [
+        changed,
+        look(main, "main", one("after-one.txt")),
+        changed,
+        changed,
+        look(main, "main", one("after-two.txt")),
+      ],
+    });
+    await expect(group).toContainText("after-one.txt");
+    await expect(group.getByRole("alert")).toHaveCount(0);
+    expect(await reads(page)).toHaveLength(2);
+    const refresh = group.getByRole("button", { name: "Refresh" });
+    await refresh.click();
+    await expect(group.getByRole("alert")).toHaveText(
+      "The commit or branch in the folder changed while we were reading. Refresh.",
+    );
+    await expect(group).not.toContainText("after-one.txt");
+    expect(await reads(page)).toHaveLength(4);
+    await refresh.click();
+    await expect(group).toContainText("after-two.txt");
+    await expect(group.getByRole("alert")).toHaveCount(0);
+  },
+);
+
+test(
+  "says why a folder was not read in ru",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const say = words.ru;
+    const state = (name: string) => ({
+      code: "conflict",
+      details: { state: name },
+    });
+    const group = await open(page, "ru", {
+      [main]: [
+        { code: "timeout", details: { what: "repo_queue", after_ms: 5000 } },
+        { code: "timeout", details: { what: "git", after_ms: 10_000 } },
+        { code: "too_many_requests", details: {} },
+        state("missing"),
+        state("creating"),
+        state("removing"),
+        state("failed"),
+        { code: "git_failed", details: {} },
+        look(main, "receipts", {
+          head: null,
+          files: [
+            change("added", "src/first.ts"),
+            change("added", "cache/", { omitted: "folder" }),
+          ],
+          total: null,
+          truncated: true,
+        }),
+      ],
+    });
+    const refresh = group.getByRole("button", { name: say.refresh });
+    for (const text of say.refusals) {
+      await expect(group.getByRole("alert")).toHaveText(text);
+      await refresh.click();
+    }
+    // Before the first commit, with a folder too big to count.
+    await expect(group.getByRole("alert")).toHaveCount(0);
+    await expect(group.locator(".tc-facts")).toHaveText(say.fresh);
+    await expect(group).toContainText(say.many);
+    await expect(group).toContainText(say.unknown);
+  },
+);
+
+test(
+  "says that an older core cannot read folders in ru",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const say = words.ru;
+    const group = await open(page, "ru", {}, true);
+    await expect(group.getByRole("alert")).toHaveText(say.older);
+    await expect(group.getByRole("button")).toHaveCount(0);
+    expect(await reads(page)).toEqual([]);
+  },
+);
