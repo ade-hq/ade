@@ -1,19 +1,42 @@
 #!/usr/bin/env node
 // Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
-// unit tests of the ade-core library, and everything else. With the loopback, the library's own
-// tests are two parts.
-//   node scripts/ci/rust-tests.mjs library|rest|loopback-library|loopback-tasks|loopback-rest
+// unit tests of the ade-core library, which are two parts themselves, and everything else.
+//   node scripts/ci/rust-tests.mjs library|library-control|rest
+//   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-rest
+// The two macOS jobs run them whole but for the libraries' tests, which they share; each writes
+// its list of these to a file, and `gate` compares the two lists:
+//   node scripts/ci/rust-tests.mjs macos-workspace|macos-loopback <list file>
+//   node scripts/ci/rust-tests.mjs macos-lists <folder of both lists>
 // The targets come from Cargo's metadata, so a new test file or crate needs no entry here.
 import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { macOSParts } from "./native-jobs.mjs";
 
 const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
 const otherKinds = new Set(["bin", "test", "example", "bench", "custom-build"]);
-// Every test whose path contains one of these is in loopback-tasks and every other one in
-// loopback-library, so a new test needs no entry. `ipc::control` is there for its time alone:
-// with it each part takes about half.
-const tasksPart = ["tasks::", "ipc::control"];
+// The library's tests in two parts, without the loopback and with it: every test whose path contains
+// one of `paths` is in the part `chosen` and every other one in the part `others`, so a new test
+// needs no entry. The paths are there for their time alone: with them each part takes about half.
+const libraryParts = [
+  { others: "library", chosen: "library-control", paths: ["ipc::control"] },
+  {
+    others: "loopback-library",
+    chosen: "loopback-tasks",
+    paths: ["tasks::", "ipc::control"],
+  },
+];
+// On macOS these run with the loopback alone, and every other library test without it, in the build
+// closer to the released one. `git::tests::cleanup` starts no core and reaches no code that the
+// loopback changes; `ipc::websocket` exists only with it. Linux runs both builds whole.
+const macOSLoopbackPaths = ["git::tests::cleanup", "ipc::websocket"];
+const skipped = (paths) => paths.flatMap((path) => ["--skip", path]);
+const splitLibrary = ({ others, chosen, paths }, args) => ({
+  [others]: [[...args, "--lib", "--", ...skipped(paths)]],
+  [chosen]: [[...args, "--lib", "--", ...paths]],
+});
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");
@@ -31,6 +54,20 @@ function named(targets) {
   return [...new Set(flags)];
 }
 
+// Everything but the libraries' unit tests, with the features of the whole workspace.
+const workspaceRest = (packages) => [
+  [
+    "--workspace",
+    ...features,
+    ...named(
+      packages
+        .flatMap(({ targets }) => targets)
+        .filter((target) => !needsLoopback(target)),
+    ),
+  ],
+  ["--workspace", ...features, "--doc"],
+];
+
 export function rustTestCommands({ packages }) {
   const select = (chosen) => chosen.flatMap(({ name }) => ["-p", name]);
   const core = packages.find(({ name }) => name === "ade-core");
@@ -38,37 +75,42 @@ export function rustTestCommands({ packages }) {
   const libraries = others.filter(({ targets }) => targets.some(isLibrary));
   const withoutLibrary = others.filter((one) => !libraries.includes(one));
   const loopback = [...select([core]), ...loopbackFeatures];
+  const [plainParts, loopbackParts] = libraryParts;
   return {
     // The packages without a library add no tests: they give the dependencies the features they
     // have in the whole workspace.
-    library: [[...select([core, ...withoutLibrary]), ...features, "--lib"]],
+    ...splitLibrary(plainParts, [
+      ...select([core, ...withoutLibrary]),
+      ...features,
+    ]),
     rest: [
-      [
-        "--workspace",
-        ...features,
-        ...named(
-          packages
-            .flatMap(({ targets }) => targets)
-            .filter((target) => !needsLoopback(target)),
-        ),
-      ],
-      ["--workspace", ...features, "--doc"],
+      ...workspaceRest(packages),
       // `--workspace --lib` would run the ade-core library here too.
       [...select(libraries), "--lib"],
     ],
-    "loopback-library": [
-      [
-        ...loopback,
-        "--lib",
-        "--",
-        ...tasksPart.flatMap((path) => ["--skip", path]),
-      ],
-    ],
-    "loopback-tasks": [[...loopback, "--lib", "--", ...tasksPart]],
+    ...splitLibrary(loopbackParts, loopback),
     "loopback-rest": [
       [...loopback, ...named(core.targets)],
       [...loopback, "--doc"],
     ],
+  };
+}
+
+// What each macOS job runs, by its part in native-jobs.mjs: the packages and features of `build`, of
+// their libraries' tests those that `filter` leaves, and all of `rest`. Every command of a job names
+// the same packages and features, so the job compiles once.
+export function macOSTests(metadata) {
+  return {
+    workspace: {
+      build: ["--workspace", ...features],
+      filter: skipped(macOSLoopbackPaths),
+      rest: workspaceRest(metadata.packages),
+    },
+    loopback: {
+      build: ["-p", "ade-core", ...loopbackFeatures],
+      filter: macOSLoopbackPaths,
+      rest: rustTestCommands(metadata)["loopback-rest"],
+    },
   };
 }
 
@@ -106,16 +148,13 @@ function listed(args) {
     .map((line) => line.slice(0, -": test".length));
 }
 
-// Both parts of the loopback library against the list without a filter, from the binary that is
-// about to run.
-function requireWholeLoopbackLibrary(commands) {
+// Both parts of the library against the list without a filter, from the binary that is about to
+// run.
+function requireWholeLibrary(commands, { others, chosen }) {
   const parts = Object.fromEntries(
-    ["loopback-library", "loopback-tasks"].map((part) => [
-      part,
-      listed(commands[part][0]),
-    ]),
+    [others, chosen].map((part) => [part, listed(commands[part][0])]),
   );
-  const [library] = commands["loopback-library"];
+  const [library] = commands[others];
   const whole = listed(library.slice(0, library.indexOf("--")));
   const counts = Object.entries(parts).map(
     ([part, tests]) => `${tests.length} in ${part}`,
@@ -124,28 +163,150 @@ function requireWholeLoopbackLibrary(commands) {
   requireEachTestOnce(whole, parts);
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  const metadata = execFileSync(
-    "cargo",
-    ["metadata", "--locked", "--no-deps", "--format-version", "1"],
-    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
-  const parts = rustTestCommands(JSON.parse(metadata));
-  const [part, ...extra] = process.argv.slice(2);
-  if (extra.length || !Object.hasOwn(parts, part ?? "")) {
-    console.error(`usage: rust-tests.mjs ${Object.keys(parts).join("|")}`);
-    process.exit(64);
-  }
-  if (part === "loopback-library" || part === "loopback-tasks")
-    requireWholeLoopbackLibrary(parts);
-  for (const args of parts[part]) {
-    console.log(`cargo test --locked ${args.join(" ")}`);
-    const { status } = spawnSync("cargo", ["test", "--locked", ...args], {
-      stdio: "inherit",
-    });
-    if (status !== 0) process.exit(status ?? 1);
-  }
+function cargoTest(args) {
+  const all = ["test", "--locked", ...args];
+  console.log(`cargo ${all.join(" ")}`);
+  return spawnSync("cargo", all, { stdio: "inherit" }).status ?? 1;
 }
+
+// The library tests of a build that each of `filters` leaves, every one under the name of its
+// library, from the binaries that are about to run.
+function libraryTests(build, filters) {
+  const output = { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 };
+  const binaries = execFileSync(
+    "cargo",
+    [
+      "test",
+      "--locked",
+      ...build,
+      "--lib",
+      "--no-run",
+      "--message-format=json-render-diagnostics",
+    ],
+    { ...output, stdio: ["ignore", "pipe", "inherit"] },
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter(({ executable, profile }) => executable && profile?.test);
+  return filters.map((filter) =>
+    binaries.flatMap(({ executable, target }) =>
+      execFileSync(
+        executable,
+        [...filter, "--list", "--format", "terse"],
+        output,
+      )
+        .split("\n")
+        .filter((line) => line.endsWith(": test"))
+        .map((line) => `${target.name}::${line.slice(0, -": test".length)}`),
+    ),
+  );
+}
+
+// Checks one macOS job's share of the library tests before they run, and keeps the list for `gate`.
+function listMacOSTests(tests, part, file) {
+  const other = macOSParts.find((name) => name !== part);
+  const [whole, run, left] = libraryTests(tests[part].build, [
+    [],
+    tests[part].filter,
+    tests[other].filter,
+  ]);
+  console.log(
+    `${whole.length} library tests in this build: ${run.length} run here, ${left.length} are left to the ${other} job`,
+  );
+  requireEachTestOnce(whole, { [part]: run, [other]: left });
+  writeFileSync(file, JSON.stringify({ whole, run }));
+}
+
+function runMacOSTests(tests, part, file) {
+  const { build, filter, rest } = tests[part];
+  // All targets at once compile faster than the libraries first.
+  const compiled = cargoTest([...build, "--no-run"]);
+  if (compiled !== 0) return compiled;
+  listMacOSTests(tests, part, file);
+  // One red command does not hide the others.
+  const library = [...build, "--lib", "--no-fail-fast", "--", ...filter];
+  return [library, ...rest.map((args) => [...args, "--no-fail-fast"])]
+    .map(cargoTest)
+    .some((status) => status !== 0)
+    ? 1
+    : 0;
+}
+
+// Refuses library tests that no macOS job runs. Each job can check only its own build: a test that
+// exists in one build alone, in a path left to the other job, shows only when both lists are
+// compared.
+export function requireEveryMacOSTest(lists) {
+  const run = new Set(Object.values(lists).flatMap((list) => list.run));
+  const problems = [];
+  for (const [part, { whole, run: own }] of Object.entries(lists)) {
+    if (!whole.length || !own.length)
+      problems.push(`no test in the list of the ${part} job`);
+    for (const name of whole)
+      if (!run.has(name))
+        problems.push(`built in the ${part} job, run in no macOS job: ${name}`);
+  }
+  if (problems.length) throw new Error(problems.join("\n"));
+  return run.size;
+}
+
+export const macOSListName = (part) => `ade-macos-tests-${part}`;
+
+function readMacOSLists(directory) {
+  const files = macOSParts.map((part) => [
+    part,
+    join(directory, macOSListName(part), "macos-tests.json"),
+  ]);
+  const missing = files.filter(([, file]) => !existsSync(file));
+  if (missing.length)
+    throw new Error(
+      `Missing macOS test lists: ${missing.map(([part]) => macOSListName(part)).join(", ")}`,
+    );
+  return Object.fromEntries(
+    files.map(([part, file]) => [part, JSON.parse(readFileSync(file, "utf8"))]),
+  );
+}
+
+function main([part, ...rest]) {
+  if (part === "macos-lists" && rest.length === 1) {
+    const lists = readMacOSLists(rest[0]);
+    console.log(
+      `${requireEveryMacOSTest(lists)} library tests run in the macOS jobs, none is left out`,
+    );
+    return 0;
+  }
+  const metadata = JSON.parse(
+    execFileSync(
+      "cargo",
+      ["metadata", "--locked", "--no-deps", "--format-version", "1"],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    ),
+  );
+  const macOSPart = macOSParts.find((name) => part === `macos-${name}`);
+  if (macOSPart && rest.length === 1)
+    return runMacOSTests(macOSTests(metadata), macOSPart, rest[0]);
+  const parts = rustTestCommands(metadata);
+  if (rest.length || !Object.hasOwn(parts, part ?? "")) {
+    const macOS = macOSParts.map((name) => `macos-${name}`).join("|");
+    console.error(
+      [
+        `usage: rust-tests.mjs ${Object.keys(parts).join("|")}`,
+        `       rust-tests.mjs ${macOS} <list file>`,
+        "       rust-tests.mjs macos-lists <folder>",
+      ].join("\n"),
+    );
+    return 64;
+  }
+  const split = libraryParts.find(({ others, chosen }) =>
+    [others, chosen].includes(part),
+  );
+  if (split) requireWholeLibrary(parts, split);
+  for (const args of parts[part]) {
+    const status = cargoTest(args);
+    if (status !== 0) return status;
+  }
+  return 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  process.exitCode = main(process.argv.slice(2));

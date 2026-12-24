@@ -30,6 +30,10 @@ const jobs = Object.entries({
     "Build web assets",
     "Run the core library's Rust tests",
   ],
+  "Unit tests (core library control)": [
+    "Build web assets",
+    "Run the core library's Rust tests of control",
+  ],
   "Unit tests": [
     "Run Vitest",
     "Build web assets",
@@ -100,6 +104,7 @@ test("reused quick checks and full checks have the same commands and step limits
         "Run Vitest",
         "Build web assets",
         "Run the core library's Rust tests",
+        "Run the core library's Rust tests of control",
         "Run the other Rust workspace tests",
         "Run the core library's Rust loopback tests",
         "Run the core library's Rust loopback tests of tasks",
@@ -146,7 +151,7 @@ test("require a successful push from the exact branch, commit and workflow", () 
 test("a docs-only result, missing job, skipped step or partial listing cannot replace checks", () => {
   assert.equal(evidence(run, jobs, jobs.length + 1), "");
   const units = jobs.filter(({ name }) => name.startsWith("Unit tests"));
-  assert.equal(units.length, 5);
+  assert.equal(units.length, 6);
   for (const unit of units) {
     assert.equal(
       evidence(
@@ -246,9 +251,11 @@ test("the parts of the Rust tests cover each target once", () => {
     { name: "app", targets: [target("app", "bin")] },
   ];
   const features = ["--features", "ade-core/sandbox"];
+  const library = ["-p", "ade-core", "-p", "app", ...features, "--lib"];
   const loopback = ["-p", "ade-core", "--features", "test-loopback,sandbox"];
   assert.deepEqual(rustTestCommands({ packages }), {
-    library: [["-p", "ade-core", "-p", "app", ...features, "--lib"]],
+    library: [[...library, "--", "--skip", "ipc::control"]],
+    "library-control": [[...library, "--", "ipc::control"]],
     rest: [
       [
         "--workspace",
@@ -336,4 +343,32 @@ test("the two parts of the loopback library run each test of the whole list once
   ])
     assert.throws(() => check(list, first, second), { message });
   assert.throws(() => check([], [], []), /^Error: no test in the whole list\n/);
+});
+
+test("the two parts of the library run each test of the whole list once, and the rest takes a new module", () => {
+  const whole = [
+    "a_later_module::tests::a_test",
+    "ipc::control::tests::a_call",
+    "ipc::control::tests::account_plan::a_plan",
+    "ipc::dispatch::tests::a_call",
+    "store::control::tests::a_row",
+  ];
+  const commands = rustTestCommands({
+    packages: [{ name: "ade-core", targets: [] }],
+  });
+  const [rest, control] = ["library", "library-control"].map((part) => {
+    assert.equal(commands[part].length, 1);
+    return selected(whole, commands[part][0]);
+  });
+  assert.deepEqual(rest, [whole[0], whole[3], whole[4]]);
+  assert.deepEqual(control, [whole[1], whole[2]]);
+  const check = (first, second) =>
+    requireEachTestOnce(whole, { library: first, "library-control": second });
+  check(rest, control);
+  assert.throws(() => check(rest.slice(1), control), {
+    message: "in neither part: a_later_module::tests::a_test",
+  });
+  assert.throws(() => check(whole, []), {
+    message: "no test in library-control",
+  });
 });
