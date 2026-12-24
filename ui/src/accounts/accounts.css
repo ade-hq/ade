@@ -309,8 +309,8 @@
   overflow-wrap: anywhere;
 }
 
-/* The signs of another program are sentences, not text to copy. */
-.accounts-signs {
+/* Signs and reasons are sentences, not text to copy. */
+.accounts-sentences {
   font-family: inherit;
   font-size: var(--text-sm);
 }
