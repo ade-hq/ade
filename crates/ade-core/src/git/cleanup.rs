@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ade_platform::{CanonicalPath, HostOs, host_os, processes_in};
+use ade_platform::{CanonicalPath, HostOs, host_os};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -126,7 +126,8 @@ pub fn cleanup_plan(
     }
 
     let started = Instant::now();
-    let automatic_available = processes_in(&project.canonical_path).is_some();
+    let processes = &context.runner.platform.processes;
+    let automatic_available = processes.processes_in(&project.canonical_path).is_some();
     let mut folders = Vec::new();
     let mut next = None;
     for (index, row) in rows.iter().enumerate() {
@@ -953,7 +954,8 @@ impl<'a> Walk<'a> {
             .as_ref()
             .filter(|_| self.row.path_issue.is_none())
             .ok_or_else(|| unread(FolderReason::OutsideProgram))?;
-        let Some(found) = processes_in(path) else {
+        let processes = &self.context.runner.platform.processes;
+        let Some(found) = processes.processes_in(path) else {
             return Ok(true);
         };
         if found.is_empty() {
