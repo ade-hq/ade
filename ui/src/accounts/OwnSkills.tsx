@@ -13,11 +13,17 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { describeError, type ErrorTexts } from "../core/errors";
-import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
+import {
+  ErrorMessage,
+  createAction,
+  createAnswerView,
+  type Action,
+} from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type {
+  Common_AccountProjectionState,
   Common_OwnSkillsAccount,
   Common_OwnSkillsItem,
 } from "../ipc/wire.generated";
@@ -197,7 +203,7 @@ export function OwnSkills(props: {
     setTried(folder ?? state()?.folder ?? "");
     await action.run(async () => {
       setReview(await props.actions.previewOwnSkills(folder ? { folder } : {}));
-    });
+    }, "shown");
     arrive();
   }
 
@@ -725,12 +731,143 @@ function Question(props: {
   );
 }
 
-const restoreErrorText: ErrorTexts = (code, details) =>
+export const restoreErrorText: ErrorTexts = (code, details) =>
   code === "projection_failed"
     ? details.reason === "not_approved"
       ? text.restoreBusy
       : text.failed(null)
     : accountErrorText(code, details);
+
+/** Into the question, back to the button that opened it, or to the row when
+    the answer took that away. */
+export function arriveIn(row: HTMLElement | undefined) {
+  flush();
+  if (!row || elsewhere(row)) return;
+  const target =
+    row.querySelector<HTMLElement>(
+      ":scope > .core-confirm, :scope > .account-actions > button",
+    ) ?? row;
+  target.focus();
+}
+
+export function Paths(props: { paths: readonly string[] }) {
+  return (
+    <For each={props.paths}>
+      {(path) => (
+        <p class="path">
+          <Name text={path} />
+        </p>
+      )}
+    </For>
+  );
+}
+
+/** What something else changed in the folder of an account, and the way to put
+    adehq's copy back. It stands in a row that says why adehq stopped. */
+export function PausedCopy(props: {
+  accountId: string;
+  label: string;
+  projection: Common_AccountProjectionState;
+  action: Action;
+  actions: AccountActions;
+  /** Brings the keyboard to the step that stands in the row now. */
+  arrive: () => void;
+  onRestored?: () => Promise<void>;
+}) {
+  // The pause the person was asked about. Another one means the files changed
+  // again since, and the question names the files as they are now.
+  const [asked, setAsked] = createSignal<string | null>(null);
+
+  const refused = () =>
+    (props.projection.pause?.targets ?? []).flatMap((target) =>
+      target.refused.map((name) => `${target.path}/${name}`),
+    );
+  // An entry adehq never opens has to go first; the copy cannot replace it.
+  const restorable = () =>
+    refused().length === 0 ? props.projection.pause : undefined;
+
+  function ask() {
+    props.action.clear();
+    setAsked(restorable()?.pause_id ?? null);
+    props.arrive();
+  }
+
+  function cancel() {
+    props.action.clear();
+    setAsked(null);
+    props.arrive();
+  }
+
+  async function restore() {
+    const pause = restorable();
+    if (!pause) return;
+    // The answer can take this question away before it is read here.
+    const { action, actions, accountId, arrive, onRestored } = props;
+    let done = false;
+    await action.run(async () => {
+      try {
+        const { outcome } = await actions.restoreProjection({
+          account_id: accountId,
+          pause_id: pause.pause_id,
+          choice: "restore",
+        });
+        done = outcome === "resolved";
+      } finally {
+        await onRestored?.();
+      }
+    }, "shown");
+    if (done) setAsked(null);
+    arrive();
+  }
+
+  return (
+    <Show
+      when={asked() === null ? undefined : restorable()}
+      fallback={
+        <>
+          <Paths paths={props.projection.paths} />
+          <Show when={refused().length > 0}>
+            <span>{text.removeFirst}</span>
+            <For each={refused()}>
+              {(path) => (
+                <span class="path">
+                  <Name text={path} />
+                </span>
+              )}
+            </For>
+          </Show>
+          <Show when={restorable()}>
+            <div class="account-actions">
+              <button
+                type="button"
+                aria-label={`${text.restore}: ${props.label}`}
+                onClick={ask}
+              >
+                {text.restore}
+              </button>
+            </div>
+          </Show>
+        </>
+      }
+    >
+      {(pause) => (
+        <Question
+          label={text.restore}
+          about={props.label}
+          running={props.action.running()}
+          onYes={() => void restore()}
+          onCancel={cancel}
+        >
+          <Show when={pause().pause_id !== asked()}>
+            <p role="status">{text.askRestoreAgain}</p>
+          </Show>
+          <p>{text.askRestore(props.label)}</p>
+          <Paths paths={props.projection.paths} />
+        </Question>
+      )}
+    </Show>
+  );
+}
 
 function AccountState(props: {
   account: Common_OwnSkillsAccount;
@@ -741,87 +878,13 @@ function AccountState(props: {
 }) {
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
-  // The pause the person was asked about. Another one means the files changed
-  // again since, and the question names the files as they are now.
-  const [asked, setAsked] = createSignal<string | null>(null);
   let row: HTMLLIElement | undefined;
-
-  const refused = () =>
-    (props.account.projection.pause?.targets ?? []).flatMap((target) =>
-      target.refused.map((name) => `${target.path}/${name}`),
-    );
-  // An entry adehq never opens has to go first; the copy cannot replace it.
-  const restorable = () =>
-    props.account.state === "paused" && refused().length === 0
-      ? props.account.projection.pause
-      : undefined;
-
-  // A pause that ended another way takes its question along.
-  createEffect(
-    () => props.account.state === "paused",
-    (stopped) => {
-      if (!stopped) setAsked(null);
-    },
-  );
-
-  function ask() {
-    action.clear();
-    setAsked(restorable()?.pause_id ?? null);
-    arrive();
-  }
-
-  function cancel() {
-    action.clear();
-    setAsked(null);
-    arrive();
-  }
-
-  // Into the question, back to the button that opened it, or to the row when
-  // the answer took that away.
-  function arrive() {
-    flush();
-    if (!row || elsewhere(row)) return;
-    const target =
-      row.querySelector<HTMLElement>(
-        ":scope > .core-confirm, :scope > .account-actions > button",
-      ) ?? row;
-    target.focus();
-  }
-
-  async function restore() {
-    const pause = restorable();
-    if (!pause) return;
-    let done = false;
-    await action.run(async () => {
-      try {
-        const { outcome } = await props.actions.restoreProjection({
-          account_id: props.account.account_id,
-          pause_id: pause.pause_id,
-          choice: "restore",
-        });
-        done = outcome === "resolved";
-      } finally {
-        await props.onRestored();
-      }
-    });
-    if (done) setAsked(null);
-    arrive();
-  }
+  const arrive = () => arriveIn(row);
 
   async function retry() {
-    await action.run(() => props.onRetry());
+    await action.run(() => props.onRetry(), "shown");
     arrive();
   }
-
-  const paths = () => (
-    <For each={props.account.projection.paths}>
-      {(path) => (
-        <p class="path">
-          <Name text={path} />
-        </p>
-      )}
-    </For>
-  );
 
   return (
     <li
@@ -861,51 +924,15 @@ function AccountState(props: {
         </ul>
       </Show>
       <Show when={props.account.state === "paused"}>
-        <Show
-          when={asked() === null ? undefined : restorable()}
-          fallback={
-            <>
-              {paths()}
-              <Show when={refused().length > 0}>
-                <span>{text.removeFirst}</span>
-                <For each={refused()}>
-                  {(path) => (
-                    <span class="path">
-                      <Name text={path} />
-                    </span>
-                  )}
-                </For>
-              </Show>
-              <Show when={restorable()}>
-                <div class="account-actions">
-                  <button
-                    type="button"
-                    aria-label={`${text.restore}: ${props.account.label}`}
-                    onClick={ask}
-                  >
-                    {text.restore}
-                  </button>
-                </div>
-              </Show>
-            </>
-          }
-        >
-          {(pause) => (
-            <Question
-              label={text.restore}
-              about={props.account.label}
-              running={action.running()}
-              onYes={() => void restore()}
-              onCancel={cancel}
-            >
-              <Show when={pause().pause_id !== asked()}>
-                <p role="status">{text.askRestoreAgain}</p>
-              </Show>
-              <p>{text.askRestore(props.account.label)}</p>
-              {paths()}
-            </Question>
-          )}
-        </Show>
+        <PausedCopy
+          accountId={props.account.account_id}
+          label={props.account.label}
+          projection={props.account.projection}
+          action={action}
+          actions={props.actions}
+          arrive={arrive}
+          onRestored={props.onRestored}
+        />
       </Show>
       <Show when={props.account.state === "failed"}>
         <div class="account-actions">

@@ -112,7 +112,7 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
       const values = Object.fromEntries(entries) as CompactionValues;
       setSaved(values);
       setDraft(values);
-    });
+    }, "shown");
 
   onSettled(() => {
     void read();

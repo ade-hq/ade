@@ -7,6 +7,8 @@ import {
   answerWith,
   holdAnswers,
   pressThroughAnswer,
+  refuseFromLoad,
+  refuseNoMore,
   releaseAnswers,
   sentTimes,
 } from "./support/late-answer";
@@ -1155,7 +1157,7 @@ for (const width of projectAccountsWidths) {
       name: "Автоматически переносить сессии",
     });
     const note =
-      "При подтверждённом лимите переносит сессию на другую подписку из списка выше без доплат.";
+      "При подтверждённом лимите переносит сессию на другую подписку из аккаунтов проекта без доплат.";
     await expect(autoMove).toBeEnabled();
     await expect(autoMove).toHaveAccessibleDescription(note);
     await expect(
@@ -1200,7 +1202,7 @@ for (const width of projectAccountsWidths) {
       first.getByText("Claude Code · Резервная подписка"),
     ).toBeVisible();
     await first.getByRole("checkbox", { name: "Предел расходов" }).check();
-    await first.getByLabel("Сумма в младших единицах").fill("1250");
+    await first.getByLabel("Сумма").fill("12,50");
     await first.getByLabel("Код валюты").fill("USD");
     await expect(
       block.getByRole("button", { name: "Сохранить аккаунты проекта" }),
@@ -1228,7 +1230,7 @@ for (const width of projectAccountsWidths) {
     await autoMove.click();
     await expect(autoMove).not.toBeChecked();
     await expect(block.getByRole("listitem").first()).toContainText(
-      "1250 в младших единицах USD в месяц",
+      "12,50 USD в месяц",
     );
     await expect(
       block.getByText(/работающие останавливаются в конце хода/),
@@ -1243,6 +1245,90 @@ for (const width of projectAccountsWidths) {
   });
 }
 
+test(
+  "a project's spend cap is typed and read as an ordinary amount",
+  {
+    tag: "@webkit",
+    annotation: [
+      { type: "why-widths", description: "frames of the form and its refusal" },
+      {
+        type: "why-languages",
+        description: "the separator follows the language",
+      },
+    ],
+  },
+  async ({ page }, info) => {
+    const english = await page.context().newPage();
+    for (const [view, lang, widths] of [
+      [page, "ru", [390, 1440]],
+      [english, "en", [390]],
+    ] as const) {
+      const ru = lang === "ru";
+      await view.addInitScript((value) => {
+        localStorage.setItem("ade.ui.language.v1", value);
+      }, lang);
+      await openProjectAccounts(view, widths[0]);
+      const block = view.getByRole("region", {
+        name: ru ? "Аккаунты проекта" : "Project accounts",
+      });
+      const edit = block.getByRole("button", {
+        name: ru ? "Изменить" : "Edit",
+        exact: true,
+      });
+      const save = block.getByRole("button", {
+        name: ru ? "Сохранить аккаунты проекта" : "Save project accounts",
+      });
+      const amount = block.getByLabel(ru ? "Сумма" : "Amount");
+      const frame = async (name: string) => {
+        await view.evaluate(() => document.fonts.ready);
+        for (const width of widths) {
+          // Tall enough for the whole form, as in the case above.
+          await view.setViewportSize({ width, height: 1400 });
+          await shot(block, {
+            path: info.outputPath(`spend-cap-${name}-${lang}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+      };
+
+      await edit.click();
+      await block
+        .getByRole("checkbox", { name: ru ? "Предел расходов" : "Spend cap" })
+        .check();
+      await amount.fill("12,505");
+      await block.getByLabel(ru ? "Код валюты" : "Currency code").fill("USD");
+      await expect(amount).toHaveAccessibleDescription(
+        ru
+          ? "Для USD введите не больше 2 знаков после запятой."
+          : "Type at most 2 digits after the decimal point for USD.",
+      );
+      await expect(save).toBeDisabled();
+      await frame("refused");
+
+      // The other language's separator is taken too.
+      await amount.fill(ru ? "12.50" : "12,50");
+      await expect(amount).not.toHaveAttribute("aria-invalid");
+      await save.click();
+      await expect(block.getByRole("listitem").first()).toContainText(
+        ru ? "12,50 USD в месяц" : "12.50 USD per month",
+      );
+      expect(
+        await view.evaluate(
+          () =>
+            (
+              window as unknown as {
+                ADE_PROJECT_SETS: Common_AccountProjectSettings[];
+              }
+            ).ADE_PROJECT_SETS.at(-1)?.allowed[0]?.spend_cap,
+        ),
+      ).toEqual({ amount_minor: 1250, currency: "USD", period: "month" });
+      await frame("saved");
+      await edit.click();
+      await expect(amount).toHaveValue(ru ? "12,50" : "12.50");
+    }
+  },
+);
+
 test.describe("English project accounts copy", () => {
   test.use({ locale: "en-US" });
 
@@ -1254,7 +1340,7 @@ test.describe("English project accounts copy", () => {
         name: "Automatically move sessions",
       });
       const note =
-        "At a verified limit, adehq moves the session to another subscription from the list above at no extra cost.";
+        "At a verified limit, adehq moves the session to another subscription among the project's accounts at no extra cost.";
       await expect(autoMove).toBeEnabled();
       await expect(autoMove).toHaveAccessibleDescription(note);
       await expect(
@@ -2882,6 +2968,89 @@ test.describe("account move", () => {
       ]);
     });
   }
+
+  // ADE-665: both reads turned into "nothing", so there was nowhere to move to.
+  test("a refused read of the accounts and of the billing is told, and asked again by a press", async ({
+    page,
+    browserName,
+  }, info) => {
+    test.skip(browserName !== "chromium", "one browser checks the reads");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addLateAnswers(page);
+    await refuseFromLoad(page, ["account.list", movePreview]);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: restored,
+      epoch,
+      at,
+      accounts: [subscription, second],
+      // So that the form stays after a press of its own button.
+      moveRefusal: {
+        skipped: { account_id: second.id, reason: "signed_out" },
+      },
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const head = page.locator(".terminal-head");
+    const unread = (words: string) =>
+      page
+        .getByRole("alert")
+        .filter({ hasText: words })
+        .filter({ visible: true });
+    const accounts = unread("Не удалось загрузить аккаунты.");
+    const again = { name: "Повторить", exact: true };
+    await expect(accounts).toBeVisible();
+    await head.getByRole("button", { name: "Ещё действия" }).click();
+    await expect(
+      head.getByRole("button", { name: "Сменить аккаунт…" }),
+    ).toBeVisible();
+    await expect(head).not.toContainText("Нет другого аккаунта");
+    await page.keyboard.press("Escape");
+    await shot(page, {
+      path: info.outputPath("ade-665-accounts-ru-390.png"),
+      animations: "disabled",
+    });
+
+    await refuseNoMore(page, "account.list");
+    await accounts.getByRole("button", again).click();
+    await expect(accounts).toHaveCount(0);
+
+    await answerWith(page, movePreview, { billing_route_verified: true });
+    await page
+      .locator(".role-tab-limit")
+      .getByRole("button", { name: "Сменить аккаунт", exact: true })
+      .click();
+    const form = page.getByRole("form", {
+      name: "Перенести на другой аккаунт",
+    });
+    const picker = form.getByRole("combobox", { name: "Аккаунт" });
+    await expect(picker).toHaveText(second.label);
+    const billing = unread("Не удалось проверить, как оплачивается");
+    await expect(billing).toBeVisible();
+    await shot(page, {
+      path: info.outputPath("ade-665-billing-ru-390.png"),
+      animations: "disabled",
+    });
+    // The move is still the person's to press, once the notice has stood, and
+    // it does not say that the core had confirmed the billing.
+    const move = form.getByRole("button", { name: "Перенести", exact: true });
+    await expect(move).not.toHaveAttribute("aria-disabled");
+    await move.click();
+    // The refused move gives the focus back to the form.
+    await expect(picker).toBeFocused();
+    expect(
+      await page.evaluate(
+        () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+      ),
+    ).toEqual([pressed]);
+    await expect(billing).toBeVisible();
+
+    await refuseNoMore(page, movePreview);
+    await billing.getByRole("button", again).click();
+    await expect(billing).toHaveCount(0);
+    await expect(form.getByText(/расходы на API/)).toHaveCount(0);
+  });
 
   // ADE-591: the press relies on what the form shows. Where the core no longer
   // confirms the billing, it refuses, and only a press under the warning counts.

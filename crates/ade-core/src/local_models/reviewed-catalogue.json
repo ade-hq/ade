@@ -395,7 +395,7 @@
     "profiles": [
       {
         "kind": "gpu",
-        "vram_gib": 16,
+        "vram_gib": 24,
         "cards": 1
       },
       {

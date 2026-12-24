@@ -13,6 +13,7 @@ import {
   createUniqueId,
   onCleanup,
   onSettled,
+  untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { createClientChoice } from "../clients/ClientChoice";
@@ -73,9 +74,12 @@ import {
 } from "./replace-target";
 import { ProfileRecovery, profileProblem } from "./ProfileRecovery";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import type { createReplaceDraft } from "./start-draft";
 import "./handover.css";
 
 const text = strings.handover;
+
+type ReplaceDraft = ReturnType<typeof createReplaceDraft>;
 
 /** What the panel asks the header to send, after its own question if any. */
 export type HandoverSubmit = {
@@ -118,6 +122,8 @@ function limitLine(account: Common_Account, now: number): string | undefined {
 }
 
 export function HandoverPanel(props: {
+  /** Kept outside: the header around the form leaves the page without a connection. */
+  draft: ReplaceDraft;
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
   /** The built-in demo; the agent's own sandbox is `worktreeSandbox`. */
@@ -160,12 +166,23 @@ export function HandoverPanel(props: {
   const agent = () => props.terminal.agent!;
   const current = () => agent().client;
   const running = () => props.terminal.state === "running";
-  const [client, setClient] = createSignal<Common_AccountClient>(current());
+  // The header names the model of OpenCode's session, which can differ from the person's choice.
+  const chosen = () =>
+    current() === "open_code2"
+      ? props.controls.savedModel(agent().role_id)
+      : agent();
+  const fields = untrack(() =>
+    props.draft.fields(() => ({
+      client: current(),
+      account: props.sandbox ? "" : (props.currentAccount() ?? ""),
+      model: chosen().model ?? "",
+      effort: chosen().effort ?? "",
+    })),
+  );
+  const [client, setClient] = fields.client;
   const sameClient = () => client() === current();
   /** The account chosen; empty leaves the choice to the role and the order. */
-  const [listed, setListed] = createSignal(
-    props.sandbox ? "" : (props.currentAccount() ?? ""),
-  );
+  const [listed, setListed] = fields.account;
   // ADE-485: in a project with a plan the core names the account until the
   // person picks one here, and only a pick is sent. Empty is «По плану».
   const { mode: planMode, atLimit } = usePlanRead({
@@ -180,7 +197,7 @@ export function HandoverPanel(props: {
     planned() && !sameClient() ? client() : undefined;
   /** ADE-620: another client than the agent's is the person's choice, and the agent stays on it. */
   const clientLine = () => clientAtLimit(atLimit(), pickedClient(), false);
-  const [picked, setPicked] = createSignal<string>();
+  const [picked, setPicked] = fields.picked;
   const pickAccount = (id: string) => {
     setListed(id);
     setPicked(id);
@@ -199,18 +216,13 @@ export function HandoverPanel(props: {
     planned() && !picked() && sameClient()
       ? (props.currentAccount() ?? "")
       : account();
-  // The header names the model of OpenCode's session, which can differ from the person's choice.
-  const chosen = () =>
-    current() === "open_code2"
-      ? props.controls.savedModel(agent().role_id)
-      : agent();
-  const [model, setModel] = createSignal(chosen().model ?? "");
-  const [effort, setEffort] = createSignal(chosen().effort ?? "");
-  const [context, setContext] = createSignal<"resume" | "new">();
-  const [when, setWhen] = createSignal<"wait" | "now">();
-  const [note, setNote] = createSignal<boolean>();
-  const [confirm, setConfirm] = createSignal<boolean>();
-  const [ownerNote, setOwnerNote] = createSignal("");
+  const [model, setModel] = fields.model;
+  const [effort, setEffort] = fields.effort;
+  const [context, setContext] = fields.context;
+  const [when, setWhen] = fields.when;
+  const [note, setNote] = fields.note;
+  const [confirm, setConfirm] = fields.confirm;
+  const [ownerNote, setOwnerNote] = fields.ownerNote;
   const [showing, setShowing] = createSignal(false);
   let showButton: HTMLButtonElement | undefined;
   const press = createPress();

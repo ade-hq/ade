@@ -15,8 +15,8 @@ use std::{
 };
 
 use ade_platform::{
-    HostOs, InferenceMemory, MachineLoadSource, Platform, PlatformError, covering_mount, host_os,
-    inference_memory,
+    CardMemory, HostOs, InferenceMemory, MachineLoadSource, Platform, PlatformError, card_memory,
+    covering_mount, host_os, inference_memory,
 };
 use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot};
@@ -67,6 +67,7 @@ impl Default for Registry {
                 version: None,
                 models: Vec::new(),
                 memory: InferenceMemory::default(),
+                cards: Vec::new(),
                 job: None,
                 cancel: None,
                 problem: None,
@@ -84,6 +85,8 @@ struct State {
     version: Option<String>,
     models: Vec<InstalledModel>,
     memory: InferenceMemory,
+    /// The cards as a vLLM start reads them, taken together with `memory`.
+    cards: Vec<CardMemory>,
     job: Option<Job>,
     cancel: Option<oneshot::Sender<()>>,
     problem: Option<Problem>,
@@ -192,9 +195,10 @@ impl Registry {
                 .models
                 .iter()
                 .map(|model| {
+                    let vllm = reviewed::vllm_memory(model).map(|need| (need, &*state.cards));
                     (
                         model.name.clone(),
-                        fit::reviewed(&model.profiles, ram_available_bytes, &gpus),
+                        fit::reviewed(&model.profiles, ram_available_bytes, &gpus, vllm),
                     )
                 })
                 .collect(),
@@ -299,10 +303,12 @@ impl Registry {
             Action::Refresh | Action::Connect => {
                 let managed = self.lock().managed_api.clone();
                 let ollama = managed.as_ref().unwrap_or(&self.ollama);
-                let (probe, memory) =
-                    runtime.block_on(async { tokio::join!(ollama.probe(), inference_memory()) });
+                let (probe, memory, cards) = runtime.block_on(async {
+                    tokio::join!(ollama.probe(), inference_memory(), card_memory())
+                });
                 let mut state = self.lock();
                 state.memory = memory;
+                state.cards = cards;
                 state.detected(probe, managed.is_some() || *action == Action::Connect);
             }
             Action::Disconnect => {

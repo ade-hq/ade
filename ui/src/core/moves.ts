@@ -1,6 +1,7 @@
 // The account moves a role tab shows (accounts.md 5): one record per role, the
 // newest the core has told, and the line for a refused request.
 import { stopShown } from "../accounts/gates";
+import type { PageRead } from "../data/page-read";
 import type {
   Common_Account,
   Common_AccountMove,
@@ -103,6 +104,19 @@ export const originBars = (
   );
 
 const text = strings.terminal.role;
+
+/** Why no account can take the session. That there is none, only a list that was read can say. */
+export function noTargetText(
+  { value }: Pick<PageRead<readonly Common_Account[]>, "value">,
+  currentId: string | undefined,
+): string | undefined {
+  if (!value) return strings.wizard.agents.loadFailed;
+  if (moveTargets(value, currentId).length) return undefined;
+  if (signInBars(value, currentId)) return text.moveSignedOut;
+  return originBars(value, currentId)
+    ? text.moveOnlyCreated
+    : text.moveNoTarget;
+}
 
 export function moveSkipText(reason: string, until?: string) {
   if (until && reason === "account_held") return text.moveSkippedHeld(until);

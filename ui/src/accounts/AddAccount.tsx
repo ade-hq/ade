@@ -104,7 +104,7 @@ export function createAddAccount(props: {
         track,
       );
       if (outcome === "restored") setNotice(restoredNotice(account));
-    });
+    }, "shown");
     if (done) props.onChanged();
   }
 
@@ -161,6 +161,9 @@ export function createAddAccount(props: {
               path,
               generator,
               signedIn: signIn?.state === "signed_in",
+              keySet:
+                signIn?.state === "signed_in" &&
+                reportedKind(signIn) === "api_key",
               proposed,
             });
         }}

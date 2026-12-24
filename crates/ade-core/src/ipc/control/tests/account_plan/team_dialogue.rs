@@ -1,7 +1,10 @@
 //! A team role started in "Write in Dialogue": who may ask for it, its restart, its refusal,
 //! the approval that names it, the sender its brief carries and its limit.
 use super::*;
-use crate::wire::agents::{AdapterReportSource, DialogueSender, ReportArgs};
+use crate::{
+    runtime_packages::NpmPackage,
+    wire::agents::{AdapterReportSource, DialogueSender, ReportArgs},
+};
 
 fn writes_in_dialogue(result: &Value) -> bool {
     result["terminal"]["agent"]["notes"]
@@ -45,28 +48,28 @@ async fn dialogue_core() -> Option<Core> {
     with_dialogue(Core::start(FakeContainment::Cgroup)).await
 }
 
-/// The program of the managed Claude package, installed through the loopback registry, and its
-/// version. The package is qualified on Linux and macOS, x64 and arm64 (adapters.md 13.6).
+/// The managed Claude package of this computer. It is qualified on Linux and macOS, x64 and arm64
+/// (adapters.md 13.6).
+pub(super) fn dialogue_pin() -> Option<NpmPackage<'static>> {
+    Some(NpmPackage {
+        runtime: "claude-code",
+        version: include_str!("../../../../../runtime/claude-managed-version.txt").trim(),
+        name: "@anthropic-ai/claude-code",
+        native: crate::claude::managed_package::tests::qualified_native()?,
+        executable: std::path::Path::new("package/claude"),
+    })
+}
+
+/// The program of that package, installed through the loopback registry, and its version.
 pub(super) async fn dialogue_package(core: &Core) -> Option<(PathBuf, &'static str)> {
-    use crate::claude::managed_package::tests::qualified_native;
-    use crate::runtime_packages::{
-        NpmPackage,
-        tests::{install_npm_fixture, npm_platform},
-    };
+    use crate::runtime_packages::tests::{install_npm_fixture, npm_platform};
 
     let platform = npm_platform(&core.root.path().join("native"))?;
-    let native = qualified_native()?;
-    let version = include_str!("../../../../../runtime/claude-managed-version.txt").trim();
-    let package = NpmPackage {
-        runtime: "claude-code",
-        version,
-        name: "@anthropic-ai/claude-code",
-        native,
-        executable: std::path::Path::new("package/claude"),
-    };
+    let package = dialogue_pin()?;
     let mut installer = core.machine.another_instance();
     installer.machine_load = platform.machine_load;
-    Some((install_npm_fixture(&installer, &package).await, version))
+    let program = install_npm_fixture(&installer, &package).await;
+    Some((program, package.version))
 }
 
 async fn with_dialogue(core: Core) -> Option<Core> {

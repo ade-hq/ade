@@ -918,13 +918,15 @@ also say again what the launch and the role already keep, and outlive both with 
 #### What the agent's tab says
 
 The person's choice stands in the row of the current account and adds no line. The reason for
-another account takes the place of the line about the last switch, so there is one line or none.
+another account takes the place of the line about the last switch, so there is one line about the
+account or none.
 
 | Case | Russian | English |
 | --- | --- | --- |
 | `chosen_by: person`, in the row «Сейчас» (“Current”) after the account | «выбрали вы» | “you chose it” |
 | `slowed_from` | The two sentences of [Usage §2.8](usage.md#28-pace-near-the-limit), "started elsewhere" and `claude_reserve` | |
 | `outcome`, unchanged | «Переключил с {откуда} на {куда}» and the lines beside it | “Switched from {from} to {to}” |
+| `outcome.model`, a second line under it | «Сменил модель с {прежняя} на {новая}: {причина}.» Without a reason it ends after the new model | “Changed the model from {old} to {new}: {reason}.” |
 | `chosen_by: plan` without a reason, or omitted | Nothing | |
 
 The line shows the first of these that applies:
@@ -938,6 +940,27 @@ So a switch away from the slowed account reads once, with its reason. When the a
 account at its limit and only passed over a slowed one, the switch is what the person sees, and
 Limits shows the slowed account. While a move is blocked, its list already names each slowed
 account with its time.
+
+**A role that went on with another model says so.** Event: a session cannot go on, at a limit or
+after a restart of the computer, and the core opens a new one by the plan. The old model is
+forbidden, paused or overloaded there, so the role goes on with the next one, and the person sees
+only that the account changed. `outcome.model` has both names, and `reason` says what kept the old
+model off the account the role went to:
+
+| `reason` | The picker's reasons there | Russian | English |
+| --- | --- | --- | --- |
+| `not_allowed` | `fable_not_allowed` | «новые сессии на прежней запрещены в настройках» | “new sessions on the old one are off in settings” |
+| `paused` | `model_paused` | «прежняя на паузе» | “the old one is paused” |
+| `not_on_account` | `account_model_unavailable`, `model_unsupported`, or the account is of Claude Code or Codex and the old model of another maker | «на этом аккаунте прежней нет» | “the old one is not on this account” |
+| `no_room` | `vendor_limit_reached`, `no_room`, `reserve_reached`, `new_worker_room`, `high_risk_margin`. Only Antigravity counts limits by model | «для прежней не хватило лимита» | “too little limit was left for the old one” |
+| `overloaded` | `capacity_block` | «прежняя была перегружена» | “the old one was overloaded” |
+
+The first that applies in this order is said. No reason is given when none of them applies, when the
+decision has passed its retention, and when the plan brings the agent back to its own model.
+`outcome.model` is omitted when a person asked for the new session, when the old model has no name,
+and when both names can stand for one model: only the effort differs, or one is a Claude name
+without a version, such as `opus`, of the other's family. It is also omitted after a recovery whose
+decision has passed its retention, since nothing then tells that session from one a person asked for.
 
 `active` is null for an agent that does not run, and the tab then says what the next start takes,
 with «этот аккаунт выбрали вы» (“the account you chose”) where it applies. The two never stand

@@ -37,6 +37,7 @@ dependencies = [
  "tracing-subscriber",
  "tungstenite",
  "unicode-normalization",
+ "unicode-width",
  "url",
  "uuid",
  "vt100",

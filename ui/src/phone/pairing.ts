@@ -2,9 +2,11 @@ import type { Carrier } from "../ipc/carriers";
 import { CoreClient, type EarlyReads } from "../ipc/client";
 import { irohCarrier, type RemoteCore } from "../ipc/iroh";
 import { base64, fromBase64 } from "../ipc/wire";
+import type { Wire } from "../ipc/wire.generated";
 
 const keyStorage = "ade.remote.phone-key.v1";
 const targetStorage = "ade.remote.core.v1";
+const welcomeStorage = "ade.remote.welcome.v1";
 
 export type PairingLink = {
   core: RemoteCore;
@@ -14,6 +16,8 @@ export type PairingLink = {
 export type SavedCore = {
   core: RemoteCore;
   paired: boolean;
+  /** The build this phone was last live with on that core. */
+  build?: string;
 };
 
 export class PhoneStorageError extends Error {}
@@ -84,17 +88,81 @@ export function readCore(): SavedCore | null {
     )
       return null;
     const core = coreFromLink(saved.endpoint, saved.relay);
-    return core ? { core, paired: saved.paired === true } : null;
+    if (!core) return null;
+    const build = "build" in saved ? saved.build : undefined;
+    return {
+      core,
+      paired: saved.paired === true,
+      ...(typeof build === "string" ? { build } : {}),
+    };
   } catch {
     return null;
   }
 }
 
-export function saveCore(core: RemoteCore, paired: boolean): void {
+export function saveCore(
+  core: RemoteCore,
+  paired: boolean,
+  build?: string,
+): void {
   try {
-    localStorage.setItem(targetStorage, JSON.stringify({ ...core, paired }));
+    localStorage.setItem(
+      targetStorage,
+      JSON.stringify({ ...core, paired, build }),
+    );
   } catch {
     throw new PhoneStorageError();
+  }
+}
+
+/** What is saved about `core`, if this phone is paired with it. */
+export function pairedWith(core: RemoteCore): SavedCore | null {
+  const saved = readCore();
+  return saved?.paired &&
+    saved.core.endpoint === core.endpoint &&
+    saved.core.relay === core.relay
+    ? saved
+    : null;
+}
+
+/** Keeps the build whose app the next opening starts with. */
+export function keepBuild(core: RemoteCore, build: string | undefined): void {
+  // Another tab may have paired this phone with another core meanwhile.
+  if (!pairedWith(core)) return;
+  try {
+    saveCore(core, true, build);
+  } catch {
+    // The next opening asks the core for its build first.
+  }
+}
+
+/**
+ * Keeps what the core said of itself and of this phone: no project, agent or
+ * limit. The next page asks its first questions by it, behind its hello.
+ */
+export function keepWelcome(core: RemoteCore, welcome: Wire["welcome"]): void {
+  // As in keepBuild.
+  if (!pairedWith(core)) return;
+  try {
+    localStorage.setItem(
+      welcomeStorage,
+      JSON.stringify({ endpoint: core.endpoint, welcome }),
+    );
+  } catch {
+    // The next page asks once it has its own welcome.
+  }
+}
+
+/** Only an app of the build in it may use it: that build wrote it. */
+export function readWelcome(core: RemoteCore): Wire["welcome"] | undefined {
+  try {
+    const kept = JSON.parse(localStorage.getItem(welcomeStorage) ?? "null") as {
+      endpoint: string;
+      welcome: Wire["welcome"];
+    } | null;
+    return kept?.endpoint === core.endpoint ? kept.welcome : undefined;
+  } catch {
+    return undefined;
   }
 }
 

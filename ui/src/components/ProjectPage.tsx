@@ -5,6 +5,7 @@ import {
   createSignal,
   onSettled,
   useContext,
+  untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { arriving, arrivalTicket, expectArrival } from "../actions/arrival";
@@ -31,7 +32,9 @@ import {
 } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
-import { createHandDraft, createStartDraft } from "../core/start-draft";
+import { createKeptForms } from "../core/kept-forms";
+import { closeWhenStarted } from "../core/sent-role";
+import { createHandDraft } from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { createSingleStartSelection } from "../core/start-selection";
@@ -144,8 +147,11 @@ export function ProjectPage(props: {
   let openTeam: ((target: TeamTarget) => void) | undefined;
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
   const terminals = core && createProjectTerminals(core, () => projectId);
-  const [chosenSingleClient, setSingleClient] = createClientPick(() =>
-    terminals?.savedChoice("agent"),
+  /** What stands in the forms that start an agent. */
+  const keptForms = createKeptForms(projectId);
+  const [chosenSingleClient, setSingleClient] = createClientPick(
+    () => terminals?.savedChoice("agent"),
+    keptForms.client,
   );
   const singleTerminal = createMemo(() =>
     leadingAgentTerminal(terminals?.terminals() ?? []),
@@ -174,9 +180,9 @@ export function ProjectPage(props: {
     createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
   /** What stands in the start form of each place, until an agent of the project starts. */
   const startDrafts = {
-    overview: createStartDraft(),
-    agents: createStartDraft(),
-    terminals: createStartDraft(),
+    overview: keptForms.overview,
+    agents: keptForms.agents,
+    terminals: keptForms.terminals,
     hand: createHandDraft(),
   };
   createEffect(
@@ -191,9 +197,31 @@ export function ProjectPage(props: {
       if (runs) for (const draft of Object.values(startDrafts)) draft.clear();
     },
   );
-  const [adding, setAdding] = createSignal(false);
+  const roleDraft = keptForms.role;
+  const [adding, setAdding] = createSignal(untrack(roleDraft.opened[0]));
+  const addRole = (open: boolean, seeded = false) => {
+    if (!open) {
+      setTerminalDefaults(undefined);
+      roleDraft.clear();
+    } else if (!seeded) roleDraft.opened[1](true);
+    setAdding(open);
+  };
   const [terminalDefaults, setTerminalDefaults] =
     createSignal<RoleLaunchDefaults>();
+  // The answer to a start was lost, or the page was loaded again before it came.
+  if (terminals && roster)
+    closeWhenStarted(roleDraft.key[0], {
+      waits: terminals.action.running,
+      roles: roster.roles,
+      terminals: terminals.terminals,
+      close(key) {
+        const sent = terminals.attemptedLaunch();
+        // What was said about the answer is settled with the form.
+        if (sent?.op === "agent.start" && sent.args.role.key === key)
+          terminals.action.clear();
+        addRole(false);
+      },
+    });
   const [openingFromTerminals, setOpeningFromTerminals] = createSignal<{
     defaults?: RoleLaunchDefaults;
   }>();
@@ -209,8 +237,10 @@ export function ProjectPage(props: {
       if (!open) return;
       setOpeningFromTerminals(undefined);
       if (props.active && tabs.selected() === "terminals") {
-        if (!adding()) setTerminalDefaults(open.defaults);
-        setAdding(true);
+        if (!adding()) {
+          setTerminalDefaults(open.defaults);
+          addRole(true, Boolean(open.defaults));
+        }
         tabs.select("agents");
       }
     },
@@ -606,10 +636,8 @@ export function ProjectPage(props: {
                 onOpen={openTerminal}
                 adding={adding()}
                 terminalDefaults={terminalDefaults()}
-                onAdd={(open) => {
-                  if (!open) setTerminalDefaults(undefined);
-                  setAdding(open);
-                }}
+                draft={roleDraft}
+                onAdd={addRole}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
               />
             ) : undefined

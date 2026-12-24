@@ -33,6 +33,7 @@ use super::{
 
 mod bans;
 pub(super) mod history;
+mod other_model;
 pub(super) mod route;
 mod successor;
 
@@ -725,6 +726,8 @@ pub(super) struct Apart {
     pub(super) excluded: BTreeSet<String>,
     /// Their kept reserve has just ended, and the try is for them.
     pub(super) waited: BTreeSet<String>,
+    /// The try's download, which is for all of them.
+    pub(super) fetch: crate::claude::managed_package::Fetch,
 }
 
 /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, or
@@ -1832,10 +1835,17 @@ fn switch_outcome(
             )
         })
         .and_then(|gate| gate.percent);
-    Ok(Some(json!({
+    let mut outcome = json!({
         "id": id, "from_account_id": from, "to_account_id": to, "transition": transition,
         "done": done, "share_percent": share, "failure": failure,
-    })))
+    });
+    if done
+        && transition == "handover"
+        && let Some(change) = other_model::of_handover(store, id)?
+    {
+        outcome["model"] = change;
+    }
+    Ok(Some(outcome))
 }
 
 /// A read-only hint for a new start. Never change the chosen client on resume.

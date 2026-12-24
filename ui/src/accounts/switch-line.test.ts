@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Result } from "../ipc/wire";
 import type { Common_AccountPlanSlowedFrom } from "../ipc/wire.generated";
 import { catalogs, strings } from "../strings";
-import { switchLine } from "./switch-line";
+import { modelLine, switchLine } from "./switch-line";
 
 type Preview = Result<"account.plan.preview">;
 type Shown = Pick<Preview, "active" | "outcome">;
@@ -148,5 +148,85 @@ describe("beside the last switch", () => {
     expect(line(onNight(undefined, switched(day, { share_percent: 30 })))).toBe(
       text.switchedShare("NIGHT", "DAY", "30"),
     );
+  });
+});
+
+// A wrong line names a model that the agent did not run, or gives a reason that nobody knows.
+describe("a new session that ADE opened on another model", () => {
+  const [fable, opus] = ["claude-fable-5-2", "claude-opus-5-6"] as const;
+  type Model = NonNullable<NonNullable<Shown["outcome"]>["model"]>;
+  const gone = (model?: Model, over: Partial<Shown["outcome"]> = {}) =>
+    modelLine({
+      outcome: switched(day, {
+        transition: "handover",
+        ...(model && { model }),
+        ...over,
+      }),
+    });
+
+  test("says both models and the reason", () => {
+    const said = (words: typeof ru, reason: NonNullable<Model["reason"]>) => {
+      const { modelChanged, modelReasons } = words.accounts.plan;
+      const names = ["Claude Fable 5.2", "Claude Opus 5.6"] as const;
+      return modelChanged(...names, modelReasons[reason]);
+    };
+    const expected = {
+      not_allowed: [
+        "новые сессии на прежней запрещены в настройках",
+        "new sessions on the old one are off in settings",
+      ],
+      paused: ["прежняя на паузе", "the old one is paused"],
+      not_on_account: [
+        "на этом аккаунте прежней нет",
+        "the old one is not on this account",
+      ],
+      no_room: [
+        "для прежней не хватило лимита",
+        "too little limit was left for the old one",
+      ],
+      overloaded: ["прежняя была перегружена", "the old one was overloaded"],
+    } as const;
+    for (const reason of Object.keys(expected) as (keyof typeof expected)[]) {
+      const [russian, english] = expected[reason];
+      expect(said(ru, reason)).toBe(
+        `Сменил модель с Claude Fable 5.2 на Claude Opus 5.6: ${russian}.`,
+      );
+      expect(said(en, reason)).toBe(
+        `Changed the model from Claude Fable 5.2 to Claude Opus 5.6: ${english}.`,
+      );
+      expect(gone({ from: fable, to: opus, reason })).toBe(
+        said(strings, reason),
+      );
+    }
+  });
+
+  test("ends after the new model when the reason is not known", () => {
+    const names = ["Claude Fable 5.2", "Claude Opus 5.6"] as const;
+    const bare = text.modelChanged(...names);
+    expect(ru.accounts.plan.modelChanged(...names)).toBe(
+      "Сменил модель с Claude Fable 5.2 на Claude Opus 5.6.",
+    );
+    expect(en.accounts.plan.modelChanged(...names)).toBe(
+      "Changed the model from Claude Fable 5.2 to Claude Opus 5.6.",
+    );
+    expect(gone({ from: fable, to: opus })).toBe(bare);
+    // A reason that only a newer core knows.
+    const newer = { from: fable, to: opus, reason: "later" } as unknown;
+    expect(gone(newer as Model)).toBe(bare);
+  });
+
+  test("says nothing without another model, or when the switch failed", () => {
+    expect(gone()).toBeUndefined();
+    expect(modelLine({ outcome: null })).toBeUndefined();
+    const model = { from: fable, to: opus };
+    expect(gone(model, { done: false })).toBeUndefined();
+  });
+
+  test("leaves the line about the account as it is", () => {
+    const outcome = switched(day, { model: { from: fable, to: opus } });
+    expect(line(onNight(undefined, outcome))).toBe(
+      text.switched("NIGHT", "DAY"),
+    );
+    expect(line(onNight(slowed(), outcome))).toBe(reason());
   });
 });

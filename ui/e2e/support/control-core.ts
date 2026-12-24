@@ -617,9 +617,12 @@ export type ControlSetup = {
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
    * bridge refuses both. The requests are recorded with the control ones.
    * `held` refuses an account on hold until that moment (pick.md, holds).
+   * `spawn_failed` leaves the role with its ended tab, which `role.remove`
+   * then takes away; the bridge refuses to remove any other role.
    */
   launches?: (
     | "started"
+    | "spawn_failed"
     | "package_unavailable"
     | "wait_over"
     | { held: string; account: string }
@@ -859,7 +862,12 @@ function controlBridge(setup: BridgeSetup) {
   };
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
-  const refuse = (id: number, code: string, details: object = {}) =>
+  const refuse = (
+    id: number,
+    code: string,
+    details: object = {},
+    admitted = false,
+  ) =>
     send({
       t: "res",
       id,
@@ -869,7 +877,7 @@ function controlBridge(setup: BridgeSetup) {
         code,
         message: `fixture: ${code}`,
         retryable: false,
-        admitted: false,
+        admitted,
         details,
       },
     });
@@ -1489,7 +1497,7 @@ function controlBridge(setup: BridgeSetup) {
         // recovery.md: the wait the restart answers has gone meanwhile.
         if (launch === "wait_over")
           return refuse(id, "conflict", { reason: "wait_over" });
-        if (launch !== "started")
+        if (launch !== "started" && launch !== "spawn_failed")
           return refuse(id, "unavailable", {
             what: "managed_dialogue",
             reason: "package_unavailable",
@@ -1552,8 +1560,42 @@ function controlBridge(setup: BridgeSetup) {
         if (patch) saveProfile(role, patch);
         if (role.profile) terminal.agent!.profile = role.profile;
         else delete terminal.agent!.profile;
+        if (launch === "spawn_failed") {
+          // core-ipc 4.5.3: the start was admitted, so its role and tab stay.
+          role.state = "ended";
+          terminal.state = "exited";
+          terminal.exit = {
+            status: { kind: "unknown" },
+            reason: "spawn_failed",
+            forced: false,
+            at: new Date().toISOString(),
+          };
+          terminal.agent!.state = "ended";
+          terminal.agent!.session = {
+            ...terminal.agent!.session,
+            id: null,
+            resumable: false,
+          };
+          publish("role.updated", { role });
+          publish("terminal.updated", { terminal });
+          return refuse(id, "spawn_failed", { platform_code: "os" }, true);
+        }
         publish("terminal.updated", { terminal });
         return reply(id, { role, terminal });
+      }
+      case "role.remove": {
+        const tab = setup.terminals.find(
+          (item) => item.agent?.role_id === args.role_id,
+        );
+        if (tab?.exit?.reason !== "spawn_failed") break;
+        requests.push({ op, args });
+        const at = roles.findIndex((item) => item.id === args.role_id);
+        const { project_id } = roles[at]!;
+        setup.terminals.splice(setup.terminals.indexOf(tab), 1);
+        roles.splice(at, 1);
+        publish("terminal.removed", { terminal_id: tab.id });
+        publish("role.removed", { role_id: args.role_id, project_id });
+        return reply(id, { role_id: args.role_id });
       }
       case "control.approval.list":
         return reply(id, { approvals });

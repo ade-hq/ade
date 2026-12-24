@@ -57,6 +57,17 @@ export function readStoreStartup(
   };
 }
 
+/**
+ * What the card says about the backup and the schema. A database that another
+ * program holds is unharmed, so there these facts would only alarm.
+ */
+export function storeFacts(
+  status: DegradedStoreStartup,
+): Pick<DegradedStoreStartup, "backup" | "schemaVersion"> | null {
+  if (status.store === "locked") return null;
+  return { backup: status.backup, schemaVersion: status.schemaVersion };
+}
+
 export function serializeStoreDiagnostics(
   status: DegradedStoreStartup,
 ): string {

@@ -251,7 +251,8 @@ impl Service {
 
     /// Records a projection that failed before the engine could: it shows as failed with its reason,
     /// and the next pass does not run it again by itself. Work that waits with another copy than
-    /// the `wanted` one is replaced too, or that copy would still be written.
+    /// the `wanted` one is replaced too, or that copy would still be written, and so is what a
+    /// handover queued: it names no reason until the engine has looked for the client.
     pub(super) fn projection_did_not_run(
         &self,
         home: &AccountHome,
@@ -266,6 +267,7 @@ impl Service {
         };
         let replaced = match (state.state, &state.pending) {
             (StateName::Never | StateName::Ok, _) => true,
+            (StateName::Waiting, _) if state.reason.is_none() => true,
             (StateName::Waiting, Some(Pending::Apply(revision))) => {
                 approved::copy_of(revision) != wanted
             }
@@ -539,7 +541,7 @@ impl Service {
         })
     }
 
-    fn record(&self, store: &Mutex<Store>, account_id: &str) -> Result<AccountRecord> {
+    pub(super) fn record(&self, store: &Mutex<Store>, account_id: &str) -> Result<AccountRecord> {
         let record = projected(&store.lock().expect("store poisoned"), account_id)?;
         self.require_account_home(&record)?;
         Ok(record)

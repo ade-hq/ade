@@ -8,6 +8,7 @@ import {
   createUniqueId,
   latest,
   onSettled,
+  untrack,
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
@@ -24,11 +25,8 @@ import { CoreError } from "../ipc/client";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
 import type { Args } from "../ipc/wire";
-import type {
-  Common_Account,
-  Common_RolePermission,
-  Common_Terminal,
-} from "../ipc/wire.generated";
+import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
+import { createPageRead } from "../data/page-read";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import {
@@ -78,13 +76,12 @@ import {
   moveSkipText,
   moveStepText,
   moveTargets as targetsOf,
+  noTargetText,
   noticeSkips,
-  originBars,
   ownMoveSpeaks,
   plainHome,
   refusedForBilling,
   returnedForBilling,
-  signInBars,
 } from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
 import {
@@ -116,7 +113,6 @@ import {
   languageName,
   savedLanguageNote,
   shownLanguage,
-  type RoleLanguage,
 } from "./answer-language";
 import {
   permissionName,
@@ -305,6 +301,20 @@ export function ManagedLaunchNotice(props: {
   );
 }
 
+/** ADE-665: a read that the core refused, and a way to ask again while there is a core to ask. */
+function FailedRead(props: { text: string; again?: () => void }) {
+  return (
+    <div class="role-tab-limit" role="alert">
+      <p>{props.text}</p>
+      <Show when={props.again}>
+        <button type="button" onClick={() => props.again?.()}>
+          {strings.wizard.agents.retry}
+        </button>
+      </Show>
+    </div>
+  );
+}
+
 export function RoleTabHeader(props: {
   /** The global roster shows only the stopped role's start action. */
   startOnly?: boolean;
@@ -369,6 +379,11 @@ export function RoleTabHeader(props: {
   );
   const launch = () => unverifiedLaunch(control(), props.terminal);
   const [setForm, setSetForm] = createSignal(false);
+  const replaceDraft = untrack(() => props.controls.replaceDraft);
+  // «Обзор» and «Терминалы» have a header each for the same role. An agent that
+  // was replaced meanwhile has another generation, and its form stays closed.
+  const replaceForm = () =>
+    `${props.single ? "overview" : "terminals"}:${props.terminal.agent!.role_id}:${props.terminal.generation}`;
   const [panel, setPanel] = createSignal<
     | "replace"
     | "move"
@@ -378,7 +393,8 @@ export function RoleTabHeader(props: {
     | "language"
     | "permission"
     | "client"
-  >();
+    | undefined
+  >(untrack(() => replaceDraft.isOpen(replaceForm())) ? "replace" : undefined);
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
   const moving = () => panel() === "move";
@@ -466,15 +482,24 @@ export function RoleTabHeader(props: {
     action.run(action.target);
   };
   const agent = () => props.terminal.agent!;
-  const accounts = createMemo(async () => {
-    const client = props.controls.client();
-    if (props.sandbox || !client?.welcome.features.includes("accounts"))
-      return [];
-    const result = await client
-      .request("account.list", { client: agent().client })
-      .catch(() => null);
-    return result?.accounts ?? [];
+  const [accountsAsked, setAccountsAsked] = createSignal(0);
+  const readAccounts = createPageRead<readonly Common_Account[]>();
+  const accountsRead = createMemo(() => {
+    accountsAsked();
+    const core = props.controls.client();
+    const client = agent().client;
+    return readAccounts(
+      client,
+      props.sandbox || (core && !core.welcome.features.includes("accounts"))
+        ? () => Promise.resolve([])
+        : core &&
+            (() =>
+              core
+                .request("account.list", { client })
+                .then((result) => result.accounts)),
+    );
   });
+  const accounts = () => accountsRead().value ?? [];
   const currentAccount = () => props.terminal.accounts?.[0]?.account_id;
   const moveTargets = () => targetsOf(accounts(), currentAccount());
   // ADE-96: the choice stays among the targets offered now; until one is
@@ -485,35 +510,48 @@ export function RoleTabHeader(props: {
       ? moveTo()
       : (targets[0]?.id ?? "");
   const moveGeneration = createMemo(() => props.terminal.generation);
+  const [billingAsked, setBillingAsked] = createSignal(0);
+  const readBilling = createPageRead<boolean>();
   const movePreview = createMemo(async () => {
     if (!moving()) return null;
+    billingAsked();
     const client = props.controls.client();
     const account = moveChoice();
-    if (!client || !account) return null;
-    const answer = await client
-      .request("account.move.preview", {
-        terminal_id: props.terminal.id,
-        expect_generation: moveGeneration(),
-        to_account_id: account,
-      })
-      .catch(() => null);
-    return { to: account, verified: answer?.billing_route_verified === true };
+    if (!account) return null;
+    const args = {
+      terminal_id: props.terminal.id,
+      expect_generation: moveGeneration(),
+      to_account_id: account,
+    };
+    return readBilling(
+      account,
+      client &&
+        (() =>
+          client
+            .request("account.move.preview", args)
+            .then((answer) => answer.billing_route_verified)),
+    );
   });
   // ADE-591: a refusal over the billing is later than the answer it contradicts, and stands
   // until the core answers again.
   const [refusedBilling, setRefusedBilling] =
     createSignal<ReturnType<typeof movePreview>>(null);
   const moveBilling = () => {
-    const answer = movePreview();
-    return answer && answer === refusedBilling()
-      ? { ...answer, verified: false }
-      : answer;
+    const read = movePreview();
+    if (!read || (read.value === undefined && !read.failed)) return null;
+    return {
+      to: read.of,
+      verified:
+        read.value === true && !read.failed && read !== refusedBilling(),
+    };
   };
   // The move form's notices, over its button.
   const press = createPress();
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
+  const billingUnread = press.hold(() => Boolean(movePreview()?.failed));
+  const canAskBilling = press.hold(() => Boolean(props.controls.client()));
   // The second of two quick presses can come together with the warning: one counts only when
   // the warning has stood for a moment. A memo, so that another target's answer under the same
   // warning does not start it again.
@@ -834,13 +872,7 @@ export function RoleTabHeader(props: {
     if (file) return file;
     return noTargetReason();
   };
-  const noTargetReason = () => {
-    if (moveTargets().length) return undefined;
-    if (signInBars(accounts(), currentAccount())) return text.moveSignedOut;
-    return originBars(accounts(), currentAccount())
-      ? text.moveOnlyCreated
-      : text.moveNoTarget;
-  };
+  const noTargetReason = () => noTargetText(accountsRead(), currentAccount());
   // The move of this role, read again until it settles. One read that fails
   // is tried again; the line stops following it after two in a row.
   const ownMove = () => props.controls.moved(agent().role_id);
@@ -884,13 +916,16 @@ export function RoleTabHeader(props: {
     }
     return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;
   };
-  const switchLine = () => {
+  const ownMoveFirst = () => {
     const current = ownMove();
-    return current &&
-      ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
-      ? moveLine()
-      : (accountPlan.outcome(clock()) ?? moveLine());
+    return (
+      !!current && ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
+    );
   };
+  const switchLine = () =>
+    ownMoveFirst() ? moveLine() : (accountPlan.outcome(clock()) ?? moveLine());
+  const modelLine = () =>
+    ownMoveFirst() ? undefined : accountPlan.otherModel();
   const target = (): RoleTarget => ({
     role_id: agent().role_id,
     expect_generation: props.terminal.generation,
@@ -1157,6 +1192,7 @@ export function RoleTabHeader(props: {
   let setButton: HTMLButtonElement | undefined;
   let optionsAnchor: HTMLElement | undefined;
   const closeOptions = (restoreFocus = true) => {
+    replaceDraft.close(replaceForm());
     setPanel(undefined);
     setPending(undefined);
     if (restoreFocus)
@@ -1183,11 +1219,8 @@ export function RoleTabHeader(props: {
     }
     optionsAnchor = anchor;
     if (kind === "move") setMoveTo("");
-    if (kind === "replace") {
-      setReplacementSandbox(undefined);
-      setReplacementLanguage(undefined);
-      setReplacementPermission(undefined);
-    }
+    if (kind === "replace") replaceDraft.open(replaceForm());
+    else replaceDraft.close(replaceForm());
     setPanel(kind);
     if (kind === "replace" || kind === "move") {
       props.controls.clearHandoverError(agent().role_id);
@@ -1201,9 +1234,8 @@ export function RoleTabHeader(props: {
       );
   };
   /** «Заменить»: the session continued, or a new one with the pack. */
-  const [replacementSandbox, setReplacementSandbox] = createSignal<
-    "off" | "worktree"
-  >();
+  const [replacementSandbox, setReplacementSandbox] =
+    replaceDraft.profile.sandbox;
   const saved = () => props.controls.savedProfile(agent().role_id);
   const languageNote = () => savedLanguageNote(agent(), saved().language);
   const permissionNote = () => savedPermissionNote(agent(), saved());
@@ -1238,9 +1270,9 @@ export function RoleTabHeader(props: {
       .filter(Boolean)
       .join(". ");
   const [replacementLanguage, setReplacementLanguage] =
-    createSignal<RoleLanguage>();
+    replaceDraft.profile.language;
   const [replacementPermission, setReplacementPermission] =
-    createSignal<Common_RolePermission>();
+    replaceDraft.profile.permission;
   const linkedCheckout = () =>
     props.controls
       .worktrees()
@@ -1380,7 +1412,8 @@ export function RoleTabHeader(props: {
   );
   placeUnder(
     optionsOpen,
-    () => optionsAnchor,
+    // A form that comes back with the header has no button that opened it.
+    () => optionsAnchor ?? menuButton,
     () => optionsPanel,
   );
   // The keyboard shortens the replacement's fields: the one being typed in
@@ -2354,6 +2387,17 @@ export function RoleTabHeader(props: {
           </div>
         )}
       </Show>
+      {/* Without a connection there is nobody to ask again. */}
+      <Show
+        when={
+          !props.sandbox && props.controls.client() && accountsRead().failed
+        }
+      >
+        <FailedRead
+          text={strings.wizard.agents.loadFailed}
+          again={() => setAccountsAsked((count) => count + 1)}
+        />
+      </Show>
       <Show when={optionsOpen()}>
         <div
           ref={(element) => (optionsPanel = element)}
@@ -2439,6 +2483,7 @@ export function RoleTabHeader(props: {
             </Match>
             <Match when={replacing()}>
               <HandoverPanel
+                draft={replaceDraft}
                 terminal={props.terminal}
                 controls={props.controls}
                 sandbox={props.sandbox}
@@ -2540,7 +2585,7 @@ export function RoleTabHeader(props: {
                       },
                       (error) => {
                         const answer = movePreview();
-                        if (answer && answer.to === refusedForBilling(error))
+                        if (answer && answer.of === refusedForBilling(error))
                           setRefusedBilling(answer);
                         if (moving()) focusOptions();
                       },
@@ -2596,9 +2641,27 @@ export function RoleTabHeader(props: {
                   </p>
                 </Show>
                 <Show when={billingUnverified()}>
-                  <p class="role-tab-notice" role="status">
-                    {text.moveBillingWarning}
-                  </p>
+                  <Show
+                    when={billingUnread()}
+                    fallback={
+                      <p class="role-tab-notice" role="status">
+                        {text.moveBillingWarning}
+                      </p>
+                    }
+                  >
+                    <FailedRead
+                      text={text.moveBillingUnread}
+                      again={
+                        canAskBilling()
+                          ? () => {
+                              setBillingAsked((count) => count + 1);
+                              // The button goes with the refusal.
+                              focusOptions();
+                            }
+                          : undefined
+                      }
+                    />
+                  </Show>
                 </Show>
                 <div class="core-form-actions">
                   <button
@@ -2649,6 +2712,13 @@ export function RoleTabHeader(props: {
         />
       </Show>
       <Show when={switchLine()}>
+        {(line) => (
+          <p class="role-tab-notice" role="status">
+            {line()}
+          </p>
+        )}
+      </Show>
+      <Show when={modelLine()}>
         {(line) => (
           <p class="role-tab-notice" role="status">
             {line()}

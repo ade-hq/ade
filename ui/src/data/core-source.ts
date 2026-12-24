@@ -140,6 +140,8 @@ export function projectList(projects: readonly Common_Project[]): Project[] {
 export interface CoreSourceOptions {
   /** With `early`, a connection may ask for it right behind its hello. */
   connect: (early?: EarlyReads) => Promise<CoreClient>;
+  /** The welcome of the last connection, where the page before this one kept it. */
+  known?: Wire["welcome"];
   listRepositories: (root: string) => Promise<readonly Repository[]>;
   /** Waits between attempts; tests replace it. */
   wait?: (ms: number, cancel: Promise<void>) => Promise<void>;
@@ -360,8 +362,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     setShown(() => connected);
     setAsked(() => connected);
   }
-  /** The welcome of the last live connection. */
-  let known: Wire["welcome"] | undefined;
+  /** The welcome of the last live connection, at first of the page before. */
+  let known = options.known;
   /**
    * What a return to that core asks at once, behind the hello where the
    * connection can (ADE-661). It counts only if the same core answers, its
@@ -734,6 +736,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       ].join("\n"),
     restoreProjection: (args) =>
       live().request("account.projection.resolve", args),
+    applyProjection: (args) => live().request("account.projection.apply", args),
     generatorOptions: (args) => live().request("account.generator.get", args),
     generatorPreview: (args) =>
       live().request("account.generator.preview", args),
@@ -1205,7 +1208,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       );
     },
     async removeWorktree(input, track) {
-      await perform(
+      const { branch } = await perform(
         "worktree.remove",
         {
           worktree_id: input.worktreeId,
@@ -1215,6 +1218,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         },
         track,
       );
+      return branch;
     },
     async cleanWorktree({ worktreeId, branch, head }, track) {
       await perform(

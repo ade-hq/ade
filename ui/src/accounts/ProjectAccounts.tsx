@@ -20,10 +20,11 @@ import type {
   Common_AccountProjectShare,
   Common_AccountSpendCap,
 } from "../ipc/wire.generated";
-import { strings } from "../strings";
+import { language, strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { accountErrorText } from "./errors";
 import { shareText } from "./gates";
+import { amountText, currencyDigits, readAmount } from "./spend-amount";
 import "./accounts.css";
 
 /** The project's last reading, shown at once on the next visit to «Настройки». */
@@ -59,17 +60,36 @@ type EntryDraft = Omit<Common_AccountProjectEntry, "spend_cap"> & {
   cap: CapDraft | null;
 };
 
-function capAmount(cap: CapDraft): number {
-  return Number(cap.amount);
+/** The cap to store, or null while the form does not hold a whole one. */
+function capToStore(cap: CapDraft): Common_AccountSpendCap | null {
+  const amount = readAmount(cap.amount, cap.currency);
+  return "minor" in amount
+    ? {
+        amount_minor: amount.minor,
+        currency: cap.currency,
+        period: cap.period,
+      }
+    : null;
 }
 
-function capIsValid(cap: CapDraft): boolean {
-  const amount = capAmount(cap);
-  return (
-    Number.isSafeInteger(amount) &&
-    amount > 0 &&
-    /^[A-Z]{3}$/.test(cap.currency)
-  );
+/** Why the typed amount is refused, in words for the field. */
+function amountRefusal({ amount, currency }: CapDraft): string | null {
+  const reading = readAmount(amount, currency);
+  if ("minor" in reading) return null;
+  switch (reading.problem) {
+    case null:
+      return null;
+    case "zero":
+      return text.amountProblem.zero;
+    case "format":
+      return text.amountProblem.format(amountText(1250, currency, language()));
+    case "digits":
+      return text.amountProblem.digits(currency, currencyDigits(currency));
+    case "large":
+      return text.amountProblem.large(
+        amountText(Number.MAX_SAFE_INTEGER, currency, language()),
+      );
+  }
 }
 
 export function ProjectAccounts(props: {
@@ -173,7 +193,11 @@ export function ProjectAccounts(props: {
         ...entry,
         cap: spend_cap
           ? {
-              amount: String(spend_cap.amount_minor),
+              amount: amountText(
+                spend_cap.amount_minor,
+                spend_cap.currency,
+                language(),
+              ),
               currency: spend_cap.currency,
               period: spend_cap.period,
             }
@@ -226,7 +250,7 @@ export function ProjectAccounts(props: {
       verified() &&
       !loadError() &&
       !action.running() &&
-      current.entries.every(({ cap }) => cap === null || capIsValid(cap))
+      current.entries.every(({ cap }) => cap === null || capToStore(cap))
     );
   };
 
@@ -242,13 +266,7 @@ export function ProjectAccounts(props: {
           current.share === "" ? null : Number(current.share),
         allowed: current.entries.map(({ cap, ...entry }) => ({
           ...entry,
-          spend_cap: cap
-            ? {
-                amount_minor: capAmount(cap),
-                currency: cap.currency,
-                period: cap.period,
-              }
-            : null,
+          spend_cap: cap && capToStore(cap),
         })),
       });
       setSaved(settings);
@@ -295,7 +313,7 @@ export function ProjectAccounts(props: {
       });
       setSaved(next);
       notice.say(text.shareChanged(shareLabel(shareValue(next))));
-    });
+    }, "shown");
 
   const setAutoMove = (
     settings: Common_AccountProjectSettings,
@@ -309,7 +327,7 @@ export function ProjectAccounts(props: {
         auto_move: enabled,
       });
       setSaved(next);
-    });
+    }, "shown");
 
   return (
     <section
@@ -357,7 +375,11 @@ export function ProjectAccounts(props: {
                               {(cap) => (
                                 <span class="muted">
                                   {text.capSummary(
-                                    cap().amount_minor,
+                                    amountText(
+                                      cap().amount_minor,
+                                      cap().currency,
+                                      language(),
+                                    ),
                                     cap().currency,
                                     text.periods[cap().period],
                                   )}
@@ -511,6 +533,7 @@ export function ProjectAccounts(props: {
               <For each={draft()?.entries.map((entry) => entry.account_id)}>
                 {(id, index) => {
                   const periodId = createUniqueId();
+                  const refusalId = createUniqueId();
                   const cap = () =>
                     draft()?.entries.find((entry) => entry.account_id === id)
                       ?.cap;
@@ -578,27 +601,44 @@ export function ProjectAccounts(props: {
                       <Show when={cap()}>
                         {(value) => (
                           <div class="project-account-cap">
-                            <label>
-                              {text.amount}
-                              <input
-                                type="number"
-                                min="1"
-                                step="1"
-                                max="9007199254740991"
-                                required
-                                value={value().amount}
-                                onInput={(event) =>
-                                  changeCap(
-                                    id,
-                                    (cap) =>
-                                      cap && {
-                                        ...cap,
-                                        amount: event.currentTarget.value,
-                                      },
-                                  )
-                                }
-                              />
-                            </label>
+                            <div class="project-account-field">
+                              <label>
+                                {text.amount}
+                                <input
+                                  type="text"
+                                  inputmode="decimal"
+                                  autocomplete="off"
+                                  required
+                                  aria-invalid={
+                                    amountRefusal(value()) ? "true" : undefined
+                                  }
+                                  aria-describedby={
+                                    amountRefusal(value())
+                                      ? refusalId
+                                      : undefined
+                                  }
+                                  value={value().amount}
+                                  onInput={(event) => {
+                                    const amount = event.currentTarget.value;
+                                    changeCap(
+                                      id,
+                                      (cap) => cap && { ...cap, amount },
+                                    );
+                                  }}
+                                />
+                              </label>
+                              <Show when={amountRefusal(value())}>
+                                {(refusal) => (
+                                  <p
+                                    id={refusalId}
+                                    class="core-error"
+                                    role="alert"
+                                  >
+                                    {refusal()}
+                                  </p>
+                                )}
+                              </Show>
+                            </div>
                             <label>
                               {text.currency}
                               <input

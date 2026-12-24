@@ -7,16 +7,19 @@ use std::{
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use ade_platform::{Environment, HostOs, Paths, Platform, host_os};
+use ade_platform::{
+    BoxFuture, CardMemory, Environment, HostOs, Paths, Platform, card_memory, host_os,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    launch::{LaunchProfile, MODELS_LIMIT, ToolParser, readiness},
+    launch::{LaunchProfile, MODELS_LIMIT, ToolParser, context_tokens, readiness},
+    memory::{MemoryShare, ModelMemory, check_total, launch_share},
     output::{Answer, AnswerBuilder},
     placement::{CheckedPlacement, DeviceMask},
 };
@@ -50,6 +53,14 @@ const READY_POLL: Duration = Duration::from_millis(200);
 const CONNECT_BOUND: Duration = Duration::from_secs(5);
 /// One `/v1/models` request of the readiness check or of telemetry.
 const MODELS_BOUND: Duration = Duration::from_secs(5);
+/// How long and how often the free memory is read again after a server of this slot has ended. The
+/// driver gives the memory back later, buffer by buffer, and wipes it first (local-engines.md 5.1).
+/// The share is final once this many readings in a row, one second, did not raise it: the wipe of a
+/// large buffer leaves the reading unchanged for a while. All three are guesses until the first run
+/// on a real card.
+const MEMORY_RETURN_BOUND: Duration = Duration::from_secs(5);
+const MEMORY_RETURN_POLL: Duration = Duration::from_millis(200);
+const MEMORY_SETTLED_READINGS: u32 = 5;
 /// The longest catalogue name the server is asked to serve.
 const MODEL_NAME_LIMIT: usize = 128;
 
@@ -96,6 +107,19 @@ impl VllmSettings {
         })
     }
 
+    /// What the model needs on each chosen card; None on the CPU path. Errors: `InvalidSettings`
+    /// for a model folder without readable weights or configuration.
+    fn needed_per_card(&self) -> Result<Option<u64>, ServingError> {
+        match self.placement.mask {
+            DeviceMask::Cpu => Ok(None),
+            DeviceMask::Cards(_) => {
+                let ranks = self.placement.tensor_parallel.ranks();
+                let model = ModelMemory::read(&self.model_directory)?;
+                Ok(Some(model.needed_per_card(ranks)))
+            }
+        }
+    }
+
     /// `cpu` on the CPU path, the row's backend on a card launch.
     fn effective_backend(&self, version: String) -> EffectiveBackend {
         let backend = match self.placement.mask {
@@ -116,7 +140,12 @@ struct Launch {
     sockets: PathBuf,
     service: Service,
     backend: EffectiveBackend,
+    /// The context length the server reported once it was ready.
+    context_tokens: Option<u64>,
 }
+
+/// Reads the host's cards as they are now.
+type CardReader = Arc<dyn Fn() -> BoxFuture<'static, Vec<CardMemory>> + Send + Sync>;
 
 /// One controller for the `vllm` slot. `start`, `apply`, `rollback` and `stop` make blocking
 /// platform calls: run them on a blocking-capable thread, as the other runtime adapters do.
@@ -127,6 +156,9 @@ pub struct VllmServing {
     /// The platform's runtime folder, which holds the short socket folders.
     runtime_folder: PathBuf,
     paths: Arc<dyn Paths>,
+    cards: CardReader,
+    /// When a server of this slot last ended.
+    ended: Option<Instant>,
 }
 
 impl VllmServing {
@@ -138,6 +170,8 @@ impl VllmServing {
             launch: None,
             runtime_folder: platform.paths.dirs().runtime.clone(),
             paths: platform.paths.clone(),
+            cards: Arc::new(|| Box::pin(card_memory())),
+            ended: None,
         }
     }
 
@@ -149,6 +183,12 @@ impl VllmServing {
     /// The profile of the last start, or None before the first one.
     pub fn saved_profile(&self) -> Result<Option<SavedProfile>, ServingError> {
         Ok(read_state(&self.store.directory(RUNTIME)?.join(PROFILE))?)
+    }
+
+    /// The context length the running server serves the model with, as it reported it; None while
+    /// nothing serves. On a card it is what fitted into the share (local-engines.md 5.1).
+    pub fn context_tokens(&self) -> Option<u64> {
+        self.live_launch().ok()?.context_tokens
     }
 
     /// Start the staged build when the slot has one, else the active build. When the staged
@@ -173,12 +213,14 @@ impl VllmServing {
 
     /// Stop the server and start the previous build with these settings. It becomes active only
     /// once it is ready; otherwise the active build starts again and the failure is returned.
-    /// Without a previous build it refuses with `PackageMissing` before the server is touched.
+    /// Without a previous build it refuses with `PackageMissing` before the server is touched, and
+    /// so it does for a model that the chosen cards cannot hold.
     pub async fn rollback(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
         settings.saved_profile()?;
         if self.store.inventory(RUNTIME)?.previous.is_none() {
             return Err(Failure::PackageMissing.into());
         }
+        self.check_total_memory(settings).await?;
         self.stop()?;
         self.settle().await?;
         self.launch_or_restore(settings, StartPackage::Previous)
@@ -188,9 +230,11 @@ impl VllmServing {
     /// Replace the settings. When the new ones do not start, the saved profile is written back,
     /// settings that ran in this core start again, and the first failure is returned. Without a
     /// launch in memory nothing starts, since the saved placement is unchecked (local-engines.md
-    /// 5.1). `process` tells what runs afterwards.
+    /// 5.1). `process` tells what runs afterwards. A model that the chosen cards cannot hold is
+    /// refused before the server is touched.
     pub async fn apply(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
         settings.saved_profile()?;
+        self.check_total_memory(settings).await?;
         // An unreadable profile has nothing to bring back.
         let saved = self.saved_profile().ok().flatten();
         let previous = self.launch.as_ref().map(|launch| launch.settings.clone());
@@ -215,6 +259,7 @@ impl VllmServing {
         let launch = self.launch.take();
         self.supervisor.stop()?;
         if let Some(launch) = launch {
+            self.ended = Some(Instant::now());
             // A folder that stays is private and unused. The next ready launch tries again.
             let _ = remove_dir(&launch.sockets);
         }
@@ -223,7 +268,7 @@ impl VllmServing {
 
     pub async fn telemetry(&self) -> Result<Telemetry, ServingError> {
         let launch = self.live_launch()?;
-        let readiness = launch.service.readiness().await?;
+        let (readiness, _) = launch.service.status().await?;
         Ok(Telemetry {
             backend: launch.backend.clone(),
             model: launch.settings.model.clone(),
@@ -285,12 +330,65 @@ impl VllmServing {
         Err(ServingError::Interrupted)
     }
 
+    /// Refuses what no stop can make fit: the free memory counts only once the running server has
+    /// given its own back (local-engines.md 5.1).
+    async fn check_total_memory(&self, settings: &VllmSettings) -> Result<(), ServingError> {
+        match settings.needed_per_card()? {
+            None => Ok(()),
+            Some(needed) => check_total(&settings.requested.devices, &(self.cards)().await, needed),
+        }
+    }
+
     /// Stops what a crashed server left behind, then settles what an earlier core recorded in
     /// the slot. Both come before the profile changes, so a refusal keeps the saved profile
     /// (local-engines.md 5).
     async fn settle(&mut self) -> Result<(), ServingError> {
         self.stop()?;
-        Ok(self.supervisor.recover().await?)
+        let left_behind = self.store.directory(RUNTIME)?.join(PROCESS_RECORD).exists();
+        self.supervisor.recover().await?;
+        if left_behind {
+            self.ended = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// The share of a launch, from the memory that is free now. No server of this slot runs any
+    /// more. Soon after one has ended its memory is still coming back, so a shortage is read again,
+    /// and so is a share until it stays: a smaller one would shorten the context for the whole run.
+    async fn launch_memory(
+        &self,
+        settings: &VllmSettings,
+    ) -> Result<Option<MemoryShare>, ServingError> {
+        let Some(needed) = settings.needed_per_card()? else {
+            return Ok(None);
+        };
+        let (mut largest, mut unchanged) = (None, 0);
+        loop {
+            let cards = (self.cards)().await;
+            let share = launch_share(&settings.requested.devices, &cards, needed);
+            let returning = match &share {
+                Ok(share) if largest.is_none_or(|largest| *share > largest) => {
+                    largest = Some(*share);
+                    unchanged = 0;
+                    true
+                }
+                Ok(_) => {
+                    unchanged += 1;
+                    unchanged < MEMORY_SETTLED_READINGS
+                }
+                Err(ServingError::GpuMemoryShortage {
+                    required, total, ..
+                }) => required <= total,
+                Err(_) => false,
+            };
+            let just_ended = self
+                .ended
+                .is_some_and(|ended| ended.elapsed() < MEMORY_RETURN_BOUND);
+            if !(returning && just_ended) {
+                return share.map(Some);
+            }
+            tokio::time::sleep(MEMORY_RETURN_POLL).await;
+        }
     }
 
     fn restore_profile(&self, saved: Option<&SavedProfile>) -> Result<(), Failure> {
@@ -343,6 +441,7 @@ impl VllmServing {
         which: StartPackage,
     ) -> Result<(), ServingError> {
         let saved_profile = settings.saved_profile()?;
+        let memory = self.launch_memory(settings).await?;
         let state = self.store.directory(RUNTIME)?.join(STATE);
         let runtime = state.join(format!("{RUNTIME_PREFIX}{}", Uuid::now_v7().simple()));
         let sockets = self.sockets_folder()?;
@@ -379,18 +478,22 @@ impl VllmServing {
             served_name: &settings.model,
             port: address.port(),
             placement: settings.placement.clone(),
+            memory,
             tool_parser: settings.tool_parser,
         };
         let env = launch_environment(&profile, &runtime, &sockets, &service.key);
-        let mut version = None;
-        let started = &mut version;
+        let (mut version, mut context_tokens) = (None, None);
+        let (started, reported) = (&mut version, &mut context_tokens);
         let probe = &service;
         let outcome = self
             .supervisor
             .start(which, profile.arguments(), env, move |package| async move {
                 loop {
-                    match probe.readiness().await {
-                        Ok(ModelReadiness::Ready) => break,
+                    match probe.status().await {
+                        Ok((ModelReadiness::Ready, context)) => {
+                            *reported = context;
+                            break;
+                        }
                         // Another server answers on the port.
                         Err(ServingError::NotServing) => return Err(Failure::Readiness),
                         // The supervisor owns the deadline and observes the exit of the server.
@@ -402,6 +505,7 @@ impl VllmServing {
             })
             .await;
         if let Err(failure) = outcome {
+            self.ended = Some(Instant::now());
             // The folder of a failed launch goes once its tree is proven gone (local-engines.md 5.1).
             if !self.store.directory(RUNTIME)?.join(PROCESS_RECORD).exists() {
                 let _ = remove_dir(&sockets);
@@ -414,6 +518,7 @@ impl VllmServing {
             settings: settings.clone(),
             sockets: sockets.clone(),
             service,
+            context_tokens,
         });
         remove_older_runtimes(&state, &runtime);
         remove_older_sockets(&self.runtime_folder, &sockets);
@@ -439,7 +544,8 @@ struct Service {
 }
 
 impl Service {
-    async fn readiness(&self) -> Result<ModelReadiness, ServingError> {
+    /// Whether the server serves the model, and the context length it reports for it.
+    async fn status(&self) -> Result<(ModelReadiness, Option<u64>), ServingError> {
         let mut response = self
             .client
             .get(format!("{}/v1/models", self.origin))
@@ -456,7 +562,10 @@ impl Service {
             }
             body.extend_from_slice(&chunk);
         }
-        readiness(&body, &self.model)
+        Ok((
+            readiness(&body, &self.model)?,
+            context_tokens(&body, &self.model),
+        ))
     }
 }
 

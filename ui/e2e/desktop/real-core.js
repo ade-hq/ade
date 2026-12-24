@@ -2768,6 +2768,65 @@
         throw new Error(`the slider is ${colour}, the theme says ${wanted}`);
     });
 
+    // ADE-686: without WebGL xterm draws the rows as page elements and brings
+    // their look in styles which the same policy refuses.
+    await check("the terminal keeps its look without WebGL", async () => {
+      command(
+        await shellInput(),
+        String.raw`clear; printf '%s|\n' iiiiiiii WWWWWWWW; printf '\033[31m%s\033[0m \033[38;2;255;136;0m%s\033[0m\n' palette own; printf 'ADE686-%s\n' end`,
+      );
+      await shellOutput("ADE686-end");
+      const terminal = terminalPanel().querySelector(".terminal-screen");
+      const gl = [...terminal.querySelectorAll("canvas")]
+        .map((canvas) => canvas.getContext("webgl2"))
+        .find(Boolean);
+      if (!gl) throw new Error("the terminal did not start with WebGL");
+      // It does not come back, so xterm gives up on it after three seconds.
+      gl.getExtension("WEBGL_lose_context").loseContext();
+      await until(
+        "the terminal without WebGL",
+        () => terminal.dataset.renderer === "dom",
+      );
+      const sample = document.createElement("i");
+      sample.style.color = "var(--terminal-red)";
+      terminal.append(sample);
+      const red = getComputedStyle(sample).color;
+      sample.remove();
+      // The first redraw comes after the change of the renderer, and each one
+      // replaces the elements: find them and read them in the same poll.
+      const seen = await until("the rows and the cursor without WebGL", () => {
+        const rows = [...terminal.querySelectorAll(".xterm-rows > div")];
+        const [narrow, wide, words] = [
+          "iiiiiiii|",
+          "WWWWWWWW|",
+          "palette own",
+        ].map((line) => rows.find((row) => row.textContent.trimEnd() === line));
+        const cursor = terminal.querySelector(".xterm-rows .xterm-cursor");
+        if (!narrow || !wide || !words || !cursor) return null;
+        const width = (row) => {
+          const range = document.createRange();
+          range.selectNodeContents(row.firstElementChild);
+          return range.getBoundingClientRect().width;
+        };
+        const span = (word) =>
+          getComputedStyle(
+            [...words.children].find((element) => element.textContent === word),
+          );
+        const { outlineStyle, backgroundColor } = getComputedStyle(cursor);
+        return {
+          font: span("palette").fontFamily.includes("JetBrains Mono"),
+          palette: span("palette").color === red,
+          own: span("own").color === "rgb(255, 136, 0)",
+          cells: Math.abs(width(narrow) - width(wide)) < 1,
+          cursor:
+            outlineStyle !== "none" || backgroundColor !== "rgba(0, 0, 0, 0)",
+        };
+      });
+      const missing = Object.keys(seen).filter((part) => !seen[part]);
+      if (missing.length)
+        throw new Error(`without WebGL these are lost: ${missing.join(", ")}`);
+    });
+
     await openProject("alpha");
     await overviewTelemetry(1440);
     await openWorktreeTab();

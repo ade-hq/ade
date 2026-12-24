@@ -668,6 +668,19 @@ export const ru: typeof en = {
       confirmRemove: "Да, удалить",
       cancel: "Отмена",
       removing: "Удаляем worktree",
+      /** ADE-685: the folder is gone, and the core kept its branch. */
+      branchKept: {
+        not_merged: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: её коммитов нет в основной ветке.`,
+        moved: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: она изменилась, пока шло удаление.`,
+        checked_out: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: она открыта в другом worktree.`,
+        git_failed: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: Git вернул ошибку.`,
+        other: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: удалить её не удалось.`,
+      },
       reconciling: "Сверяем список с Git",
       createTitle: "Новый worktree",
       task: "Папка задачи",
@@ -1731,6 +1744,9 @@ export const ru: typeof en = {
       moveUnsentLoss:
         "Если в терминале остался неотправленный текст, он пропадёт.",
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
+      /** ADE-665: the core refused to say; «Повторить» stands beside it. */
+      moveBillingUnread:
+        "Не удалось проверить, как оплачивается этот аккаунт. Перенос может повлечь расходы на API.",
       moveBillingChanged:
         "Перенос не начат: оплата по подписке больше не подтверждается. Чтобы всё равно перенести, нажмите «Перенести» ещё раз.",
       moveApply: "Перенести",
@@ -5737,6 +5753,16 @@ export const ru: typeof en = {
         "На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.",
       switchedShare: (to: string, from: string, share: string) =>
         `Переключил на ${to}: ${from} потратил ${share}\u00a0% на этом проекте`,
+      /** ADE-683: a new session that ADE opened by itself on another model. */
+      modelChanged: (from: string, to: string, reason?: string) =>
+        `Сменил модель с ${from} на ${to}${reason ? `: ${reason}` : ""}.`,
+      modelReasons: {
+        not_allowed: "новые сессии на прежней запрещены в настройках",
+        paused: "прежняя на паузе",
+        not_on_account: "на этом аккаунте прежней нет",
+        no_room: "для прежней не хватило лимита",
+        overloaded: "прежняя была перегружена",
+      },
       title: "План аккаунтов",
       template: "План для новых проектов",
       templateHint: "Новый проект получит копию этого плана.",
@@ -6335,7 +6361,23 @@ export const ru: typeof en = {
       leftOut: "Останется у вашего Rulesync",
       stopFirst: `Прежде чем подтвердить, отключите обновление выбранных файлов и записей в Rulesync, в том числе по расписанию. ${appName} не может сделать это за вас.`,
       confirm: `Выбранные файлы и записи будет обновлять только ${appName}`,
-      saved: `Передача сохранена. ${appName} сможет обновить выбранные файлы и записи, когда применение настроек станет доступно.`,
+      saved: {
+        written: `Передача сохранена. ${appName} записал выбранные файлы и записи.`,
+        unwritten: "Передача сохранена, но файлы пока не записаны.",
+        unnamed: "Передача сохранена.",
+      },
+      /** What an account's row says until the files handed over are written. */
+      state: {
+        waiting: (client: string) =>
+          `Навыки и правила ещё не записаны: с этим аккаунтом работает ${client}. Закройте его, и ${appName} запишет их сам.`,
+        failed: {
+          rulesync: `${appName} не смог подготовить навыки и правила для этой папки. Если скачивались Node и Rulesync, проверьте соединение.`,
+          io: `${appName} не смог записать навыки и правила в эту папку. Проверьте, открыта ли она для записи и есть ли место на диске.`,
+          link: `${appName} не записал навыки и правила: на месте файла или папки стоит ссылка, а по ссылкам он не пишет. Уберите её и попробуйте снова.`,
+          other: `${appName} не записал навыки и правила в эту папку.`,
+        },
+        changed: `Файлы, которые обновляет ${appName}, изменились без него. ${appName} больше не пишет туда, чтобы не стереть эти изменения.`,
+      },
       working: "Проверяем настройки…",
       changed:
         "Настройки изменились. Просмотрите файлы ещё раз перед подтверждением.",
@@ -6383,7 +6425,7 @@ export const ru: typeof en = {
       order: `${appName} при запуске из проекта выбирает первый аккаунт каждого клиента в списке.`,
       autoMove: "Автоматически переносить сессии",
       autoMoveNote:
-        "При подтверждённом лимите переносит сессию на другую подписку из списка выше без доплат.",
+        "При подтверждённом лимите переносит сессию на другую подписку из аккаунтов проекта без доплат.",
       share: "Доля проекта",
       shareChanged: (share: string) => `Доля проекта: ${share}.`,
       preferred: "Предпочтительные аккаунты",
@@ -6407,12 +6449,23 @@ export const ru: typeof en = {
       downAccount: (name: string) => `Опустить ${name} в списке`,
       removeAccount: (name: string) => `Убрать ${name} из проекта`,
       cap: "Предел расходов",
-      amount: "Сумма в младших единицах",
+      amount: "Сумма",
+      amountProblem: {
+        format: (example: string) =>
+          `Введите сумму цифрами без пробелов, например ${example}.`,
+        zero: "Сумма должна быть больше нуля.",
+        digits: (currency: string, digits: number) =>
+          digits === 0
+            ? `Для ${currency} введите целую сумму, без дробной части.`
+            : `Для ${currency} введите не больше ${digits} знаков после запятой.`,
+        large: (largest: string) =>
+          `Слишком большая сумма. Введите не больше ${largest}.`,
+      },
       currency: "Код валюты",
       period: "Период",
       periods: { day: "в день", week: "в неделю", month: "в месяц" },
-      capSummary: (amount: number, currency: string, period: string) =>
-        `Предел расходов · ${amount} в младших единицах ${currency} ${period}`,
+      capSummary: (amount: string, currency: string, period: string) =>
+        `Предел расходов · ${amount}\u00a0${currency} ${period}`,
       capNote: `${appName} сохраняет пределы расходов. Контроль расходов появится позже.`,
       changed:
         "Настройки аккаунтов изменились. Отмените правку и откройте её снова, чтобы загрузить новые настройки.",
@@ -6597,6 +6650,8 @@ export const ru: typeof en = {
         "adehq не хранит ключи. После добавления настройте ключ в папке аккаунта по шагам поставщика, они будут в карточке аккаунта.",
       openCodeKeyNote:
         "adehq не хранит ключи. После добавления нажмите «Войти» и введите ключ в терминале: его сохранит сам OpenCode.",
+      /** A folder whose client says that it is signed in with a key. */
+      keySetNote: "adehq не хранит ключи. Ключ уже настроен в этой папке.",
       pickTitle: "Папка клиента",
       alreadySignedIn:
         "В этой папке вход уже выполнен: входить заново не нужно.",

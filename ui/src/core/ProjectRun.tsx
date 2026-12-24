@@ -225,7 +225,7 @@ export function createProjectRun(
         } finally {
           await refresh();
         }
-      });
+      }, "shown");
     },
     async stop(run: Run) {
       const client = connection();
@@ -237,7 +237,7 @@ export function createProjectRun(
       await action.run(async (track) => {
         track(operation.opId);
         await operation.attempt(client);
-      });
+      }, "shown");
       await refresh();
     },
     async save(label: string, command: string, worktree: string) {
@@ -254,7 +254,7 @@ export function createProjectRun(
       await action.run(async (track) => {
         track(operation.opId);
         await operation.attempt(client);
-      });
+      }, "shown");
       await refresh();
     },
     async clear() {
@@ -266,7 +266,7 @@ export function createProjectRun(
       await action.run(async (track) => {
         track(operation.opId);
         await operation.attempt(client);
-      });
+      }, "shown");
       await refresh();
     },
   };

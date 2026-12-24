@@ -364,6 +364,28 @@ describe("core-backed projects source", () => {
     source.stop();
   });
 
+  it("hands on what the core says of the branch of a removed worktree", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const source = createCoreSource({
+      connect: () => core.connect(),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    const projects = source.listProjects();
+    source.start();
+    await projects;
+    const remove = source.core.removeWorktree({
+      worktreeId: "w2",
+      confirmExternal: false,
+      deleteBranch: true,
+    });
+    const branch = { outcome: "kept", reason: "not_merged" };
+    core.reply(await sent(core, "worktree.remove"), { branch });
+    await expect(remove).resolves.toEqual(branch);
+    source.stop();
+  });
+
   it("removes a folder of the cleanup list with what the list showed", async () => {
     const core = new CoreHarness();
     serve(core);

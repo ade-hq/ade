@@ -669,6 +669,19 @@ export const en = {
       confirmRemove: "Yes, delete",
       cancel: "Cancel",
       removing: "Deleting worktree",
+      /** ADE-685: the folder is gone, and the core kept its branch. */
+      branchKept: {
+        not_merged: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: its commits are not in the main branch.`,
+        moved: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: it changed during the removal.`,
+        checked_out: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: it is open in another worktree.`,
+        git_failed: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: Git returned an error.`,
+        other: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: it could not be deleted.`,
+      },
       reconciling: "Checking the list against Git",
       createTitle: "New worktree",
       task: "Task folder",
@@ -1735,6 +1748,9 @@ export const en = {
       moveTo: "Account",
       moveUnsentLoss: "Any unsent text left in the terminal will be lost.",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
+      /** ADE-665: the core refused to say; “Retry” stands beside it. */
+      moveBillingUnread:
+        "Could not check how this account is billed. This move may incur API charges.",
       moveBillingChanged:
         "The move did not start: subscription billing is no longer verified. To move anyway, press Move again.",
       moveApply: "Move",
@@ -5685,6 +5701,16 @@ export const en = {
         "Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.",
       switchedShare: (to: string, from: string, share: string) =>
         `Switched to ${to}: ${from} used ${share}% on this project`,
+      /** ADE-683: a new session that ADE opened by itself on another model. */
+      modelChanged: (from: string, to: string, reason?: string) =>
+        `Changed the model from ${from} to ${to}${reason ? `: ${reason}` : ""}.`,
+      modelReasons: {
+        not_allowed: "new sessions on the old one are off in settings",
+        paused: "the old one is paused",
+        not_on_account: "the old one is not on this account",
+        no_room: "too little limit was left for the old one",
+        overloaded: "the old one was overloaded",
+      },
       title: "Account plan",
       template: "Plan for new projects",
       templateHint: "New projects get a copy of this plan.",
@@ -6293,7 +6319,23 @@ export const en = {
       leftOut: "Items left with your Rulesync",
       stopFirst: `Before confirming, stop your Rulesync and any scheduled runs from updating the selected entries. ${appName} cannot stop them for you.`,
       confirm: `Only ${appName} will update the selected entries`,
-      saved: `Handover saved. ${appName} can update the selected entries when projection is available.`,
+      saved: {
+        written: `Handover saved. ${appName} has written the selected files and entries.`,
+        unwritten: "Handover saved, but the files are not written yet.",
+        unnamed: "Handover saved.",
+      },
+      /** What an account's row says until the files handed over are written. */
+      state: {
+        waiting: (client: string) =>
+          `The skills and rules are not written yet: ${client} is running with this account. Close it, and ${appName} will write them by itself.`,
+        failed: {
+          rulesync: `${appName} could not prepare the skills and rules for this folder. If Node and Rulesync were being downloaded, check the connection.`,
+          io: `${appName} could not write the skills and rules into this folder. Check that it can be written to and that the disk has room.`,
+          link: `${appName} did not write the skills and rules: a link stands in place of a file or folder, and ${appName} does not write through links. Remove it and try again.`,
+          other: `${appName} did not write the skills and rules into this folder.`,
+        },
+        changed: `The files that ${appName} updates were changed by something else. ${appName} has stopped writing there so as not to erase those changes.`,
+      },
       working: "Reading the setup…",
       changed: "The setup changed. Review the files again before confirming.",
       failed: `${appName} could not prepare this change.`,
@@ -6339,7 +6381,7 @@ export const en = {
       title: "Project accounts",
       order: `${appName} picks the first account listed for each client when you start from a project.`,
       autoMove: "Automatically move sessions",
-      autoMoveNote: `At a verified limit, ${appName} moves the session to another subscription from the list above at no extra cost.`,
+      autoMoveNote: `At a verified limit, ${appName} moves the session to another subscription among the project's accounts at no extra cost.`,
       share: "Project share",
       shareChanged: (share: string) => `Project share: ${share}.`,
       preferred: "Preferred accounts",
@@ -6363,12 +6405,23 @@ export const en = {
       downAccount: (name: string) => `Move ${name} down`,
       removeAccount: (name: string) => `Remove ${name} from project`,
       cap: "Spend cap",
-      amount: "Amount in minor units",
+      amount: "Amount",
+      amountProblem: {
+        format: (example: string) =>
+          `Type the amount in digits without spaces, for example ${example}.`,
+        zero: "The amount must be more than zero.",
+        digits: (currency: string, digits: number) =>
+          digits === 0
+            ? `Type a whole amount for ${currency}, without a fraction.`
+            : `Type at most ${digits} digits after the decimal point for ${currency}.`,
+        large: (largest: string) =>
+          `The amount is too large. Type at most ${largest}.`,
+      },
       currency: "Currency code",
       period: "Period",
       periods: { day: "per day", week: "per week", month: "per month" },
-      capSummary: (amount: number, currency: string, period: string) =>
-        `Spend cap · ${amount} minor units of ${currency} ${period}`,
+      capSummary: (amount: string, currency: string, period: string) =>
+        `Spend cap · ${amount}\u00a0${currency} ${period}`,
       capNote: `${appName} saves spend caps for later enforcement.`,
       changed:
         "Project accounts changed elsewhere. Cancel and reopen editing to load the latest settings.",
@@ -6555,6 +6608,9 @@ export const en = {
         "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
       openCodeKeyNote:
         "adehq keeps no keys. After adding, press Sign in and type the key in the terminal: OpenCode itself keeps it.",
+      /** A folder whose client says that it is signed in with a key. */
+      keySetNote:
+        "adehq keeps no keys. The key is already set up in this folder.",
       pickTitle: "Client folder",
       alreadySignedIn:
         "A sign-in is already there in this folder: there is no need to sign in again.",

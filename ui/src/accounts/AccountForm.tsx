@@ -34,6 +34,8 @@ export type AccountFormMode =
       generator: Common_AccountGenerator | null;
       /** The client already said a sign-in is there: nothing to sign in to. */
       signedIn?: boolean;
+      /** That sign-in is with a key, so there is none to set up. */
+      keySet?: boolean;
       /** How it is paid by what the client reports; the person confirms it. */
       proposed?: Common_AccountKind;
     }
@@ -90,6 +92,17 @@ export function registerArgs(
     ...(answers.makeDefault ? { make_default: true } : {}),
   };
 }
+
+/** Where the key of an account that is paid by use goes: adehq keeps none. */
+export const keyNoteFor = (
+  client: Common_AccountClient,
+  mode: AccountFormMode,
+): string =>
+  mode.kind === "register" && mode.keySet
+    ? form.keySetNote
+    : client === "open_code2"
+      ? form.openCodeKeyNote
+      : form.keyNote;
 
 /** The core keeps a restored account's id and history but saves these answers. */
 export const restoredNotice = (account: Common_Account) =>
@@ -364,13 +377,7 @@ export function AccountForm(props: {
       />
       <Show
         when={kind() === "subscription"}
-        fallback={
-          <p class="muted">
-            {props.client === "open_code2"
-              ? form.openCodeKeyNote
-              : form.keyNote}
-          </p>
-        }
+        fallback={<p class="muted">{keyNoteFor(props.client, mode)}</p>}
       >
         <Choice
           legend={form.overage}

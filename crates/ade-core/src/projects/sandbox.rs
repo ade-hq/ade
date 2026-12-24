@@ -766,8 +766,8 @@ fn check_not_removing(paths: &dyn Paths, project: &ProjectRecord) -> Result<(), 
 
 fn check_project_ownership(project: &ProjectRecord, owned: &Ownership) -> Result<(), Error> {
     if owned.project_id != project.id
-        || owned.checkout != project.file_id
-        || owned.git_dir != project.common_dir_file_id
+        || !owned.checkout.same_object(&project.file_id)
+        || !owned.git_dir.same_object(&project.common_dir_file_id)
     {
         return Err(identity_changed_at(project.canonical_path.as_path()));
     }
@@ -787,7 +787,8 @@ fn read_ownership(paths: &dyn Paths, project: &ProjectRecord) -> Result<Ownershi
     Ok(owned)
 }
 
-pub(super) fn verify_registration(paths: &dyn Paths, project: &ProjectRecord) -> Result<(), Error> {
+/// Whether the project's folder is ADE's demo project, whatever number its disk has got since.
+pub(crate) fn verify_registration(paths: &dyn Paths, project: &ProjectRecord) -> Result<(), Error> {
     read_ownership(paths, project).map(|_| ())
 }
 
@@ -837,7 +838,8 @@ fn worker_identity(paths: &dyn Paths, path: &Path) -> Result<WorkerOwnership, Er
 }
 
 fn check_worker(paths: &dyn Paths, path: &Path, expected: &WorkerOwnership) -> Result<(), Error> {
-    if worker_identity(paths, path)? != *expected {
+    let found = worker_identity(paths, path)?;
+    if !found.dir.same_object(&expected.dir) || found.git_link_hash != expected.git_link_hash {
         return Err(identity_changed_at(path));
     }
     Ok(())
@@ -859,6 +861,9 @@ fn create_dir(
     check_dir(paths, dir, None)
 }
 
+/// A restart can give the disk another number, so only the object's own is compared (core-ipc.md
+/// 4.1). It is no proof that the folder is ADE's: that is the marker, the hash of a task folder's
+/// `.git` file or, for a folder moved aside, the name with the project's id.
 fn check_dir(paths: &dyn Paths, path: &Path, expected: Option<&FileId>) -> Result<FileId, Error> {
     if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
         || !paths
@@ -868,7 +873,7 @@ fn check_dir(paths: &dyn Paths, path: &Path, expected: Option<&FileId>) -> Resul
         return Err(identity_changed_at(path));
     }
     let id = paths.file_id(path).map_err(|_| identity_changed_at(path))?;
-    if expected.is_some_and(|expected| *expected != id) {
+    if expected.is_some_and(|expected| !expected.same_object(&id)) {
         return Err(identity_changed_at(path));
     }
     Ok(id)

@@ -67,9 +67,9 @@ pub use file_revision::{
     is_junction, same_file_revision,
 };
 pub use host::{
-    GpuMemory, HostOs, InferenceMemory, copy_executable, covering_mount, host_os, inference_memory,
-    is_runnable_file, link_executable, refresh_copy, replace_process, restrict_to_owner,
-    same_program, short_path, without_console,
+    CardDriver, CardMemory, GpuMemory, HostOs, InferenceMemory, card_memory, copy_executable,
+    covering_mount, host_os, inference_memory, is_runnable_file, link_executable, refresh_copy,
+    replace_process, restrict_to_owner, same_program, short_path, without_console,
 };
 pub use portable::paths::{own_exe, own_exe_replaced};
 pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};

@@ -30,7 +30,38 @@ struct SandboxCore {
     child: Child,
     platform: Platform,
     projects: PathBuf,
+    /// The core's program and the suffix of its instance.
+    launch: (PathBuf, String),
     _scratch: TempDir,
+}
+
+fn spawn(program: &Path, root: &Path, suffix: &str) -> Child {
+    let home = root.join("home");
+    Command::new(program)
+        .args(["--service", "--test-loopback"])
+        .arg(root.join("port.json"))
+        .args(["--test-origin", "http://127.0.0.1", "--test-root"])
+        .arg(root)
+        .args(["--test-instance", suffix])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_RUNTIME_DIR", root.join("xdg"))
+        .env("ADE_PLATFORM_TRACE", root.join("trace.jsonl"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn connect(runtime: &Runtime, platform: &Platform, child: &mut Child) -> Box<dyn IpcStream> {
+    match runtime.block_on(platform.ipc.connect(BOUND)) {
+        Ok(connection) => connection.stream,
+        Err(error) => {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("test core did not bind its socket: {error}");
+        }
+    }
 }
 
 impl SandboxCore {
@@ -66,38 +97,24 @@ impl SandboxCore {
             format!("config_version = 1\nprojects_root = {}\n", json!(projects)),
         )
         .unwrap();
-        let mut child = Command::new(program)
-            .args(["--service", "--test-loopback"])
-            .arg(root.join("port.json"))
-            .args(["--test-origin", "http://127.0.0.1", "--test-root"])
-            .arg(&root)
-            .args(["--test-instance", &suffix])
-            .env("HOME", &home)
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_RUNTIME_DIR", &xdg)
-            .env("ADE_PLATFORM_TRACE", root.join("trace.jsonl"))
-            .env_remove("DBUS_SESSION_BUS_ADDRESS")
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = spawn(program, &root, &suffix);
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        let stream = match runtime.block_on(platform.ipc.connect(BOUND)) {
-            Ok(connection) => connection.stream,
-            Err(error) => {
-                let _ = child.kill();
-                child.wait().unwrap();
-                panic!("test core did not bind its socket: {error}");
-            }
-        };
+        let stream = connect(&runtime, &platform, &mut child);
         let mut core = Self {
             stream,
             runtime,
             child,
             platform,
             projects,
+            launch: (program.to_path_buf(), suffix),
             _scratch: scratch,
         };
-        let welcome = core.exchange(json!({
+        core.greet();
+        Some(core)
+    }
+
+    fn greet(&mut self) {
+        let welcome = self.exchange(json!({
             "t": "hello", "protocol": {"versions": [1]},
             "client": {"name": "sandbox-test", "version": "1"},
             "features": ["agents", "accounts", "sandbox"]
@@ -109,11 +126,39 @@ impl SandboxCore {
                 .unwrap()
                 .contains(&json!("sandbox"))
         );
-        core.until("core ready", |core| {
+        self.until("core ready", |core| {
             let status = core.call("core.status", json!({}), None);
             status["result"]["core"]["state"] == "ready"
         });
-        Some(core)
+    }
+
+    fn database(&self) -> rusqlite::Connection {
+        let state = &self.platform.paths.dirs().state;
+        rusqlite::Connection::open(state.join("ade.sqlite3")).unwrap()
+    }
+
+    /// The computer restarts: the core stops, and starts again under another boot id after
+    /// `meanwhile` has had its database. Only a restart proves that nothing of the old tabs runs.
+    fn restart(&mut self, meanwhile: impl FnOnce(&rusqlite::Connection)) {
+        let _ = self.platform.lifetime.stop(Duration::from_secs(8));
+        self.until("the core's end", |core| {
+            core.child.try_wait().unwrap().is_some()
+        });
+        let root = self._scratch.path().canonicalize().unwrap();
+        let _ = fs::remove_file(root.join("port.json"));
+        let db = self.database();
+        meanwhile(&db);
+        let boot = Uuid::now_v7().to_string();
+        assert!(
+            db.execute("UPDATE generations SET boot = ?1", [boot])
+                .unwrap()
+                > 0
+        );
+        drop(db);
+        let (program, suffix) = &self.launch;
+        self.child = spawn(program, &root, suffix);
+        self.stream = connect(&self.runtime, &self.platform, &mut self.child);
+        self.greet();
     }
 
     fn exchange(&mut self, frame: Value) -> Value {
@@ -357,6 +402,133 @@ fn retries_removal_after_the_checkout_loses_its_git_marker() {
         core.call("project.list", json!({}), None)["result"]["projects"],
         json!([])
     );
+}
+
+/// What the core stored of the demo project and what ADE's file about its folders says, as if an
+/// earlier start of the computer had given the disk another number. `also` changes the file further.
+fn renumber(db: &rusqlite::Connection, file: &Path, also: impl FnOnce(&mut Value)) {
+    for (table, column) in [
+        ("projects", "file_id"),
+        ("projects", "common_dir_file_id"),
+        ("worktrees", "file_id"),
+    ] {
+        let sql = format!(
+            "UPDATE {table} SET {column} = 'other-disk' || substr({column}, instr({column}, ':'))"
+        );
+        assert!(db.execute(&sql, []).unwrap() > 0);
+    }
+    let mut owned: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    for id in [
+        "/checkout",
+        "/git_dir",
+        "/sibling",
+        "/workers/0/dir",
+        "/workers/1/dir",
+    ] {
+        let id = owned.pointer_mut(id).unwrap();
+        let (_, object) = id.as_str().unwrap().split_once(':').unwrap();
+        *id = json!(format!("other-disk:{object}"));
+    }
+    also(&mut owned);
+    fs::write(file, owned.to_string()).unwrap();
+}
+
+/// The file id that the core has stored for the demo project's folder.
+fn stored_id(core: &SandboxCore) -> String {
+    core.database()
+        .query_row("SELECT file_id FROM projects", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// Event: the computer restarts, and the disk with the projects gets another number.
+#[test]
+fn a_demo_project_on_a_renumbered_disk_starts_and_goes() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let project = core.create();
+    let role = verified_tab(&mut core, &project, None)["agent"]["role_id"].clone();
+    let checkout = core.projects.join(CHECKOUT);
+    let marker = checkout.join(".git/ade-sandbox.json");
+    core.restart(|db| renumber(db, &marker, |_| ()));
+
+    let present = core.platform.paths.file_id(&checkout).unwrap();
+    assert_eq!(stored_id(&core), present.as_str(), "it was renewed");
+    let opened = core.create();
+    assert_eq!(opened["id"], project["id"]);
+    assert_eq!(opened["state"], "ok", "{opened}");
+    let args = json!({"project_id": project["id"]});
+    core.until("an agent that starts again", |core| {
+        let tabs = core.call("terminal.list", args.clone(), None);
+        let tabs = tabs["result"]["terminals"].as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["agent"]["role_id"] == role);
+        tab.is_some_and(|tab| start_again(core, tab)["ok"] == true)
+    });
+    verified_tab(&mut core, &project, Some(&role));
+
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(!checkout.exists());
+    assert!(!core.projects.join(SIBLINGS).exists());
+}
+
+/// The restart comes in the middle of the removal: the folder is moved aside and its marker is gone.
+#[test]
+fn a_demo_project_half_removed_before_a_restart_goes_from_a_renumbered_disk() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let project = core.create();
+    let blocked = core.projects.join(CHECKOUT).join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("file"), "sandbox data").unwrap();
+    chmod(&blocked, "000");
+    let interrupted = core.remove(&project);
+    let name = format!(".ade-sandbox-removing-{}", project["id"].as_str().unwrap());
+    let aside = core.projects.join(&name);
+    chmod(&aside.join("blocked"), "700");
+    assert_eq!(interrupted["error"]["code"], "os_error", "{interrupted}");
+    let _ = fs::remove_dir_all(aside.join(".git"));
+    let state = &core.platform.paths.dirs().state;
+    let journal = state.join(format!("{name}.json"));
+    core.restart(|db| renumber(db, &journal, |_| ()));
+
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(!aside.exists());
+    assert!(!journal.exists());
+}
+
+/// Event: another disk is mounted at the projects folder, with the demo project of another ADE whose
+/// folders have the same object numbers.
+#[test]
+fn a_demo_project_of_another_ade_with_the_same_object_numbers_is_not_touched() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let project = core.create();
+    let checkout = core.projects.join(CHECKOUT);
+    let marker = checkout.join(".git/ade-sandbox.json");
+    core.restart(|db| {
+        renumber(db, &marker, |owned| {
+            owned["project_id"] = json!(Uuid::now_v7());
+        });
+    });
+
+    assert!(stored_id(&core).starts_with("other-disk:"));
+    let opened = core.mutate("project.create_sandbox", json!({}));
+    let removed = core.remove(&project);
+    for refused in [opened, removed] {
+        assert_eq!(
+            refused["error"]["code"], "repository_identity_mismatch",
+            "{refused}"
+        );
+    }
+    assert!(checkout.join("index.html").is_file());
+    for task in ["task-counter", "task-styles"] {
+        let folder = core.projects.join(SIBLINGS).join(task);
+        assert!(folder.join(".git").is_file());
+    }
 }
 
 #[test]

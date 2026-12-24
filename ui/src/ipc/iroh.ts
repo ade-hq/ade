@@ -21,7 +21,7 @@ type PhoneWasm = {
 
 let wasm: Promise<PhoneWasm> | undefined;
 
-function loadWasm(): Promise<PhoneWasm> {
+export function loadWasm(): Promise<PhoneWasm> {
   const glue = "/ade_phone.js";
   return (wasm ??= import(/* @vite-ignore */ glue)
     .then(async (module: PhoneWasm) => {

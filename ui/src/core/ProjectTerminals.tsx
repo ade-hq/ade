@@ -23,6 +23,7 @@ import { ClientMark, ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
 import { ChevronDown, PlusIcon } from "../shell/icons";
+import { createReplaceDraft } from "./start-draft";
 import { submittedAt } from "../terminal/submitted";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { strings } from "../strings";
@@ -76,6 +77,7 @@ import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
 import type { AttemptedLaunch } from "./launch-account";
+import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
 import { endedUnreported } from "./ended-unreported";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
@@ -458,7 +460,7 @@ export function createProjectTerminals(
           return;
         throw cause;
       }
-    });
+    }, "shown");
   }
 
   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
@@ -478,6 +480,15 @@ export function createProjectTerminals(
    * page, on a phone over all of it, and shows the refusal itself.
    */
   const [pressedForm, setPressedForm] = createSignal<string>();
+  /** What stands in the open «Заменить агента». */
+  const replaceDraft = createReplaceDraft();
+  // Without a connection the same terminal stays chosen, and the form waits.
+  createEffect(
+    () => terminal()?.id,
+    (id, before) => {
+      if (id && before) replaceDraft.leaveTab();
+    },
+  );
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
@@ -488,6 +499,8 @@ export function createProjectTerminals(
     onFailure?: () => void,
     /** A relaunch pressed in «Заменить агента». */
     replaces = false,
+    /** The role that this start takes the place of. */
+    instead?: GivesPlace,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -514,13 +527,15 @@ export function createProjectTerminals(
     }
     setActivity("changingRole");
     const from = startPlace();
+    // A form that waits for the answer stays open, and so does its line.
     void action
-      .run(async (track) => {
-        const operation = prepareOperation(op, args);
-        track(operation.opId);
-        const result = await operation
-          .attempt(connected)
-          .catch((error: unknown) => {
+      .run(
+        async (track) => {
+          const operation = prepareOperation(op, args);
+          const result = await startInPlace(connected, track, instead, () => {
+            track(operation.opId);
+            return operation.attempt(connected);
+          }).catch((error: unknown) => {
             if ("go_on" in args && args.go_on && "role_id" in args)
               setGoOnRefused({ roleId: args.role_id, error });
             if (op === "agent.start" && "role" in args)
@@ -532,14 +547,16 @@ export function createProjectTerminals(
               setRoleRefused({ op, roleId: args.role_id, error });
             throw error;
           });
-        if ("terminal" in result) {
-          const { id, generation } = result.terminal;
-          if (op === "agent.start" || op === "agent.relaunch")
-            showStarted({ id, generation, from });
-          else setChosen(id);
-        }
-        onSuccess?.(result);
-      })
+          if ("terminal" in result) {
+            const { id, generation } = result.terminal;
+            if (op === "agent.start" || op === "agent.relaunch")
+              showStarted({ id, generation, from });
+            else setChosen(id);
+          }
+          onSuccess?.(result);
+        },
+        onSuccess || replaces ? undefined : "shown",
+      )
       .then((ok) => {
         if (!ok) onFailure?.();
       });
@@ -561,7 +578,7 @@ export function createProjectTerminals(
       if (agent) showStarted({ id, generation, from });
       else setChosen(id);
       onCreated?.(created.id);
-    });
+    }, "shown");
   }
 
   // The account moves of the project's roles, the newest of each (accounts.md 5).
@@ -744,7 +761,7 @@ export function createProjectTerminals(
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     setActivity("closing");
-    void action.run((track) => core.closeTerminal(current, track));
+    void action.run((track) => core.closeTerminal(current, track), "shown");
   }
 
   function close() {
@@ -766,7 +783,7 @@ export function createProjectTerminals(
           ? undefined
           : { id: current.id, generation: current.generation + 1, from },
       );
-    });
+    }, "shown");
   }
 
   const accounts = () => core.accounts();
@@ -779,6 +796,7 @@ export function createProjectTerminals(
     operationError,
     pressedForm,
     setPressedForm,
+    replaceDraft,
     /** The same for the page, which shows no refusal that an open form shows. */
     pageError: () => (pressedForm() ? null : operationError()),
     /** Why the role's restart after its limit was refused: its header says so. */
@@ -869,8 +887,10 @@ export function createProjectTerminals(
       const connected = client();
       if (!connected || busy()) return;
       setActivity("changingRole");
-      void action.run(() =>
-        connected.request("role.set_sandbox", { role_id: roleId, sandbox }),
+      void action.run(
+        () =>
+          connected.request("role.set_sandbox", { role_id: roleId, sandbox }),
+        "shown",
       );
     },
     /** The owner turned off that adehq answers the clients' trust questions. */
@@ -921,7 +941,7 @@ export function createProjectTerminals(
         setListedRoles((listed) =>
           listed.map((each) => (each.id === role.id ? role : each)),
         );
-      });
+      }, "shown");
     },
     worktrees,
     worktreeId,

@@ -7,6 +7,8 @@ type LateAnswers = {
   answer: () => void;
   sent: string[];
   results: Record<string, object>;
+  /** Operations that the core refuses; without it, none. */
+  refused?: string[];
   publish: (frame: object) => void;
 };
 
@@ -74,7 +76,20 @@ export async function addLateAnswers(page: Page, first?: string) {
               })
             : undefined;
         const op = frame?.t === "res" ? asked.get(frame.id) : undefined;
-        if (frame && op && results[op])
+        if (frame && op && late.refused?.includes(op))
+          write({
+            ...frame,
+            ok: false,
+            result: undefined,
+            error: {
+              code: "internal",
+              message: "the read failed",
+              retryable: false,
+              admitted: false,
+              details: {},
+            },
+          });
+        else if (frame && op && results[op])
           write({ ...frame, ok: true, result: results[op] });
         else callback({ index: index++, message });
       };
@@ -124,6 +139,19 @@ export const answerWith = (page: Page, op: string, result: object) =>
     },
     { op, result },
   );
+
+/** The core refuses `ops` from the page's load. Call it after `addLateAnswers`. */
+export const refuseFromLoad = (page: Page, ops: string[]) =>
+  page.addInitScript((names) => {
+    (window as unknown as LateWindow).ADE_LATE_ANSWERS.refused = names;
+  }, ops);
+
+/** The core answers `op` again. */
+export const refuseNoMore = (page: Page, op: string) =>
+  page.evaluate((name) => {
+    const late = (window as unknown as LateWindow).ADE_LATE_ANSWERS;
+    late.refused = late.refused?.filter((refused) => refused !== name);
+  }, op);
 
 /** An event of the core; `ev` is higher than any before it. */
 export const publishEvent = (

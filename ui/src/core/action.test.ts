@@ -1,10 +1,10 @@
 // ADE-658: how long an action says that there is no connection. A request that
 // was never sent says so until there is one again. What had gone out may have
-// been done, and its line stays.
+// been done, and its line stays, unless the page shows the outcome (ADE-671).
 import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test, vi } from "vitest";
 import type { CoreActions } from "../data/projects-source";
-import { deferred, type CoreClient } from "../ipc/client";
+import { CoreError, deferred, type CoreClient } from "../ipc/client";
 import { CoreHarness } from "../ipc/fake/harness";
 import { strings } from "../strings";
 import { createAction } from "./action";
@@ -92,3 +92,38 @@ test.each(ends)(
     dispose();
   },
 );
+
+test.each(ends)(
+  "a request on its way when %s says so until the next connection where the page shows the outcome",
+  async (_, end) => {
+    const { core, first, next, action, show, dispose } = await setup();
+    const run = action.run(() => first.request("core.status", {}), "shown");
+    await vi.waitFor(() => expect(core.requests).toHaveLength(1));
+    end(core, first);
+    expect(await run).toBe(false);
+    show(undefined);
+    expect(describeError(action.error())).toEqual({
+      text: strings.core.errors.request_cut,
+      detail: null,
+    });
+    show(next);
+    expect(action.error()).toBeNull();
+    dispose();
+  },
+);
+
+test("a refusal by the core stays there too", async () => {
+  const { next, action, show, dispose } = await setup();
+  const refusal = new CoreError({
+    code: "conflict",
+    message: "refused",
+    retryable: false,
+    admitted: false,
+    details: {},
+  });
+  await action.run(() => Promise.reject(refusal), "shown");
+  show(undefined);
+  show(next);
+  expect(action.error()).toBe(refusal);
+  dispose();
+});

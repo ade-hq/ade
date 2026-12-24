@@ -278,9 +278,18 @@ export function createCoreStore(
           new Map(current).set(event.data.install.client, event.data.install),
         );
         break;
-      case "account.projection.updated":
+      case "account.projection.updated": {
+        const { account_id, projection } = event.data;
+        setAccounts((items) =>
+          items.map((item) =>
+            item.id === account_id
+              ? { ...item, projection_state: projection }
+              : item,
+          ),
+        );
         setProjectionChanges((count) => count + 1);
         break;
+      }
       case "account.project.updated":
         setProjectAccountChanges((changes) =>
           new Map(changes).set(event.data.settings.project_id, event.ev),

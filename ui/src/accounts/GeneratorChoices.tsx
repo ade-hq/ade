@@ -1,10 +1,12 @@
 import { For, Show, createSignal, createUniqueId } from "solid-js";
 import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
+import { createReadAgain } from "../core/read-again";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { accountErrorText } from "./errors";
+import { createHandoverLine } from "./handover-state";
 
 const text = strings.accounts.generator;
 
@@ -12,6 +14,8 @@ export function GeneratorChoices(props: {
   actions: AccountActions;
   core: CoreActions;
   account: Common_Account;
+  /** The handover is saved; the account's row says what is not written. */
+  onHandedOver: () => void;
 }) {
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
@@ -29,7 +33,7 @@ export function GeneratorChoices(props: {
   const [confirmed, setConfirmed] = createSignal(false);
   const [layerResult, setLayerResult] =
     createSignal<Result<"account.generator.layer">>();
-  const [saved, setSaved] = createSignal(false);
+  const saved = createHandoverLine(() => props.account.projection_state);
   const source = () => options()?.layer?.folder;
 
   function clearReview() {
@@ -49,8 +53,14 @@ export function GeneratorChoices(props: {
           ...(path ? { source: path } : {}),
         }),
       );
-    });
+    }, "shown");
   }
+
+  const readOptions = createReadAgain(
+    props.core,
+    () => open() && !options() && !action.running(),
+    () => load(),
+  );
 
   async function changeLayer(disable: boolean) {
     const plan = options()?.layer;
@@ -94,7 +104,7 @@ export function GeneratorChoices(props: {
           action: "check",
         }),
       );
-    });
+    }, "shown");
   }
 
   async function readPreview() {
@@ -109,7 +119,7 @@ export function GeneratorChoices(props: {
           source: dir,
         }),
       );
-    });
+    }, "shown");
   }
 
   async function commit() {
@@ -117,17 +127,18 @@ export function GeneratorChoices(props: {
     if (!review || !selected().length || !confirmed()) return;
     answer.pressed("handover");
     if (
-      await action.run(() =>
-        props.actions.update({
+      await action.run(async () => {
+        const { projection_state } = await props.actions.update({
           account_id: props.account.id,
           projection: "ade",
           confirm_sole_writer: true,
           handover: { review: review.review, targets: selected() },
-        }),
-      )
+        });
+        saved.answered(projection_state);
+      })
     ) {
       clearReview();
-      setSaved(true);
+      props.onHandedOver();
     }
   }
 
@@ -152,7 +163,7 @@ export function GeneratorChoices(props: {
         onClick={() => {
           const opening = !open();
           setOpen(opening);
-          if (opening && !options()) void load();
+          if (opening && !options()) void readOptions();
         }}
       >
         {text.title}
@@ -164,13 +175,14 @@ export function GeneratorChoices(props: {
           </p>
         </Show>
         {refusal()}
-        <Show when={saved()}>
-          <p role="status">{text.saved}</p>
+        <Show when={saved.line()}>
+          {(line) => <p role="status">{line()}</p>}
         </Show>
         <Show when={options()}>
           {(found) => (
             <>
-              <Show when={found().evidence.length}>
+              {/* Why another tool counted as the writer: past once it is handed over. */}
+              <Show when={!saved.line() && found().evidence.length}>
                 <ul class="accounts-hints">
                   <For each={found().evidence}>
                     {(line) => <li translate="no">{line}</li>}
@@ -214,11 +226,13 @@ export function GeneratorChoices(props: {
                       disabled={action.running()}
                       onClick={() => {
                         answer.pressed("keep");
-                        void action.run(() =>
-                          props.actions.update({
-                            account_id: props.account.id,
-                            projection: "external",
-                          }),
+                        void action.run(
+                          () =>
+                            props.actions.update({
+                              account_id: props.account.id,
+                              projection: "external",
+                            }),
+                          "shown",
                         );
                       }}
                     >

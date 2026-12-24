@@ -9,7 +9,7 @@ use crate::{
     },
 };
 
-use super::{Manager, Result, ensure_open, terminal};
+use super::{Manager, Result, ensure_open, links::bare, terminal};
 
 const TEXT_LIMIT: usize = 256 * 1024;
 
@@ -84,12 +84,12 @@ pub(super) fn newest_lines(
         limit,
         truncated: false,
     };
-    tail.push_rows(screen.rows(0, width.get()));
+    tail.push_rows(screen.rows(0, width.get()).map(bare));
     let mut newer = 0;
     while newer < history && tail.lines.len() < limit && !tail.truncated {
         let count = (history - newer).min(height);
         screen.set_scrollback(newer + count);
-        tail.push_rows(screen.rows(0, width.get()).take(count));
+        tail.push_rows(screen.rows(0, width.get()).take(count).map(bare));
         newer += count;
     }
     screen.set_scrollback(0);

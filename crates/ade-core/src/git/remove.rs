@@ -20,7 +20,8 @@ use super::create::{admitted, owns_creation_lock, path_exists, resolve_ref};
 use super::operation::{CheckoutIdentity, Effect, Pending, RemovalRecord, RemovePlan, lookup};
 use super::porcelain::{CheckoutRead, GitStatus, status};
 use super::registry::{
-    find_listed, inspect_checkout, is_recorded, project, read_for_project, worktree,
+    find_listed, folder_made, inspect_checkout, is_kept_at, is_recorded, project, read_for_project,
+    worktree,
 };
 use super::runner::git_failure;
 use super::{
@@ -131,7 +132,7 @@ fn remove(
         return Err(worktree_mismatch(&row, None));
     };
     let checkout = inspect_checkout(context, found).map_err(|_| worktree_mismatch(&row, None))?;
-    if !is_checkout_of(&row, &checkout) {
+    if !is_checkout_of(&project, &row, &checkout) {
         return Err(worktree_mismatch(&row, Some(&checkout)));
     }
 
@@ -147,7 +148,7 @@ fn remove(
     super::recovery::clear_for_removal(context, &turn, &project, &listed)?;
     row = worktree(context, &args.worktree_id)?;
     check_row(&row, &args)?;
-    if !is_checkout_of(&row, &checkout) {
+    if !is_checkout_of(&project, &row, &checkout) {
         return Err(worktree_mismatch(&row, Some(&checkout)));
     }
     holders = super::project_holders(context, &project.id)?
@@ -255,6 +256,7 @@ fn remove(
                 None => cleanup::remover(&store, &request.principal)?,
             }),
             task_ids: tasks.named,
+            made_at: folder_made(path),
             ..Default::default()
         }
     };
@@ -521,9 +523,20 @@ fn check_pin(
 }
 
 /// Added again outside ADE since the last reconciliation, a worktree can have the row's path and,
-/// on Linux, its file id: the removal would delete another worktree.
-pub(super) fn is_checkout_of(row: &WorktreeRecord, checkout: &CheckoutIdentity) -> bool {
-    row.file_id.as_ref() == Some(&checkout.file_id) && is_recorded(row, checkout)
+/// on Linux, its file id: the removal would delete another worktree. A disk that a restart gave
+/// another number is no reason to refuse, but the object number alone is no proof across two disks:
+/// then `checkout`, as Git read it in the folder, has to lead to this project's own record (§4.1).
+pub(super) fn is_checkout_of(
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+    checkout: &CheckoutIdentity,
+) -> bool {
+    let same_folder = row.file_id.as_ref().is_some_and(|recorded| {
+        *recorded == checkout.file_id
+            || (recorded.same_object(&checkout.file_id)
+                && is_kept_at(project, row, &checkout.admin_dir))
+    });
+    same_folder && is_recorded(row, checkout)
 }
 
 /// Git's lock on the folder, unless it is the one ADE's own failed creation left.
@@ -966,11 +979,12 @@ pub(super) fn settle_remove(
         }
         cause.details.insert("found".into(), json!("gone"));
     } else if item.is_some() {
-        if cleanup::is_left(context, &operation.row) {
+        let made_at = plan.record.made_at.as_deref();
+        if cleanup::is_left(context, project, &operation.row, made_at) {
             let mut row = restored_row(operation)?;
             if cleanup::is_partly_removed(context, plan.recorded.path.as_path()) {
                 cause.admitted = true;
-                cleanup::mark_cut_off(&mut cause, &plan.recorded, &plan.record.build_folders);
+                cleanup::mark_cut_off(&mut cause, &plan.recorded, &plan.record);
                 row.state = State::Failed;
                 row.failure = Some(cause.clone());
             }

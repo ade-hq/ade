@@ -2,12 +2,14 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     process::{Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::Instant,
 };
 
 use ade_platform::{
-    PlatformConfig, RecordedTree, can_kill_recovery_survivors, fixture_fs::bind_unix_socket, native,
+    CardDriver, GpuMemory, PlatformConfig, RecordedTree, can_kill_recovery_survivors,
+    fixture_fs::bind_unix_socket, native,
 };
 use flate2::{Compression, write::GzEncoder};
 use serde_json::Value;
@@ -73,9 +75,15 @@ fn fixture_launcher(args: &[&str]) -> ! {
     let key = std::env::var("VLLM_API_KEY").unwrap();
     assert_eq!(key.len(), 64);
     assert!(!args.iter().any(|arg| arg.contains(&key)));
-    // The CPU path of 20-A.
-    assert_eq!(std::env::var("VLLM_TARGET_DEVICE").unwrap(), "cpu");
-    assert_eq!(std::env::var("HIP_VISIBLE_DEVICES").unwrap(), "");
+    let behaviour = read_json(&Path::new(args[1]).join(BEHAVIOUR)).unwrap_or_default();
+    if let Some(cards) = behaviour["cards"].as_str() {
+        assert!(std::env::var_os("VLLM_TARGET_DEVICE").is_none());
+        assert_eq!(std::env::var("HIP_VISIBLE_DEVICES").unwrap(), cards);
+    } else {
+        // The CPU path of 20-A.
+        assert_eq!(std::env::var("VLLM_TARGET_DEVICE").unwrap(), "cpu");
+        assert_eq!(std::env::var("HIP_VISIBLE_DEVICES").unwrap(), "");
+    }
     for (name, expected) in [
         ("VLLM_CACHE_ROOT", home.join("cache")),
         ("VLLM_CONFIG_ROOT", home.join("config")),
@@ -206,7 +214,11 @@ fn fixture_request(
         } else {
             served
         };
-        let reply = json!({ "object": "list", "data": [{ "id": listed }] }).to_string();
+        let mut model = json!({ "id": listed });
+        if let Some(length) = behaviour.get("max_model_len") {
+            model["max_model_len"] = length.clone();
+        }
+        let reply = json!({ "object": "list", "data": [model] }).to_string();
         return write!(
             socket,
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
@@ -419,6 +431,35 @@ impl Fixture {
         }
     }
 
+    /// A launch of a tiny model on the card `device`, with the model folder `name`. With a screen
+    /// it requires `TINY_REQUIRED` bytes of free memory.
+    fn card_settings(&self, name: &str, device: &str) -> VllmSettings {
+        let behaviour = json!({ "cards": "0", "max_model_len": 8192 });
+        let mut settings = self.settings(name, &behaviour);
+        let config = json!({ "num_hidden_layers": 1, "num_attention_heads": 1, "hidden_size": 1 });
+        fs::write(
+            settings.model_directory.join("config.json"),
+            config.to_string(),
+        )
+        .unwrap();
+        fs::write(
+            settings.model_directory.join("model.safetensors"),
+            [0; 1024],
+        )
+        .unwrap();
+        settings.requested = Placement {
+            devices: vec![device.into()],
+            tensor_parallel: Some(1),
+        };
+        settings.placement.mask = DeviceMask::Cards(vec![0]);
+        settings
+    }
+
+    /// Replaces the host's cards with the ones `read` gives at each reading.
+    fn read_cards(&mut self, read: impl Fn() -> Vec<CardMemory> + Send + Sync + 'static) {
+        self.serving.cards = Arc::new(move || Box::pin(std::future::ready(read())));
+    }
+
     fn slot(&self) -> PathBuf {
         self.serving.store.directory(RUNTIME).unwrap()
     }
@@ -443,6 +484,26 @@ impl Fixture {
             ProcessState::Running { version } => Some(version),
             _ => None,
         }
+    }
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+const LARGE_CARD: &str = "pci:0000:03:00.0";
+const SMALL_CARD: &str = "pci:0000:43:00.0";
+/// 1,024 bytes of weights, 4 bytes of cache for each of 4,096 tokens, 4 GiB to work and 4 GiB that
+/// are kept free.
+const TINY_REQUIRED: u64 = 1024 + 4 * 4096 + 8 * GIB;
+
+/// A Radeon with a screen.
+fn card(id: &str, total_bytes: u64, available_bytes: u64) -> CardMemory {
+    CardMemory {
+        id: id.into(),
+        driver: CardDriver::Amdgpu,
+        memory: Some(GpuMemory {
+            total_bytes,
+            available_bytes,
+        }),
+        may_have_screen: true,
     }
 }
 
@@ -528,6 +589,148 @@ async fn a_cpu_launch_serves_streams_and_stops_its_whole_tree() {
     assert!(refuses(address));
     assert_eq!(fixture.serving.process(), ProcessState::Stopped);
     assert!(!fixture.slot().join("process.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_launch_passes_its_share_and_keeps_the_context_length_the_server_reports() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
+    let settings = fixture.card_settings("model", LARGE_CARD);
+    fixture.serving.start(&settings).await.unwrap();
+    let args = fs::read_to_string(fixture.runtime().join("args")).unwrap();
+    assert!(args.ends_with("--gpu-memory-utilization 0.6458 --max-model-len auto"));
+    assert_eq!(fixture.serving.context_tokens(), Some(8192));
+    fixture.serving.stop().unwrap();
+    assert_eq!(fixture.serving.context_tokens(), None);
+
+    // On the CPU path the same argument is a share of the system memory.
+    let settings = fixture.settings("cpu", &json!({}));
+    fixture.serving.start(&settings).await.unwrap();
+    let args = fs::read_to_string(fixture.runtime().join("args")).unwrap();
+    assert!(!args.contains("--gpu-memory-utilization") && !args.contains("--max-model-len"));
+    fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_with_too_little_free_memory_is_refused_before_anything_is_written() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    let saved = fixture.settings("model", &json!({}));
+    fixture.serving.start(&saved).await.unwrap();
+    fixture.serving.stop().unwrap();
+    let runtime = fixture.runtime();
+
+    let settings = fixture.card_settings("card", LARGE_CARD);
+    fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, TINY_REQUIRED - 1)]);
+    let shortage = ServingError::GpuMemoryShortage {
+        device: LARGE_CARD.into(),
+        required: TINY_REQUIRED,
+        required_is_estimate: true,
+        available: TINY_REQUIRED - 1,
+        total: 24 * GIB,
+    };
+    // The memory never comes back, so the refusal also proves that the wait after the stop ends.
+    assert_eq!(fixture.serving.start(&settings).await, Err(shortage));
+    fixture.read_cards(Vec::new);
+    let unknown = ServingError::GpuMemoryUnknown {
+        device: LARGE_CARD.into(),
+    };
+    assert_eq!(fixture.serving.start(&settings).await, Err(unknown));
+
+    assert_eq!(fixture.serving.process(), ProcessState::Stopped);
+    // The folder of the first launch is still the only one.
+    assert_eq!(fixture.runtime(), runtime);
+    assert_eq!(
+        fixture.serving.saved_profile().unwrap(),
+        Some(saved.saved_profile().unwrap())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_free_memory_is_read_after_the_stop_until_the_old_server_has_given_its_own_back() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
+    let settings = fixture.card_settings("model", LARGE_CARD);
+    fixture.serving.start(&settings).await.unwrap();
+    let old = fixture.address();
+    let readings = AtomicUsize::new(0);
+    fixture.read_cards(move || {
+        // The driver still counts the memory at the first reading after the stop.
+        let returned = refuses(old) && readings.fetch_add(1, Ordering::Relaxed) > 0;
+        let free = if returned { 20 * GIB } else { GIB };
+        vec![card(LARGE_CARD, 24 * GIB, free)]
+    });
+
+    let changed = fixture.card_settings("changed", LARGE_CARD);
+    fixture.serving.apply(&changed).await.unwrap();
+    assert_eq!(fixture.serving.launch.as_ref().unwrap().settings, changed);
+    fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_after_a_stop_takes_its_share_once_the_free_memory_has_stayed_for_a_second() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
+    let settings = fixture.card_settings("model", LARGE_CARD);
+    fixture.serving.start(&settings).await.unwrap();
+    fixture.serving.stop().unwrap();
+
+    // The memory comes back in steps, the first of them is enough for a start, and the last one
+    // comes after four readings without a change.
+    let readings = AtomicUsize::new(0);
+    fixture.read_cards(move || {
+        let step = readings.fetch_add(1, Ordering::Relaxed).min(6);
+        let free = [12, 16, 16, 16, 16, 16, 20][step] * GIB;
+        vec![card(LARGE_CARD, 24 * GIB, free)]
+    });
+    fixture.serving.start(&settings).await.unwrap();
+    let args = fs::read_to_string(fixture.runtime().join("args")).unwrap();
+    assert!(args.contains("--gpu-memory-utilization 0.6458 "), "{args}");
+    fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_over_the_total_memory_of_a_card_never_stops_the_running_server() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    fixture.read_cards(|| {
+        vec![
+            card(LARGE_CARD, 24 * GIB, 20 * GIB),
+            card(SMALL_CARD, 8 * GIB, 8 * GIB),
+        ]
+    });
+    let settings = fixture.card_settings("model", LARGE_CARD);
+    fixture.serving.start(&settings).await.unwrap();
+    fixture.serving.stop().unwrap();
+    // The second build leaves a previous one for the rollback.
+    fixture.install(SECOND).await;
+    fixture.serving.start(&settings).await.unwrap();
+    let (address, runtime) = (fixture.address(), fixture.runtime());
+
+    let too_large = fixture.card_settings("large", SMALL_CARD);
+    let shortage = ServingError::GpuMemoryShortage {
+        device: SMALL_CARD.into(),
+        required: TINY_REQUIRED,
+        required_is_estimate: true,
+        available: 8 * GIB,
+        total: 8 * GIB,
+    };
+    assert_eq!(
+        fixture.serving.apply(&too_large).await,
+        Err(shortage.clone())
+    );
+    assert_eq!(fixture.serving.rollback(&too_large).await, Err(shortage));
+    assert_eq!(fixture.running().as_deref(), Some(SECOND));
+    assert_eq!(fixture.address(), address);
+    assert_eq!(fixture.runtime(), runtime);
+    assert_eq!(
+        fixture.serving.saved_profile().unwrap(),
+        Some(settings.saved_profile().unwrap())
+    );
+    fixture.serving.stop().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

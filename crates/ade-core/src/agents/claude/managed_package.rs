@@ -61,6 +61,37 @@ pub(crate) fn prepare(service: &Service) -> Result<(), Error<ErrorCode>> {
         .map_err(package_error)
 }
 
+/// The download of one attempt to start an agent. All accounts run the same package, so an attempt
+/// asks for it once, however many accounts it looks at.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Fetch {
+    asked: bool,
+}
+
+impl Fetch {
+    /// Whether the package has come now.
+    pub(crate) fn once(&mut self, service: &Service) -> bool {
+        !std::mem::replace(&mut self.asked, true) && prepare(service).is_ok()
+    }
+
+    /// A hand-over of the same attempt has failed, perhaps at its own download.
+    pub(crate) fn handover_failed(&mut self, cause: &Error<ErrorCode>) {
+        let reason = cause.details.get("reason");
+        self.asked |= reason.is_some_and(|reason| reason == "package_unavailable");
+    }
+}
+
+/// Whether a launch finds its package without `prepare`.
+pub(crate) fn is_there(service: &Service) -> bool {
+    pin().is_some_and(|pin| Store::new(&service.platform).cached_npm(&pin).is_ok())
+}
+
+/// A launch was refused only because its package is not there, and `prepare` can fetch it.
+pub(crate) fn is_missing(refused: &Error<ErrorCode>) -> bool {
+    let failure = refused.details.get("failure");
+    failure.is_some_and(|failure| failure["code"] == "package_missing")
+}
+
 /// Launch planning can hold project locks, so this only uses a cached package.
 pub(super) fn launch_program(
     service: &Service,

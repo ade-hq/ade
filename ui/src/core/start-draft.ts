@@ -1,7 +1,8 @@
 // What a person has chosen in a form that starts an agent (ADE-670). The page
 // keeps it outside the form, which leaves the page without a connection and on
-// another tab. A start or closing the form ends it; nothing is stored.
-import { createSignal, untrack } from "solid-js";
+// another tab. A start or closing the form ends it. `kept-forms.ts` stores the
+// start form and «Добавить роль» for a page that is loaded again.
+import { createSignal, untrack, type Signal } from "solid-js";
 import type { ClientPick, ModelNames } from "./launch-account";
 import type { RoleLaunchDefaults } from "./CoreRoleForm";
 import type {
@@ -11,6 +12,8 @@ import type {
   Terminals_PastSession,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import type { AddedKind } from "../team/first-message";
+import type { RoleArea } from "../team/team-source";
 import type { RoleLanguage } from "./answer-language";
 
 /** Chosen from a list that can change: the name tells which one is gone. */
@@ -24,39 +27,165 @@ export type SessionChoice = {
   carry: boolean;
 };
 
-export function createStartDraft() {
-  const fields = {
-    opened: createSignal(false),
-    client: createSignal<ClientPick>(),
-    planAsked: createSignal(false),
-    managed: createSignal(false),
-    account: createSignal<Choice>(),
-    folder: createSignal<Choice>(),
-    sandbox: createSignal<"off" | "worktree">(),
-    language: createSignal<RoleLanguage>(),
-    permission: createSignal<Common_RolePermission>(),
-    named: createSignal<ModelNames>(),
-    session: createSignal<SessionChoice>(),
-  };
+/** Each value of a form as a signal, and a way back to the first ones. */
+type Draft<Values> = { [Name in keyof Values]: Signal<Values[Name]> } & {
+  clear: () => void;
+};
+
+function createDraft<Values extends object>(
+  first: Values,
+  saved: Partial<Values> = {},
+): Draft<Values> {
+  const fields = Object.entries({ ...first, ...saved }).map(
+    ([name, value]) => [name, createSignal<unknown>(value)] as const,
+  );
   return {
-    ...fields,
+    ...(Object.fromEntries(fields) as Omit<Draft<Values>, "clear">),
     clear() {
-      fields.opened[1](false);
-      fields.client[1](undefined);
-      fields.planAsked[1](false);
-      fields.managed[1](false);
-      fields.account[1](undefined);
-      fields.folder[1](undefined);
-      fields.sandbox[1](undefined);
-      fields.language[1](undefined);
-      fields.permission[1](undefined);
-      fields.named[1](undefined);
-      fields.session[1](undefined);
+      for (const [name, [, set]] of fields)
+        set(() => first[name as keyof Values]);
+    },
+  } as Draft<Values>;
+}
+
+type StartValues = {
+  opened: boolean;
+  client: ClientPick | undefined;
+  planAsked: boolean;
+  managed: boolean;
+  account: Choice | undefined;
+  folder: Choice | undefined;
+  sandbox: "off" | "worktree" | undefined;
+  language: RoleLanguage | undefined;
+  permission: Common_RolePermission | undefined;
+  named: ModelNames | undefined;
+  session: SessionChoice | undefined;
+};
+
+export const createStartDraft = (saved?: Partial<StartValues>) =>
+  createDraft<StartValues>(
+    {
+      opened: false,
+      client: undefined,
+      planAsked: false,
+      managed: false,
+      account: undefined,
+      folder: undefined,
+      sandbox: undefined,
+      language: undefined,
+      permission: undefined,
+      named: undefined,
+      session: undefined,
+    },
+    saved,
+  );
+
+export type StartDraft = ReturnType<typeof createStartDraft>;
+
+type RoleValues = {
+  /** «Добавить роль» is open for a new session, not for one that runs already. */
+  opened: boolean;
+  /** The role's key once it was sent: the same role again, when the answer is lost. */
+  key: string | undefined;
+  area: RoleArea;
+  name: string;
+  client: ClientPick | undefined;
+  account: Choice | undefined;
+  folder: Choice | undefined;
+  sandbox: "off" | "worktree" | undefined;
+  language: RoleLanguage | undefined;
+  permission: Common_RolePermission | undefined;
+  managed: boolean;
+  named: ModelNames | undefined;
+  kind: AddedKind;
+  task: string | null;
+};
+
+/** What stands in «Добавить роль». */
+export const createRoleDraft = (saved?: Partial<RoleValues>) =>
+  createDraft<RoleValues>(
+    {
+      opened: false,
+      key: undefined,
+      area: "other",
+      name: "",
+      client: undefined,
+      account: undefined,
+      folder: undefined,
+      sandbox: undefined,
+      language: undefined,
+      permission: undefined,
+      managed: false,
+      named: undefined,
+      kind: "worker",
+      task: null,
+    },
+    saved,
+  );
+
+export type RoleDraft = ReturnType<typeof createRoleDraft>;
+
+type ReplaceValues = {
+  client: Common_AccountClient;
+  /** The account in the field; empty leaves the choice to the role and the order. */
+  account: string;
+  /** The account that the person picked; empty is «По плану». */
+  picked: string | undefined;
+  model: string;
+  effort: string;
+  context: "resume" | "new" | undefined;
+  when: "wait" | "now" | undefined;
+  note: boolean | undefined;
+  confirm: boolean | undefined;
+  ownerNote: string;
+};
+
+/**
+ * What stands in the open «Заменить агента». The header that shows the form
+ * leaves the page without a connection; the form is open again with it, until
+ * the person closes it, chooses another tab or the agent is replaced (ADE-673).
+ */
+export function createReplaceDraft() {
+  let open: string | undefined;
+  let fields: Draft<ReplaceValues> | undefined;
+  const profile = createDraft<
+    Pick<StartValues, "sandbox" | "language" | "permission">
+  >({ sandbox: undefined, language: undefined, permission: undefined });
+  return {
+    profile,
+    /** `form` is the place of the header, its role and the generation. */
+    isOpen: (form: string) => open === form,
+    open(form: string) {
+      open = form;
+      fields = undefined;
+      profile.clear();
+    },
+    close(form: string) {
+      if (open === form) open = undefined;
+    },
+    /** Another tab of «Терминалы» is chosen: the form goes with its header. */
+    leaveTab() {
+      if (open?.startsWith("terminals:")) open = undefined;
+    },
+    /** `start` is what the form opens with. */
+    fields(
+      start: () => Pick<
+        ReplaceValues,
+        "client" | "account" | "model" | "effort"
+      >,
+    ) {
+      return (fields ??= createDraft<ReplaceValues>({
+        picked: undefined,
+        context: undefined,
+        when: undefined,
+        note: undefined,
+        confirm: undefined,
+        ownerNote: "",
+        ...start(),
+      }));
     },
   };
 }
-
-export type StartDraft = ReturnType<typeof createStartDraft>;
 
 /**
  * The form that starts an agent in place of a hand-run one. Its choices are its

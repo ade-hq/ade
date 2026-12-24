@@ -38,8 +38,11 @@ test("pairs a phone and loads the same UI after reconnect", async ({
   await expect(project).toBeVisible({ timeout: 20_000 });
   await page.screenshot({ path: info.outputPath("paired-phone.png") });
 
+  // ADE-677: the app of the build the page knows makes the only connection.
+  const beforeReload = sockets.length;
   await page.reload();
   await expect(project).toBeVisible({ timeout: 20_000 });
+  expect(sockets.length).toBe(beforeReload + 1);
 
   const bundle = `**${buildPath}`;
   await page.route(bundle, (route) => route.fulfill({ status: 404 }));

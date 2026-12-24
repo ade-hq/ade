@@ -32,6 +32,7 @@ import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
 import { namedArgs } from "./launch-account";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
+import type { RoleDraft } from "./start-draft";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
@@ -43,6 +44,7 @@ import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote } from "./parts";
 import { rosterModel } from "./roster-model";
+import { teamAround } from "./sent-role";
 import { StartError } from "./StartError";
 import { createWaitingLaunch, type WaitingLaunch } from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -540,7 +542,10 @@ export function CoreRoster(props: {
   onOpen: (terminalId: string) => void;
   adding: boolean;
   terminalDefaults?: RoleLaunchDefaults;
-  onAdd: (open: boolean) => void;
+  /** What stands in «Добавить роль», kept by the page. */
+  draft: RoleDraft;
+  /** `seeded`: the form is for an agent that runs already. */
+  onAdd: (open: boolean, seeded?: boolean) => void;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null;
 }) {
@@ -555,26 +560,25 @@ export function CoreRoster(props: {
     }),
   );
   const team = () =>
-    props.roster
-      .roles()
-      .flatMap((role) =>
-        role.removed_at === null
-          ? [{ name: role.title, state: "idle" as const }]
-          : [],
-      );
+    teamAround(
+      seed() ? undefined : props.draft.key[0](),
+      props.roster.roles(),
+      props.controls.terminals(),
+    );
   const [defaults, setDefaults] = createSignal<RoleLaunchDefaults>();
   // A line that comes under one row moves the rows below it, so it waits for a press to end.
   const press = createPress();
   /** The refused start is of a role that waits here: its row says why. */
   const rowRefused = () =>
     waiting().some((role) => props.controls.startRefusal(role.key));
+  const seed = () => props.terminalDefaults ?? defaults();
   let addButton: HTMLButtonElement | undefined;
   let opener: HTMLButtonElement | undefined;
   const add = (from: HTMLButtonElement, seed?: RoleLaunchDefaults) => {
     opener = from;
     setDefaults(seed);
     props.controls.action.clear();
-    props.onAdd(true);
+    props.onAdd(true, Boolean(seed));
   };
   const close = () => {
     props.onAdd(false);
@@ -609,7 +613,9 @@ export function CoreRoster(props: {
         <CoreRoleForm
           controls={props.controls}
           team={team()}
-          defaults={props.terminalDefaults ?? defaults()}
+          defaults={seed()}
+          draft={seed() ? undefined : props.draft}
+          roles={props.roster.roles()}
           hideOperation={rowRefused()}
           onClose={close}
         />

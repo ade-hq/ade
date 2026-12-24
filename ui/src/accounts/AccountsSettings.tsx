@@ -8,6 +8,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  flush,
   lazy,
   onSettled,
   type Accessor,
@@ -38,6 +39,7 @@ import { accountSettingsId } from "./AccountPlanStatus";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
+import { HandoverState } from "./HandoverState";
 import { createInstallClient } from "./InstallClient";
 import { OwnSkills } from "./OwnSkills";
 import {
@@ -502,16 +504,31 @@ function AccountItem(props: {
         candidate.path === account().home.path,
     )?.generator ?? null;
 
+  // A handover ends what offers the block; its answer stands there until the
+  // details are closed.
+  const generatorShown = createMemo<boolean>(
+    (shown) =>
+      details() &&
+      account().home.origin === "adopted" &&
+      !refused() &&
+      (shown || account().projection === "external" || generator() !== null),
+  );
+
   async function makeDefault() {
     setActivity("settingDefault");
-    await action.run(() => props.actions.setDefault(account().id));
+    await action.run(() => props.actions.setDefault(account().id), "shown");
   }
 
   async function remove() {
     setConfirming(false);
     answer.pressed();
     setActivity("removing");
-    if (await action.run((track) => props.actions.remove(account().id, track)))
+    if (
+      await action.run(
+        (track) => props.actions.remove(account().id, track),
+        "shown",
+      )
+    )
       props.onChanged();
   }
 
@@ -535,7 +552,7 @@ function AccountItem(props: {
 
   function checkSignIn() {
     setActivity("checkingSignIn");
-    void action.run(() => props.actions.checkSignIn(account().id));
+    void action.run(() => props.actions.checkSignIn(account().id), "shown");
   }
 
   function askRemoval() {
@@ -550,7 +567,7 @@ function AccountItem(props: {
     const taken = await action.run(async () => {
       const row = await props.actions.sameAccount(account().id);
       signedOut = row.sign_in.state === "signed_out";
-    });
+    }, "shown");
     if (!taken) {
       // The button lost the focus while it was disabled.
       onSettled(() => {
@@ -774,6 +791,12 @@ function AccountItem(props: {
           {text.qwen.quotaUsed}
         </p>
       </Show>
+      <HandoverState
+        core={props.core}
+        actions={props.actions}
+        account={account()}
+        row={() => accountRow}
+      />
       <Show when={signInLeft()}>
         <div class="accounts-note">
           <p>
@@ -853,18 +876,17 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
-        <Show
-          when={
-            details() &&
-            account().home.origin === "adopted" &&
-            !refused() &&
-            (account().projection === "external" || generator())
-          }
-        >
+        <Show when={generatorShown()}>
           <GeneratorChoices
             core={props.core}
             actions={props.actions}
             account={account()}
+            onHandedOver={() => {
+              flush();
+              accountRow
+                ?.querySelector("[data-handover]")
+                ?.scrollIntoView({ block: "nearest" });
+            }}
           />
         </Show>
         <AccountSteps

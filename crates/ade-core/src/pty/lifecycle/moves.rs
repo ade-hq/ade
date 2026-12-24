@@ -41,6 +41,7 @@ use crate::{
 };
 
 use super::{managed_plan::Apart, roles::*, *};
+use crate::pty::managed::{Package, fetch_missing};
 use crate::wire::accounts::{MovePreviewArgs, MovePreviewResult};
 use crate::wire::{
     accounts::ResolvedBy,
@@ -503,6 +504,7 @@ impl Manager {
         let Apart {
             mut excluded,
             waited,
+            mut fetch,
         } = match &boundary {
             ManagedBoundary::Gate(apart) => apart.clone(),
             ManagedBoundary::Failback { .. } => Apart::default(),
@@ -581,8 +583,19 @@ impl Manager {
             {
                 return Ok(false);
             }
+            // Without the package an agent that still runs stays where it is.
+            let client = pick.selected.tuple.client;
+            let tab = (terminal_id, generation);
+            match fetch_missing(service, store, &mut fetch, client, tab)? {
+                Package::There => {}
+                Package::Fetched => continue,
+                Package::Missing => {
+                    excluded.insert(candidate.clone());
+                    continue;
+                }
+            }
             let same = binding.resumable
-                && pick.selected.tuple.client == binding.client
+                && client == binding.client
                 && service
                     .admit_managed_move_target(&TargetRequest {
                         role_key: &role.id,
@@ -961,6 +974,7 @@ impl Manager {
         let Apart {
             mut excluded,
             waited,
+            mut fetch,
         } = apart.unwrap_or_default();
         let (row, role, adapter, source, project, session, resume, restored, managed) = {
             let store = store.lock().expect("store poisoned");
@@ -1211,6 +1225,7 @@ impl Manager {
                                 Ok(result) => return Ok(result),
                                 Err(error) => error,
                             };
+                            fetch.handover_failed(&error);
                             let current =
                                 terminal(&store.lock().expect("store poisoned"), &row.id)?;
                             if current.generation != generation || current.closed_at.is_some() {
@@ -1227,7 +1242,11 @@ impl Manager {
                                     store,
                                     &row.id,
                                     generation,
-                                    ManagedBoundary::Gate(Apart { excluded, waited }),
+                                    ManagedBoundary::Gate(Apart {
+                                        excluded,
+                                        waited,
+                                        fetch,
+                                    }),
                                 )?;
                                 return Ok(JsonObject::new());
                             }
@@ -1333,7 +1352,14 @@ impl Manager {
                     terminal_id,
                     generation,
                     manual,
-                    automatic.map(|key| (key, Apart { excluded, waited })),
+                    automatic.map(|key| {
+                        let apart = Apart {
+                            excluded,
+                            waited,
+                            fetch,
+                        };
+                        (key, apart)
+                    }),
                 );
             }
             if let Some(expected) = automatic

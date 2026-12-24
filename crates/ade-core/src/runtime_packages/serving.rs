@@ -40,6 +40,22 @@ pub enum ServingError {
     Runtime {
         failure: Failure,
     },
+    /// A chosen card has too little memory for the model and what is kept free at the start
+    /// (local-engines.md 5.1, Card memory).
+    GpuMemoryShortage {
+        device: String,
+        /// What must be free, with what is kept free at the start.
+        required: u64,
+        /// The words of the refusal say "about" before `required` while this is true.
+        required_is_estimate: bool,
+        available: u64,
+        total: u64,
+    },
+    /// The memory of a chosen card cannot be read, and unknown never counts as enough
+    /// (local-engines.md 2.2).
+    GpuMemoryUnknown {
+        device: String,
+    },
     /// The launch names an engine outside the active package.
     EngineMismatch,
     /// Nothing is serving, or another instance answers on the address.

@@ -4909,6 +4909,7 @@ export type Common_AccountPlanOutcome = {
   done: boolean;
   share_percent: number | null;
   failure: "moved" | "rolled_back" | "old_lost" | null;
+  model?: Common_AccountPlanOtherModel;
 };
 
 export type Common_AccountPlanBinding = {
@@ -7333,6 +7334,13 @@ export type Common_AccountPlanGate = {
   limit_percent: number | null;
   gate: Common_AccountLimitGate;
   vendor_percent: number | null;
+};
+
+export type Common_AccountPlanOtherModel = {
+  from: Common_AdapterModel;
+  to: Common_AdapterModel;
+  reason?:
+    "not_allowed" | "paused" | "not_on_account" | "no_room" | "overloaded";
 };
 
 export type Accounts_import_account_choice = {
