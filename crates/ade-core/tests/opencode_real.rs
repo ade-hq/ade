@@ -2160,45 +2160,243 @@ fn probe_723_a_permission_takes_one_reply() {
     bench.draws(&project, "after the turn");
 }
 
-/// Probe for ADE-723, not for main: two requests of one message, and a no to the second of them.
-#[test]
-#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
-fn probe_723_a_reject_closes_the_other_requests_of_the_message() {
-    let mut bench = Bench::start(vec![two_reads("ALPHA"), says("BRAVO", "going on", FEW)]);
+impl Bench {
+    /// What the client's permission box names, while the screen has one.
+    fn boxed(&mut self, project: &Project) -> Option<String> {
+        let tab = self.tab(project);
+        let rows = screen(&self.core.platform, &tab);
+        let at = rows.iter().position(|row| row.contains(DIALOG))?;
+        let named = rows.get(at + 1)?;
+        let named = named.trim_matches(|sign: char| sign == ' ' || sign == '┃');
+        Some(named.to_owned())
+    }
+
+    /// The box that still stands after `bound`; none as soon as there is none.
+    fn box_left(&mut self, project: &Project, label: &str, bound: Duration) -> Option<String> {
+        let since = Instant::now();
+        loop {
+            let left = self.boxed(project);
+            if left.is_none() || since.elapsed() >= bound {
+                let after = since.elapsed();
+                tell(&format!("PROBE {label}: box {left:?} after {after:?}"));
+                return left;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The person's next message, after an Enter that closes a box that was left.
+    fn goes_on(&mut self, project: &Project, label: &str) {
+        if self.boxed(project).is_some() {
+            self.types(project, "\r");
+            self.box_left(project, &format!("{label}, Enter in it"), SETTLED);
+        }
+        self.sends(project, "BRAVO go on");
+        self.finished(project, "BRAVO", 1);
+        self.says_agent(project, &format!("{label}, after the next message"));
+        let saved = Private::of(self, project).open("permission/saved");
+        tell(&format!("PROBE {label}: saved rules {saved:?}"));
+        assert!(saved.is_empty(), "{label}: nothing is allowed for good");
+    }
+}
+
+/// Two requests of one message stand open, and the client shows the first of them.
+fn two_open(answers: Vec<Value>) -> (Bench, Project, Private, Vec<Value>) {
+    let mut bench = Bench::start([vec![two_reads("ALPHA")], answers].concat());
     let project = bench.project("one");
     fs::write(project.path.join(".env.local"), "SHAPE=round\n").unwrap();
+    fs::write(project.path.join(".env.later"), "SOUND=loud\n").unwrap();
     bench.launch(&project, "ALPHA read both", json!({}));
     let open = bench.asks(&project, "permission/request", 2, DIALOG);
     let server = Private::of(&mut bench, &project);
+    (bench, project, server, open)
+}
 
-    let since = Instant::now();
-    let no = json!({"decision": "reject"});
-    assert_eq!(
-        server.reply("no to the second", &permission_route(&open[1]), &no),
-        204
+/// The scene: a no from outside to one of the two, which closes both on the server. Returns the
+/// box that the client still shows after ten seconds.
+fn refused_from_outside(
+    label: &str,
+    which: usize,
+    pause: Duration,
+    answers: Vec<Value>,
+) -> (Bench, Project, Private, Option<String>) {
+    let (mut bench, project, server, open) = two_open(answers);
+    thread::sleep(pause);
+    let route = permission_route(&open[which]);
+    let status = server.reply(label, &route, &json!({"decision": "reject"}));
+    assert_eq!(status, 204);
+    assert!(server.open("permission/request").is_empty(), "both closed");
+    let left = bench.box_left(&project, label, SETTLED);
+    bench.says_agent(&project, label);
+    (bench, project, server, left)
+}
+
+/// A key in the box that is left, and then the next message.
+fn key_in_the_box(label: &str, key: &str) {
+    let answers = vec![says("BRAVO", "going on", FEW)];
+    let (mut bench, project, _, left) = refused_from_outside(label, 1, Duration::ZERO, answers);
+    if left.is_some() {
+        bench.types(&project, key);
+        bench.box_left(&project, &format!("{label}, the key"), SETTLED);
+    }
+    bench.goes_on(&project, label);
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_box_enter() {
+    key_in_the_box("box-enter", "\r");
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_box_esc() {
+    key_in_the_box("box-esc", "\x1b");
+}
+
+/// A later request opens while the box of the closed one stands. The key must not answer it.
+fn key_before_a_later_request(label: &str, key: &str) {
+    let answers = vec![
+        calls("BRAVO", "read", json!({"path": ".env.later"}), FEW),
+        says("BRAVO", "read the last", FEW),
+    ];
+    let (mut bench, project, server, left) =
+        refused_from_outside(label, 1, Duration::ZERO, answers);
+    // The message goes past the client's window, so no key touches the box before.
+    let route = format!("/api/session/{}/prompt", bench.session(&project));
+    let (status, _) = server.call(
+        "POST",
+        &route,
+        Some(&json!({"text": "BRAVO read the last"})),
     );
-    let left = server.open("permission/request");
-    tell(&format!("PROBE open after the no: {left:?}"));
-    assert!(left.is_empty());
-    let late = json!({"decision": "once"});
-    assert_eq!(
-        server.reply("late yes to the first", &permission_route(&open[0]), &late),
-        404
-    );
-    bench.closes(&project, since, DIALOG);
-    thread::sleep(SETTLED);
-    bench.says_agent(&project, "after the no");
-    tell(&format!(
-        "PROBE model requests: {}",
-        bench.requests("ALPHA").len()
-    ));
-    bench.draws(&project, "after the no");
-    bench.sends(&project, "BRAVO go on");
-    bench.told_the_model("BRAVO");
-    bench.until("the next turn is over", |bench| {
-        bench.state(&project) == "waiting_input"
+    tell(&format!("PROBE {label}: the message gives {status}"));
+    bench.until("the later request is open", |_| {
+        server.open("permission/request").len() == 1
     });
-    bench.says_agent(&project, "after the next message");
+    thread::sleep(Duration::from_secs(3));
+    let before = bench.boxed(&project);
+    let waits = bench.tab(&project)["waits"].clone();
+    tell(&format!(
+        "PROBE {label}: later request open, box {before:?}, wait {waits}"
+    ));
+    bench.draws(&project, &format!("{label}, with a later request"));
+
+    bench.types(&project, key);
+    thread::sleep(Duration::from_secs(3));
+    let open = server.open("permission/request").len();
+    let after = bench.boxed(&project);
+    tell(&format!(
+        "PROBE {label}: after one key open {open}, box {after:?}"
+    ));
+    let its_own = before
+        .as_deref()
+        .is_some_and(|named| named.contains(".env.later"));
+    if open == 1 {
+        bench.confirms(&project);
+        bench.finished(&project, "BRAVO", 2);
+    }
+    assert!(
+        open == 1 || its_own,
+        "{label}: a key in the box of {left:?} answered the later request"
+    );
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_box_enter_before_a_later_request() {
+    key_before_a_later_request("later-enter", "\r");
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_box_esc_before_a_later_request() {
+    key_before_a_later_request("later-esc", "\x1b");
+}
+
+/// The person writes on without looking at the box. `l` and `h` move its choice, here to "Always
+/// allow", and Enter takes it.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_box_takes_a_typed_message() {
+    let label = "typed";
+    let answers = vec![
+        says("BRAVO", "going on", FEW),
+        says("CHARLIE", "going on", FEW),
+    ];
+    let (mut bench, project, server, left) =
+        refused_from_outside(label, 1, Duration::ZERO, answers);
+    bench.types(&project, "BRAVO tell him");
+    thread::sleep(Duration::from_secs(1));
+    bench.draws(&project, "typed, before Enter");
+    bench.types(&project, "\r");
+    thread::sleep(Duration::from_secs(4));
+    let sent = bench.requests("BRAVO").len();
+    let after = bench.boxed(&project);
+    let saved = server.open("permission/saved");
+    tell(&format!(
+        "PROBE {label}: box {left:?} before, {after:?} after, message sent {sent} times, saved {saved:?}"
+    ));
+    bench.draws(&project, "typed, after Enter");
+    assert!(saved.is_empty(), "nothing is allowed for good");
+    bench.sends(&project, "CHARLIE go on");
+    bench.finished(&project, "CHARLIE", 1);
+}
+
+/// The request on the screen is refused from outside, as a phone would do it.
+fn first_refused(label: &str) {
+    let answers = vec![says("BRAVO", "going on", FEW)];
+    let (mut bench, project, _, _) = refused_from_outside(label, 0, Duration::ZERO, answers);
+    bench.goes_on(&project, label);
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_first_refused_once() {
+    first_refused("first-1");
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_first_refused_again() {
+    first_refused("first-2");
+}
+
+/// The same no to the second request, once the client has stood still for a while.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_second_refused_after_a_pause() {
+    let label = "paused";
+    let answers = vec![says("BRAVO", "going on", FEW)];
+    let pause = Duration::from_secs(6);
+    let (mut bench, project, _, _) = refused_from_outside(label, 1, pause, answers);
+    bench.goes_on(&project, label);
+}
+
+/// The person refuses at the computer, and no reply comes from outside.
+fn refused_at_the_computer(label: &str, keys: &[&str]) {
+    let (mut bench, project, server, _) = two_open(vec![says("BRAVO", "going on", FEW)]);
+    for key in keys {
+        bench.types(&project, key);
+        thread::sleep(Duration::from_millis(300));
+    }
+    bench.until("both requests are closed", |_| {
+        server.open("permission/request").is_empty()
+    });
+    bench.box_left(&project, label, SETTLED);
+    bench.says_agent(&project, label);
+    bench.goes_on(&project, label);
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_refused_at_the_computer_with_esc() {
+    refused_at_the_computer("computer-esc", &["\x1b"]);
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_refused_at_the_computer_with_the_button() {
+    refused_at_the_computer("computer-button", &["\x1b[C", "\x1b[C", "\r"]);
 }
 
 /// Probe for ADE-723, not for main: a yes to the request that is not on the screen, then the
