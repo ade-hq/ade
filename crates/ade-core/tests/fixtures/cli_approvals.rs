@@ -358,7 +358,10 @@ fn a_session_that_was_never_opened_says_so_and_a_role_keeps_the_cores_words() {
         return;
     }
     let root = Root::new();
-    let _core = root.core(Path::new(CORE));
+    let core = root.core(Path::new(CORE));
+    // Ready first: the first command needs no core, so its failure would drop one that still
+    // starts, and that drop has no end.
+    let _owner = core.owner();
     told_to_open(&root, "There is no session control-lead here, open it");
 
     let capability = root.temp.path().join("capability");
