@@ -185,6 +185,8 @@ async function open(page, width) {
 async function frame(page) {
   await fits(page);
 }
+const picture = (name) =>
+  info.outputPath(name);
 const fits = async (page) => {
   await page.evaluate(() => document.body.scrollWidth);
 };
@@ -193,6 +195,8 @@ const fits = async (page) => {
   for (const [body, expected] of [
     ["await open(page, width); await expect(row).toBeVisible();", false],
     ["await page.setViewportSize({ width, height: 900 });", false],
+    // A helper of two lines ends before the one that measures.
+    ["await open(page, width); await shot(page, picture(name));", false],
     ["await open(page, width); await frame(page);", true],
     ["await expect(row).toBeInViewport();", true],
     ["if (width === 390) await row.click();", true],
