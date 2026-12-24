@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -771,4 +772,128 @@ for (const [description, event, ran, change, message] of [
     const { status, stderr } = verifyFor(event, receipts);
     assert.equal(status, 1);
     assert.ok(stderr.includes(`Error: ${message}\n`), stderr);
+  });
+
+// lane.mjs as the plan job runs it for a push to main, with stubs in place of
+// gh and sleep: gh gives these answers in order, and sleep only notes the pause.
+const noAnswerInTime = "killed";
+function pushToMain(...answers) {
+  const directory = mkdtempSync(join(tmpdir(), "ade-lane-"));
+  const lines = (name) => {
+    const file = join(directory, name);
+    return existsSync(file)
+      ? readFileSync(file, "utf8").trimEnd().split("\n")
+      : [];
+  };
+  try {
+    for (const [index, answer] of answers.entries())
+      writeFileSync(
+        join(directory, `answer-${index + 1}`),
+        typeof answer === "string" ? answer : JSON.stringify(answer),
+      );
+    for (const [name, script] of [
+      [
+        "gh",
+        `echo "$2" >> asked
+answer="answer-$(wc -l < asked | tr -d ' ')"
+case "$(cat "$answer")" in
+  ${noAnswerInTime}) kill -TERM $$ ;;
+  "{"*) cat "$answer" ;;
+  *) cat "$answer" >&2; exit 1 ;;
+esac`,
+      ],
+      ["sleep", 'echo "$1" >> pauses'],
+    ])
+      writeFileSync(
+        join(directory, name),
+        `#!/usr/bin/env bash\ncd "$(dirname "$0")"\n${script}\n`,
+        { mode: 0o755 },
+      );
+    const { status, stdout, stderr } = spawnSync(
+      process.execPath,
+      [new URL("../lane.mjs", import.meta.url).pathname],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${directory}:${process.env.PATH}`,
+          EVENT: "push",
+          GITHUB_REF: "refs/heads/main",
+          GITHUB_REPOSITORY: "ade-hq/ade",
+          GITHUB_SHA: "a".repeat(40),
+          GITHUB_RUN_ID: "124",
+          BEFORE: "",
+        },
+      },
+    );
+    assert.equal(status, 0, stderr);
+    const [lane, green] = stdout.split("\n");
+    return {
+      lane,
+      green,
+      asked: lines("asked").map((endpoint) => endpoint.split("?")[0]),
+      pauses: lines("pauses"),
+    };
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+}
+
+const runsAsked = "repos/ade-hq/ade/actions/workflows/gate.yml/runs";
+const jobsAsked = "repos/ade-hq/ade/actions/runs/123/jobs";
+const greenRuns = {
+  workflow_runs: [
+    {
+      id: 123,
+      head_sha: "a".repeat(40),
+      head_branch: "full/queue-1/worker/task",
+      head_repository: { full_name: "ade-hq/ade" },
+      path: ".github/workflows/gate.yml",
+      event: "push",
+      conclusion: "success",
+    },
+  ],
+};
+const greenJobs = { jobs: [{ name: "gate", conclusion: "success" }] };
+
+for (const [description, failure] of [
+  ["no answer in time", noAnswerInTime],
+  ["no connection", "error connecting to api.github.com"],
+  ["a 502", "gh: HTTP 502"],
+]) {
+  test(`main after ${description} asks again and finds the full gate`, () => {
+    const found = { lane: "lane=green", green: "green-run=123" };
+    assert.deepEqual(pushToMain(failure, greenRuns, greenJobs), {
+      ...found,
+      asked: [runsAsked, runsAsked, jobsAsked],
+      pauses: ["2"],
+    });
+    assert.deepEqual(pushToMain(greenRuns, failure, greenJobs), {
+      ...found,
+      asked: [runsAsked, jobsAsked, jobsAsked],
+      pauses: ["2"],
+    });
+  });
+
+  test(`main after ${description} three times runs the full lane`, () => {
+    assert.deepEqual(pushToMain(failure, failure, failure), {
+      lane: "lane=full",
+      green: "green-run=",
+      asked: [runsAsked, runsAsked, runsAsked],
+      pauses: ["2", "2"],
+    });
+  });
+}
+
+for (const [description, answer] of [
+  ["no green run", { workflow_runs: [] }],
+  ["a 404", "gh: Not Found (HTTP 404)"],
+])
+  test(`main takes ${description} for an answer and asks once`, () => {
+    assert.deepEqual(pushToMain(answer), {
+      lane: "lane=full",
+      green: "green-run=",
+      asked: [runsAsked],
+      pauses: [],
+    });
   });
