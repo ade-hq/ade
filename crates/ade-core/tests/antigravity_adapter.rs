@@ -799,19 +799,21 @@ fn a_resume_of_an_unknown_id_runs_a_new_conversation_and_is_a_mismatch() {
     let mut run = Run::resumed(unknown);
     let events = recorded("unknown_resume");
     // The CLI warned and went on with an empty conversation: no id until the first message.
-    assert!(events[..3].iter().all(|(event, payload)| {
+    let start = events.iter().position(|(event, _)| event == "SessionStart");
+    let start = start.unwrap();
+    assert!(start >= 3);
+    assert!(events[..start].iter().all(|(event, payload)| {
         event == "statusline"
             && payload["conversation_id"]
                 .as_str()
                 .is_none_or(str::is_empty)
     }));
-    run.play(&events[..3]);
+    run.play(&events[..start]);
     assert_eq!(
         run.state.binding.session.verification,
         AdapterVerification::Pending
     );
-    let (event, payload) = &events[3];
-    assert_eq!(event, "SessionStart");
+    let (event, payload) = &events[start];
     assert!(!run.send(event, payload));
     let binding = &run.state.binding;
     assert_eq!(
@@ -825,7 +827,7 @@ fn a_resume_of_an_unknown_id_runs_a_new_conversation_and_is_a_mismatch() {
         run.state.confirmation,
         Some(Confirmation::Mismatch(_))
     ));
-    for (event, payload) in &events[4..] {
+    for (event, payload) in &events[start + 1..] {
         assert!(!run.send(event, payload), "{event}");
     }
     assert_eq!(run.state.binding.state, Unknown);
