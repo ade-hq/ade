@@ -124,6 +124,10 @@ struct Core {
     owner_pid: u32,
 }
 
+/// The probe: the folders whose client is asked, and those where it gives numbers as before.
+static PROBE_ASKED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+static PROBE_NUMBERS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 impl Core {
     fn start(containment: FakeContainment) -> Self {
         Self::start_with_config(containment, "")
@@ -217,7 +221,10 @@ impl Core {
                 }
                 if claude_answers::asked(&args) {
                     // Later numbers would speak against what a case has let a session report.
-                    if registrations.open(&ctx) {
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let home = home.map(std::path::PathBuf::from).unwrap_or_default();
+                    PROBE_ASKED.lock().unwrap().push(home.clone());
+                    if registrations.open(&ctx) || PROBE_NUMBERS.lock().unwrap().contains(&home) {
                         claude_answers::answer(&ctx);
                     } else {
                         claude_answers::without_numbers(&ctx);

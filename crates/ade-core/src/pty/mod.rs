@@ -26,7 +26,7 @@ mod reflow;
 mod rest;
 mod return_stop;
 mod screen;
-mod standing;
+pub(crate) mod standing;
 mod turn_processes;
 pub(crate) use screen::{DEFAULT_HISTORY, MAX_HISTORY};
 mod wait;

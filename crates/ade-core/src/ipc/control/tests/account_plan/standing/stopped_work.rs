@@ -378,3 +378,68 @@ async fn a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to
         assert_no_launch(&core);
     }
 }
+
+/// The probe: a question after the 100 % of the status line, with numbers and without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_a_question_after_the_status_line() {
+    for numbers in [true, false] {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (started, launch) = core
+            .launch(
+                &mut owner,
+                &pair.project,
+                &pair.first.id,
+                "worker",
+                "worker",
+            )
+            .await;
+        let terminal = &started["terminal"];
+        let mut peer = verified_claude(&core, terminal, &launch, false).await;
+        if numbers {
+            PROBE_NUMBERS.lock().unwrap().push(pair.first.home.clone());
+        }
+        let order = &crate::pty::standing::PROBE_ORDER;
+        order.0.lock().unwrap().push((pair.first.id.clone(), false));
+        let session = &launch.session;
+        let cut = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+            "session_id": session});
+        hook(&mut peer, terminal, "StopFailure", cut).await;
+        wait("a look that has read the old numbers", || {
+            let held = order.0.lock().unwrap();
+            held.iter()
+                .any(|one| one.0 == pair.first.id && one.1)
+                .then_some(())
+        })
+        .await;
+        let asked = || {
+            let asked = PROBE_ASKED.lock().unwrap();
+            asked
+                .iter()
+                .filter(|home| **home == pair.first.home)
+                .count()
+        };
+        let before = asked();
+        let reset = now() / 1000 + 3600;
+        let shown = json!({"session_id": session, "prompt_id": "fixture-limit",
+            "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": reset}}});
+        peer.send(&json!({"t": "ntf", "op": "adapter.report", "args": {
+            "terminal_id": terminal["id"], "generation": terminal["generation"],
+            "source": "claude_statusline", "event": null, "payload": shown,
+            "truncated": false, "payload_bytes": shown.to_string().len()
+        }}))
+        .await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let reading = "SELECT reading FROM account_readings WHERE account_id = ?1";
+        let stored: String = core
+            .db()
+            .query_row(reading, [&pair.first.id], |row| row.get(0))
+            .unwrap();
+        println!(
+            "PROBE numbers {numbers}: asked {} times after the status line, stored {stored}",
+            asked() - before
+        );
+    }
+    panic!("PROBE: the lines above are the result");
+}

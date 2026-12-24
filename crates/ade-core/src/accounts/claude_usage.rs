@@ -213,7 +213,7 @@ pub(super) fn can_renew(output: &[u8], state: &Path, asked: i64) -> Option<bool>
     let nothing = control_report(lines)
         .is_some_and(|report| report.subscription_type.is_none() || report.rate_limits.is_none());
     let given = control_windows(lines).and_then(|windows| given_at(state, &windows));
-    let over = |given: i64| (asked..=now()).contains(&given) || asked - given > COPY_MS;
+    let over = |given: i64| (asked..=now()).contains(&given) && COPY_MS > 0;
     Some(!nothing && !given.is_some_and(over))
 }
 

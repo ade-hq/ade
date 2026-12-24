@@ -76,6 +76,38 @@ fn wait_over() -> Failure {
     )
 }
 
+/// The probe: holds a look between its reading of the store and its question until the status line
+/// of the session is stored.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ProbeOrder(pub(crate) std::sync::Mutex<Vec<(String, bool)>>);
+
+#[cfg(test)]
+pub(crate) static PROBE_ORDER: ProbeOrder = ProbeOrder(std::sync::Mutex::new(Vec::new()));
+
+#[cfg(test)]
+impl ProbeOrder {
+    fn wait(&self, store: &SharedStore, account: &str) {
+        {
+            let mut held = self.0.lock().unwrap();
+            let Some(one) = held.iter_mut().find(|one| one.0 == account) else {
+                return;
+            };
+            one.1 = true;
+        }
+        for _ in 0..1_000 {
+            let row = store.lock().unwrap().account(account).unwrap();
+            let reading = row.and_then(|row| row.account.limits);
+            if reading.is_some_and(|reading| {
+                reading.source == crate::wire::accounts::LimitSource::ClaudeStatusline
+            }) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 /// A running role whose client is in `at_limit`.
 struct AtLimit {
     terminal: String,
@@ -211,6 +243,8 @@ impl Manager {
             }
         }
         if read {
+            #[cfg(test)]
+            PROBE_ORDER.wait(store, &role.account);
             // Without the lock: a vendor may take seconds, and the tab reads this state.
             let _ = service.read_limits_beside_session(&role.account);
             let interval = service.accounts.limits.min_interval_ms;

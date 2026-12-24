@@ -420,7 +420,8 @@ impl Service {
         let next_turn = || {
             self.claude_turn(row).or_else(|| {
                 // A move is not refused for a client that ends soon. A role that goes on asks again.
-                let gone = start != Start::Again && !self.holds_claude(row, HELD);
+                let gone =
+                    start != Start::Again && !self.holds_claude(row, HELD.min(Duration::ZERO));
                 gone.then(|| self.claude_turn(row))?
             })
         };

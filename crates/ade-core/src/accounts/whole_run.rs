@@ -122,7 +122,7 @@ impl Folders {
         let state = self.state.lock().expect("folders poisoned");
         let (state, _) = self
             .freed
-            .wait_timeout_while(state, bound, |state| !state.taken.is_empty())
+            .wait_timeout_while(state, bound, |state| state.taken.len() > state.held.len())
             .expect("folders poisoned");
         state.taken.is_empty()
     }
