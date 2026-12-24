@@ -30,6 +30,10 @@ const FIXTURE_VERSION: &str = "VLLM_FIXTURE_VERSION";
 const WORKER: &str = "worker";
 /// The model folder's file that tells the fixture server how to answer.
 const BEHAVIOUR: &str = "fixture.json";
+/// The data folder of the fixtures. Its space checks that core copes with one in its paths.
+const DATA: &str = "data prefix";
+/// The data folder of the case with the real vLLM.
+const REAL_DATA: &str = "data";
 const BOUND: Duration = Duration::from_secs(30);
 
 /// Stands in for `bin/ade-vllm`, and for the worker process it starts, as vLLM starts its engine
@@ -348,6 +352,11 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_data(DATA)
+    }
+
+    /// A fixture whose data folder is `data` inside a new temporary root.
+    fn with_data(data: &str) -> Self {
         // The platform's runtime folder is short, as `$XDG_RUNTIME_DIR` is; the temporary folder
         // of macOS is not.
         let root = if host_os() == HostOs::Windows {
@@ -356,7 +365,7 @@ impl Fixture {
             tempfile::tempdir_in("/tmp")
         }
         .unwrap();
-        let platform = restarted(root.path());
+        let platform = restarted_in(root.path(), data);
         let serving = VllmServing::new(&platform);
         Self { root, serving }
     }
@@ -439,8 +448,12 @@ impl Fixture {
 
 /// A core on the data of the fixture, as after a restart of core.
 fn restarted(root: &Path) -> Platform {
+    restarted_in(root, DATA)
+}
+
+fn restarted_in(root: &Path, data: &str) -> Platform {
     native(PlatformConfig {
-        root_override: Some(root.join("data prefix")),
+        root_override: Some(root.join(data)),
         instance_suffix: Some(Uuid::now_v7().simple().to_string()[16..].to_owned()),
         ..Default::default()
     })
@@ -832,7 +845,9 @@ async fn a_launch_that_fails_removes_its_socket_folder() {
 async fn a_real_vllm_on_the_cpu_answers_once_through_the_adapter_and_stops() {
     let variable = |name: &str| std::env::var(name).expect(name);
     let quoted = |text: &str| text.replace('\'', "'\\''");
-    let mut fixture = Fixture::new();
+    // PyTorch does not quote the paths of the compiler command it builds while it warms up, so
+    // the real server needs a data folder without a space.
+    let mut fixture = Fixture::with_data(REAL_DATA);
     // Core starts the server without its output, so the launcher keeps it in the case's own
     // folder, with the launch's key beside it for the case to cut out.
     let output = fixture.root.path().join("vllm-output.log");
@@ -878,7 +893,7 @@ async fn a_real_vllm_on_the_cpu_answers_once_through_the_adapter_and_stops() {
     let tree: RecordedTree = serde_json::from_value(record["tree"].clone()).unwrap();
     fixture.serving.stop().unwrap();
     assert_eq!(fixture.serving.process(), ProcessState::Stopped);
-    let left = restarted(fixture.root.path())
+    let left = restarted_in(fixture.root.path(), REAL_DATA)
         .processes
         .find_survivors(&[tree])
         .unwrap()
