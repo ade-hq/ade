@@ -160,26 +160,26 @@ impl Screen {
     }
 
     pub fn plain_lines(
-        &self,
+        &mut self,
         lines: usize,
     ) -> (crate::wire::control::ControlScreen, Vec<String>, bool) {
-        // A copy, for the reason given at `HistoryRow`.
-        super::read::plain_lines(&mut self.parser.screen().clone(), lines)
+        super::read::plain_lines(self.parser.screen_mut(), lines)
     }
 
-    pub fn snapshot(&self, lines: usize, limit: usize) -> Vec<u8> {
+    pub fn snapshot(&mut self, lines: usize, limit: usize) -> Vec<u8> {
         if self.cut == 0 {
             return Vec::new();
         }
         let active = self.parser.screen();
-        let (rows, cols) = active.size();
         let active_state = active.state_formatted();
-        // The normal screen, whose history a snapshot carries. It is a copy,
-        // for the reason given at `HistoryRow`.
-        let mut normal = vt100::Parser::new(rows, cols, 0);
-        *normal.screen_mut() = active.clone();
-        normal.process(b"\x1b[?47l");
-        let mut viewport = if active.alternate_screen() {
+        let mut normal = active.alternate_screen().then(|| {
+            let (rows, cols) = active.size();
+            let mut copy = vt100::Parser::new(rows, cols, 0);
+            *copy.screen_mut() = active.clone();
+            copy.process(b"\x1b[?47l");
+            copy
+        });
+        let mut viewport = if let Some(normal) = &normal {
             format!(
                 "{}\x1b[?1049h{active_state}",
                 normal.screen().contents_formatted()
@@ -198,246 +198,48 @@ impl Screen {
             return viewport.as_bytes()[start..].to_vec();
         }
 
+        let history = match &mut normal {
+            Some(normal) => normal.screen_mut(),
+            None => self.parser.screen_mut(),
+        };
+        let (rows, cols) = history.size();
         // Start at home on the reset client. The trailing line feeds push
         // the last history row out of view before restoring the viewport.
-        let home = if plain_viewport { HOME } else { "" };
+        let home: &[u8] = if plain_viewport { b"\x1b[H" } else { b"" };
         let flush = usize::from(rows.get() - 1);
-        let mut budget =
-            (limit - viewport.len()).saturating_sub(flush + home.len() + CONTINUED.len());
-        let history = normal.screen_mut();
-        history.set_size(rows, NonZeroU16::MIN);
+        let mut budget = (limit - viewport.len()).saturating_sub(flush + home.len());
         let mut output = VecDeque::new();
         let mut remaining = lines.min(history.scrollback_len());
         let mut newest_offset = 0;
-        'history: while remaining > 0 {
+        while remaining > 0 && budget >= 2 {
             let count = remaining.min(usize::from(rows.get()));
             history.set_scrollback(newest_offset + count);
-            for index in (0..rows.get()).take(count).rev() {
-                let row = HistoryRow::read(history, index, cols.get());
-                // The oldest rows give way: every row that stays has its colours.
-                let end = if row.background { LINE_END } else { "\r\n" };
-                let length = row.text.len() + end.len();
+            let mut chunk: Vec<_> = history.rows(0, cols.get()).take(count).collect();
+            while let Some(line) = chunk.pop() {
+                let length = line.len() + 2;
                 if length > budget {
-                    break 'history;
+                    budget = 0;
+                    break;
                 }
                 budget -= length;
-                output.push_front(row);
+                output.push_front(line);
             }
             remaining -= count;
             newest_offset += count;
         }
-        if output.is_empty() {
-            return viewport.into_bytes();
-        }
-
-        // The newest line can go on in the first row of the viewport. That row
-        // then has to follow by a wrap, which holds only when the rows fill
-        // the width the client has now.
-        let continued = output.back().is_some_and(|row| row.wrapped)
-            && output
-                .iter()
-                .rev()
-                .take_while(|row| row.wrapped)
-                .all(|row| row.cells == usize::from(cols.get()));
-        let mut bytes = Vec::with_capacity(limit - budget);
-        let newest = output.len() - 1;
-        let mut background = false;
-        for (index, row) in output.iter().enumerate() {
-            bytes.extend_from_slice(row.text.as_bytes());
-            background |= row.background;
-            if row.wrapped && index < newest {
-                continue;
+        history.set_scrollback(0);
+        let mut bytes = Vec::new();
+        if !output.is_empty() {
+            for line in output {
+                bytes.extend_from_slice(line.as_bytes());
+                bytes.extend_from_slice(b"\r\n");
             }
-            let end = if row.wrapped && continued {
-                CONTINUED
-            } else if background && !row.filled {
-                LINE_END
-            } else {
-                "\r\n"
-            };
-            bytes.extend_from_slice(end.as_bytes());
-            background = false;
-        }
-        bytes.resize(bytes.len() + flush, b'\n');
-        bytes.extend_from_slice(home.as_bytes());
-        if continued {
-            // Clearing the screen would also clear the mark of that wrap, and
-            // the line feeds have left the screen empty.
-            viewport = viewport.replacen(CLEAR, HOME, 1);
+            bytes.resize(bytes.len() + flush, b'\n');
+            bytes.extend_from_slice(home);
         }
         bytes.extend_from_slice(viewport.as_bytes());
         bytes
     }
-}
-
-const HOME: &str = "\x1b[H";
-/// How vt100 starts the contents of a screen.
-const CLEAR: &str = "\x1b[H\x1b[J";
-/// Wraps to the next row and leaves it empty, with the cursor at its start.
-const CONTINUED: &str = " \x08\x1b[X";
-/// Ends a line that has a background: a terminal that wraps in a background
-/// fills the whole new row with it, so the rest of the last row is cleared.
-const LINE_END: &str = "\x1b[K\r\n";
-
-/// A row of history as the text that draws it. It starts and ends in the
-/// default style, so no row depends on another and nothing reaches the
-/// viewport.
-///
-/// vt100 0.18.1 reads history only through its scrolled view, and scrolling
-/// there widens each stored row to the width of the screen and drops the wrap
-/// mark of every row it widens. So the history is read from a copy, one column
-/// wide. `Screen::cell` gives a stored row to its end at any width, while
-/// `rows` stops at the width asked for and `rows_formatted` moves the cursor
-/// over empty cells, which a narrower client cannot follow.
-struct HistoryRow {
-    text: String,
-    /// The width of the row as it is stored.
-    cells: usize,
-    /// The line goes on in the next row.
-    wrapped: bool,
-    background: bool,
-    /// The row ends in a background that runs to the edge of the screen.
-    filled: bool,
-}
-
-impl HistoryRow {
-    fn read(screen: &vt100::Screen, index: u16, cols: u16) -> Self {
-        let mut row = Self {
-            text: String::new(),
-            cells: 0,
-            wrapped: screen.row_wrapped(index),
-            background: false,
-            filled: false,
-        };
-        let mut style = Style::default();
-        // Cells without text wait here until something follows them.
-        let mut blank = (Style::default(), 0);
-        let mut wide = false;
-        for cell in (0..=u16::MAX).map_while(|column| screen.cell(index, column)) {
-            row.cells += 1;
-            // The second half of a wide character has no text of its own.
-            if std::mem::replace(&mut wide, cell.is_wide()) {
-                wide = false;
-                continue;
-            }
-            let look = Style::of(cell);
-            row.background |= look.background != vt100::Color::Default;
-            if !cell.has_contents() && look == blank.0 {
-                blank.1 += 1;
-                continue;
-            }
-            row.push_blank(&mut style, blank);
-            if cell.has_contents() {
-                look.follow(&mut style, &mut row.text);
-                row.text.push_str(cell.contents());
-                blank = (Style::default(), 0);
-            } else {
-                blank = (look, 1);
-            }
-        }
-        if blank.1 > 0 && blank.0 != Style::default() {
-            // Up to the edge of the screen it was erased, not written: it
-            // fills a row of any width.
-            row.filled = row.cells >= usize::from(cols);
-            if row.filled {
-                blank.0.follow(&mut style, &mut row.text);
-                row.text.push_str("\x1b[K");
-            } else {
-                row.push_blank(&mut style, blank);
-            }
-        }
-        Style::default().follow(&mut style, &mut row.text);
-        row
-    }
-
-    fn push_blank(&mut self, style: &mut Style, (look, cells): (Style, usize)) {
-        if cells > 0 {
-            look.follow(style, &mut self.text);
-            self.text.extend(std::iter::repeat_n(' ', cells));
-        }
-    }
-}
-
-/// Everything vt100 keeps of how a cell looks.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Style {
-    foreground: vt100::Color,
-    background: vt100::Color,
-    bold: bool,
-    dim: bool,
-    italic: bool,
-    underline: bool,
-    inverse: bool,
-}
-
-impl Style {
-    fn of(cell: &vt100::Cell) -> Self {
-        Self {
-            foreground: cell.fgcolor(),
-            background: cell.bgcolor(),
-            bold: cell.bold(),
-            dim: cell.dim(),
-            italic: cell.italic(),
-            underline: cell.underline(),
-            inverse: cell.inverse(),
-        }
-    }
-
-    /// Writes what changes from `last`, the style the text is in so far.
-    fn follow(self, last: &mut Self, text: &mut String) {
-        let from = std::mem::replace(last, self);
-        if self == from {
-            return;
-        }
-        if self == Self::default() {
-            text.push_str("\x1b[m");
-            return;
-        }
-        text.push_str("\x1b[");
-        if self.foreground != from.foreground {
-            push_color(text, self.foreground, 30);
-        }
-        if self.background != from.background {
-            push_color(text, self.background, 40);
-        }
-        if (self.bold, self.dim) != (from.bold, from.dim) {
-            // A terminal keeps bold and dim apart, and one code ends both.
-            if from.bold || from.dim {
-                text.push_str("22;");
-            }
-            if self.bold {
-                text.push_str("1;");
-            }
-            if self.dim {
-                text.push_str("2;");
-            }
-        }
-        for (on, was, set, unset) in [
-            (self.italic, from.italic, "3;", "23;"),
-            (self.underline, from.underline, "4;", "24;"),
-            (self.inverse, from.inverse, "7;", "27;"),
-        ] {
-            if on != was {
-                text.push_str(if on { set } else { unset });
-            }
-        }
-        text.pop();
-        text.push('m');
-    }
-}
-
-/// Writes the code of a colour; `base` is 30 for text and 40 for background.
-fn push_color(text: &mut String, color: vt100::Color, base: u8) {
-    match color {
-        vt100::Color::Default => write!(text, "{};", base + 9),
-        vt100::Color::Idx(index @ 0..=7) => write!(text, "{};", base + index),
-        vt100::Color::Idx(index @ 8..=15) => write!(text, "{};", base + 52 + index),
-        vt100::Color::Idx(index) => write!(text, "{};5;{index};", base + 8),
-        vt100::Color::Rgb(red, green, blue) => {
-            write!(text, "{};2;{red};{green};{blue};", base + 8)
-        }
-    }
-    .expect("writing to a String cannot fail");
 }
 
 fn dimensions(size: Size) -> (NonZeroU16, NonZeroU16) {
@@ -655,10 +457,24 @@ mod tests {
     fn a_return_restores_the_colours_of_the_history_and_none_past_their_cells() {
         // The last colour of the history is still open when the screen starts.
         let output = format!("{STYLED}\x1b[45mopen\r\nfour\r\nrows\r\nof\x1b[m\r\nscreen");
-        let screen = printed(NARROW, &output);
+        let mut screen = printed(NARROW, &output);
         let returned = view(&screen.snapshot(MAX_HISTORY, LIMIT), NARROW);
         assert!(returned.scrollback_len() > 7, "the styled rows are history");
         assert_eq!(rows(returned), rows(screen.parser.screen().clone()));
+    }
+
+    #[test]
+    fn probe_the_frames_before_draw_what_the_base_sends() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/terminal/returned-history.before.json"
+        ))
+        .unwrap();
+        let size = serde_json::from_value(fixture["size"].clone()).unwrap();
+        let mut screen = printed(size, fixture["output"].as_str().unwrap());
+        assert_eq!(
+            String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap(),
+            fixture["snapshot"].as_str().unwrap()
+        );
     }
 
     /// ui/e2e/terminal-return.spec.ts loads the same snapshot into the page.
@@ -669,7 +485,7 @@ mod tests {
         ))
         .unwrap();
         let size = serde_json::from_value(fixture["size"].clone()).unwrap();
-        let screen = printed(size, fixture["output"].as_str().unwrap());
+        let mut screen = printed(size, fixture["output"].as_str().unwrap());
         assert_eq!(
             String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap(),
             fixture["snapshot"].as_str().unwrap()
@@ -679,7 +495,7 @@ mod tests {
     #[test]
     fn a_return_to_the_alternate_screen_keeps_the_history_under_it() {
         let output = format!("{STYLED}one\r\ntwo\r\nthree\r\n\x1b[?1049h\x1b[H\x1b[35mfull");
-        let screen = printed(NARROW, &output);
+        let mut screen = printed(NARROW, &output);
         let mut display = vt100::Parser::new(
             NonZeroU16::new(NARROW.rows).unwrap(),
             NonZeroU16::new(NARROW.cols).unwrap(),
@@ -758,7 +574,7 @@ mod tests {
         let output: String = (0..printed_rows)
             .map(|row| format!("\x1b[38;2;1;2;3mrow\x1b[m {row:03}\r\n"))
             .collect();
-        let screen = printed(NARROW, &output);
+        let mut screen = printed(NARROW, &output);
         let whole = screen.snapshot(MAX_HISTORY, LIMIT);
         let limit = whole.len() / 2;
         let replay = screen.snapshot(MAX_HISTORY, limit);

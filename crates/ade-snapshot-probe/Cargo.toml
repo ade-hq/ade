@@ -1,0 +1,9 @@
+[package]
+name = "ade-snapshot-probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+vt100 = "0.18.1"

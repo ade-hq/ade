@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
   epoch,
@@ -15,7 +15,7 @@ import {
 const returned = JSON.parse(
   readFileSync(
     new URL(
-      "../../crates/ade-core/tests/fixtures/terminal/returned-history.json",
+      "../../crates/ade-core/tests/fixtures/terminal/returned-history.before.json",
       import.meta.url,
     ),
     "utf8",
@@ -45,6 +45,8 @@ type Setup = FixtureBuild & {
   epoch: string;
   output: string;
   snapshot: string;
+  /** The first visit too gets the snapshot. */
+  returned?: boolean;
 };
 
 /**
@@ -113,7 +115,9 @@ function bridge(setup: Setup) {
 
   function attach(id: number) {
     const { generation, state, size } = setup.terminal;
-    const snapshot = encoder.encode(stream++ ? setup.snapshot : "");
+    const snapshot = encoder.encode(
+      stream++ || setup.returned ? setup.snapshot : "",
+    );
     const seq = snapshot.length ? output.length : 0;
     send({
       t: "res",
@@ -311,3 +315,43 @@ test("coming back to a terminal keeps the colours and the long lines of its hist
   await tabs.getByRole("tab", { name: "Терминалы", exact: true }).click();
   await whole();
 });
+
+// Frames for ADE-462, not a case: what the page draws on a return, with the
+// bytes of the base and with those of the change.
+const changed = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../crates/ade-core/tests/fixtures/terminal/returned-history.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+) as typeof returned;
+for (const [name, fixture] of Object.entries({
+  before: returned,
+  after: changed,
+}))
+  for (const width of [390, 1440])
+    test(`frame ${name} at ${width}`, async ({ page, browserName }, info) => {
+      test.skip(browserName !== "chromium", "one engine draws the frames");
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge<Setup>(page, bridge, {
+        project: teamProject,
+        terminal: shell,
+        accounts,
+        epoch,
+        output: fixture.output,
+        snapshot: fixture.snapshot,
+        returned: true,
+      });
+      await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+      const screen = page.locator(".project-terminals .terminal-screen");
+      await expect(screen).toHaveAttribute("data-attachment", "attached");
+      await expect(screen.locator(".xterm-rows")).toContainText("Done in 41 s");
+      await expect(screen).not.toHaveAttribute("data-cols", "40");
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await shot(page, {
+        path: info.outputPath(`ade-462-${name}-${width}.png`),
+        animations: "disabled",
+      });
+    });
