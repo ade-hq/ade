@@ -33,13 +33,13 @@ trap 'rm -f -- "$staged"' EXIT
 node node_modules/@tauri-apps/cli/tauri.js build "${build_args[@]}" \
   --config '{"bundle":{"externalBin":["binaries/ade-core"]}}' -- --locked
 
-app="$CARGO_TARGET_DIR/$target/release/bundle/macos/ADE.app"
+app="$CARGO_TARGET_DIR/$target/release/bundle/macos/adehq.app"
 launch_agent="$app/Contents/Library/LaunchAgents/io.github.dxvsi.ade.core.plist"
 main_binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
 core_program=$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$launch_agent")
 if [[ $core_program != Contents/MacOS/ade-core || ! -x "$app/$core_program" ||
   ! -x "$app/Contents/MacOS/$main_binary" ]]; then
-  echo 'ADE.app must contain its executable and the LaunchAgent core executable' >&2
+  echo 'adehq.app must contain its executable and the LaunchAgent core executable' >&2
   exit 1
 fi
 
@@ -59,4 +59,4 @@ if [[ $arch == arm64 ]]; then
 fi
 
 mkdir -p artifacts/desktop
-ditto -c -k --keepParent "$app" "artifacts/desktop/ADE-macos-$arch.zip"
+ditto -c -k --keepParent "$app" "artifacts/desktop/adehq-macos-$arch.zip"

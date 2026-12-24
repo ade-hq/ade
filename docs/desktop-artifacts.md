@@ -10,15 +10,25 @@ A manual run can spoil one check (`break`: `window`, `core`, `welcome`, `termina
 
 The Intel build is packaged and inspected, and no job starts it. The check does not cover the first launch of a downloaded copy, which macOS may block as described below, or start at login.
 
-| Mac           | Archive                |
-| ------------- | ---------------------- |
-| Apple Silicon | `ADE-macos-arm64.zip`  |
-| Intel         | `ADE-macos-x86_64.zip` |
+| Mac           | Archive                  |
+| ------------- | ------------------------ |
+| Apple Silicon | `adehq-macos-arm64.zip`  |
+| Intel         | `adehq-macos-x86_64.zip` |
 
-Extract the archive and move `ADE.app` into Applications. The Intel build is unsigned. The Apple Silicon build uses an ad-hoc signature so its native executables can run. Both builds lack a Developer ID signature and notarization.
+Extract the archive and move `adehq.app` into Applications. The Intel build is unsigned. The Apple Silicon build uses an ad-hoc signature so its native executables can run. Both builds lack a Developer ID signature and notarization.
 
 If macOS blocks a build you trust, try opening it once, then choose **Open Anyway** in **System Settings → Privacy & Security**. You can also clear quarantine from the extracted app. [Apple's instructions](https://support.apple.com/en-us/102445)
 
 ```fish
-xattr -dr com.apple.quarantine /Applications/ADE.app
+xattr -dr com.apple.quarantine /Applications/adehq.app
 ```
+
+## From ADE.app to adehq.app
+
+Older builds were named `ADE.app`. The new app uses the same data, so projects, settings and accounts stay. Go in this order:
+
+1. Quit ADE.
+2. Move `adehq.app` into Applications, beside `ADE.app`, and open it once. macOS then moves "Start at login" to the new app if it was on.
+3. Move `ADE.app` to the Trash.
+
+If `ADE.app` was deleted first and the core does not start at login, turn "Start at login" off and on again in the settings.
