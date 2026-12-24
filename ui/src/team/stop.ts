@@ -156,7 +156,7 @@ export function holderMark(
   warning: HolderWarning | null | undefined,
   now: number,
 ): { words: string; tone: StopTone } | null {
-  if (stopped)
+  if (stopped && !warning)
     return { words: stopLine(stopped, now), tone: stopTone(stopped.why) };
   const words = warningWords(warning, now);
   return words ? { words, tone: "warn" } : null;

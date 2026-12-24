@@ -419,7 +419,6 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     const known = [feed.ended.get(id) ?? null, feed.warned.get(id) ?? null];
     if (JSON.stringify([stopped, warning]) === JSON.stringify(known)) return;
     feed.ended.set(id, stopped);
-    feed.warned.set(id, warning);
     emit(feed, { kind: "task", task: row(feed, task) });
   }
 

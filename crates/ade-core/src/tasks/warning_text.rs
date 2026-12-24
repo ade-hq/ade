@@ -69,7 +69,7 @@ pub(super) fn text(key: &str, role: &str, what: &What, at: Millis) -> String {
 /// Whole minutes. One of them has its own word.
 fn minutes(ms: Millis) -> String {
     let n = ms / 60_000;
-    format!("{n} minute{}", if n == 1 { "" } else { "s" })
+    format!("{n} minute{}", if n == 0 { "" } else { "s" })
 }
 
 #[cfg(test)]

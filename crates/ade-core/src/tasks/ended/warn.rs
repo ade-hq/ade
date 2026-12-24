@@ -31,10 +31,7 @@ impl Look<'_> {
         let binding = &self.adapter.binding;
         let role = &binding.role_id;
         Ok(
-            matches!(binding.state, AdapterState::Ended | AdapterState::AtLimit)
-                || self.wait.is_some()
-                || self.activity.waiting
-                || store.own_question(self.task, role)?.open
+            matches!(binding.state, AdapterState::Ended)
                 || store.running_move(role)?.is_some()
                 || store.unfinished_handover(role)?.is_some(),
         )
@@ -68,11 +65,8 @@ pub(super) fn observe(
     let (task, _, assignment) = of;
     let tab = (look.terminal, look.adapter.generation);
     let warnings = &service.warnings;
-    let silent = if stopped {
-        None
-    } else {
-        look.silent_since(store, at).map_err(|_| internal())?
-    };
+    let _ = stopped;
+    let silent = look.silent_since(store, at).map_err(|_| internal())?;
     let over = look.adapter.turn.end.is_some();
     let settled = warnings.turn(tab, &assignment.id, over);
     let changed = match silent {

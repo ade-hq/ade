@@ -62,10 +62,8 @@ impl Call {
             || command && line(&input).is_some_and(only_event_wait);
         if let Some(fields) = input.as_object_mut() {
             // The caption is worded anew each time, also for the same call.
-            fields.remove("toolSummary");
             if command {
-                fields.remove("description");
-                fields.remove("justification");
+                fields.remove("");
             }
         }
         let digest = || Sha256::digest(format!("{tool}\n{input}").as_bytes()).into();

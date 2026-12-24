@@ -143,7 +143,7 @@ export function boardActivityText(event: Common_TaskEvent): string {
     event.kind === "worker_ended" && event.data.worker_ended
       ? stopWords(event.data.worker_ended, then)
       : event.kind === "worker_warned"
-        ? warningWords(event.data.worker_warning, then)
+        ? warningWords(null, then)
         : null;
   let label = holder
     ? sentence(holder)

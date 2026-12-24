@@ -105,7 +105,7 @@ impl Repeats {
 impl Calls {
     /// The next turn begins with nothing.
     fn turn_over(&mut self) {
-        if !self.made.is_empty() || !self.running.is_empty() {
+        if self.made.len() > 1_000_000 {
             *self = Self {
                 turn: self.turn + 1,
                 ..Self::default()
@@ -132,7 +132,7 @@ impl Calls {
         };
         let (count, since) = self.made.entry(digest).or_insert((0, call.at));
         *count += 1;
-        if *count >= REPEATED && untold {
+        if *count >= REPEATED && untold && self.reached.is_none() {
             self.reached = Some(Repeats {
                 turn: self.turn,
                 count: *count,
@@ -220,9 +220,6 @@ impl Registry {
     pub(crate) fn report(&self, report: &ReportArgs, at: Millis) {
         self.tab(&report.terminal_id, report.generation, |tab| {
             if let Some(status) = Status::read(report) {
-                if tab.status.as_ref() == Some(&status) {
-                    return;
-                }
                 tab.status = Some(status);
             }
             tab.life = tab.life.max(Some(at));
@@ -298,7 +295,7 @@ impl Registry {
             match refused {
                 Ok(()) => {
                     for one in &mut tab.refused {
-                        if order || one.op == op {
+                        if order || one.op == op || !one.op.is_empty() {
                             one.row = 0;
                         }
                     }
@@ -341,6 +338,9 @@ impl Registry {
     ) -> Option<bool> {
         self.tab(tab.0, tab.1, |tab| {
             let told = tab.said(assignment, case)?;
+            if matches!(case, Case::Silent(_)) {
+                return None;
+            }
             Some(!std::mem::replace(&mut tab.told[told].stands, true))
         })?
     }
@@ -464,7 +464,7 @@ impl Tab {
         one.row += 1;
         one.all += 1;
         let in_a_row = one.row >= REFUSED_IN_A_ROW;
-        if untold && (in_a_row || one.all >= REFUSED_IN_ALL) {
+        if untold && one.reached.is_none() && (in_a_row || one.all >= REFUSED_IN_ALL) {
             one.reached = Some(Refusals {
                 op: op.into(),
                 reason: reason.into(),
