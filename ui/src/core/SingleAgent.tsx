@@ -52,7 +52,7 @@ import type {
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
 import type { Ring } from "../overview/limit-rings";
-import { Card } from "../overview/parts";
+import { Card, NoData } from "../overview/parts";
 import {
   planReason,
   reasonClient,
@@ -939,6 +939,7 @@ export function AgentLimits(props: {
   selection?: StartSelection;
 }) {
   const actions = props.controls.accounts;
+  const away = useAway();
   const boundId = () =>
     props.terminal?.agent
       ? props.terminal.accounts?.[0]?.account_id
@@ -1005,7 +1006,10 @@ export function AgentLimits(props: {
       <Show
         when={account()}
         fallback={
-          missing() === text.limitsLoading ? (
+          // ADE-648: no core, no accounts; the account itself is not the cause.
+          away() ? (
+            <NoData text={strings.usage.problems.offline} />
+          ) : missing() === text.limitsLoading ? (
             <p class="muted">{missing()}</p>
           ) : (
             settings(missing())
