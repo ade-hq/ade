@@ -132,16 +132,45 @@ test.each([
   expect(clientReason(target, [only], false)).toBe(words.unusable("A"));
 });
 
+// Event: the plan has the client only among the accounts it takes last, and they are used up.
+test.each([
+  [
+    "nobody made one the default",
+    refusal("no_account", { reason: "no_default" }),
+  ],
+  ["its first account is signed out", unusable("a", "signed_out")],
+])(
+  "with a plan a client at its limits can be picked when %s",
+  async (_, order) => {
+    const rows = [account("a", signedOut), account("b"), account("c")];
+    const answers = {
+      order,
+      b: unusable("b", "vendor_limit_reached"),
+      c: unusable("c", "ceiling_reached"),
+    };
+    const target = await askTarget(core(rows, answers), args);
+    expect(target).toMatchObject({ others: [] });
+    expect(clientReason(target, rows, true)).toBeUndefined();
+    expect(clientReason(target, rows, false)).toBe(words.allUnusable);
+  },
+);
+
 test("only an account that is known to cost nothing more is picked by itself", () => {
   const free = account("free");
-  expect(soleAccount([free])).toBe(free);
-  expect(soleAccount([])).toBeUndefined();
-  expect(soleAccount([free, account("b")])).toBeUndefined();
+  const b = account("b");
+  expect(soleAccount([free], [free, b])).toBe(free);
+  expect(soleAccount([], [free])).toBeUndefined();
+  expect(soleAccount([free, b], [free, b])).toBeUndefined();
   for (const costs of [
     { kind: "api_key" },
     { kind: "prepaid" },
     { overage: "possible" },
     { overage: "unknown" },
-  ] as const)
-    expect(soleAccount([account("a", costs)])).toBeUndefined();
+  ] as const) {
+    const paid = account("free", costs);
+    expect(soleAccount([paid], [paid])).toBeUndefined();
+    // It changed while the form was open, and the core has not answered again yet.
+    expect(soleAccount([free], [paid])).toBeUndefined();
+  }
+  expect(soleAccount([free], [])).toBeUndefined();
 });

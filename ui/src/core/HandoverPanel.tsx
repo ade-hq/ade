@@ -284,7 +284,7 @@ export function HandoverPanel(props: {
   };
   /** Without a plan that could not be read: that one can name another account. */
   const sole = () =>
-    planMode() === "none" ? soleAccount(toName() ?? []) : undefined;
+    planMode() === "none" ? soleAccount(toName() ?? [], accounts()) : undefined;
   const accountOptions = (): DropdownOption<string>[] => {
     const now = Date.now();
     const rows = accounts().map((each) => ({

@@ -52,14 +52,18 @@ export async function askTarget(
         ),
     );
     const others = asked.flatMap(({ account, why }) => (why ? [] : account));
-    // The order's refusal can come before the core looks for the program.
-    const unasked = asked.find(
-      ({ why }) => why?.kind === "notInstalled" || why?.kind === "failed",
-    );
-    return {
-      refused: (!others.length && unasked?.why) || refused,
-      others,
-    };
+    // The order's refusal can come before the core looks for the program or at the limits. An
+    // account that the plan takes last is no part of the order, and only its own answer says that
+    // it is at a limit.
+    const whys = others.length ? [] : asked.map(({ why }) => why);
+    const said =
+      whys.find(
+        (why) => why?.kind === "unusable" && isLimitReason(why.reason),
+      ) ??
+      whys.find(
+        (why) => why?.kind === "notInstalled" || why?.kind === "failed",
+      );
+    return { refused: said ?? refused, others };
   }
 }
 
@@ -100,15 +104,15 @@ export function clientReason(
 /**
  * The account that a replacement names by itself: the only one that can start. One that can cost
  * money, or whose spending nobody has checked (accounts.md 1.4), is for the person to take.
+ * `registered`: the accounts as they are now, since `others` can be older than a change of them.
  */
 export function soleAccount(
   others: readonly Common_Account[],
+  registered: readonly Common_Account[],
 ): Common_Account | undefined {
-  const [only, ...more] = others;
-  return only &&
-    !more.length &&
-    only.kind === "subscription" &&
-    only.overage === "none"
+  if (others.length !== 1) return undefined;
+  const only = registered.find(({ id }) => id === others[0]!.id);
+  return only?.kind === "subscription" && only.overage === "none"
     ? only
     : undefined;
 }
