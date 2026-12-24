@@ -390,6 +390,15 @@
     padding-block-end: env(safe-area-inset-bottom, 0px);
   }
 
+  /* At its full height it stops below macOS's traffic lights (ADE-199). */
+  :root[data-traffic-lights]
+    .role-options-popover[data-wide]:has(> .handover-panel) {
+    --handover-sheet-top: max(
+      var(--traffic-lights-block),
+      env(safe-area-inset-top, 0px)
+    );
+  }
+
   /* The pack has its own screen and action bar. */
   .handover-pack {
     position: fixed;
@@ -400,6 +409,11 @@
     padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
       env(safe-area-inset-left, 0px);
     background: var(--canvas);
+  }
+
+  /* Below macOS's traffic lights, as every surface at that corner (ADE-199). */
+  :root[data-traffic-lights] .handover-pack {
+    padding-block-start: var(--traffic-lights-block);
   }
 
   .handover-pack-head {

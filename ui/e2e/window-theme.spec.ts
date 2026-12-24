@@ -5,12 +5,17 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /** Opens «Настройки» in a window whose frame the system or the page draws. */
-async function openWindow(page: Page, ownFrame: boolean) {
-  await page.addInitScript((ownFrame) => {
+async function openWindow(
+  page: Page,
+  ownFrame: boolean,
+  trafficLights = false,
+) {
+  const frame = { ownFrame, trafficLights };
+  await page.addInitScript((frame) => {
     const themes: unknown[] = [];
     Object.assign(window, {
       adeFrameThemes: themes,
-      __ADE_DESKTOP__: { locale: "ru", ownFrame, colorScheme: null },
+      __ADE_DESKTOP__: { locale: "ru", ...frame, colorScheme: null },
       __TAURI_INTERNALS__: {
         async invoke(command: string, args: Record<string, unknown>) {
           if (command === "window_theme") themes.push(args.choice);
@@ -18,7 +23,7 @@ async function openWindow(page: Page, ownFrame: boolean) {
         },
       },
     });
-  }, ownFrame);
+  }, frame);
   await page.goto("/?section=settings&settings=general");
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
 }
@@ -60,4 +65,15 @@ test("a window that draws its own frame is told no theme", async ({ page }) => {
   await choose(page, "Светлая");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   expect(await frameThemes(page)).toEqual([]);
+});
+
+// ADE-199: on macOS the page's top bar is the header, but the system still
+// draws the frame around it, with the traffic lights.
+test("the frame around macOS's traffic lights follows «Тема»", async ({
+  page,
+}) => {
+  await openWindow(page, true, true);
+  await expect.poll(() => frameThemes(page)).toEqual(["system"]);
+  await choose(page, "Светлая");
+  await expect.poll(() => frameThemes(page)).toEqual(["system", "light"]);
 });
