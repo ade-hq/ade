@@ -77,8 +77,8 @@ pub(crate) struct OwnTask {
     pub(crate) kind: TaskKind,
     /// When the client first named it. It may have begun earlier.
     pub(crate) since: i64,
-    /// ADE's own wait for the role's mail alone. The agent only listens, so it is no work of its
-    /// own (tasks.md 2.4).
+    /// ADE's own wait for the role's mail alone, in a role that keeps one open. The agent only
+    /// listens, so it is no work of its own (tasks.md 2.4).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) listens: bool,
 }
@@ -211,6 +211,18 @@ impl Turn {
     /// The client itself says that the turn is over and that nothing of its own goes on.
     pub(crate) fn left_nothing(&self) -> bool {
         self.end.is_some() && self.named.whole && self.named.no_work()
+    }
+
+    /// The client named a wait for the role's mail alone.
+    pub(crate) fn listens(&self) -> bool {
+        self.named.tasks.iter().any(|task| task.listens)
+    }
+
+    /// The role keeps no wait open, so one that the client named is work like any other.
+    pub(crate) fn count_waits(&mut self) {
+        for task in &mut self.named.tasks {
+            task.listens = false;
+        }
     }
 
     /// Since when the client names a command that goes on after the turn, the oldest of several.

@@ -85,7 +85,7 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 | 6 | The owner's approval is pending, denied or expired (section 5). | Run the same command again after the decision. |
 | 7 | No usable core: not running, too old, without role control (3.3), or the socket is blocked. | Tell the owner. |
 
-`ade event wait` (tasks 4.2) is the one exception: at its deadline it prints `deadline` and exits 0, because it runs for an hour or, for a role that waits for its mail, until an event in the background, where a client reports any other code as a failed command. `ade terminal wait` runs in front of a command that depends on it (`ade terminal wait x && …`), so it must not succeed without an event.
+`ade event wait` (tasks 4.2) is the one exception: at its deadline it prints `deadline` and exits 0. It waits for an hour or, for a role of a team that waits for its mail, until an event. In Claude Code's terminal such a wait runs in the background, where the client reports any other code as a failed command. `ade terminal wait` runs in front of a command that depends on it (`ade terminal wait x && …`), so it must not succeed without an event.
 
 When the connection breaks after a request with an `op_id`, `ade` reconnects and sends the same request with the same `op_id` (core-ipc 2.8) for up to 30 s, then exits 5. Every writing command prints its `op_id` on standard error before it sends the request. Event: the agent's client ends the command at its time limit while the core is still starting the worker, and the answer never reaches anybody.
 

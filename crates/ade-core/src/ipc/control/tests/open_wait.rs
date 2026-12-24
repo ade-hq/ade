@@ -2,7 +2,7 @@
 //! `Stop` is answered without one, and the mark of a role that stands without one.
 use super::*;
 use crate::{
-    agents::{open_wait::REQUEST, stop_context_args},
+    agents::{open_wait::REQUEST, stop_context_args, turn_end::OwnWork},
     ipc::object,
     store::tasks::NewMail,
     wire::{
@@ -458,6 +458,27 @@ async fn the_set_agent_a_dialogue_and_another_client_are_neither_asked_nor_deaf(
     // Only the hook of the role's own process may ask.
     let refused = owner.req(STOP_CONTEXT_OP, json!(args)).await;
     reason(&refused, "capability_required");
+}
+
+/// Event: a project's single agent ends its turn beside a wait that it has started. It keeps none
+/// open, so its work goes on (tasks.md 2.4, point 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_that_the_set_agent_names_at_the_end_of_its_turn_is_work() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (mut owner, team) = team(&core).await;
+    let mut single = Agent::start(&core, &mut owner, &team, "agent").await;
+    single.begins(&core, "Fix the build").await;
+    let wait =
+        json!({"id": "b1", "type": "shell", "status": "running", "command": "ade event wait"});
+    let whole = json!({"background_tasks": [wait], "session_crons": []});
+    assert_eq!(single.reports(&core, "Stop", whole).await, None);
+    assert_eq!(single.state(&core), AdapterState::WaitingInput);
+    let shared = core.service().store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let adapter = store.claude_generation(&single.terminal, 1).unwrap();
+    let turn = adapter.unwrap().turn;
+    assert_eq!(turn.own_work(), OwnWork::GoesOn);
+    assert!(!turn.left_nothing());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
