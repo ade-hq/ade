@@ -29,7 +29,7 @@ import { ManagedRequest } from "../dialogue/ManagedApproval";
 import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import "../team/owner-pages.css";
-import { moveBlockedText } from "../core/moves";
+import { blockedByOverload, moveBlockedText } from "../core/moves";
 import { restartObstacle, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
@@ -47,12 +47,16 @@ export interface WaitingOpeners {
 
 function RowText(props: {
   title: string;
+  /** The title ends with what the person has to know, so no line of it is cut. */
+  whole?: boolean;
   where: readonly (string | undefined | null | false)[];
   marked?: boolean;
 }) {
   return (
     <span class="waiting-summary">
-      <span class="waiting-title">{props.title}</span>
+      <span class="waiting-title" data-whole={props.whole ? "" : undefined}>
+        {props.title}
+      </span>
       <span class="waiting-where">
         {props.where.filter(Boolean).join(" · ")}
         <Show when={props.marked}>
@@ -121,6 +125,7 @@ function LinkRow(props: {
   id: string;
   icon: JSX.Element;
   title: string;
+  whole?: boolean;
   where: readonly (string | undefined | null | false)[];
   at: string;
   action: string;
@@ -145,6 +150,7 @@ function LinkRow(props: {
         {props.icon}
         <RowText
           title={props.title}
+          whole={props.whole}
           where={[...props.where, props.action]}
           marked={props.marked}
         />
@@ -330,6 +336,8 @@ export function MoveRow(props: AgentRowProps) {
       id={props.terminal.id}
       icon={<UnplugIcon />}
       title={moveBlockedText(props.terminal)}
+      // The time of the next try is its last word.
+      whole={blockedByOverload(props.terminal) !== undefined}
       where={[props.project]}
       at={waitsSince.moves(props.terminal)}
       action={strings.overview.waiting.openTerminal}

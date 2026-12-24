@@ -338,7 +338,28 @@ test.describe("an agent whose model has no capacity", () => {
           roles: [{ ...role, title: labels[language].worker, state: "ended" }],
         });
         const row = page.locator(`[data-waiting="${workerTerminal}"]`);
-        await expect(row).toContainText(text.blocked);
+        const title = row.locator(".waiting-title");
+        await expect(title).toHaveText(text.blocked);
+        // The sentence ends with the time, and the row cuts none of it, on a phone either.
+        await expect(title).toBeInViewport({ ratio: 1 });
+        expect(
+          await title.evaluate((line, time) => {
+            const words = line.firstChild!;
+            const from = words.textContent!.lastIndexOf(time);
+            const range = document.createRange();
+            range.setStart(words, from);
+            range.setEnd(words, from + time.length);
+            const seen = line.getBoundingClientRect();
+            const parts = [...range.getClientRects()];
+            return (
+              parts.length > 0 &&
+              parts.every(
+                ({ top, bottom }) =>
+                  top >= seen.top - 1 && bottom <= seen.bottom + 1,
+              )
+            );
+          }, today[language]),
+        ).toBe(true);
         await frame("waiting");
 
         await page.goto(

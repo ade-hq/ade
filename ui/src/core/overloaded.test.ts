@@ -40,6 +40,9 @@ const opus = "claude-opus-5-5";
 const text = strings.core.overloaded;
 const { ru, en } = catalogs;
 
+/** The earliest end is found wherever it stands in the core's list. */
+const bothOrders = <Item>(...items: Item[]) => [items, [...items].reverse()];
+
 const candidate = (reasons: string[], until?: string, model = sonnet) => ({
   account_id: "any",
   client: "claude_code",
@@ -171,33 +174,36 @@ describe("an agent that waits for its overloaded model", () => {
   const role = strings.terminal.role;
 
   test("has the time of the next try and the short word", () => {
-    const tab = waiting(
-      "exited",
+    for (const skips of bothOrders<Skip>(
       ["model_overloaded", late],
       ["model_overloaded", early],
       ["reading_full"],
-    );
-    expect(moveBlockedText(tab)).toBe(role.moveOverloaded("Worker", early));
-    expect(blockedByOverload(tab)).toBe(early);
-    expect(waitWord(tab)).toBe("model_overloaded");
-    expect(standingSkips(tab)).toHaveLength(3);
+    )) {
+      const tab = waiting("exited", ...skips);
+      expect(moveBlockedText(tab)).toBe(role.moveOverloaded("Worker", early));
+      expect(blockedByOverload(tab)).toBe(early);
+      expect(waitWord(tab)).toBe("model_overloaded");
+      expect(standingSkips(tab)).toHaveLength(3);
+    }
   });
 
   test("beside a hold names the one that ends first", () => {
-    const model = waiting(
-      "exited",
+    for (const skips of bothOrders<Skip>(
       ["account_held", late],
       ["model_overloaded", early],
-    );
-    expect(moveBlockedText(model)).toBe(role.moveOverloaded("Worker", early));
-    expect(blockedByHold(model)).toBeUndefined();
-    const hold = waiting(
-      "exited",
+    )) {
+      const model = waiting("exited", ...skips);
+      expect(moveBlockedText(model)).toBe(role.moveOverloaded("Worker", early));
+      expect(blockedByHold(model)).toBeUndefined();
+    }
+    for (const skips of bothOrders<Skip>(
       ["account_held", early],
       ["model_overloaded", late],
-    );
-    expect(moveBlockedText(hold)).toBe(role.moveHeld("Worker", early));
-    expect(waitWord(hold)).toBe("account_held");
+    )) {
+      const hold = waiting("exited", ...skips);
+      expect(moveBlockedText(hold)).toBe(role.moveHeld("Worker", early));
+      expect(waitWord(hold)).toBe("account_held");
+    }
   });
 
   test("waits for the person when the time has passed and nothing was tried", () => {

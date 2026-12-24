@@ -177,6 +177,7 @@ function bridge(setup: Setup) {
   const refusals = [...(setup.refusals ?? [])];
   /** Every request that changes a role or anything else, in order. */
   const changes: { op: string; args: unknown }[] = [];
+  const previewed: unknown[] = [];
   const held: (() => void)[] = [];
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -196,6 +197,7 @@ function bridge(setup: Setup) {
     // A change carries its operation id; a role's saved settings go without one.
     if (frame.op_id || /^role\.(set|recovery\.set)/.test(op))
       changes.push({ op, args });
+    if (op === "account.plan.preview") previewed.push(args);
     const result = (value: object) =>
       send({ t: "res", id, ev: 1, ok: true, result: value });
     switch (op) {
@@ -377,6 +379,7 @@ function bridge(setup: Setup) {
   Object.assign(window, {
     isTauri: true,
     ADE_CHANGES: () => changes,
+    ADE_PREVIEWED: () => previewed,
     ADE_REFUSE_PLAN: (refused: boolean) => {
       planRefused = refused;
     },
@@ -2391,9 +2394,23 @@ test.describe("a model without capacity", () => {
         await expect(item).toBeVisible();
         await shot(page, { path: overloadFrame(info, "plan-item") });
         await item.click();
+        // What the plan was asked for a new agent so far, each time it was asked.
+        const asked = () =>
+          page.evaluate(
+            () =>
+              (
+                window as unknown as {
+                  ADE_PREVIEWED: () => { target?: string }[];
+                }
+              )
+                .ADE_PREVIEWED()
+                .filter(({ target }) => target === "new_agent").length,
+          );
+        const before = await asked();
         // Another press asks the plan again and starts nothing. It says why below its button, which
         // is outside the form.
         await start.click();
+        await expect.poll(asked).toBe(before + 1);
         await expect(
           page.getByRole("status").filter({
             hasText:
@@ -2447,6 +2464,14 @@ test.describe("a model without capacity", () => {
           })
           .click();
         await expect.poll(view.changed).toEqual(["agent.start"]);
+        // The press starts what the row named, on the account it named.
+        expect((await view.changes())[0]!.args).toMatchObject({
+          role: { key: lead.key },
+          client: "codex",
+          model: sol,
+          effort: "high",
+          expect_account_id: planned.id,
+        });
       });
     }
 
