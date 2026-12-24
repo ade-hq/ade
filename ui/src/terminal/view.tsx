@@ -901,7 +901,10 @@ export function TerminalView(props: {
               title={strings.terminal.output.title}
               aria-controls={actionsOpen() ? actionsId : undefined}
               aria-expanded={actionsOpen() ? "true" : "false"}
-              onClick={() => actionsOpen() && closeActions()}
+              onClick={() => {
+                if (actionsOpen()) closeActions();
+                else if (props.terminalId === "") showActions();
+              }}
             >
               <ListIcon />
               <span aria-hidden="true">{strings.terminal.output.short}</span>
