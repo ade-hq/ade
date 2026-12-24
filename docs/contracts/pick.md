@@ -725,8 +725,8 @@ picker makes these checks.
 - **What a person allowed stays allowed for that role.** When a person starts a role past one of these
   three rules, ADE keeps with the launch the model, the effort and the rules it went past. A new
   session that an agent asks for may then use the same client and model with that effort or a lower
-  one. The next new session that a person starts for the role, or a restart in which they name a model
-  or an effort, replaces this. A rule that the owner sets later is not part of it.
+  one. The next new session that a person starts for the role, or a restart in which they name another
+  model or another effort, replaces this. A rule that the owner sets later is not part of it.
 - **A start without a model**, for a role that has none saved, is judged by the model in the account's
   settings. Without one, Claude Code counts as `opus`, its default on subscriptions. For a client
   whose default ADE cannot read, the start is not refused.
