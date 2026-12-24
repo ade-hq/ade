@@ -284,11 +284,18 @@ mod notices;
 #[cfg(target_os = "linux")]
 pub use notices::{DesktopLink, desktop_notification};
 
-/// The core's notices and the window they open: nothing here yet outside Linux.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub use crate::macos::notices::{DesktopLink, desktop_notification};
+
+/// Whether the window shows the number of rows that wait for the owner on its Dock icon
+/// (platform.md 17.1).
+pub const DOCK_BADGE: bool = cfg!(target_os = "macos");
+
+/// The core's notices and the window they open: nothing here yet on Windows.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub struct DesktopLink;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl DesktopLink {
     pub(crate) fn new(_instance: Option<&str>) -> Self {
         Self
@@ -314,7 +321,7 @@ impl DesktopLink {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub async fn desktop_notification(_title: &str, _body: &str, _link: Option<(&str, &str)>) -> bool {
     false
 }

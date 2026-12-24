@@ -1,5 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { onSettled } from "solid-js";
+import { createEffect, onSettled } from "solid-js";
 
 /** Calls `open` with the address of each desktop notice pressed for this window. */
 export function watchDesktopOpens(open: (address: string) => void) {
@@ -18,6 +18,17 @@ export function watchDesktopOpens(open: (address: string) => void) {
     return () => {
       if (channel) channel.onmessage = () => undefined;
     };
+  });
+}
+
+/**
+ * Puts `count` on the Dock icon of the window, and no badge at 0. The window
+ * sets it on macOS only (platform.md 17.1).
+ */
+export function showDockBadge(count: () => number) {
+  if (!isTauri()) return;
+  createEffect(count, (value) => {
+    void invoke("window_badge", { count: value }).catch(() => undefined);
   });
 }
 

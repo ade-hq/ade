@@ -1,10 +1,11 @@
 //! A press on a desktop notice brings its row's address here, from the running core or from the
 //! arguments this process was started with. The page opens the address; the window comes forward.
+//! On macOS the page also counts the rows that wait for the owner on the Dock icon.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use ade_platform::Opening;
-use tauri::{AppHandle, Manager, State, ipc::Channel};
+use ade_platform::{DOCK_BADGE, Opening};
+use tauri::{AppHandle, Manager, State, WebviewWindow, ipc::Channel};
 
 use crate::bridge::Bridge;
 
@@ -74,4 +75,12 @@ fn open(app: &AppHandle, opening: Opening) -> bool {
     // The row is open whether or not the desktop lets the window forward.
     let _ = app.run_on_main_thread(move || ade_platform::raise_window!(window, opening.token));
     true
+}
+
+/// Shows `count` on the Dock icon, or no badge at 0 (platform.md 17.1). Elsewhere it sets nothing.
+#[tauri::command]
+pub fn window_badge(window: WebviewWindow, count: u32) {
+    if DOCK_BADGE {
+        let _ = window.set_badge_count((count > 0).then_some(i64::from(count)));
+    }
 }
