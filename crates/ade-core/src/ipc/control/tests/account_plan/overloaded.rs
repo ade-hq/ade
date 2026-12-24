@@ -541,16 +541,42 @@ async fn a_return_waits_for_the_model_and_keeps_its_one_chance() {
     assert!(!pending_failback(&core, &first));
 }
 
-/// An agent whose computer went down in its turn, or right after it, and its model's refusals.
+/// ADE-672, never for main.
+#[derive(Clone, Copy, Default)]
+struct Probe {
+    old_wait: bool,
+    not_held: bool,
+    waits: bool,
+}
+
 async fn went_down(
     core: &mut Core,
     in_its_turn: bool,
     reset: Option<i64>,
 ) -> (Pair, Value, Launch) {
+    went_down_in(core, in_its_turn, reset, Probe::default()).await
+}
+
+/// An agent whose computer went down in its turn, or right after it, and its model's refusals.
+async fn went_down_in(
+    core: &mut Core,
+    in_its_turn: bool,
+    reset: Option<i64>,
+    probe: Probe,
+) -> (Pair, Value, Launch) {
     let mut owner = core.owner().await;
     let pair = Pair::claude(core, &mut owner, false).await;
     let (started, launch) = started(core, &mut owner, &pair.project, "worker").await;
     let terminal = &started["terminal"];
+    let id = |of: &Value| of["id"].as_str().unwrap().to_owned();
+    if probe.not_held {
+        let mut not_held = crate::pty::probe::NOT_HELD.lock().unwrap();
+        not_held.insert(id(terminal));
+    }
+    if probe.waits {
+        let mut waits = crate::pty::probe::WAITS.lock().unwrap();
+        waits.insert(id(&started["role"]));
+    }
     let mut peer = verified_claude(core, terminal, &launch, false).await;
     let mut events = vec![("UserPromptSubmit", json!({"prompt":"Fix the build"}))];
     if !in_its_turn {
@@ -567,10 +593,17 @@ async fn went_down(
     } else {
         "last_stop"
     };
-    wait("the turn's report", || {
-        (!adapter(core, terminal)?[recorded].is_null()).then_some(())
-    })
-    .await;
+    if probe.old_wait {
+        wait("the turn's report", || {
+            (adapter(core, terminal)?["binding"]["state"] == "waiting_input").then_some(())
+        })
+        .await;
+    } else {
+        wait("the turn's report", || {
+            (!adapter(core, terminal)?[recorded].is_null()).then_some(())
+        })
+        .await;
+    }
     reboot_policy(&mut owner, &started).await;
     if let Some(reset) = reset {
         pair.first.reading(core, 100, reset);
@@ -672,6 +705,46 @@ async fn a_recovery_without_a_line_does_not_wait_for_the_model() {
     let next = last_launch(&core);
     assert_resume(&next, &pair.first, &launch);
     assert_eq!(first_message(&next), None);
+}
+
+async fn without_a_line(probe: Probe) {
+    let mut core = core();
+    let (pair, _, launch) = went_down_in(&mut core, false, None, probe).await;
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.first, &launch);
+    assert_eq!(first_message(&next), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_red_the_old_wait_with_held_reports() {
+    without_a_line(Probe {
+        old_wait: true,
+        ..Probe::default()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_red_a_recovery_that_waits_for_the_model() {
+    without_a_line(Probe {
+        waits: true,
+        ..Probe::default()
+    })
+    .await;
+}
+
+/// The core as it is, in the job without the loopback alone: the other one has no time left.
+#[cfg(not(feature = "test-loopback"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_green_a_hundred_times_in_a_row() {
+    for run in 1..=100 {
+        eprintln!("run {run}");
+        without_a_line(Probe {
+            not_held: true,
+            ..Probe::default()
+        })
+        .await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -17,6 +17,26 @@ mod open_wait;
 pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
+/// ADE-672, never for main: every report is held back, and a recovery named here waits for the
+/// model although it has no line.
+#[cfg(test)]
+pub(crate) mod probe {
+    use std::{collections::BTreeSet, sync::Mutex, time::Duration};
+
+    pub(crate) static NOT_HELD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    pub(crate) static WAITS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+    pub(crate) fn hold(terminal: &str) {
+        let held = !NOT_HELD.lock().unwrap().contains(terminal);
+        if held {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    pub(crate) fn waits(role: &str) -> bool {
+        WAITS.lock().unwrap().contains(role)
+    }
+}
 mod prompt_context;
 mod read;
 mod rest;
@@ -326,6 +346,8 @@ impl Manager {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
         }
+        #[cfg(test)]
+        probe::hold(id);
         let _lifecycle = session
             .as_ref()
             .map(|session| session.lifecycle.lock().expect("PTY lifecycle poisoned"));

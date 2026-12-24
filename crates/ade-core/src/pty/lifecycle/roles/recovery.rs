@@ -715,7 +715,11 @@ impl Manager {
         };
         let (choice, line) = go_on(service, store, episode, role, duty.is_some())?;
         // The line begins a turn at once, and nobody is there to repeat a failed one.
-        if line.is_some() {
+        #[cfg(test)]
+        let waits = crate::pty::probe::waits(&episode.role_id);
+        #[cfg(not(test))]
+        let waits = false;
+        if line.is_some() || waits {
             let overloaded = super::super::managed_plan::running_overloaded(
                 &store.lock().expect("store poisoned"),
                 role,
