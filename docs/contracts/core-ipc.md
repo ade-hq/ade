@@ -1899,7 +1899,7 @@ Retention:
 
 ### 13.5 Locations
 
-`state/agents/<terminal id>/<generation>/` holds the per-generation files of adapters.md 2.2, created with `Paths::ensure_private_dir` before the spawn and deleted when the generation ends; start-up deletes those of generations that ended. Nothing else is added to the directories of 6.1.
+`state/agents/<terminal id>/<generation>/` holds the per-generation files of adapters.md 2.2, created with `Paths::ensure_private_dir` before the spawn and deleted when the generation ends; start-up deletes those of generations that ended. OpenCode 2's rules lie beside these folders and go with the last of them (adapters.md 2.2). Nothing else is added to the directories of 6.1.
 
 ### 13.6 Changes to S1 rules
 
