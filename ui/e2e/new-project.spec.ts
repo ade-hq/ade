@@ -126,6 +126,8 @@ interface Scenario {
   control?: boolean;
   /** The first `project.register` finds the repository in the list already. */
   registered?: boolean;
+  /** Every `project.register` of the wizard waits until the test releases it. */
+  slowRegister?: boolean;
 }
 
 type Setup = FixtureBuild & {
@@ -925,6 +927,8 @@ function coreBridge(setup: Setup) {
         return { ok: true, body: { creation: clone(creation) } };
       }
       case "project.register": {
+        if (scenario.slowRegister)
+          await new Promise<void>((done) => (release = done));
         if (scenario.registered) {
           scenario.registered = false;
           return refusal("already_exists", { kind: "project", id: legacy.id });
@@ -1420,6 +1424,14 @@ async function capture(page: Page, info: TestInfo, name: string) {
 async function start(page: Page, language: "ru" | "en" = "ru") {
   await page.locator("[data-new-project]").click();
   await expect(wizard(page, language)).toBeVisible();
+}
+
+/** Moves inside the app, as its own links do, so the core's state stays. */
+async function go(page: Page, address: string) {
+  await page.evaluate((to) => {
+    history.pushState(null, "", to);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, address);
 }
 
 async function next(page: Page) {
@@ -3156,6 +3168,8 @@ const joining = {
     search: "Добавить существ",
     palette: "Палитра команд",
     overview: "Обзор",
+    line: "main · агент не запущен",
+    idle: "Агент не запущен",
   },
   en: {
     name: "Project name",
@@ -3174,6 +3188,8 @@ const joining = {
     search: "Add an exist",
     palette: "Command palette",
     overview: "Overview",
+    line: "main · no agent running",
+    idle: "Agent not started",
   },
 } as const;
 
@@ -3256,7 +3272,68 @@ for (const [language, width] of [
     expect(
       await page.evaluate(() => sessionStorage.getItem("ade.newProject")),
     ).toBeNull();
+
+    // It stands in the list, and no role was made for it.
+    await go(page, "/");
+    const card = page.locator(".project-list .project-item");
+    await expect(card).toHaveCount(1);
+    await expect(card).toHaveAccessibleName("Warehouse 2");
+    await expect(card.locator(".project-item-line")).toHaveText(text.line);
+    await go(page, "/?section=agents");
+    const without = page.locator(".global-roster-teamless [data-project]");
+    await expect(without).toHaveCount(1);
+    await expect(without).toContainText("Warehouse 2");
+    await expect(without).toContainText(text.idle);
+    await expect(page.locator(".global-roster .agent-row")).toHaveCount(0);
   });
+
+test("while the project is being added its answers wait, and a refusal frees them", async ({
+  page,
+}) => {
+  const text = joining.ru;
+  await openCore(page, 1440, { registered: true, slowRegister: true });
+  await start(page);
+  const box = wizard(page);
+  const button = (name: string) =>
+    box.getByRole("button", { name, exact: true });
+  const choice = (name: RegExp) => box.getByRole("radio", { name });
+  await box.getByLabel(text.name, { exact: true }).fill("Warehouse 2");
+  await box.getByLabel(text.folder, { exact: true }).fill("warehouse");
+  await next(page);
+  await choice(text.existing).check();
+  await box
+    .getByLabel(text.path, { exact: true })
+    .fill("/home/owner/project/warehouse");
+  await next(page);
+  await choice(text.nobody).check();
+
+  const answers = [
+    choice(/^Команда/),
+    choice(text.single),
+    choice(text.nobody),
+    button("Назад"),
+    button(text.add),
+  ];
+  await button(text.add).click();
+  await held(page);
+  for (const answer of answers) await expect(answer).toBeDisabled();
+  await expect(choice(text.nobody)).toBeChecked();
+
+  await release(page);
+  await expect(box.getByText(text.refused)).toBeVisible();
+  for (const answer of answers) await expect(answer).toBeEnabled();
+  // Another answer counts again.
+  await choice(text.single).check();
+  await expect(button(text.next)).toBeVisible();
+  await choice(text.nobody).check();
+
+  await button(text.add).click();
+  await held(page);
+  for (const answer of answers) await expect(answer).toBeDisabled();
+  await release(page);
+  await expect(page.locator("#project-title")).toHaveText("Warehouse 2");
+  await expect(box).toHaveCount(0);
+});
 
 test("«Пока никого не запускать» stands only for a folder that exists", async ({
   page,

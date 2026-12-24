@@ -495,6 +495,7 @@ export function NewProject(props: {
               <CoreAgentsStep
                 accounts={core?.accounts() ?? null}
                 control={creation()?.roleControl() ?? false}
+                busy={join.running()}
                 hold={press.hold}
               />
             </Show>
@@ -620,7 +621,7 @@ export function NewProject(props: {
         >
           <div class="wizard-actions">
             <Show when={props.step !== "name"}>
-              <button type="button" onClick={back}>
+              <button type="button" disabled={join.running()} onClick={back}>
                 {text.back}
               </button>
             </Show>
