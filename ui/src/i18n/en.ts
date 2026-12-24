@@ -868,8 +868,14 @@ export const en = {
     conversationOpen: (terminal: string) =>
       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
-    antigravityRoute:
-      "The agent was not started: in this version of Antigravity, your settings would move it from the subscription to paying by an API key or through Google Cloud. Update Antigravity, or remove those settings.",
+    antigravityRoute: {
+      provider: (version: string) =>
+        `The agent was not started: in this version of Antigravity, your modelProvider setting would move it from the subscription to paying by an API key. Update Antigravity to ${version} or later, or remove modelProvider.`,
+      cloud: (version: string) =>
+        `The agent was not started: in this version of Antigravity, signing in through Google Cloud (the enableAdc setting) would move it from the subscription to paying through Google Cloud. Update Antigravity to ${version} or later, or switch enableAdc off.`,
+      both: (version: string) =>
+        `The agent was not started: in this version of Antigravity, your modelProvider and enableAdc (Google Cloud sign-in) settings would move it from the subscription to paying by an API key or through Google Cloud. Update Antigravity to ${version} or later, or remove both settings.`,
+    },
     /** OpenCode does not start without a model the person chose or set. */
     openCodeModel: {
       notChosen:

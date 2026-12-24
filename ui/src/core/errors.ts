@@ -110,6 +110,27 @@ function clientRefusalText(
   }
 }
 
+/** What in the person's settings leads an older Antigravity off the subscription (adapters.md 4.5). */
+function antigravityRouteText(
+  details: Record<string, unknown>,
+): string | undefined {
+  const { what, routes, min_version: version } = details;
+  if (
+    what !== "billing_route" ||
+    !Array.isArray(routes) ||
+    typeof version !== "string"
+  )
+    return undefined;
+  const provider = routes.includes("model_provider");
+  const cloud = routes.includes("google_cloud");
+  // A route that this app does not know is named by the core's message only.
+  if (Number(provider) + Number(cloud) !== routes.length) return undefined;
+  const words = text.antigravityRoute;
+  if (provider && cloud) return words.both(version);
+  if (provider) return words.provider(version);
+  return cloud ? words.cloud(version) : undefined;
+}
+
 /** What an error's reason code says in words, where the app has them. */
 export function reasonText(
   code: string,
@@ -132,9 +153,7 @@ export function reasonText(
     openCodeModelText(details) ??
     conversationOpenText(details) ??
     clientRefusalText(details) ??
-    (details.what === "billing_route" && details.client === "antigravity"
-      ? text.antigravityRoute
-      : undefined) ??
+    antigravityRouteText(details) ??
     (details.what === "permission_profile_blocked"
       ? strings.rolePermission.blocked
       : details.what === "permission_profile_launcher"

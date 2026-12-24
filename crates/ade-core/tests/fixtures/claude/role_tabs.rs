@@ -1555,9 +1555,10 @@ fn answers_version(fixture: &Fixture, client: &str, version: &'static str) {
 fn an_old_antigravity_that_its_settings_lead_off_the_subscription_says_so() {
     let provider = json!({"modelProvider":"gemini"});
     let cloud = json!({"userSettings":{"enableAdc":true}});
-    for (settings, config, names) in [
-        (&provider, &json!({}), "a model provider"),
-        (&json!({}), &cloud, "Application Default Credentials"),
+    for (settings, config, routes) in [
+        (&provider, &json!({}), json!(["model_provider"])),
+        (&json!({}), &cloud, json!(["google_cloud"])),
+        (&provider, &cloud, json!(["model_provider", "google_cloud"])),
     ] {
         let mut fixture = Fixture::new(FakeContainment::Cgroup);
         let gemini = fixture.account_home.parent().unwrap().join(".gemini");
@@ -1575,11 +1576,12 @@ fn an_old_antigravity_that_its_settings_lead_off_the_subscription_says_so() {
         args["client"] = json!("antigravity");
         args["account_id"] = account;
         let refused = fixture.write("agent.start", args);
-        let message = refused["error"]["message"].as_str().unwrap();
-        assert!(message.contains(names), "{message}");
         assert_eq!(
             failed(refused, "unsupported", false),
-            json!({"what":"billing_route","reason":"billing_route","client":"antigravity"})
+            json!({
+                "what":"billing_route","reason":"billing_route","client":"antigravity",
+                "routes":routes,"min_version":"1.5.32",
+            })
         );
         assert!(fixture.listed().is_empty(), "no tab is left behind");
     }

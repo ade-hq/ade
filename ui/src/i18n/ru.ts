@@ -862,8 +862,14 @@ export const ru: typeof en = {
     conversationOpen: (terminal: string) =>
       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
-    antigravityRoute:
-      "Агент не запущен: в этой версии Antigravity ваши настройки перевели бы его с подписки на оплату по ключу API или через Google Cloud. Обновите Antigravity или уберите их.",
+    antigravityRoute: {
+      provider: (version: string) =>
+        `Агент не запущен: в этой версии Antigravity ваша настройка modelProvider перевела бы его с подписки на оплату по ключу API. Обновите Antigravity до ${version} или новее либо уберите modelProvider.`,
+      cloud: (version: string) =>
+        `Агент не запущен: в этой версии Antigravity вход через Google Cloud (настройка enableAdc) перевёл бы его с подписки на оплату через Google Cloud. Обновите Antigravity до ${version} или новее либо выключите enableAdc.`,
+      both: (version: string) =>
+        `Агент не запущен: в этой версии Antigravity ваши настройки modelProvider и enableAdc (вход через Google Cloud) перевели бы его с подписки на оплату по ключу API или через Google Cloud. Обновите Antigravity до ${version} или новее либо уберите обе настройки.`,
+    },
     /** OpenCode does not start without a model the person chose or set. */
     openCodeModel: {
       notChosen:

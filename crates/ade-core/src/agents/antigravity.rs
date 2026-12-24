@@ -14,7 +14,7 @@ use super::{
         Confirmation, Generation, LaunchPlan, LaunchRequest, LaunchedGeneration,
         SessionStartEvidence, StartSource, UsageRecord, version_at_least,
     },
-    refused::Refused,
+    refused::{Refused, Route},
     turn_end::{Named, OwnTask, TaskKind, TurnOutcome},
 };
 use crate::{
@@ -118,6 +118,12 @@ fn supported(version: Option<&str>) -> bool {
     version.is_some_and(|version| version_at_least(version, MIN_VERSION))
 }
 
+/// `MIN_VERSION` as the client prints it.
+pub(crate) fn min_version() -> String {
+    let (major, minor, patch) = MIN_VERSION;
+    format!("{major}.{minor}.{patch}")
+}
+
 pub(crate) fn launch(
     request: LaunchRequest<'_>,
     mut env: Environment,
@@ -170,8 +176,11 @@ pub(crate) fn launch(
         }
         // Without the per-launch override (before `MIN_VERSION`, or a version that could not be read)
         // the owner's own files could still route the launch to a key or to Cloud credentials.
-        if !supported && let Some(route) = owner_route(&home, owner_home) {
-            return Err(Refused::BillingRoute(route).into());
+        if !supported {
+            let routes = owner_routes(&home, owner_home);
+            if !routes.is_empty() {
+                return Err(Refused::BillingRoute(routes).into());
+            }
         }
     }
     env.set("ADE_TERMINAL_ID", terminal_id);
@@ -376,15 +385,18 @@ impl LaunchPlan {
 /// What in the owner's own files sends the CLI to a key or to Cloud credentials: `modelProvider`
 /// in the CLI's `settings.json` (a Gemini API key), or `userSettings.enableAdc` in
 /// `~/.gemini/config/config.json` (ADC, documented there for the App and IDE).
-fn owner_route(cli_home: &Path, owner_home: &Path) -> Option<&'static str> {
+fn owner_routes(cli_home: &Path, owner_home: &Path) -> Vec<Route> {
     let provider = load(&cli_home.join("settings.json"))
         .is_some_and(|settings| text(&settings["modelProvider"]).is_some());
-    if provider {
-        return Some("a model provider");
-    }
-    load(&owner_home.join(".gemini/config/config.json"))
-        .is_some_and(|config| config["userSettings"]["enableAdc"] == true)
-        .then_some("Application Default Credentials")
+    let cloud = load(&owner_home.join(".gemini/config/config.json"))
+        .is_some_and(|config| config["userSettings"]["enableAdc"] == true);
+    [
+        provider.then_some(Route::ModelProvider),
+        cloud.then_some(Route::GoogleCloud),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn load(path: &Path) -> Option<Value> {

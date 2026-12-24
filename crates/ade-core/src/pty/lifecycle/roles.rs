@@ -20,7 +20,7 @@ use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
     agents::{
-        codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
+        antigravity, codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
         refused::Refused, role_profile::check_permission, standing::Line,
     },
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
@@ -3970,11 +3970,14 @@ fn not_launched(client: AccountClient, cause: &std::io::Error) -> Failure {
                  what the agent does. Switch them on and try again."
             ),
         ),
-        Some(route @ Refused::BillingRoute(_)) => error(
+        Some(refused @ Refused::BillingRoute(routes)) => error(
             ErrorCode::Unsupported,
-            &route.to_string(),
+            &refused.to_string(),
             false,
-            json!({"what": "billing_route", "reason": "billing_route", "client": client}),
+            json!({
+                "what": "billing_route", "reason": "billing_route", "client": client,
+                "routes": routes, "min_version": antigravity::min_version(),
+            }),
         ),
         None => match cause.kind() {
             std::io::ErrorKind::Unsupported => not_resumable("unverified"),
