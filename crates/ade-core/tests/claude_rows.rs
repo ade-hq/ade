@@ -146,24 +146,15 @@ fn long_paths_and_addresses_in_the_rows() {
         format!("{FILE}\n{LONG}\n{SITE}\n"),
     )
     .unwrap();
-    let run = root.join("run.sh");
     let client = root.join("bin/claude");
-    // The made-up sign-in is set in the tab, as a person types it: `terminal.create` takes no
-    // variable that chooses an account.
-    let command = format!(
-        "export CLAUDE_CODE_OAUTH_TOKEN=made-up-word\n\
-         exec '{}' 'Where is the report?' --model sonnet --allowedTools Bash\n",
-        client.display()
-    );
-    fs::write(&run, command).unwrap();
 
     // All tabs at once. The last two ask for every link that Claude Code can write.
     let mut scenes = Vec::new();
     for (name, cols, links) in [
-        ("41", 41, None),
-        ("100", 100, None),
-        ("41-links", 41, Some("1")),
-        ("100-links", 100, Some("1")),
+        ("41", 41, ""),
+        ("100", 100, ""),
+        ("41-links", 41, "export FORCE_HYPERLINK=1\n"),
+        ("100-links", 100, "export FORCE_HYPERLINK=1\n"),
     ] {
         let home = root.join(format!("home-{name}"));
         fs::create_dir(&home).unwrap();
@@ -171,20 +162,23 @@ fn long_paths_and_addresses_in_the_rows() {
         let mut state = json!({"hasCompletedOnboarding": true, "theme": "dark", "projects": {}});
         state["projects"][folder.to_str().unwrap()] = json!({"hasTrustDialogAccepted": true});
         fs::write(home.join(".claude.json"), state.to_string()).unwrap();
-        let mut env = vec![
-            json!({"name": "HOME", "value": home}),
-            json!({"name": "ANTHROPIC_BASE_URL", "value": service}),
-            json!({"name": "DISABLE_AUTOUPDATER", "value": "1"}),
-            json!({"name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "value": "1"}),
-        ];
-        if let Some(links) = links {
-            env.push(json!({"name": "FORCE_HYPERLINK", "value": links}));
-        }
+        // The client's variables are set in the tab, as a person does it in their own shell.
+        let run = root.join(format!("run-{name}.sh"));
+        let command = format!(
+            "export HOME='{}'\n\
+             export ANTHROPIC_BASE_URL={service}\n\
+             export CLAUDE_CODE_OAUTH_TOKEN=made-up-word\n\
+             export DISABLE_AUTOUPDATER=1\n\
+             export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\n\
+             {links}exec '{}' 'Where is the report?' --model sonnet --allowedTools Bash\n",
+            home.display(),
+            client.display()
+        );
+        fs::write(&run, command).unwrap();
         let raw = root.join(format!("{name}.raw"));
         let args = json!({
             "cwd": {"kind": "project", "project_id": project},
             "size": {"cols": cols, "rows": 40},
-            "env": env,
             "shell": {"program": "/usr/bin/script", "args": ["--quiet", "--flush", "--log-out", raw,
                 "--command", format!("bash '{}'", run.display())]},
         });
