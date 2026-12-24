@@ -997,6 +997,18 @@ fn ids(messages: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// The core records what an answer brought once it is written, so the reader is ahead of it. A stop
+/// of the agent before that leaves the notice unread.
+async fn until_acked(core: &Core, notice: &str) {
+    let read = "SELECT state FROM messages WHERE id = ?1";
+    until("the delivery", || {
+        let db = core.db();
+        let state: String = db.query_row(read, [notice], |row| row.get(0)).unwrap();
+        state == "acked"
+    })
+    .await;
+}
+
 /// F20, a notice that the lead read in its own turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fresh_session_gets_a_notice_read_just_before_its_start_again_and_only_once() {
@@ -1025,8 +1037,13 @@ async fn a_fresh_session_gets_a_notice_read_just_before_its_start_again_and_only
         }
         let agent = agent.comes_back(&core, &mut team, session).await;
         let read = agent.leads(&core, &team).await.inbox().await;
-        let expected = if again { vec![notice] } else { Vec::new() };
+        let expected = if again {
+            vec![notice.clone()]
+        } else {
+            Vec::new()
+        };
         assert_eq!(ids(&read), expected, "{key}");
+        until_acked(&core, &notice).await;
 
         let agent = agent.comes_back(&core, &mut team, "new").await;
         let read = agent.leads(&core, &team).await.inbox().await;
@@ -1085,7 +1102,11 @@ async fn a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed() {
         }
         let agent = agent.comes_back(&core, &mut team, "resume").await;
         let mut lead = agent.leads(&core, &team).await;
-        let expected = if whole { Vec::new() } else { vec![notice] };
+        let expected = if whole {
+            Vec::new()
+        } else {
+            vec![notice.clone()]
+        };
         assert_eq!(ids(&lead.inbox().await), expected, "{key}");
         assert!(
             lead.inbox().await.is_empty(),
@@ -1095,6 +1116,7 @@ async fn a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed() {
         let agent = agent.comes_back(&core, &mut team, "new").await;
         let read = agent.leads(&core, &team).await.inbox().await;
         assert_eq!(ids(&read), expected, "{key}: a fresh session");
+        until_acked(&core, &notice).await;
         let agent = agent.comes_back(&core, &mut team, "new").await;
         let read = agent.leads(&core, &team).await.inbox().await;
         assert!(read.is_empty(), "{key}: twice is enough, {read:?}");
