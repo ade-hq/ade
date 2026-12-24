@@ -701,6 +701,8 @@ export const en = {
     unusable: {
       home_missing:
         "The account's folder is missing: it was deleted, moved or is not a folder",
+      own_home:
+        "adehq does not start roles in your own OpenCode folder. Add a separate OpenCode account for them: Settings → Accounts.",
       client_not_installed: "This account's client is not installed",
       signed_out: "The account is signed out",
       expired: "The account's sign-in has expired",
@@ -6124,6 +6126,7 @@ export const en = {
       },
       reasons: {
         home_missing: "its folder is missing",
+        own_home: "it is your own OpenCode folder",
         signed_out: "it is signed out",
         expired: "its sign-in expired",
         client_not_installed: "the client is not installed",

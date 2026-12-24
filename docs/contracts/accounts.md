@@ -156,6 +156,8 @@ Candidates, per client, from three sources in this order:
 2. the value of the client's home variable in the owner's base environment, when it is set and differs;
 3. homes the scan below finds.
 
+OpenCode 2 has no candidates: the person's own home cannot be registered (2.3), and the scan has no sign for a home of it.
+
 A candidate carries `found_by` (`client_default`, `environment` or `scan`), `exists`, the registered `account_id` if any, and `generator` evidence (2.5). A home found by two sources is listed once, under the earlier one.
 
 The owner has sign-ins in other folders (another agent manager's per-account profiles, a hand-made `~/.claude-work`), and asking them to type a path or sign in again would be wrong when a sign-in already sits on the disk. So `account.detect` also runs a bounded, generic scan for homes that hold a sign-in. The scan knows no other tool's folder layout; it asks only what each client's own home looks like:
@@ -200,8 +202,9 @@ What the screen does with candidates:
 1. `Paths::canonicalize` and `Paths::file_id` succeed and the path is a directory (`path_not_found`, `home_not_a_directory`, the path codes of core-ipc 4.1).
 2. No live account has this canonical home for this client (`already_exists`); a removed one is restored. A live account of another client on the same canonical home gives `home_taken`: two clients never share a home folder.
 3. Antigravity: no other live Antigravity account (`single_account_client`), and the home must be the default home of 1.2, since no variable can point the client elsewhere.
-4. `projection: ade` needs `confirm_sole_writer: true` (2.5), else `projection_needs_confirm`. Without `projection` a registered home gets `none`.
-5. Admission and one transaction: the account row (`overage` as given, else `unknown`), the default rule of 1.6, then the sign-in check of 1.5 after commit, which publishes `account.updated`.
+4. OpenCode 2: the home must not be the one the person's own OpenCode uses, by the owner's `XDG_*` variables or their defaults (`invalid_argument`, `reason: "own_home"`). ADE starts OpenCode 2 only with a folder of its own for its settings, sessions, cache and state, so such an account could start nothing. An account that is there with such a home is refused at the start with `account_unusable`, `reason: "own_home"` (6.4), and the screen says the same words for both.
+5. `projection: ade` needs `confirm_sole_writer: true` (2.5), else `projection_needs_confirm`. Without `projection` a registered home gets `none`.
+6. Admission and one transaction: the account row (`overage` as given, else `unknown`), the default rule of 1.6, then the sign-in check of 1.5 after commit, which publishes `account.updated`.
 
 ADE moves, copies, renames and rewrites nothing in a registered home. Registration only records the path. Removing the account later leaves the folder as it was (2.6).
 
@@ -774,7 +777,7 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 | Code | Retryable | Meaning; `details` |
 | --- | --- | --- |
 | `no_account` | no | No rule of 3.1 names an account. `client`. |
-| `account_unusable` | no | The account a rule named cannot start. `account_id`, `reason`: `home_missing`, `signed_out`, `expired`, `client_not_installed`, `runtime_unavailable` (a created Qwen home whose shared runtime directory cannot be made, 3.2), and the gate reasons of 4.4: `ceiling_reached`, `ceiling_unknown`, `share_reached`, `share_unknown`, with `limit_percent` and, when known, `percent`, `window` and `resets_at`. `account_held`, with `until`: the account is on hold ([pick.md](pick.md#policy-holds-and-exceptions-operations)). |
+| `account_unusable` | no | The account a rule named cannot start. `account_id`, `reason`: `home_missing`, `own_home` (the person's own OpenCode 2 folder, 2.3), `signed_out`, `expired`, `client_not_installed`, `runtime_unavailable` (a created Qwen home whose shared runtime directory cannot be made, 3.2), and the gate reasons of 4.4: `ceiling_reached`, `ceiling_unknown`, `share_reached`, `share_unknown`, with `limit_percent` and, when known, `percent`, `window` and `resets_at`. `account_held`, with `until`: the account is on hold ([pick.md](pick.md#policy-holds-and-exceptions-operations)). |
 | `home_not_a_directory` | no | `path`. |
 | `home_taken` | no | A live account of another client has this home (2.3). `account_id`. |
 | `client_not_installed` | no | `client`. |
@@ -786,7 +789,7 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 | `pace_reset_unknown` | yes | `full` pace needs the next weekly reset and none could be read. `account_id`, `why`: `signed_out`, `no_reading`, `no_weekly_window`, `no_reset`. The account stays `slowed`. |
 | `projection_needs_confirm` | no | `projection: ade` on an adopted home without `confirm_sole_writer` (2.5). `account_id` or `path`. |
 
-New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4), `not_a_candidate` (2.2), `same_account` (5.3, the target is the source).
+New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `own_home` (2.3), `auto_move_unavailable` (3.4), `not_a_candidate` (2.2), `same_account` (5.3, the target is the source).
 
 - `subscription_required`: `account.update` sets a ceiling on a non-subscription account (`/args/limit_ceiling_percent`, 3.4), or `account.pace.set` names one (`/args/account_id`).
 - `duplicate_account`: `account.project.set` lists the same account more than once (`/args/allowed/{index}/account_id`, 3.4).

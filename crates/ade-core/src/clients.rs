@@ -157,6 +157,12 @@ impl HomeLayout {
         !matches!(self, Self::Fixed)
     }
 
+    /// Whether an account can be the home that the person's own client uses. ADE starts OpenCode 2
+    /// only with a folder of its own for all four roots, so its account is never the person's.
+    pub(crate) fn shares_owner_home(&self) -> bool {
+        !matches!(self, Self::Xdg(_))
+    }
+
     pub(crate) fn owner_paths(
         &self,
         env: Option<&Environment>,
