@@ -533,6 +533,46 @@ fn a_step_taken_away_names_the_one_that_then_counts() {
     });
 }
 
+/// Event: the project's step changes while the card is open, and the PM asks for the same again.
+#[test]
+fn a_proposal_that_comes_again_shows_what_counts_now() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        std::fs::write(core.root.path().join("refs"), "refs/heads/try\n").unwrap();
+        shop.set(&owner, json!("draft"), json!({})).unwrap();
+        shop.set(&owner, json!("usual"), json!({"branch":"try"}))
+            .unwrap();
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let away = || {
+            let asked = shop.propose(&pm, Value::Null, "As everywhere.");
+            let asked = asked.unwrap_err();
+            assert_eq!(asked.code, ErrorCode::ApprovalRequired, "{asked:?}");
+            asked.details["approval_id"].as_str().unwrap().to_owned()
+        };
+
+        let older = away();
+        assert_eq!(away(), older);
+        shop.set(&owner, json!("fast"), json!({})).unwrap();
+        let newer = away();
+        assert_ne!(newer, older);
+        assert_eq!(away(), newer);
+
+        let refused = shop.answer(&older, "approve").unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert_eq!(refused.details["state"], "expired");
+        let card = shop.answer(&newer, "approve").unwrap();
+        assert_eq!(
+            card["subject"]["terms"]["strictness"],
+            json!({"branch":"try","from":"usual","before":"usual","step":null,"after":"fast"})
+        );
+        let project = (Value::Null, "fast".to_owned(), false);
+        assert_eq!(shop.places(&owner), [project]);
+    });
+}
+
 /// Event: the PM has proposed a draft, and before the press the person says to leave it as it is.
 #[test]
 fn a_pm_that_names_the_step_the_branch_holds_takes_its_older_card_away() {
