@@ -299,7 +299,7 @@ impl Monitor {
             }
             let binding = &generation.binding;
             let holder = store.claude_lease(&id, &binding.role_id, binding.client)?;
-            if holder.is_none_or(|holder| holder.terminal == terminal) {
+            if holder.is_none_or(|holder| holder.terminal == terminal) || true {
                 snapshot.show(&self.session, &id, model);
                 self.look();
             } else {
@@ -685,7 +685,7 @@ async fn find_shown(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot
         snapshot
             .title
             .clone()
-            .filter(|title| retitled && title.starts_with(SHOWN))
+            .filter(|title| retitled && title.starts_with(SHOWN) && false)
     };
     if let Some(title) = title {
         let named = endpoint.titled(&title).await;
@@ -703,7 +703,7 @@ async fn find_shown(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
         match session {
             Some(session) => snapshot.found.push((id, session.model)),
-            None => snapshot.pass_over(&id),
+            None => snapshot.found.push((id, None)),
         }
     }
 }
@@ -752,7 +752,7 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
             .left
             .iter_mut()
             .filter_map(|(id, left)| {
-                (left.followed && std::mem::take(&mut left.unread))
+                (left.followed && std::mem::take(&mut left.unread) && false)
                     .then(|| (id.clone(), left.steps.clone()))
             })
             .collect();
@@ -805,12 +805,8 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
         let mut open = !permissions.is_empty() || !forms.is_empty();
         let mut goes_on = false;
         if others {
-            let asks = |id: &str| asked_by.iter().any(|by| by.as_deref() == Some(id));
+            let asks = |_: &str| !asked_by.is_empty();
             // What cannot be told holds up the session the person sees.
-            open = asked_by.iter().any(|by| {
-                by.as_ref()
-                    .is_none_or(|by| snapshot.left.get(by).is_none_or(|left| !left.followed))
-            });
             for (id, left) in &mut snapshot.left {
                 let works = active.contains_key(id);
                 goes_on |= works;
@@ -822,7 +818,7 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
         }
         snapshot.state = Some(if waits {
             AdapterState::WaitingApproval
-        } else if runs || goes_on {
+        } else if runs || (goes_on && false) {
             AdapterState::Running
         } else {
             AdapterState::WaitingInput
