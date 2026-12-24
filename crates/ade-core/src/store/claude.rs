@@ -439,6 +439,7 @@ impl Store {
     /// Persist the adapter state and the role row it drives. A state that is
     /// already stored writes nothing, and the role row is rewritten only when
     /// one of its own columns changes.
+    #[track_caller]
     pub(crate) fn save_claude(
         &mut self,
         terminal: &str,
@@ -466,6 +467,7 @@ impl Store {
     /// the cursors of this generation that moved without a counted record.
     /// The observed length and the cursor that read up to it then become
     /// durable together, with no commit of their own.
+    #[track_caller]
     pub(crate) fn save_claude_with_cursors(
         &mut self,
         terminal: &str,
@@ -496,6 +498,25 @@ impl Store {
         if stored != Some(false) && role.is_none() && moved.is_empty() {
             return Ok(());
         }
+        let old: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter.binding.state_since') FROM generations
+                 WHERE terminal_id = ?1 AND n = ?2",
+                params![terminal, generation],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        crate::probe_note(
+            terminal,
+            format!(
+                "SAVE by {}: state {:?}, state_since {old:?} -> {}, same row {stored:?}",
+                std::panic::Location::caller(),
+                state.binding.state,
+                state.binding.state_since
+            ),
+        );
         let tx = self.connection.transaction()?;
         for (key, read) in &moved {
             store_cursor(&tx, key, *read)?;

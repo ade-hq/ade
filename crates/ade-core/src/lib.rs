@@ -50,3 +50,25 @@ pub use agents::claude;
 pub use agents::hook_main;
 pub use agents::mcp;
 pub use notifications::Language;
+
+/// Probe only: what happened to a terminal, an account or a core, in order.
+static PROBE_LOG: std::sync::Mutex<Vec<(std::time::Instant, String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn probe_note(tag: &str, text: String) {
+    let mut log = PROBE_LOG.lock().unwrap_or_else(|one| one.into_inner());
+    log.push((std::time::Instant::now(), tag.to_owned(), text));
+}
+
+#[cfg(test)]
+pub(crate) fn probe_lines(tags: &[&str], back: std::time::Duration) -> Vec<String> {
+    let now = std::time::Instant::now();
+    let log = PROBE_LOG.lock().unwrap_or_else(|one| one.into_inner());
+    log.iter()
+        .filter(|(at, tag, _)| tags.contains(&tag.as_str()) && now.duration_since(*at) < back)
+        .map(|(at, tag, text)| {
+            let ago = now.duration_since(*at).as_micros();
+            format!("-{ago} us {} {text}", &tag[tag.len().saturating_sub(6)..])
+        })
+        .collect()
+}

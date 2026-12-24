@@ -146,6 +146,10 @@ impl Commands {
 /// `has_room_after` for a tab that has had several generations.
 async fn has_room(core: &Core, pair: &Pair, role: &Role, reset: i64) {
     let stood = traced(core, STANDS);
+    crate::probe_note(
+        role.terminal["id"].as_str().unwrap(),
+        "HELPER writes".into(),
+    );
     let moved = core
         .db()
         .execute(
@@ -160,9 +164,13 @@ async fn has_room(core: &Core, pair: &Pair, role: &Role, reset: i64) {
         )
         .unwrap();
     assert_eq!(moved, 1);
+    crate::probe_note(
+        role.terminal["id"].as_str().unwrap(),
+        "HELPER moved state_since".into(),
+    );
     five_hour(core, &pair.first, (100, reset), now() - 110 * MINUTE);
     two_looks(core).await;
-    assert_eq!(awaited(core, role), Some((reset, false)));
+    expect_awaited(core, pair, role, Some((reset, false)));
     room(core, pair, MINUTE + 1000);
     wait("the second look", || {
         (traced(core, STANDS) > stood).then_some(())

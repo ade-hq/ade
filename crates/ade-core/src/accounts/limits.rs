@@ -287,6 +287,7 @@ impl Service {
             let result = self.probe_sign_in(row, None, false)?;
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
+        crate::probe_note(id, format!("asks the vendor, beside {beside}"));
         let timeout = self.accounts.vendor_timeout;
         let idle_claude = source == LimitSource::ClaudeUsageCommand;
         let mut credits = None;
@@ -367,6 +368,14 @@ impl Service {
                 || current.account.limits != row.account.limits
                 || beside && failure.is_some()
                 || !beside && store.has_live_claude_account(id).map_err(store_error)?);
+        crate::probe_note(
+            id,
+            format!(
+                "vendor answered: windows {windows:?}, failed {}, stored {}",
+                failure.is_some(),
+                same_home && !superseded
+            ),
+        );
         if same_home && !superseded {
             let changed = if let Some(why) = failure {
                 store.save_claude_limit_failure(&mut current, why, at)

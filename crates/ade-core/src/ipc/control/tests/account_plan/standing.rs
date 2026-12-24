@@ -152,6 +152,10 @@ impl Role {
 fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {
     let db = core.db();
     for role in roles {
+        crate::probe_note(
+            role.terminal["id"].as_str().unwrap(),
+            "HELPER writes".into(),
+        );
         let moved = db
             .execute(
                 "UPDATE generations
@@ -164,6 +168,10 @@ fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {
             )
             .unwrap();
         assert_eq!(moved, 1);
+        crate::probe_note(
+            role.terminal["id"].as_str().unwrap(),
+            "HELPER moved state_since".into(),
+        );
     }
     five_hour(core, &pair.first, (100, reset), now() - 110 * MINUTE);
 }
@@ -172,6 +180,10 @@ fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {
 /// and would ask again only a minute later.
 fn five_hour(core: &Core, account: &Account, (used, reset): (u8, i64), read_at: i64) {
     account.reading_at(core, used, reset, read_at);
+    crate::probe_note(
+        &account.id,
+        format!("HELPER wrote the reading {used}%, reset {reset}"),
+    );
 }
 
 fn stored(core: &Core, account: &Account) -> Value {
@@ -203,6 +215,81 @@ async fn two_looks(core: &Core) {
         (service.pty.limit_looks() >= seen + 2).then_some(())
     })
     .await;
+}
+
+/// Probe only: says everything that is known when the check fails.
+fn expect_awaited(core: &Core, pair: &Pair, role: &Role, want: Option<(i64, bool)>) {
+    let got = awaited(core, role);
+    if got == want {
+        return;
+    }
+    let service = core.service();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let core_tag = service.pty.probe_tag();
+    let tags = [core_tag.as_str(), terminal, pair.first.id.as_str()];
+    let lines = crate::probe_lines(&tags, Duration::from_secs(4));
+    println!("DIAG got {got:?}, want {want:?}");
+    println!(
+        "DIAG stored state_since {}",
+        adapter(core, &role.terminal).unwrap()["binding"]
+    );
+    println!("DIAG stored reading {}", stored(core, &pair.first));
+    for line in lines {
+        println!("DIAG {line}");
+    }
+    let trace = core.trace.0.lock().unwrap();
+    for event in trace.iter().rev().take(40).rev() {
+        println!("DIAG trace {:?} {:?}", event.at, event.stage);
+    }
+    drop(trace);
+    std::thread::sleep(Duration::from_secs(1));
+    println!("DIAG a second later {:?}", awaited(core, role));
+    panic!("probe: got {got:?}, want {want:?}");
+}
+
+/// Probe only: two whole looks between the two writes of `two_hours_ago`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_held_gap() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    let reset = now() - 30 * MINUTE;
+    let since = timestamp(now() - 120 * MINUTE);
+    let moved = core.db().execute(
+        "UPDATE generations SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
+         WHERE terminal_id = ?1",
+        params![role.terminal["id"].as_str(), since],
+    );
+    assert_eq!(moved.unwrap(), 1);
+    two_looks(&core).await;
+    println!("HELD gap: inside {:?}", awaited(&core, &role));
+    five_hour(&core, &pair.first, (100, reset), now() - 110 * MINUTE);
+    two_looks(&core).await;
+    println!(
+        "HELD gap: after both {:?}, want {reset}",
+        awaited(&core, &role)
+    );
+}
+
+/// Probe only: the core saves what it had read of the generation before the helper wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_held_save() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    let reset = now() - 30 * MINUTE;
+    let id = role.terminal["id"].as_str().unwrap();
+    let read = {
+        let store = store(&core);
+        let store = store.lock().unwrap();
+        store.claude_generation(id, 1).unwrap().unwrap()
+    };
+    two_hours_ago(&core, &pair, &[&role], reset);
+    {
+        let store = store(&core);
+        let mut store = store.lock().unwrap();
+        store.save_claude(id, &read).unwrap();
+    }
+    two_looks(&core).await;
+    println!("HELD save: {:?}, want {reset}", awaited(&core, &role));
 }
 
 /// The reset the core waits for with this role, and whether the role stands after it.
@@ -475,7 +562,7 @@ async fn has_room_after(core: &Core, pair: &Pair, role: &Role, reset: i64) {
     let stood = traced(core, STANDS);
     two_hours_ago(core, pair, &[role], reset);
     two_looks(core).await;
-    assert_eq!(awaited(core, role), Some((reset, false)));
+    expect_awaited(core, pair, role, Some((reset, false)));
     let after = (2, now() + 300 * MINUTE);
     five_hour(core, &pair.first, after, now() - MINUTE - 1000);
     wait("the second look", || {
