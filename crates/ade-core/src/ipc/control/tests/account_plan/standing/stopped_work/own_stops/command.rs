@@ -54,6 +54,24 @@ async fn shown(owner: &mut Client, terminal: &Value) -> Value {
     tab.unwrap()["gate_waits_until"].clone()
 }
 
+/// From now on this case hears what the person is told, in English.
+fn hear_notices(core: &Core) {
+    let service = core.service();
+    let state = &service.platform.paths.dirs().state;
+    fs::write(state.join("ui-settings.json"), r#"{"language":"en"}"#).unwrap();
+    service.notifications.test_capture(&service);
+}
+
+/// What the person reads about the stop.
+async fn stop_notice(core: &Core) -> String {
+    let service = core.service();
+    let stop = || {
+        let mut shown = service.notifications.test_shown().into_iter();
+        shown.find(|text| text.starts_with("Stopped"))
+    };
+    wait("the person's notice", stop).await
+}
+
 /// Event: a worker has pushed and waits for its checks in the background, and a minute later its
 /// account reaches the ceiling, or the project its share.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -64,6 +82,7 @@ async fn a_reached_bound_waits_for_a_command_and_stops_after_the_turn_that_reads
         let pair = Pair::claude(&core, &mut owner, false).await;
         let mut worker = beside_a_command(&core, &mut owner, &pair).await;
         let terminal = worker.terminal.clone();
+        hear_notices(&core);
         if share.is_some() {
             nowhere_to_go(&core, &pair, false, share);
         } else {
@@ -95,16 +114,19 @@ async fn a_reached_bound_waits_for_a_command_and_stops_after_the_turn_that_reads
         worker.reports("Stop", nothing_left).await;
         let _worker = worker.stands(&core).await;
         stopped(&core, &terminal).await;
+        let told = stop_notice(&core).await;
+        assert!(!told.contains("command"), "nothing was cut: {told}");
     }
 }
 
-/// Event: the command is a development server and never ends.
+/// Event: the command is a development server and never ends. The person reads that it was cut.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ceiling_stops_an_agent_whose_command_has_run_for_an_hour() {
     let core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = beside_a_command(&core, &mut owner, &pair).await;
+    hear_notices(&core);
     ceiling(&core, &pair.first, 50);
     pair.first.reading(&core, 60, now() + 60 * MINUTE);
     check_gates(&core, &pair.project);
@@ -112,6 +134,10 @@ async fn a_ceiling_stops_an_agent_whose_command_has_run_for_an_hour() {
     an_hour_later(&core, &worker.terminal);
     check_gates(&core, &pair.project);
     stopped(&core, &worker.terminal).await;
+    let told = stop_notice(&core).await;
+    let cut = "Stopped at the end of its turn: first reached its 50% ceiling. \
+               Its background command had not finished and was ended. ";
+    assert!(told.starts_with(cut), "{told}");
 }
 
 /// The turn after the command is one above the bound, so nothing waits for it where it can cost
