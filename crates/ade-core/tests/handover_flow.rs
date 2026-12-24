@@ -43,7 +43,14 @@ impl Shells for ShellPath {
     }
 
     fn resolve_program(&self, name: &OsStr, env: &Environment) -> Result<PathBuf, PlatformError> {
-        self.inner.resolve_program(name, env)
+        let found = self.inner.resolve_program(name, env)?;
+        if self.bin.join("real-path").exists() && !found.is_file() {
+            return Err(PlatformError::NotFound {
+                what: "program",
+                detail: String::new(),
+            });
+        }
+        Ok(found)
     }
 
     fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
@@ -2523,4 +2530,92 @@ fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
     assert_eq!(error.code, "interrupted");
     assert_eq!(error.details["move_id"], moving.move_id);
     assert!(error.details.get("outcome").is_none());
+}
+
+/// Every state of the tab in four seconds, and what the stand saw started.
+fn probe_seen(fixture: &mut Fixture) -> String {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut seen: Vec<String> = Vec::new();
+    while Instant::now() < deadline {
+        let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+        let tab = &tabs["result"]["terminals"][0];
+        let now = format!("generation {} {}", tab["generation"], tab["state"]);
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let started: Vec<_> = fixture
+        .launch
+        .try_iter()
+        .map(|launch| format!("{} {}", launch.client, launch.generation))
+        .collect();
+    format!("tab: {seen:?}; started: {started:?}")
+}
+
+fn probe_presses(name: &str, cause: &str, prepare: impl Fn(&Fixture)) {
+    let mut lines = Vec::new();
+    for pack in [false, true] {
+        let mut fixture = Fixture::new();
+        let (source, _launch, _) = outgoing_fixture(&mut fixture);
+        let codex = fixture.account("codex");
+        fixture.cannot_start(&codex, cause);
+        prepare(&fixture);
+        let asked = fixture.read(
+            "account.resolve",
+            json!({"client": "codex", "account_id": codex, "project_id": fixture.project}),
+        );
+        let mut press = json!({
+            "role_id": source["role"]["id"], "expect_generation": 1, "session": "new",
+            "client": "codex", "account_id": codex
+        });
+        if pack {
+            press["handover"] = json!({"confirm": true, "note": "skip"});
+        }
+        let answer = fixture.write("agent.relaunch", press);
+        let seen = probe_seen(&mut fixture);
+        let handover = fixture.role()["handover"].clone();
+        lines.push(format!(
+            "PROBE {name} pack={pack}\n  resolve: ok={} error={}\n  answer: ok={} error={}\n  {seen}\n  handover: phase={} error={}",
+            asked["ok"], asked["error"], answer["ok"], answer["error"],
+            handover["phase"], handover["error"],
+        ));
+    }
+    panic!("{}", lines.join("\n"));
+}
+
+#[test]
+fn probe_1_file_removed_as_the_case_does() {
+    probe_presses(
+        "file removed, stand as today",
+        "client_not_installed",
+        |_| {},
+    );
+}
+
+#[test]
+fn probe_2_program_not_on_path() {
+    probe_presses("program not on PATH", "client_not_installed", |fixture| {
+        fs::write(fixture.bin.join("real-path"), b"").unwrap();
+    });
+}
+
+#[test]
+fn probe_3_program_only_in_the_vendors_folder() {
+    probe_presses(
+        "program only in ~/.local/bin",
+        "client_not_installed",
+        |fixture| {
+            fs::write(fixture.bin.join("real-path"), b"").unwrap();
+            let bin = fixture.root.ancestors().nth(2).unwrap().join(".local/bin");
+            fs::create_dir_all(&bin).unwrap();
+            fs::write(bin.join("codex"), b"").unwrap();
+            fake::set_unix_mode(&bin.join("codex"), 0o755);
+        },
+    );
+}
+
+#[test]
+fn probe_4_ceiling_reached() {
+    probe_presses("ceiling reached", "ceiling_reached", |_| {});
 }
