@@ -637,7 +637,7 @@ Step 2 falls away when the PM is the dispatcher or the one who asks, or when the
 
 What ends it:
 
-- An answer, from whichever step it comes. The first one counts: it goes to the one who asked, and the task's dispatcher gets `answered` with the answer when somebody else gave it, so that it does not decide the same thing differently. The PM and the owner may reply to a question that was raised to them although it was not addressed to them. An answer goes to the one who asked: another recipient is refused (`invalid_argument`, `/args/to`). Event: a PM answers without `--to`, and the answer goes to its own dispatcher instead of the worker.
+- An answer, from whichever step it comes. The first one counts: it goes to the one who asked, and the task's dispatcher gets `answered` with the answer when somebody else gave it, so that it does not decide the same thing differently. The PM and the owner may reply to a question that was raised to them although it was not addressed to them. An answer goes to the one who asked: another recipient is refused (`invalid_argument`, `/args/to`), except for a question that the owner asked, since only a PM may write to the owner (3.1). Event: a PM answers without `--to`, and the answer goes to its own dispatcher instead of the worker.
 - A reply of another kind (`ade mail send --reply <id> --no-answer`) from someone who was asked: somebody is on it. The time of the present step starts again.
 - The end of the asker's assignment.
 - For an unread event, its delivery in a turn, or after an idle wait took it the `Stop` of a turn that began later, or the role's `mail.ack` (3.2 rule 3).
