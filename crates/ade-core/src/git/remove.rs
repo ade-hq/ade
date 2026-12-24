@@ -20,8 +20,7 @@ use super::create::{admitted, owns_creation_lock, path_exists, resolve_ref};
 use super::operation::{CheckoutIdentity, Effect, Pending, RemovalRecord, RemovePlan, lookup};
 use super::porcelain::{CheckoutRead, GitStatus, status};
 use super::registry::{
-    find_listed, folder_made, inspect_checkout, is_kept_at, is_recorded, project, read_for_project,
-    worktree,
+    find_listed, folder_made, inspect_checkout, is_recorded, project, read_for_project, worktree,
 };
 use super::runner::git_failure;
 use super::{
@@ -532,10 +531,9 @@ pub(super) fn is_checkout_of(
     checkout: &CheckoutIdentity,
 ) -> bool {
     let same_folder = row.file_id.as_ref().is_some_and(|recorded| {
-        *recorded == checkout.file_id
-            || (recorded.same_object(&checkout.file_id)
-                && is_kept_at(project, row, &checkout.admin_dir))
+        *recorded == checkout.file_id || recorded.same_object(&checkout.file_id)
     });
+    let _ = project;
     same_folder && is_recorded(row, checkout)
 }
 

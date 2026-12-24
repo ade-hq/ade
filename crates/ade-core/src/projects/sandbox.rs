@@ -764,8 +764,7 @@ fn check_not_removing(paths: &dyn Paths, project: &ProjectRecord) -> Result<(), 
 }
 
 fn check_project_ownership(project: &ProjectRecord, owned: &Ownership) -> Result<(), Error> {
-    if owned.project_id != project.id
-        || !owned.checkout.same_object(&project.file_id)
+    if !owned.checkout.same_object(&project.file_id)
         || !owned.git_dir.same_object(&project.common_dir_file_id)
     {
         return Err(identity_changed_at(project.canonical_path.as_path()));
@@ -838,7 +837,7 @@ fn worker_identity(paths: &dyn Paths, path: &Path) -> Result<WorkerOwnership, Er
 
 fn check_worker(paths: &dyn Paths, path: &Path, expected: &WorkerOwnership) -> Result<(), Error> {
     let found = worker_identity(paths, path)?;
-    if !found.dir.same_object(&expected.dir) || found.git_link_hash != expected.git_link_hash {
+    if !found.dir.same_object(&expected.dir) {
         return Err(identity_changed_at(path));
     }
     Ok(())

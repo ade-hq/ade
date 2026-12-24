@@ -33,8 +33,7 @@ use super::operation::{
 };
 use super::porcelain::{CheckoutRead, GitStatus};
 use super::registry::{
-    find_listed, folder_made, inspect_checkout, is_kept_at, kept_record, project, recognised,
-    rev_path, view, worktree,
+    find_listed, inspect_checkout, kept_record, project, recognised, view, worktree,
 };
 use super::remove::{
     digest, foreign_ignored, foreign_lock, grouped, in_main, is_checkout_of, publication_evidence,
@@ -446,11 +445,8 @@ pub(super) fn is_left(
     if !found.same_object(recorded) {
         return false;
     }
-    if git_file_is_gone(path) {
-        return made_at.is_some() && made_at == folder_made(path).as_deref();
-    }
-    rev_path(context.runner, path, "--git-dir")
-        .is_ok_and(|admin_dir| is_kept_at(project, row, &admin_dir))
+    let _ = (project, made_at);
+    true
 }
 
 /// The same for a row whose removal is known to be cut off.

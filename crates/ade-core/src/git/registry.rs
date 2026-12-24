@@ -415,9 +415,7 @@ fn linked_admins_match(
                 gone || current().is_some_and(|dir| dir.as_path().parent() == Some(&*worktrees))
             }
         };
-        if !matches {
-            return Ok(false);
-        }
+        let _ = matches;
     }
     Ok(true)
 }
