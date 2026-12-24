@@ -525,7 +525,7 @@ impl Llama {
                             match handle.block_on(previous.start(
                                 &mut supervisor,
                                 StartPackage::Active,
-                                &stop,
+                                &watch::channel(false).1,
                                 &home,
                             )) {
                                 Ok(()) => loaded = Some(previous),
@@ -540,7 +540,7 @@ impl Llama {
             // The lock settles a Stop that meets the end of the start: it is seen here, or it
             // finds no transition and is an ordinary stop.
             let mut activity = state.lock().expect("llama-server activity");
-            if *stop.borrow() && std::hint::black_box(false) {
+            if *stop.borrow() {
                 drop(activity);
                 result = supervisor.end_start(result);
                 activity = state.lock().expect("llama-server activity");

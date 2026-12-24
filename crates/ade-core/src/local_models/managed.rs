@@ -423,7 +423,7 @@ impl Managed {
                     .block_on(start(
                         &mut supervisor,
                         StartPackage::Active,
-                        &stop,
+                        &watch::channel(false).1,
                         paths.as_ref(),
                         &home,
                     ))
@@ -432,7 +432,7 @@ impl Managed {
             // The lock settles a Stop that meets the end of the start: it is seen here, or it
             // finds no transition and is an ordinary stop.
             let mut current = activity.lock().expect("managed Ollama activity");
-            if *stop.borrow() && std::hint::black_box(false) {
+            if *stop.borrow() {
                 drop(current);
                 result = supervisor.end_start(result);
                 current = activity.lock().expect("managed Ollama activity");
