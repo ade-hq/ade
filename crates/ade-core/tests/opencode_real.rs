@@ -311,6 +311,15 @@ fn resume_args(role: &Value, generation: &Value, prompt: &str, more: Value) -> V
     with(args, more)
 }
 
+/// Sets the permission of new roles and puts it on the roles that exist, as the window does.
+/// Returns how many roles it changed, left alone and passed over.
+fn give_every_role(link: &mut Link, permission: &str) -> Value {
+    let setting = json!({"id": "new_roles_permission", "value": permission});
+    link.call("settings.set", setting, None);
+    let applied = json!({"permission": permission});
+    link.call("role.apply_permission_default", applied, None)
+}
+
 fn stop_args(role: &Value, generation: &Value) -> Value {
     json!({"role_id": role, "expect_generation": generation})
 }
@@ -902,6 +911,22 @@ impl Bench {
             .unwrap_or_else(|| panic!("a loopback server in {line:?}"))
     }
 
+    /// The command line of the tab's client.
+    fn arguments(&mut self, project: &Project) -> Vec<String> {
+        let pid = self.tab(project)["process"]["pid"].as_u64().unwrap();
+        let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+        String::from_utf8(line)
+            .unwrap()
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The settings file ADE wrote for the tab's client, as its text.
+    fn settings_file(&mut self, project: &Project) -> String {
+        fs::read_to_string(self.environment(project, "OPENCODE_CONFIG")).unwrap()
+    }
+
     /// What the tab's client has in its environment under this name.
     fn environment(&mut self, project: &Project, name: &str) -> String {
         let pid = self.tab(project)["process"]["pid"].as_u64().unwrap();
@@ -1207,6 +1232,12 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
 
     let project = Project::make(&mut link, &root, "one");
     link.read("role.list", json!({"project_id": project.id}));
+    for permission in ["full", "default"] {
+        assert_eq!(
+            give_every_role(&mut link, permission),
+            json!({"changed": 0, "unchanged": 0, "unsupported": 0})
+        );
+    }
     link.read("agent.usage", usage_args(&project.id));
     let shell = json!({"program": "/bin/sh", "args": ["-c", "echo ready to read; exec cat"]});
     link.write(
@@ -1451,6 +1482,58 @@ fn full_access_answers_on_a_start_and_on_a_resume_and_a_launch_without_it_asks()
     let request = bench.requests("CHARLIE").pop().unwrap();
     let result = request["messages"].as_array().unwrap().last().unwrap();
     assert!(result.to_string().contains("COLOUR=green"), "{result}");
+}
+
+/// The person puts the permission of new roles on a role that exists. The running client goes on
+/// as it was started, the next one has the permission, and the one after it was taken back asks.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn the_permission_put_on_every_role_counts_from_its_next_start_and_so_does_taking_it_back() {
+    let env = json!({"path": ".env"});
+    let mut bench = Bench::start(vec![
+        says("ALPHA", "the first answer", FEW),
+        calls("BRAVO", "read", env.clone(), FEW),
+        says("BRAVO", "read without a question", FEW),
+        calls("CHARLIE", "read", env, FEW),
+        says("CHARLIE", "read with a yes", FEW),
+    ]);
+    let project = bench.project("one");
+    bench.launch(&project, "ALPHA begin", json!({}));
+    bench.finished(&project, "ALPHA", 1);
+    let answers_itself = |arguments: &[String]| arguments.iter().any(|one| one == "--auto");
+    let first = bench.arguments(&project);
+    assert!(!answers_itself(&first), "{first:?}");
+
+    for (permission, prompt) in [("full", "BRAVO"), ("default", "CHARLIE")] {
+        let running = bench.arguments(&project);
+        assert_eq!(
+            give_every_role(&mut bench.link, permission),
+            json!({"changed": 1, "unchanged": 0, "unsupported": 0})
+        );
+        assert_eq!(bench.arguments(&project), running, "{permission}");
+        bench.stop(&project);
+
+        // The request names no permission: the launch takes the one of the role.
+        bench.resume(&project, &format!("{prompt} read the settings"), json!({}));
+        if permission == "full" {
+            bench.finishes_unasked(&project, prompt);
+        } else {
+            bench.waits_for_the_person(&project, prompt);
+            bench.confirms(&project);
+            bench.finished(&project, prompt, 2);
+        }
+        let started = bench.arguments(&project);
+        assert_eq!(
+            answers_itself(&started),
+            permission == "full",
+            "{started:?}"
+        );
+        // It is an argument of one start and stands in no file that a later one could read.
+        let file = bench.settings_file(&project);
+        assert!(!file.contains("permission"), "{permission}: {file}");
+        let content = bench.content(&project).to_string();
+        assert!(!content.contains("permission"), "{permission}: {content}");
+    }
 }
 
 #[test]

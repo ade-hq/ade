@@ -278,8 +278,8 @@ fn relaunchable(
     Ok((role, row, Some(binding)))
 }
 
-/// A client without the `role_profile` capability (OpenCode today) takes no profile, so a request
-/// that sets one for it is refused. A clear is not (control.md 4.1).
+/// A client without the `role_profile` capability takes no profile, so a request that sets one for
+/// it is refused. A clear is not (control.md 4.1). Every client of today has it.
 pub(super) fn refuse_profile_client(
     profile: Option<RoleProfileInput>,
     client: AccountClient,
@@ -289,7 +289,7 @@ pub(super) fn refuse_profile_client(
     {
         return Err(error(
             ErrorCode::Unsupported,
-            "The answer language and full access are not available for OpenCode yet",
+            "The answer language and full access are not available for this client",
             false,
             json!({"what": "role_profile_client", "client": client}),
         ));

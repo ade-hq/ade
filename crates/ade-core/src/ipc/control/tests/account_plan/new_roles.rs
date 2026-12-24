@@ -298,7 +298,7 @@ async fn an_existing_role_changes_only_when_the_owner_applies_the_setting() {
     let applied = owner.req(APPLY, json!({"permission":"full"})).await;
     assert_eq!(
         ok(&applied),
-        &json!({"changed":2,"unchanged":1,"unsupported":2})
+        &json!({"changed":3,"unchanged":2,"unsupported":0})
     );
     assert_no_launch(&core);
     let saved = role(&mut owner, &pair, "spoken").await;
@@ -308,7 +308,8 @@ async fn an_existing_role_changes_only_when_the_owner_applies_the_setting() {
     );
     let carried = role(&mut owner, &pair, "carried").await;
     assert_eq!(row(&core, &carried), Some((None, "full".into())));
-    assert_eq!(row(&core, &role(&mut owner, &pair, "open").await), None);
+    let open = role(&mut owner, &pair, "open").await;
+    assert_eq!(row(&core, &open), Some((None, "full".into())));
 
     // The running agent goes on as launched; its next launch takes the saved value.
     let tabs = owner
@@ -329,19 +330,20 @@ async fn an_existing_role_changes_only_when_the_owner_applies_the_setting() {
     assert!(full_access(&launch), "{:?}", launch.args);
     assert_eq!(language(&launch), "Russian");
 
-    // Lowering is the same action, and the OpenCode role keeps the value it carries.
+    // Lowering is the same action, for the roles on OpenCode too.
     choose(&mut owner, "default").await;
     let still = role(&mut owner, &pair, "plain").await;
     assert_eq!(still["profile"]["permission"], "full");
     let lowered = owner.req(APPLY, json!({"permission":"default"})).await;
     assert_eq!(
         ok(&lowered),
-        &json!({"changed":3,"unchanged":0,"unsupported":2})
+        &json!({"changed":5,"unchanged":0,"unsupported":0})
     );
     assert_eq!(row(&core, &still), None);
     assert_eq!(
         row(&core, &role(&mut owner, &pair, "spoken").await),
         Some((Some("ru".into()), "default".into()))
     );
-    assert_eq!(row(&core, &carried), Some((None, "full".into())));
+    assert_eq!(row(&core, &carried), None);
+    assert_eq!(row(&core, &open), None);
 }

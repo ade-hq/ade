@@ -398,10 +398,10 @@ async fn only_the_owner_brings_or_saves_a_permission() {
     assert_eq!((count("roles"), count("role_profiles")), (3, 1));
 }
 
-/// Nothing passes full access to OpenCode yet: it is refused before anything stops, taking it back
-/// is accepted, and a role that already has it keeps it.
+/// A restart on OpenCode that is refused comes before anything stops and takes nothing from the role,
+/// and a role that is on OpenCode takes full access like any other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn full_access_for_opencode_is_refused_before_the_stop() {
+async fn a_refused_restart_on_opencode_stops_nothing_and_keeps_full_access() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     pack_git(&core, true);
     let mut owner = core.owner().await;
@@ -411,15 +411,16 @@ async fn full_access_for_opencode_is_refused_before_the_stop() {
     let role = &started["role"]["id"];
 
     let again = json!({"role_id":role,"expect_generation":1,"session":"new",
-        "client":"open_code2","profile":{"permission":"full"}});
+        "client":"open_code2","profile":{"permission":"default"}});
     let refused = owner
         .mutation("agent.relaunch", again, Uuid::now_v7())
         .await;
     assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
-    let unavailable = json!({"what":"role_profile_client","client":"open_code2"});
-    assert_eq!(refused["error"]["details"], unavailable, "{refused}");
+    let reason = &refused["error"]["details"]["reason"];
+    assert_eq!(reason, "qualification_pending", "{refused}");
     assert_no_launch(&core);
     assert!(terminal_generation(&core, &started["terminal"], 1).is_some());
+    assert_eq!(profile(&mut owner, &pair).await, full());
 
     core.db()
         .execute(
@@ -427,9 +428,8 @@ async fn full_access_for_opencode_is_refused_before_the_stop() {
             [role.as_str()],
         )
         .unwrap();
-    let refused = set(&mut owner, role, json!({"permission":"full"})).await;
-    assert_eq!(refused["error"]["details"], unavailable, "{refused}");
-    assert_eq!(profile(&mut owner, &pair).await, full());
     ok(&set(&mut owner, role, json!({"permission":"default"})).await);
     assert_eq!(profile(&mut owner, &pair).await, Value::Null);
+    ok(&set(&mut owner, role, json!({"permission":"full"})).await);
+    assert_eq!(profile(&mut owner, &pair).await, full());
 }

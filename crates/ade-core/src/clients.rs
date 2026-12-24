@@ -458,7 +458,7 @@ const OPENCODE_2: ClientDefinition = ClientDefinition {
         limit_probe: Some(LimitSource::OpenCode2Console),
         effort_options: &[],
         sandbox_replay: false,
-        role_profile: false,
+        role_profile: true,
     },
 };
 

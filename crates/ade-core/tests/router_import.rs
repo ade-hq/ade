@@ -590,7 +590,7 @@ fn a_word_the_import_does_not_know_shows_the_language_the_role_keeps() {
 }
 
 #[test]
-fn an_opencode_role_shows_the_language_it_keeps_and_gets_none() {
+fn an_opencode_role_keeps_its_language_or_takes_the_one_of_the_file() {
     let mut fixture = Fixture::new();
     let home = fixture._root.path().join("opencode-home");
     fs::create_dir(&home).unwrap();
@@ -635,17 +635,20 @@ fn an_opencode_role_shows_the_language_it_keeps_and_gets_none() {
     }
     let plan = fixture.preview(choices);
     assert_eq!(plan["ready"], true, "{plan}");
-    let unavailable = |kept: Value| json!({"status":"client_unavailable","answer_language":kept});
-    assert_eq!(plan["roles"][0]["language"], unavailable(json!("ru")));
-    assert_eq!(plan["roles"][1]["language"], unavailable(json!(null)));
+    let shown = |status: &str, language: &str| json!({"status":status,"answer_language":language});
+    assert_eq!(plan["roles"][0]["language"], shown("kept", "ru"));
+    assert_eq!(plan["roles"][1]["language"], shown("copied", "en"));
     let reply = fixture.confirm(&plan);
     assert_eq!(reply["ok"], true, "{reply}");
-    assert!(reply["result"].get("languages").is_none(), "{reply}");
-    assert_eq!(
-        fixture.role("pm")["profile"],
-        json!({"answer_language":"ru"})
-    );
-    assert!(fixture.role("lead").get("profile").is_none());
+    let copied = reply["result"]["languages"].as_array().unwrap();
+    assert_eq!(copied.len(), 1, "{reply}");
+    assert_eq!(copied[0]["answer_language"], "en", "{reply}");
+    for (key, language) in [("pm", "ru"), ("lead", "en")] {
+        assert_eq!(
+            fixture.role(key)["profile"],
+            json!({"answer_language":language})
+        );
+    }
 }
 
 /// The value of the moment of the commit, not the one the owner read in the preview.
@@ -681,25 +684,26 @@ fn a_role_the_import_creates_takes_the_setting_at_the_commit() {
 
     let full = json!({"id":"new_roles_permission","value":"full"});
     assert_eq!(fixture.request("settings.set", full)["ok"], true);
-    // A preview made now shows the new value, and OpenCode's own.
+    // A preview made now shows the new value, for the role on OpenCode too.
     let fresh = fixture.preview(choices.clone());
-    assert_eq!(shown(&fresh), ["full", "default", "full"], "{fresh}");
+    assert_eq!(shown(&fresh), ["full", "full", "full"], "{fresh}");
     let reply = fixture.confirm(&plan);
     assert_eq!(reply["ok"], true, "{reply}");
     let written = reply["result"]["permissions"].as_array().unwrap().iter();
     let got: Vec<_> = written.map(|row| row["permission"].clone()).collect();
-    assert_eq!(got, ["full", "default", "full"], "{reply}");
-    assert_eq!(
-        fixture.role("pm")["profile"],
-        json!({"answer_language":"en","permission":"full"})
-    );
-    assert!(fixture.role("lead").get("profile").is_none());
+    assert_eq!(got, ["full", "full", "full"], "{reply}");
+    for key in ["pm", "lead"] {
+        assert_eq!(
+            fixture.role(key)["profile"],
+            json!({"answer_language":"en","permission":"full"})
+        );
+    }
 
     // A role the import finds keeps its own value, whatever the setting is by then.
     let back = json!({"id":"new_roles_permission","value":"default"});
     assert_eq!(fixture.request("settings.set", back)["ok"], true);
     let again = fixture.preview(choices);
-    assert_eq!(shown(&again), ["full", "default", "full"], "{again}");
+    assert_eq!(shown(&again), ["full", "full", "full"], "{again}");
 }
 
 #[test]
