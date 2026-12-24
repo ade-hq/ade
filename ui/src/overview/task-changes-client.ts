@@ -1,5 +1,6 @@
 // Integration point for generated task.diff and mail.send.expected_task.
 import { prepareOperation, type CoreClient } from "../ipc/client";
+import type { Common_task_updated_data } from "../ipc/wire.generated";
 import type { ChangesClient, Operation } from "./task-changes";
 
 /** Whether the person at this window or phone may do it in the project. */
@@ -41,18 +42,28 @@ export function watchChanges(
   client: CoreClient,
   project: string,
   task: () => string,
-  invalidate: (reason: "stale" | "offline") => void,
+  invalidate: (
+    reason: "stale" | "offline",
+    /** What the core told about the task, when that is the reason. */
+    update?: Common_task_updated_data,
+  ) => void,
 ) {
+  // Each subscription of the window to the project's tasks brings the same
+  // event with the same number. The second must not undo what the first began.
+  let last: number | undefined;
   const close = client.onClose(() => invalidate("offline"));
   const stop = client.onEvent((event) => {
     if (!task()) return;
-    if (
-      event.name === "events.lagged" ||
-      (event.name === "task.updated" &&
-        event.data.task.project_id === project &&
-        event.data.task.id === task())
-    )
-      invalidate("stale");
+    if (event.name === "events.lagged") invalidate("stale");
+    else if (
+      event.name === "task.updated" &&
+      event.data.task.project_id === project &&
+      event.data.task.id === task() &&
+      event.ev !== last
+    ) {
+      last = event.ev;
+      invalidate("stale", event.data);
+    }
   });
   return () => {
     stop();
