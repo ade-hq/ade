@@ -193,7 +193,7 @@ function ClientAccounts(props: {
   const single = props.client === "antigravity";
   const openCode = props.client === "open_code2";
   // This build does not start the client yet, so it sets up no account.
-  const held = () => props.info?.launch_available === false;
+  const held = () => !openCode && props.info?.launch_available === false;
   const accounts = createMemo(() =>
     clientAccounts(props.actions.list(), props.client),
   );
@@ -404,14 +404,14 @@ function AccountItem(props: {
   // ends, and how OpenCode's command ended. OpenCode's tab takes a provider's
   // sign-in or its key, so there the kind says only who pays.
   const canSignIn = () =>
-    account().client === "open_code2" ||
-    ((account().client === "claude_code" ||
+    (account().client === "claude_code" ||
       account().client === "codex" ||
-      account().client === "qwen_code") &&
-      account().kind === "subscription" &&
-      !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
-        account().sign_in.method ?? "",
-      ));
+      account().client === "qwen_code" ||
+      account().client === "open_code2") &&
+    account().kind === "subscription" &&
+    !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
+      account().sign_in.method ?? "",
+    );
   const showInlineSignIn = () =>
     openedFromLink() &&
     details() &&
@@ -420,6 +420,7 @@ function AccountItem(props: {
   // A new OpenCode folder has one step left, so the row says it in the open.
   const signInLeft = () =>
     account().client === "open_code2" &&
+    account().kind !== "subscription" &&
     canSignIn() &&
     account().sign_in.state === "unknown" &&
     terminalState() !== "running";

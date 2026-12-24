@@ -1440,7 +1440,7 @@ fn copy_language(view: &mut ImportRoleRow, source: &Value, row: &mut AdapterRole
         return;
     };
     let kept = saved_language(row);
-    let (status, answer_language) = if !row.client.definition().capabilities.role_profile {
+    let (status, answer_language) = if row.client == AccountClient::OpenCode2 {
         (ImportLanguageStatus::ClientUnavailable, kept)
     } else if kept.is_some() {
         (ImportLanguageStatus::Kept, kept)

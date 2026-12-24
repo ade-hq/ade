@@ -331,6 +331,10 @@ wire_enum!(AccountPlanUnavailable {
 
 impl Account {
     pub fn is_metered(&self) -> bool {
+        if self.client == AccountClient::OpenCode2 && self.sign_in.state == SignInState::Configured
+        {
+            return false;
+        }
         self.kind != AccountKind::Subscription
             || self.overage != AccountOverage::None
             || (self.client == AccountClient::ClaudeCode
