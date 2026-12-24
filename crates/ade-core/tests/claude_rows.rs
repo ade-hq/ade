@@ -148,8 +148,11 @@ fn long_paths_and_addresses_in_the_rows() {
     .unwrap();
     let run = root.join("run.sh");
     let client = root.join("bin/claude");
+    // The made-up sign-in is set in the tab, as a person types it: `terminal.create` takes no
+    // variable that chooses an account.
     let command = format!(
-        "exec '{}' 'Where is the report?' --model sonnet --allowedTools Bash\n",
+        "export CLAUDE_CODE_OAUTH_TOKEN=made-up-word\n\
+         exec '{}' 'Where is the report?' --model sonnet --allowedTools Bash\n",
         client.display()
     );
     fs::write(&run, command).unwrap();
@@ -171,7 +174,6 @@ fn long_paths_and_addresses_in_the_rows() {
         let mut env = vec![
             json!({"name": "HOME", "value": home}),
             json!({"name": "ANTHROPIC_BASE_URL", "value": service}),
-            json!({"name": "CLAUDE_CODE_OAUTH_TOKEN", "value": "made-up-word"}),
             json!({"name": "DISABLE_AUTOUPDATER", "value": "1"}),
             json!({"name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "value": "1"}),
         ];
