@@ -710,44 +710,50 @@ for (const { width, height } of [
       });
 
     if (width === 390)
-      test("the ПМ and Команда cards read the team the tabs show", async ({
-        page,
-      }) => {
-        await openPage(page, "/?project=demo-lotos");
-        await expect
-          .soft(summaryCard(page, "ПМ (агент)"), "the PM card shows the PM")
-          .toContainText(
-            /Claude · Opus 5\.5.*работает.*аккаунт claude-1/s,
-            quick,
+      test(
+        "the ПМ and Команда cards read the team the tabs show",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await openPage(page, "/?project=demo-lotos");
+          await expect
+            .soft(summaryCard(page, "ПМ (агент)"), "the PM card shows the PM")
+            .toContainText(
+              /Claude · Opus 5\.5.*работает.*аккаунт claude-1/s,
+              quick,
+            );
+          // ADE-10e: the PM block's «Команда N» link counts the agents and opens
+          // «Агенты» with all of them.
+          const team = summaryCard(page, "ПМ (агент)").getByRole("link", {
+            name: "Команда 7",
+            exact: true,
+          });
+          await expect
+            .soft(team, "the team link counts the agents")
+            .toBeVisible();
+          await team.click();
+          await expect(projectTab(page, "Агенты")).toHaveAttribute(
+            "aria-selected",
+            "true",
           );
-        // ADE-10e: the PM block's «Команда N» link counts the agents and opens
-        // «Агенты» with all of them.
-        const team = summaryCard(page, "ПМ (агент)").getByRole("link", {
-          name: "Команда 7",
-          exact: true,
-        });
-        await expect
-          .soft(team, "the team link counts the agents")
-          .toBeVisible();
-        await team.click();
-        await expect(projectTab(page, "Агенты")).toHaveAttribute(
-          "aria-selected",
-          "true",
-        );
-        await expect(roster(page).getByRole("listitem")).toHaveCount(7);
+          await expect(roster(page).getByRole("listitem")).toHaveCount(7);
 
-        // A project without a team keeps the shell's text.
-        await openPage(page, "/?project=demo-sinitsa");
-        await expect(
-          page.getByRole("heading", { level: 2, name: "Синица", exact: true }),
-        ).toBeVisible();
-        await expect
-          .soft(summaryCard(page, "ПМ (агент)"), "no team: the PM card")
-          .toContainText("ПМ не назначен", quick);
-        await expect
-          .soft(summaryCard(page, "ПМ (агент)"), "no team: the PM block")
-          .toContainText("Команды пока нет", quick);
-      });
+          // A project without a team keeps the shell's text.
+          await openPage(page, "/?project=demo-sinitsa");
+          await expect(
+            page.getByRole("heading", {
+              level: 2,
+              name: "Синица",
+              exact: true,
+            }),
+          ).toBeVisible();
+          await expect
+            .soft(summaryCard(page, "ПМ (агент)"), "no team: the PM card")
+            .toContainText("ПМ не назначен", quick);
+          await expect
+            .soft(summaryCard(page, "ПМ (агент)"), "no team: the PM block")
+            .toContainText("Команды пока нет", quick);
+        },
+      );
 
     test("a task opens with its path, review, checks, merge and messages", async ({
       page,
@@ -1451,50 +1457,52 @@ for (const { width, height } of [
       });
 
     if (width === 390)
-      test("a spent account is marked and leaves the agent at its limit", async ({
-        page,
-      }) => {
-        const errors = collectErrors(page);
-        await openPage(
-          page,
-          "/?data=worst&project=worst-payments-gateway&tab=agents",
-        );
-        const lead = await openAgent(page, "Лид");
-        await control(lead, "Сменить аккаунт").click();
-        const accounts = page.getByRole("dialog", {
-          name: "Аккаунт агента «Лид»",
-        });
-        const spent = accounts.getByRole("radio", { name: /^claude-2 / });
-        await expect
-          .soft(spent, "the spent account is marked")
-          .toHaveAccessibleName(/лимит исчерпан, сброс в 13:00$/, quick);
-        await expect
-          .soft(
-            accounts.getByRole("radio", { checked: true }),
-            "a working account is offered first",
-          )
-          .toHaveAccessibleName(/^aleksandra\.wisniewska-kowalczyk@/, quick);
+      test(
+        "a spent account is marked and leaves the agent at its limit",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          const errors = collectErrors(page);
+          await openPage(
+            page,
+            "/?data=worst&project=worst-payments-gateway&tab=agents",
+          );
+          const lead = await openAgent(page, "Лид");
+          await control(lead, "Сменить аккаунт").click();
+          const accounts = page.getByRole("dialog", {
+            name: "Аккаунт агента «Лид»",
+          });
+          const spent = accounts.getByRole("radio", { name: /^claude-2 / });
+          await expect
+            .soft(spent, "the spent account is marked")
+            .toHaveAccessibleName(/лимит исчерпан, сброс в 13:00$/, quick);
+          await expect
+            .soft(
+              accounts.getByRole("radio", { checked: true }),
+              "a working account is offered first",
+            )
+            .toHaveAccessibleName(/^aleksandra\.wisniewska-kowalczyk@/, quick);
 
-        await spent.check();
-        await accounts
-          .getByRole("button", { name: "Сменить аккаунт", exact: true })
-          .click();
-        await expect(accounts).toBeHidden();
-        await expect(
-          lead.locator(".agent-head-state"),
-          "a spent account leaves the agent at its limit",
-        ).toContainText("лимит исчерпан · сброс в 13:00");
-        await expect(lead).toContainText(
-          "Лимит аккаунта claude-2 исчерпан, сброс в 13:00. Можно сменить аккаунт.",
-        );
-        await expect(control(lead, "Сменить аккаунт")).toHaveAttribute(
-          "data-suggested",
-          "",
-        );
-        expect(
-          errors,
-          "browser console errors and uncaught exceptions",
-        ).toEqual([]);
-      });
+          await spent.check();
+          await accounts
+            .getByRole("button", { name: "Сменить аккаунт", exact: true })
+            .click();
+          await expect(accounts).toBeHidden();
+          await expect(
+            lead.locator(".agent-head-state"),
+            "a spent account leaves the agent at its limit",
+          ).toContainText("лимит исчерпан · сброс в 13:00");
+          await expect(lead).toContainText(
+            "Лимит аккаунта claude-2 исчерпан, сброс в 13:00. Можно сменить аккаунт.",
+          );
+          await expect(control(lead, "Сменить аккаунт")).toHaveAttribute(
+            "data-suggested",
+            "",
+          );
+          expect(
+            errors,
+            "browser console errors and uncaught exceptions",
+          ).toEqual([]);
+        },
+      );
   });
 }
