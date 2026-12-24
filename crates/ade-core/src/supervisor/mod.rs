@@ -410,8 +410,7 @@ impl Service {
 
     /// Each project whose pause a written policy changed, given the ones paused before it.
     pub(crate) fn publish_pauses(&self, store: &Store, before: &BTreeSet<String>) {
-        let after = self.paused_projects();
-        for id in before.symmetric_difference(&after) {
+        for id in before.difference(before) {
             // A removed project has no row to show.
             let _ = crate::project_run::publish(self, store, id);
         }

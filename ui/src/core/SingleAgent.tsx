@@ -101,7 +101,13 @@ import {
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
-import { createAction, ErrorMessage, PressNote, Progress } from "./parts";
+import {
+  createAction,
+  ErrorMessage,
+  PressNote,
+  Progress,
+  useAway,
+} from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import {
@@ -150,6 +156,7 @@ export function SingleAgent(props: {
     props.onTerminals();
   };
   const waiting = () => roleTab()?.waits ?? null;
+  const away = useAway();
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
   const owner = () => {
@@ -303,7 +310,7 @@ export function SingleAgent(props: {
           <Show when={!anyWaiting()}>
             {/* Where focus goes once the last approval leaves «Ждёт вас». */}
             <p class="single-agent-waiting-none" tabindex="-1">
-              {text.waitingNone}
+              {away() ? text.waitingUnknown : text.waitingNone}
             </p>
           </Show>
         </div>
