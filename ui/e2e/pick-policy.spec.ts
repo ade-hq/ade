@@ -1481,146 +1481,156 @@ test("requires resolving manual model IDs before saving a dirty policy", async (
   });
 });
 
-test("keeps a conflicted draft and its pending manual model ID until Cancel", async ({
-  page,
-}) => {
-  const text = labels.en;
-  const conflictMessage =
-    "The saved policy changed while you were editing. Your draft is still here.";
-  const editor = await open(page, "en", "valid", {
-    policy: shortPolicy(),
-    collide: true,
-    trackPolicyRequests: true,
-  });
-  const html = page.locator("html");
-  const standing = editor.locator('[data-pick-kind="standing"]');
-  const first = standing.getByRole("group", { name: "Rule 1" });
-  const second = standing.getByRole("group", { name: "Rule 2" });
-  const advanced = editor.locator(".pick-policy-advanced");
-  const json = advanced.getByRole("textbox", { name: text.document });
-  const rebase = editor.getByRole("button", { name: "Rebase draft" });
-  const reload = editor.getByRole("button", { name: text.reload });
-  await choose(
-    first.getByRole("combobox", { name: text.effort }),
-    "Medium",
-    page,
-  );
-  await editor.getByRole("button", { name: text.save }).click();
-  await expect(
-    editor.getByText(conflictMessage, { exact: true }),
-  ).toBeVisible();
-  await expect(rebase).toBeEnabled();
-  await expect(json).toBeVisible();
-  const conflictedDraft = await json.inputValue();
-  await advanced.locator("summary").click();
+test(
+  "keeps a conflicted draft and its pending manual model ID until Cancel",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const text = labels.en;
+    const conflictMessage =
+      "The saved policy changed while you were editing. Your draft is still here.";
+    const editor = await open(page, "en", "valid", {
+      policy: shortPolicy(),
+      collide: true,
+      trackPolicyRequests: true,
+    });
+    const html = page.locator("html");
+    const standing = editor.locator('[data-pick-kind="standing"]');
+    const first = standing.getByRole("group", { name: "Rule 1" });
+    const second = standing.getByRole("group", { name: "Rule 2" });
+    const advanced = editor.locator(".pick-policy-advanced");
+    const json = advanced.getByRole("textbox", { name: text.document });
+    const rebase = editor.getByRole("button", { name: "Rebase draft" });
+    const reload = editor.getByRole("button", { name: text.reload });
+    await choose(
+      first.getByRole("combobox", { name: text.effort }),
+      "Medium",
+      page,
+    );
+    await editor.getByRole("button", { name: text.save }).click();
+    await expect(
+      editor.getByText(conflictMessage, { exact: true }),
+    ).toBeVisible();
+    await expect(rebase).toBeEnabled();
+    await expect(json).toBeVisible();
+    const conflictedDraft = await json.inputValue();
+    await advanced.locator("summary").click();
 
-  await choose(
-    second.getByRole("combobox", { name: text.model }),
-    "Enter model ID…",
-    page,
-  );
-  const input = second.getByRole("textbox", { name: "Model ID" });
-  await input.fill("fixture/pending");
-  await expect(rebase).toBeDisabled();
-  await expect(reload).toBeDisabled();
-  await expect(input).toHaveValue("fixture/pending");
-  await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
-  await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
+    await choose(
+      second.getByRole("combobox", { name: text.model }),
+      "Enter model ID…",
+      page,
+    );
+    const input = second.getByRole("textbox", { name: "Model ID" });
+    await input.fill("fixture/pending");
+    await expect(rebase).toBeDisabled();
+    await expect(reload).toBeDisabled();
+    await expect(input).toHaveValue("fixture/pending");
+    await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
+    await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
 
-  await second.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(rebase).toBeEnabled();
-  await expect(reload).toBeEnabled();
-  await openAdvanced(editor, text);
-  await expect(json).toHaveValue(conflictedDraft);
-  await expect(
-    editor.getByText(conflictMessage, { exact: true }),
-  ).toBeVisible();
-  await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
-  await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
-});
+    await second.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(rebase).toBeEnabled();
+    await expect(reload).toBeEnabled();
+    await openAdvanced(editor, text);
+    await expect(json).toHaveValue(conflictedDraft);
+    await expect(
+      editor.getByText(conflictMessage, { exact: true }),
+    ).toBeVisible();
+    await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
+    await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
+  },
+);
 
-test("exposes a saved literal ID alongside a catalogue row with the same label", async ({
-  page,
-}) => {
-  const policy = shortPolicy();
-  const savedId = "claude-opus-5-5-20261201";
-  policy.kinds.standing[0] = { ...policy.kinds.standing[0]!, model: savedId };
-  const editor = await open(page, "en", "valid", { policy });
-  const row = editor
-    .locator('[data-pick-kind="standing"]')
-    .getByRole("group", { name: "Rule 1" });
-  const model = row.getByRole("combobox", { name: "Model" });
-  await expect(
-    row.getByText(savedId, { exact: true }).filter({ visible: true }),
-  ).toBeVisible();
-  await expect(model).toHaveAttribute("title", savedId);
-  await model.click();
-  const choices = page.getByRole("option", {
-    name: "Claude Opus 5.5",
-    exact: true,
-  });
-  await expect(choices).toHaveCount(2);
-  await expect(
-    choices.and(page.locator('[aria-description="claude-opus-5-5"]')),
-  ).toBeEnabled();
-  const saved = choices.and(page.locator(`[aria-description="${savedId}"]`));
-  await expect(saved).toBeDisabled();
-  await expect(saved).toHaveAttribute("aria-selected", "true");
-});
-
-test("clears invalid effort from catalogued empty and encoded effort rows", async ({
-  page,
-}) => {
-  const text = labels.en;
-  const policy = shortPolicy();
-  policy.kinds.standing = [
-    {
-      client: "claude_code",
-      model: "fixture-sonnet-model",
-      tier: 3,
-      effort: "max",
-    },
-    {
-      client: "antigravity",
-      model: "gemini-4-neon-high",
-      tier: 3,
-      effort: "max",
-    },
-  ];
-  const editor = await open(page, "en", "valid", {
-    policy,
-    catalogMode: "fixed",
-    collide: false,
-  });
-  const standing = editor.locator('[data-pick-kind="standing"]');
-  for (const index of [1, 2]) {
-    const effort = standing
-      .getByRole("group", { name: `Rule ${index}` })
-      .getByRole("combobox", { name: text.effort });
-    await expect(effort).toBeEnabled();
-    await expect(effort).toHaveText("Maximum");
-    await effort.click();
-    const saved = page.getByRole("option", { name: "Maximum", exact: true });
-    await expect(saved).toBeVisible();
+test(
+  "exposes a saved literal ID alongside a catalogue row with the same label",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const policy = shortPolicy();
+    const savedId = "claude-opus-5-5-20261201";
+    policy.kinds.standing[0] = { ...policy.kinds.standing[0]!, model: savedId };
+    const editor = await open(page, "en", "valid", { policy });
+    const row = editor
+      .locator('[data-pick-kind="standing"]')
+      .getByRole("group", { name: "Rule 1" });
+    const model = row.getByRole("combobox", { name: "Model" });
+    await expect(
+      row.getByText(savedId, { exact: true }).filter({ visible: true }),
+    ).toBeVisible();
+    await expect(model).toHaveAttribute("title", savedId);
+    await model.click();
+    const choices = page.getByRole("option", {
+      name: "Claude Opus 5.5",
+      exact: true,
+    });
+    await expect(choices).toHaveCount(2);
+    await expect(
+      choices.and(page.locator('[aria-description="claude-opus-5-5"]')),
+    ).toBeEnabled();
+    const saved = choices.and(page.locator(`[aria-description="${savedId}"]`));
     await expect(saved).toBeDisabled();
     await expect(saved).toHaveAttribute("aria-selected", "true");
+  },
+);
+
+test(
+  "clears invalid effort from catalogued empty and encoded effort rows",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const text = labels.en;
+    const policy = shortPolicy();
+    policy.kinds.standing = [
+      {
+        client: "claude_code",
+        model: "fixture-sonnet-model",
+        tier: 3,
+        effort: "max",
+      },
+      {
+        client: "antigravity",
+        model: "gemini-4-neon-high",
+        tier: 3,
+        effort: "max",
+      },
+    ];
+    const editor = await open(page, "en", "valid", {
+      policy,
+      catalogMode: "fixed",
+      collide: false,
+    });
+    const standing = editor.locator('[data-pick-kind="standing"]');
+    for (const index of [1, 2]) {
+      const effort = standing
+        .getByRole("group", { name: `Rule ${index}` })
+        .getByRole("combobox", { name: text.effort });
+      await expect(effort).toBeEnabled();
+      await expect(effort).toHaveText("Maximum");
+      await effort.click();
+      const saved = page.getByRole("option", { name: "Maximum", exact: true });
+      await expect(saved).toBeVisible();
+      await expect(saved).toBeDisabled();
+      await expect(saved).toHaveAttribute("aria-selected", "true");
+      await expect(
+        page.getByRole("option", { name: "High", exact: true }),
+      ).toHaveCount(0);
+      await page
+        .getByRole("option", { name: "Clear effort", exact: true })
+        .click();
+      await expect(effort).toBeDisabled();
+    }
+    await editor.getByRole("button", { name: text.save }).click();
     await expect(
-      page.getByRole("option", { name: "High", exact: true }),
-    ).toHaveCount(0);
-    await page
-      .getByRole("option", { name: "Clear effort", exact: true })
-      .click();
-    await expect(effort).toBeDisabled();
-  }
-  await editor.getByRole("button", { name: text.save }).click();
-  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
-  const advanced = await openAdvanced(editor, text);
-  expect(
-    JSON.parse(
-      await advanced.getByRole("textbox", { name: text.document }).inputValue(),
-    ).kinds.standing,
-  ).toEqual(policy.kinds.standing.map((row) => ({ ...row, effort: null })));
-});
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    const advanced = await openAdvanced(editor, text);
+    expect(
+      JSON.parse(
+        await advanced
+          .getByRole("textbox", { name: text.document })
+          .inputValue(),
+      ).kinds.standing,
+    ).toEqual(policy.kinds.standing.map((row) => ({ ...row, effort: null })));
+  },
+);
 
 test("watches the negotiated cache only while a rule model menu is open", async ({
   page,
@@ -1717,84 +1727,88 @@ test("shows the full max effort label at 1200px in ru", async ({
   await capture(page, info, "ru-1200-max-effort", standing);
 });
 
-test("saves one policy with edits from both the form and JSON", async ({
-  page,
-}) => {
-  const text = labels.en;
-  const policy = shortPolicy();
-  const editor = await open(page, "en", "valid", { policy, collide: false });
-  const rule = editor
-    .locator('[data-pick-kind="standing"]')
-    .getByRole("group", { name: "Rule 1" });
-  await choose(
-    rule.getByRole("combobox", { name: text.model }),
-    "Fixture Claude",
-    page,
-  );
-  await expect(rule.getByRole("spinbutton")).toHaveCount(0);
-  const advanced = await openAdvanced(editor, text);
-  const json = advanced.getByRole("textbox", { name: text.document });
-  const derived = JSON.parse(await json.inputValue()) as typeof policy;
-  expect(derived.kinds.standing[0]).toMatchObject({
-    model: "claude-sonnet-5-5",
-    tier: 3,
-  });
-  await advanced.locator("summary").click();
-  await choose(
-    rule.getByRole("combobox", { name: text.model }),
-    "Fixture Unrated",
-    page,
-  );
-  const strength = rule.getByRole("spinbutton", {
-    name: "Model strength for retries",
-  });
-  await expect(strength).toHaveValue("");
-  await strength.fill("2");
-  await choose(
-    rule.getByRole("combobox", { name: text.effort }),
-    "Chosen by adehq",
-    page,
-  );
-  await openAdvanced(editor, text);
-  const formDraft = JSON.parse(await json.inputValue()) as typeof policy;
-  const expected = {
-    ...policy,
-    kinds: {
-      ...policy.kinds,
-      standing: [
-        {
-          ...policy.kinds.standing[0]!,
-          model: "fixture-unrated-model",
-          tier: 2,
-          effort: null,
-        },
-        policy.kinds.standing[1]!,
-      ],
-    },
-  };
-  expect(formDraft).toEqual(expected);
+test(
+  "saves one policy with edits from both the form and JSON",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const text = labels.en;
+    const policy = shortPolicy();
+    const editor = await open(page, "en", "valid", { policy, collide: false });
+    const rule = editor
+      .locator('[data-pick-kind="standing"]')
+      .getByRole("group", { name: "Rule 1" });
+    await choose(
+      rule.getByRole("combobox", { name: text.model }),
+      "Fixture Claude",
+      page,
+    );
+    await expect(rule.getByRole("spinbutton")).toHaveCount(0);
+    const advanced = await openAdvanced(editor, text);
+    const json = advanced.getByRole("textbox", { name: text.document });
+    const derived = JSON.parse(await json.inputValue()) as typeof policy;
+    expect(derived.kinds.standing[0]).toMatchObject({
+      model: "claude-sonnet-5-5",
+      tier: 3,
+    });
+    await advanced.locator("summary").click();
+    await choose(
+      rule.getByRole("combobox", { name: text.model }),
+      "Fixture Unrated",
+      page,
+    );
+    const strength = rule.getByRole("spinbutton", {
+      name: "Model strength for retries",
+    });
+    await expect(strength).toHaveValue("");
+    await strength.fill("2");
+    await choose(
+      rule.getByRole("combobox", { name: text.effort }),
+      "Chosen by adehq",
+      page,
+    );
+    await openAdvanced(editor, text);
+    const formDraft = JSON.parse(await json.inputValue()) as typeof policy;
+    const expected = {
+      ...policy,
+      kinds: {
+        ...policy.kinds,
+        standing: [
+          {
+            ...policy.kinds.standing[0]!,
+            model: "fixture-unrated-model",
+            tier: 2,
+            effort: null,
+          },
+          policy.kinds.standing[1]!,
+        ],
+      },
+    };
+    expect(formDraft).toEqual(expected);
 
-  expected.kinds.standing[0] = {
-    ...expected.kinds.standing[0]!,
-    effort: "medium",
-  };
-  const edited = {
-    ...expected,
-    claude_reserve: { weekly_floor_pct: 65 },
-  };
-  await json.fill(JSON.stringify(edited));
-  await advanced.locator("summary").click();
-  await expect(rule.getByRole("combobox", { name: text.effort })).toHaveText(
-    "Medium",
-  );
-  await editor.getByRole("button", { name: text.save }).click();
-  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
-  await editor
-    .getByRole("button", { name: "Reload policy", exact: true })
-    .click();
-  await openAdvanced(editor, text);
-  await expect(json).toHaveValue(JSON.stringify(edited, null, 2));
-});
+    expected.kinds.standing[0] = {
+      ...expected.kinds.standing[0]!,
+      effort: "medium",
+    };
+    const edited = {
+      ...expected,
+      claude_reserve: { weekly_floor_pct: 65 },
+    };
+    await json.fill(JSON.stringify(edited));
+    await advanced.locator("summary").click();
+    await expect(rule.getByRole("combobox", { name: text.effort })).toHaveText(
+      "Medium",
+    );
+    await editor.getByRole("button", { name: text.save }).click();
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    await editor
+      .getByRole("button", { name: "Reload policy", exact: true })
+      .click();
+    await openAdvanced(editor, text);
+    await expect(json).toHaveValue(JSON.stringify(edited, null, 2));
+  },
+);
 
 for (const width of [390, 1024, 1200, 1440]) {
   test(`a changed list says so and can be given back at ${width}px`, async ({
@@ -1867,80 +1881,86 @@ for (const width of [390, 1024, 1200, 1440]) {
   });
 }
 
-test("a core that sends no lists of its own gets no line under a list", async ({
-  page,
-}) => {
-  const text = labels.en;
-  const editor = await open(page, "en", "valid", {
-    policy: defaultPolicy,
-    collide: false,
-  });
-  await editor
-    .locator('[data-pick-kind="standing"]')
-    .getByRole("button", { name: text.moveDown, exact: true })
-    .first()
-    .click();
-  await expect(editor.getByRole("button", { name: text.save })).toBeEnabled();
-  await expect(editor.getByText(text.ownList, { exact: true })).toHaveCount(0);
-  await expect(
-    editor.getByRole("button", { name: text.releaseList }),
-  ).toHaveCount(0);
-});
-
-test("form save preserves entries that only JSON can represent", async ({
-  page,
-}) => {
-  const text = labels.en;
-  const policy = shortPolicy();
-  const editor = await open(page, "en", "valid", {
-    policy,
-    collide: false,
-    inspectInvalidDraft: true,
-  });
-  const standing = policy.kinds.standing[0]!;
-  const draft = {
-    ...policy,
-    kinds: {
-      ...policy.kinds,
-      standing: [{ ...standing, extra_row_field: { value: 7 } }, null],
-      future_kind: [{ ...standing }],
-    },
-    extra_policy_field: [1, 2],
-  };
-  const advanced = await openAdvanced(editor, text);
-  const json = advanced.getByRole("textbox", { name: text.document });
-  await json.fill(JSON.stringify(draft));
-  await advanced.locator("summary").click();
-
-  const rule = editor
-    .locator('[data-pick-kind="standing"]')
-    .getByRole("group", { name: "Rule 1" });
-  await choose(
-    rule.getByRole("combobox", { name: text.model }),
-    "Fixture Claude",
-    page,
-  );
-  await editor.getByRole("button", { name: text.save }).click();
-  await expect(
-    editor.getByText("/kinds/future_kind · This field is not supported."),
-  ).toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => Reflect.get(window, "pickPolicyReplacement") as unknown,
-      ),
-    )
-    .toEqual({
-      ...draft,
-      kinds: {
-        ...draft.kinds,
-        standing: [
-          { ...draft.kinds.standing[0], model: "claude-sonnet-5-5", tier: 3 },
-          null,
-        ],
-      },
+test(
+  "a core that sends no lists of its own gets no line under a list",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const text = labels.en;
+    const editor = await open(page, "en", "valid", {
+      policy: defaultPolicy,
+      collide: false,
     });
-});
+    await editor
+      .locator('[data-pick-kind="standing"]')
+      .getByRole("button", { name: text.moveDown, exact: true })
+      .first()
+      .click();
+    await expect(editor.getByRole("button", { name: text.save })).toBeEnabled();
+    await expect(editor.getByText(text.ownList, { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(
+      editor.getByRole("button", { name: text.releaseList }),
+    ).toHaveCount(0);
+  },
+);
+
+test(
+  "form save preserves entries that only JSON can represent",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const text = labels.en;
+    const policy = shortPolicy();
+    const editor = await open(page, "en", "valid", {
+      policy,
+      collide: false,
+      inspectInvalidDraft: true,
+    });
+    const standing = policy.kinds.standing[0]!;
+    const draft = {
+      ...policy,
+      kinds: {
+        ...policy.kinds,
+        standing: [{ ...standing, extra_row_field: { value: 7 } }, null],
+        future_kind: [{ ...standing }],
+      },
+      extra_policy_field: [1, 2],
+    };
+    const advanced = await openAdvanced(editor, text);
+    const json = advanced.getByRole("textbox", { name: text.document });
+    await json.fill(JSON.stringify(draft));
+    await advanced.locator("summary").click();
+
+    const rule = editor
+      .locator('[data-pick-kind="standing"]')
+      .getByRole("group", { name: "Rule 1" });
+    await choose(
+      rule.getByRole("combobox", { name: text.model }),
+      "Fixture Claude",
+      page,
+    );
+    await editor.getByRole("button", { name: text.save }).click();
+    await expect(
+      editor.getByText("/kinds/future_kind · This field is not supported."),
+    ).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => Reflect.get(window, "pickPolicyReplacement") as unknown,
+        ),
+      )
+      .toEqual({
+        ...draft,
+        kinds: {
+          ...draft.kinds,
+          standing: [
+            { ...draft.kinds.standing[0], model: "claude-sonnet-5-5", tier: 3 },
+            null,
+          ],
+        },
+      });
+  },
+);
 
 test("rebases a draft, reviews overlapping edits and confirms discard", async ({
   page,
@@ -2306,198 +2326,217 @@ test("a damaged file stays where the person has moved it", async ({ page }) => {
   await expect(document).toHaveJSProperty("scrollLeft", 300);
 });
 
-test("a damaged file that is no text leaves adehq's rules", async ({
-  page,
-}) => {
-  const editor = await open(page, "en", "invalid", {
-    policy: defaultPolicy,
-    damaged: { path: policyPath, pointer: "", reason: "malformed_json" },
-  });
-  const text = labels.en;
-  await expect(
-    editor.getByText(/^The rules file is damaged and cannot be shown:/),
-  ).toBeVisible();
-  await expect(editor.getByText(`File: ${policyPath}`)).toBeVisible();
-  await expect(
-    editor.getByRole("textbox", { name: text.document }),
-  ).toHaveCount(0);
-  await expect(editor.getByRole("button", { name: text.repair })).toHaveCount(
-    0,
-  );
-  await editor.getByRole("button", { name: text.takeRelease }).click();
-  await editor
-    .getByRole("group", { name: text.takeRelease })
-    .getByRole("button", { name: text.takeRelease })
-    .click();
-  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
-  expect(await sentPolicy(page)).toEqual({ version: 2 });
-});
+test(
+  "a damaged file that is no text leaves adehq's rules",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const editor = await open(page, "en", "invalid", {
+      policy: defaultPolicy,
+      damaged: { path: policyPath, pointer: "", reason: "malformed_json" },
+    });
+    const text = labels.en;
+    await expect(
+      editor.getByText(/^The rules file is damaged and cannot be shown:/),
+    ).toBeVisible();
+    await expect(editor.getByText(`File: ${policyPath}`)).toBeVisible();
+    await expect(
+      editor.getByRole("textbox", { name: text.document }),
+    ).toHaveCount(0);
+    await expect(editor.getByRole("button", { name: text.repair })).toHaveCount(
+      0,
+    );
+    await editor.getByRole("button", { name: text.takeRelease }).click();
+    await editor
+      .getByRole("group", { name: text.takeRelease })
+      .getByRole("button", { name: text.takeRelease })
+      .click();
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    expect(await sentPolicy(page)).toEqual({ version: 2 });
+  },
+);
 
-test("a draft kept over a damaged file is not called the file's text", async ({
-  page,
-}) => {
-  const text = labels.en;
-  const editor = await open(page, "en", "valid", {
-    policy: defaultPolicy,
-    collide: true,
-    damaged: {
-      path: policyPath,
-      pointer: "",
-      reason: "malformed_json",
-      text: damagedLines,
-    },
-  });
-  await editor
-    .locator('[data-pick-kind="standing"]')
-    .getByRole("button", { name: text.moveDown, exact: true })
-    .first()
-    .click();
-  await editor.getByRole("button", { name: text.save }).click();
-  await editor.getByRole("button", { name: "Rebase draft" }).click();
-  await expect(
-    editor.getByText(
-      "The rules file is damaged. The editor holds your draft, not the file's text. Saving the draft replaces the file.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(editor.getByText(text.damaged, { exact: true })).toHaveCount(0);
-  const [first, second, ...rest] = defaultPolicy.kinds.standing!;
-  const draft = {
-    ...defaultPolicy,
-    kinds: { ...defaultPolicy.kinds, standing: [second!, first!, ...rest] },
-  };
-  await expect(
-    editor.getByRole("textbox", { name: text.document }),
-  ).toHaveValue(JSON.stringify(draft, null, 2));
-  const file = editor.getByRole("textbox", {
-    name: "Text of the damaged file",
-  });
-  await expect(file).toHaveValue(damagedLines);
-  await expect(file).toHaveJSProperty("readOnly", true);
-  await editor.getByRole("button", { name: text.repair }).click();
-  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
-  expect(await sentPolicy(page)).toEqual(draft);
-  await expect(file).toHaveCount(0);
-});
+test(
+  "a draft kept over a damaged file is not called the file's text",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const text = labels.en;
+    const editor = await open(page, "en", "valid", {
+      policy: defaultPolicy,
+      collide: true,
+      damaged: {
+        path: policyPath,
+        pointer: "",
+        reason: "malformed_json",
+        text: damagedLines,
+      },
+    });
+    await editor
+      .locator('[data-pick-kind="standing"]')
+      .getByRole("button", { name: text.moveDown, exact: true })
+      .first()
+      .click();
+    await editor.getByRole("button", { name: text.save }).click();
+    await editor.getByRole("button", { name: "Rebase draft" }).click();
+    await expect(
+      editor.getByText(
+        "The rules file is damaged. The editor holds your draft, not the file's text. Saving the draft replaces the file.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(editor.getByText(text.damaged, { exact: true })).toHaveCount(
+      0,
+    );
+    const [first, second, ...rest] = defaultPolicy.kinds.standing!;
+    const draft = {
+      ...defaultPolicy,
+      kinds: { ...defaultPolicy.kinds, standing: [second!, first!, ...rest] },
+    };
+    await expect(
+      editor.getByRole("textbox", { name: text.document }),
+    ).toHaveValue(JSON.stringify(draft, null, 2));
+    const file = editor.getByRole("textbox", {
+      name: "Text of the damaged file",
+    });
+    await expect(file).toHaveValue(damagedLines);
+    await expect(file).toHaveJSProperty("readOnly", true);
+    await editor.getByRole("button", { name: text.repair }).click();
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    expect(await sentPolicy(page)).toEqual(draft);
+    await expect(file).toHaveCount(0);
+  },
+);
 
 /** Event: the person brings rules back from the copy of a damaged file. */
-test("changes pasted over a file in force leave its other rules", async ({
-  page,
-}) => {
-  const text = labels.en;
-  // A pause that is in force and that the pasted text does not name.
-  const inForce = {
-    ...defaultPolicy,
-    projects: { [teamProject.id]: { paused: true } },
-  } as unknown as Pick_policy_policy;
-  const pasted = JSON.stringify({
-    version: 2,
-    owner: { allow_fable: true },
-    projects: { [singleProject.id]: { paused: true } },
-  });
-  const whole = {
-    ...inForce,
-    owner: { ...inForce.owner, allow_fable: true },
-    projects: {
-      [teamProject.id]: { paused: true },
-      [singleProject.id]: { paused: true },
-    },
-  };
-  const editor = await open(page, "en", "valid", {
-    policy: inForce,
-    collide: false,
-  });
-  const disclosure = await openAdvanced(editor, text);
-  const document = disclosure.getByRole("textbox", { name: text.document });
-  const shown = async () => JSON.parse(await document.inputValue()) as unknown;
-  // Once more, when the draft has the result already.
-  for (let paste = 0; paste < 2; paste += 1) {
-    await document.fill(pasted);
-    await expect.poll(shown).toEqual(whole);
-  }
-  await disclosure.locator("summary").click();
-  await expect(
-    editor
-      .locator('[data-pick-kind="standing"]')
-      .getByRole("combobox", { name: text.effort }),
-  ).toHaveCount(defaultPolicy.kinds.standing!.length);
-  expect(await sentPolicy(page)).toBeUndefined();
-  await editor.getByRole("button", { name: text.save }).click();
-  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
-  expect(await sentPolicy(page)).toEqual(whole);
-});
+test(
+  "changes pasted over a file in force leave its other rules",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const text = labels.en;
+    // A pause that is in force and that the pasted text does not name.
+    const inForce = {
+      ...defaultPolicy,
+      projects: { [teamProject.id]: { paused: true } },
+    } as unknown as Pick_policy_policy;
+    const pasted = JSON.stringify({
+      version: 2,
+      owner: { allow_fable: true },
+      projects: { [singleProject.id]: { paused: true } },
+    });
+    const whole = {
+      ...inForce,
+      owner: { ...inForce.owner, allow_fable: true },
+      projects: {
+        [teamProject.id]: { paused: true },
+        [singleProject.id]: { paused: true },
+      },
+    };
+    const editor = await open(page, "en", "valid", {
+      policy: inForce,
+      collide: false,
+    });
+    const disclosure = await openAdvanced(editor, text);
+    const document = disclosure.getByRole("textbox", { name: text.document });
+    const shown = async () =>
+      JSON.parse(await document.inputValue()) as unknown;
+    // Once more, when the draft has the result already.
+    for (let paste = 0; paste < 2; paste += 1) {
+      await document.fill(pasted);
+      await expect.poll(shown).toEqual(whole);
+    }
+    await disclosure.locator("summary").click();
+    await expect(
+      editor
+        .locator('[data-pick-kind="standing"]')
+        .getByRole("combobox", { name: text.effort }),
+    ).toHaveCount(defaultPolicy.kinds.standing!.length);
+    expect(await sentPolicy(page)).toBeUndefined();
+    await editor.getByRole("button", { name: text.save }).click();
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    expect(await sentPolicy(page)).toEqual(whole);
+  },
+);
 
 /** Event: the person has changed the rules, reloads them, and the file cannot be read. */
-test("a draft stays in the editor when a reload brings nothing", async ({
-  page,
-}) => {
-  const text = labels.en;
-  const editor = await open(page, "en", "valid", {
-    policy: defaultPolicy,
-    collide: false,
-    unreadable: { path: policyPath, reason: "no_access" },
-  });
-  const disclosure = await openAdvanced(editor, text);
-  const document = disclosure.getByRole("textbox", { name: text.document });
-  const draft = JSON.stringify(
-    { ...defaultPolicy, fallback_kind: "design" },
-    null,
-    2,
-  );
-  await document.fill(draft);
-  await page.evaluate(() => {
-    window.document.documentElement.dataset.policyLoadFails = "";
-  });
+test(
+  "a draft stays in the editor when a reload brings nothing",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const text = labels.en;
+    const editor = await open(page, "en", "valid", {
+      policy: defaultPolicy,
+      collide: false,
+      unreadable: { path: policyPath, reason: "no_access" },
+    });
+    const disclosure = await openAdvanced(editor, text);
+    const document = disclosure.getByRole("textbox", { name: text.document });
+    const draft = JSON.stringify(
+      { ...defaultPolicy, fallback_kind: "design" },
+      null,
+      2,
+    );
+    await document.fill(draft);
+    await page.evaluate(() => {
+      window.document.documentElement.dataset.policyLoadFails = "";
+    });
 
-  // The page asks before it drops the draft.
-  const reload = editor.getByRole("button", { name: text.reload });
-  const question = editor.getByRole("group", { name: text.reload });
-  await reload.click();
-  await question.getByRole("button", { name: "Keep editing" }).click();
-  await expect(question).toHaveCount(0);
-  await expect(editor.getByRole("alert")).toHaveCount(0);
-  await expect(document).toHaveValue(draft);
+    // The page asks before it drops the draft.
+    const reload = editor.getByRole("button", { name: text.reload });
+    const question = editor.getByRole("group", { name: text.reload });
+    await reload.click();
+    await question.getByRole("button", { name: "Keep editing" }).click();
+    await expect(question).toHaveCount(0);
+    await expect(editor.getByRole("alert")).toHaveCount(0);
+    await expect(document).toHaveValue(draft);
 
-  // The person agrees, but there is nothing to put in its place.
-  await reload.click();
-  await question.getByRole("button", { name: "Discard changes" }).click();
-  await expect(editor.getByRole("alert")).toHaveText(
-    /^adehq has no access to the file\./,
-  );
-  await expect(question).toHaveCount(0);
-  await expect(disclosure).toBeVisible();
-  await expect(document).toBeVisible();
-  await expect(document).toHaveValue(draft);
-  await expect(document).toBeEditable();
+    // The person agrees, but there is nothing to put in its place.
+    await reload.click();
+    await question.getByRole("button", { name: "Discard changes" }).click();
+    await expect(editor.getByRole("alert")).toHaveText(
+      /^adehq has no access to the file\./,
+    );
+    await expect(question).toHaveCount(0);
+    await expect(disclosure).toBeVisible();
+    await expect(document).toBeVisible();
+    await expect(document).toHaveValue(draft);
+    await expect(document).toBeEditable();
 
-  // The draft goes only when the rules are there again, and the page asks again.
-  await page.evaluate(() => {
-    delete window.document.documentElement.dataset.policyLoadFails;
-  });
-  await reload.click();
-  await question.getByRole("button", { name: "Discard changes" }).click();
-  await expect(document).toHaveValue(JSON.stringify(defaultPolicy, null, 2));
-  await expect(editor.getByRole("alert")).toHaveCount(0);
-});
+    // The draft goes only when the rules are there again, and the page asks again.
+    await page.evaluate(() => {
+      delete window.document.documentElement.dataset.policyLoadFails;
+    });
+    await reload.click();
+    await question.getByRole("button", { name: "Discard changes" }).click();
+    await expect(document).toHaveValue(JSON.stringify(defaultPolicy, null, 2));
+    await expect(editor.getByRole("alert")).toHaveCount(0);
+  },
+);
 
-test("shows a failed policy load and opens the editor for retry", async ({
-  page,
-}) => {
-  const editor = await open(page, "en", "unavailable");
-  const disclosure = editor.locator(".pick-policy-advanced");
-  const notice = editor.locator("div:has(+ .pick-policy-advanced)");
-  await expect(notice.getByRole("alert")).toContainText(
-    "Operating system error",
-  );
-  // It would be empty without a policy.
-  await expect(disclosure).toBeHidden();
-  await editor.getByRole("button", { name: "Reload policy" }).click();
-  await expect(
-    disclosure.getByRole("textbox", { name: labels.en.document }),
-  ).toHaveValue(/"version": 1/);
-  await expect(editor.getByRole("alert")).toHaveCount(0);
-  await expect(disclosure).toHaveJSProperty("open", true);
-});
+test(
+  "shows a failed policy load and opens the editor for retry",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const editor = await open(page, "en", "unavailable");
+    const disclosure = editor.locator(".pick-policy-advanced");
+    const notice = editor.locator("div:has(+ .pick-policy-advanced)");
+    await expect(notice.getByRole("alert")).toContainText(
+      "Operating system error",
+    );
+    // It would be empty without a policy.
+    await expect(disclosure).toBeHidden();
+    await editor.getByRole("button", { name: "Reload policy" }).click();
+    await expect(
+      disclosure.getByRole("textbox", { name: labels.en.document }),
+    ).toHaveValue(/"version": 1/);
+    await expect(editor.getByRole("alert")).toHaveCount(0);
+    await expect(disclosure).toHaveJSProperty("open", true);
+  },
+);
 
 // ADE-567: what the core answers while a button of the rules is down waits for
 // the release, so the button stays under the finger.
