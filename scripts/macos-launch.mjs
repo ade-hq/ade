@@ -1258,7 +1258,7 @@ try {
         async () => {
           await sleep(500);
           read = await textIn(await keepPicture(pid, "menu-dock.png"));
-          return read.some((line) => line.includes("Search and commands"));
+          return read.some((line) => line.includes("Command palette"));
         },
       );
     } finally {
