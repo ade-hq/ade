@@ -11,13 +11,13 @@ const ALL_DONE: &str = "--all-done";
 const NOT_DONE: &str = "--not-done";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shell {
+enum Dialect {
     Posix,
     Cmd,
     PowerShell,
 }
 
-impl Shell {
+impl Dialect {
     fn name(self) -> &'static str {
         match self {
             Self::Posix => "sh",
@@ -84,7 +84,7 @@ fn argv(arg: &str) -> String {
     escaped
 }
 
-fn command(shell: Shell, args: &[&str], answer: &str) -> String {
+fn command(shell: Dialect, args: &[&str], answer: &str) -> String {
     let mut line = String::from("ade ");
     for arg in args {
         line.push_str(&shell.quote(arg));
@@ -93,14 +93,14 @@ fn command(shell: Shell, args: &[&str], answer: &str) -> String {
     line + answer
 }
 
-fn shells() -> &'static [Shell] {
+fn shells() -> &'static [Dialect] {
     // Git Bash sets it for everything it starts.
     if ade_platform::host_os() == ade_platform::HostOs::Windows
         && std::env::var_os("MSYSTEM").is_none()
     {
-        &[Shell::PowerShell, Shell::Cmd]
+        &[Dialect::PowerShell, Dialect::Cmd]
     } else {
-        &[Shell::Posix]
+        &[Dialect::Posix]
     }
 }
 
@@ -161,7 +161,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Shell, command, lines, offer};
+    use super::{Dialect, command, lines, offer};
     use crate::cli::Failure;
 
     /// What an agent writes: quotes of both kinds, a colon, a variable of each shell, a path.
@@ -181,15 +181,15 @@ mod tests {
         for (shell, expected) in [
             // zsh, bash and sh.
             (
-                Shell::Posix,
+                Dialect::Posix,
                 r#"ade task return SHOP-12 --ready --summary 'Paging: "next" isn'\''t there at 50% of $HOME, %PATH% & more' --report 'C:\my work\' --all-done"#,
             ),
             (
-                Shell::Cmd,
+                Dialect::Cmd,
                 r#"ade task return SHOP-12 --ready --summary ^"Paging: \^"next\^" isn't there at 50^% of $HOME, ^%PATH^% ^& more^" --report "C:\my work\\" --all-done"#,
             ),
             (
-                Shell::PowerShell,
+                Dialect::PowerShell,
                 r#"ade task return SHOP-12 --ready --summary 'Paging: \"next\" isn''t there at 50% of $HOME, %PATH% & more' --report 'C:\my work\\' --all-done"#,
             ),
         ] {
@@ -200,12 +200,12 @@ mod tests {
     #[test]
     fn more_than_one_line_stays_one_argument() {
         let text = "one\r\ntwo";
-        assert_eq!(Shell::Posix.quote(text), "'one\r\ntwo'");
-        assert_eq!(Shell::PowerShell.quote(text), "'one\r\ntwo'");
+        assert_eq!(Dialect::Posix.quote(text), "'one\r\ntwo'");
+        assert_eq!(Dialect::PowerShell.quote(text), "'one\r\ntwo'");
         // cmd ends a command at a line break, whatever stands around it.
-        assert_eq!(Shell::Cmd.quote(text), "\"one two\"");
+        assert_eq!(Dialect::Cmd.quote(text), "\"one two\"");
         assert_eq!(
-            Shell::PowerShell.quote("it\u{2019}s"),
+            Dialect::PowerShell.quote("it\u{2019}s"),
             "'it\u{2019}\u{2019}s'"
         );
     }
