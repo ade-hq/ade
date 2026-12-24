@@ -415,11 +415,11 @@ jobs:
       # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them.
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
-        timeout-minutes: 20
+        timeout-minutes: 13
         run: bun run test:rust:library
       - name: Run the core library's Rust tests of control
         if: matrix.suite == 'core-control'
-        timeout-minutes: 20
+        timeout-minutes: 15
         run: bun run test:rust:library:control
       - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
