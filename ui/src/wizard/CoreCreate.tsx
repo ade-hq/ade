@@ -13,6 +13,7 @@ import {
   createSignal,
   createUniqueId,
   onSettled,
+  untrack,
 } from "solid-js";
 import { ceilingText } from "../accounts/gates";
 import {
@@ -48,15 +49,12 @@ import {
 } from "../team/FirstMessage";
 import type { AddedKind, Introduced } from "../team/first-message";
 import { maxRoleName } from "../team/roles";
-import {
-  roleAreas,
-  standingReasons,
-  type RoleArea,
-  type StandingReason,
-} from "../team/team-source";
+import { roleAreas, standingReasons } from "../team/team-source";
+import { ClientSetup } from "./ClientSetup";
 import {
   addedTitle,
   agentIntroduction,
+  clientsToSetUp,
   creationLine,
   draftArgs,
   failedLine,
@@ -64,12 +62,15 @@ import {
   failureText,
   failedStart,
   planChanges,
+  isSetUp,
   repositoryChanges,
   plannedSteps,
   problemActions,
   problemText,
   repositoryLine,
   roleTitle,
+  setupLabel,
+  signedIn,
   stepName,
   writeLine,
   type ProblemAction,
@@ -87,10 +88,20 @@ import {
   type AgentMode,
   type AgentPick,
   type Approval,
+  type RoleDraft,
 } from "./draft";
+import { createPlanCheck } from "./plan-check";
 import type { WizardStep } from "./wizard-nav";
 
 const text = strings.wizard.core;
+
+/** Focus after what is drawn now has settled. */
+function focusOn(id: string) {
+  onSettled(() => document.getElementById(id)?.focus());
+}
+
+const focusWithin = (id: string) =>
+  document.getElementById(id)?.contains(document.activeElement) === true;
 
 interface Member {
   key: AgentKey;
@@ -167,12 +178,16 @@ function AgentRow(props: {
   actions: AccountActions | null;
   /** The wizard's press: the rows stand over its buttons. */
   hold: Hold;
+  /** Its settings are open at once: the plan sent the person to this role. */
+  open?: boolean;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal(untrack(() => props.open === true));
   const ids = {
     fields: createUniqueId(),
     client: createUniqueId(),
     account: createUniqueId(),
+    setup: createUniqueId(),
+    add: createUniqueId(),
   };
   const options = heldModelOptions(
     createModelOptions(
@@ -193,6 +208,20 @@ function AgentRow(props: {
   const accountLabel = () =>
     own().find((account) => account.id === props.pick.account)?.label ??
     text.launchOrder;
+  // The client whose accounts are open here; another choice closes them.
+  const [settingUp, setSettingUp] = createSignal<Common_AccountClient | null>(
+    null,
+  );
+  const setup = () => settingUp() === props.pick.client;
+  createEffect(
+    () => setup() && own().some(signedIn),
+    (done) => {
+      if (!done) return;
+      const within = focusWithin(ids.setup);
+      setSettingUp(null);
+      if (within) focusOn(ids.account);
+    },
+  );
   return (
     <li class="wizard-member wizard-member-core" data-agent={props.agent}>
       <span class="wizard-member-name">{props.name}</span>
@@ -267,9 +296,35 @@ function AgentRow(props: {
             onChange={(account) => props.onPick({ account })}
           />
           <Show when={own().length === 0}>
-            <p class="role-hint">{text.noAccounts}</p>
+            <p class="role-hint">
+              {text.problem.noAccount(
+                strings.accounts.clients[props.pick.client],
+              )}
+            </p>
+            <button
+              id={ids.add}
+              type="button"
+              class="ov-button wizard-add"
+              onClick={() => {
+                setSettingUp(props.pick.client);
+                focusOn(ids.setup);
+              }}
+            >
+              {text.setup.add}
+            </button>
           </Show>
         </div>
+        <Show when={setup()}>
+          <ClientSetup
+            id={ids.setup}
+            client={props.pick.client}
+            actions={props.actions}
+            onClose={() => {
+              setSettingUp(null);
+              focusOn(own().length === 0 ? ids.add : ids.account);
+            }}
+          />
+        </Show>
         <Show when={props.pick.client} keyed>
           {(_client) => (
             <ModelPicker
@@ -310,6 +365,14 @@ function AgentRow(props: {
   );
 }
 
+const newRole: RoleDraft = {
+  area: "design",
+  name: "",
+  reason: "",
+  introduction: "worker",
+  prompt: null,
+};
+
 /**
  * A standing role for a team on the real core (projects.md 1): its area,
  * its name for «Другая», why it stands and its first message. Its
@@ -331,11 +394,15 @@ function AddRoleForm(props: {
     reason: createUniqueId(),
     error: createUniqueId(),
   };
-  const [area, setArea] = createSignal<RoleArea>("design");
-  const [name, setName] = createSignal("");
-  const [reason, setReason] = createSignal<StandingReason | "">("");
-  const [kind, setKind] = createSignal<AddedKind>("worker");
-  const [prompt, setPrompt] = createSignal<string | null>(null);
+  // In the draft, so a closed window does not lose a role half typed.
+  const role = () => draft().adding ?? newRole;
+  const change = (patch: Partial<RoleDraft>) =>
+    changeDraft({ adding: { ...role(), ...patch } });
+  const area = () => role().area;
+  const name = () => role().name;
+  const reason = () => role().reason;
+  const kind = () => role().introduction;
+  const prompt = () => role().prompt;
   const [checked, setChecked] = createSignal(false);
   const title = () => addedTitle({ area: area(), name: name() });
   const nameError = () => {
@@ -385,7 +452,7 @@ function AddRoleForm(props: {
               label: form.areas[value],
               hint: form.areaHints[value],
             }))}
-            onChange={setArea}
+            onChange={(area) => change({ area })}
           />
         </div>
         <Show when={area() === "other"}>
@@ -399,7 +466,7 @@ function AddRoleForm(props: {
               aria-describedby={ids.nameHint}
               aria-invalid={checked() && nameError() ? "true" : undefined}
               value={name()}
-              onInput={(event) => setName(event.currentTarget.value)}
+              onInput={(event) => change({ name: event.currentTarget.value })}
             />
             <p id={ids.nameHint} class="role-hint">
               {form.nameHint}
@@ -420,19 +487,22 @@ function AddRoleForm(props: {
               })),
             ]}
             onChange={(value) => {
-              if (value) setReason(value);
+              if (value) change({ reason: value });
             }}
           />
         </div>
         <Show when={props.control}>
-          <IntroductionField kind={kind()} onKind={setKind} />
+          <IntroductionField
+            kind={kind()}
+            onKind={(introduction: AddedKind) => change({ introduction })}
+          />
         </Show>
         <FirstTaskField
           kind={kind()}
           control={props.control}
           prompt={prompt()}
           hint={text.firstTaskHint}
-          onPrompt={setPrompt}
+          onPrompt={(prompt) => change({ prompt })}
         />
       </div>
       <Show when={checked() && error()}>
@@ -462,6 +532,8 @@ export function CoreAgentsStep(props: {
   /** The project is being added: its answer clears the draft, so none is given. */
   busy: boolean;
   hold: Hold;
+  /** The role the plan sent the person to, by its key. */
+  openRole: string | null;
 }) {
   const ids = {
     mode: createUniqueId(),
@@ -471,13 +543,11 @@ export function CoreAgentsStep(props: {
   };
   const accounts = props.hold(() => props.accounts?.list() ?? []);
   const choice = createClientChoice(() => props.accounts);
-  const [adding, setAdding] = createSignal(false);
+  const adding = createMemo(() => draft().adding !== null);
   // The rows follow the mode alone: rebuilt on every change of the draft,
   // they would lose the field being typed in and their open settings.
   const mode = createMemo(() => draft().mode);
   const team = createMemo(() => members(mode()));
-  const focus = (id: string) =>
-    onSettled(() => document.getElementById(id)?.focus());
   const titles = () => [
     ...team().map((member) => member.name),
     ...draft().added.map(addedTitle),
@@ -548,6 +618,7 @@ export function CoreAgentsStep(props: {
                 choice={choice}
                 actions={props.accounts}
                 hold={props.hold}
+                open={props.openRole === member.key}
               />
             )}
           </For>
@@ -568,7 +639,7 @@ export function CoreAgentsStep(props: {
                     changeDraft({
                       added: draft().added.filter((_, at) => at !== index),
                     });
-                    focus(ids.add);
+                    focusOn(ids.add);
                   }}
                   accounts={accounts()}
                   choice={choice}
@@ -589,8 +660,8 @@ export function CoreAgentsStep(props: {
               type="button"
               class="ov-button wizard-add"
               onClick={() => {
-                setAdding(true);
-                focus(ids.form);
+                changeDraft({ adding: newRole });
+                focusOn(ids.form);
               }}
             >
               {text.addRole}
@@ -602,13 +673,12 @@ export function CoreAgentsStep(props: {
             taken={titles()}
             control={props.control}
             onAdd={(role) => {
-              changeDraft({ added: [...draft().added, role] });
-              setAdding(false);
-              focus(ids.add);
+              changeDraft({ added: [...draft().added, role], adding: null });
+              focusOn(ids.add);
             }}
             onCancel={() => {
-              setAdding(false);
-              focus(ids.add);
+              changeDraft({ adding: null });
+              focusOn(ids.add);
             }}
           />
         </Show>
@@ -767,10 +837,13 @@ function Problems(props: {
 }) {
   const title = createUniqueId();
   const actions = (problem: Common_ProjectCreatePlan["problems"][number]) =>
-    problemActions(problem).filter(
-      (action) => props.editable || action.kind !== "step",
+    problemActions(problem, props.plan.roles).filter(
+      (action) =>
+        props.editable || (action.kind !== "step" && action.kind !== "agent"),
     );
   const label = (action: ProblemAction) => {
+    if (action.kind === "setup") return setupLabel(action.need);
+    if (action.kind === "agent") return text.setup.other;
     if (action.kind === "open_project") return text.next.open_project!;
     if (action.kind === "open_as_folder") return text.next.open_as_folder!;
     return strings.wizard.plan.change(strings.wizard.steps[action.step]);
@@ -792,6 +865,9 @@ function Problems(props: {
                       <button
                         type="button"
                         class="ov-button"
+                        data-setup={
+                          action.kind === "setup" ? action.client : undefined
+                        }
                         onClick={() => props.onAction(action)}
                       >
                         {label(action)}
@@ -868,6 +944,8 @@ export function CorePlanStep(props: {
   register: (path: string) => Promise<Project>;
   questionId: string;
   onStep: (step: WizardStep) => void;
+  /** «Выбрать другого агента»: the step «Агенты» with this role open. */
+  onRole: (role: string) => void;
   onBack: () => void;
   onOpenProject: (projectId: string, tab: "agents" | "overview") => void;
   onDone: (projectId: string, tab: "agents" | "overview") => void;
@@ -879,9 +957,13 @@ export function CorePlanStep(props: {
     problem: createUniqueId(),
     blocked: createUniqueId(),
     account: createUniqueId(),
+    setup: createUniqueId(),
+    solved: createUniqueId(),
   };
   const [review, setReview] = createSignal<Review>({ kind: "new" });
   const [latestPlan, setPlanned] = createSignal<Planned | null>(null);
+  /** What stopped the answers before the page's own next question failed. */
+  const [stopped, setStopped] = createSignal<Planned | null>(null);
   const [asking, setPlanning] = createSignal(false);
   const [planFailure, setPlanError] = createSignal<unknown>(null);
   /** Set when the core refused a «Да» for a changed plan: what changed. */
@@ -922,19 +1004,41 @@ export function CorePlanStep(props: {
   /** The plan whose titles the progress uses. */
   const shownPlan = () => planned()?.plan ?? draft().approval?.plan ?? null;
 
+  /** The client whose accounts are open under the plan's problems. */
+  const setup = createMemo(() => draft().setup);
+  const setSetup = (client: Common_AccountClient | null) =>
+    changeDraft({ setup: client });
+  /** The plan asked again by itself found nothing left to set up. */
+  const [solved, setSolved] = createSignal(false);
+
   let asked = 0;
+  let lastRequest: Args<"project.plan"> | null = null;
   /** Where focus goes once the plan under review has arrived. */
   let focusAfterPlan: string | null = null;
-  async function loadPlan(request: Args<"project.plan">) {
+  async function loadPlan(request: Args<"project.plan">, again = false) {
     const turn = ++asked;
+    lastRequest = request;
+    check.asked();
     setPlanning(true);
     setPlanError(null);
+    if (!again) setSolved(false);
     try {
       const result = await props.creation.plan(request);
       if (turn !== asked) return;
-      setPlanned(result);
+      // The same answer again leaves its buttons, and the focus on them, alone.
+      setPlanned((before) =>
+        before && JSON.stringify(before) === JSON.stringify(result)
+          ? before
+          : result,
+      );
+      setStopped(null);
+      if (again && clientsToSetUp(result.plan).length === 0) setSolved(true);
     } catch (error) {
       if (turn === asked) {
+        // The same answers are still stopped by it until an answer comes, so
+        // the next change of the accounts asks again. Other answers may not be.
+        const last = again ? (latestPlan() ?? stopped()) : null;
+        setStopped(last);
         setPlanned(null);
         setPlanError(error);
       }
@@ -943,32 +1047,73 @@ export function CorePlanStep(props: {
     }
   }
 
+  const check = createPlanCheck({
+    plan: () => (latestPlan() ?? stopped())?.plan ?? null,
+    asking,
+    accounts: () => props.accounts,
+    again: () => {
+      if (lastRequest) void loadPlan(lastRequest, true);
+    },
+  });
+  // What was open is done: the client's account is there and signed in.
+  createEffect(
+    () => {
+      const client = setup();
+      const shown = planned();
+      return (
+        client !== null &&
+        !!shown &&
+        !planning() &&
+        isSetUp(shown.plan, client, accounts())
+      );
+    },
+    (done) => {
+      if (!done) return;
+      const within = focusWithin(ids.setup);
+      setSetup(null);
+      setSolved(true);
+      if (within) focusOn(ids.solved);
+    },
+  );
+  function closeSetup() {
+    const client = setup();
+    setSetup(null);
+    onSettled(() =>
+      (
+        document.querySelector<HTMLElement>(
+          `.wizard-problems [data-setup="${client}"]`,
+        ) ?? document.getElementById(ids.plan)
+      )?.focus(),
+    );
+  }
+
   createEffect(planned, (shown) => {
     if (!shown || !focusAfterPlan) return;
-    focus(focusAfterPlan);
+    focusOn(focusAfterPlan);
     focusAfterPlan = null;
   });
 
-  const answers = () => draftArgs(draft(), props.creation.roleControl());
+  const answers = () =>
+    draftArgs(draft(), props.creation.roleControl(), props.accounts?.list());
+  // A memo, since an effect runs again for an equal value too: an account's
+  // update or an opened panel changes no answer, and asks for no plan.
+  const planRequest = createMemo(() => {
+    const shown = review();
+    if (shown.kind === "new")
+      return bound() ? null : JSON.stringify({ args: answers() });
+    return JSON.stringify(
+      shown.kind === "choose" && shown.accountId
+        ? {
+            continue: shown.creationId,
+            choose: { key: shown.key, account_id: shown.accountId },
+          }
+        : { continue: shown.creationId },
+    );
+  });
   // The plan follows the answers, or the continue under review.
-  createEffect(
-    () => {
-      const shown = review();
-      if (shown.kind === "new")
-        return bound() ? null : JSON.stringify({ args: answers() });
-      return JSON.stringify(
-        shown.kind === "choose" && shown.accountId
-          ? {
-              continue: shown.creationId,
-              choose: { key: shown.key, account_id: shown.accountId },
-            }
-          : { continue: shown.creationId },
-      );
-    },
-    (request) => {
-      if (request) void loadPlan(JSON.parse(request) as Args<"project.plan">);
-    },
-  );
+  createEffect(planRequest, (request) => {
+    if (request) void loadPlan(JSON.parse(request) as Args<"project.plan">);
+  });
 
   let finished = false;
   function finish(creation: Common_ProjectCreation | null) {
@@ -1016,10 +1161,6 @@ export function CorePlanStep(props: {
     const lines = repositoryChanges(before, after);
     return lines.length > 0 ? lines : null;
   });
-
-  function focus(id: string) {
-    onSettled(() => document.getElementById(id)?.focus());
-  }
 
   /** The core answered this approval, so it is no longer kept for a resend. */
   function settle(approval: Approval) {
@@ -1120,11 +1261,12 @@ export function CorePlanStep(props: {
     const latest = { creation, opId, approval };
     changeDraft(
       shown.kind === "new"
-        ? { approval, latest, creation }
-        : { approval, latest },
+        ? { approval, latest, creation, setup: null }
+        : { approval, latest, setup: null },
     );
+    setSolved(false);
     setReview({ kind: "new" });
-    focus(ids.progress);
+    focusOn(ids.progress);
     await send(approval);
   }
 
@@ -1250,7 +1392,14 @@ export function CorePlanStep(props: {
 
   function onProblem(action: ProblemAction) {
     if (action.kind === "step") props.onStep(action.step);
-    else if (action.kind === "open_as_folder") {
+    else if (action.kind === "agent") {
+      setSetup(null);
+      props.onRole(action.role);
+    } else if (action.kind === "setup") {
+      // Never closes them: the button that solves it stands in there.
+      setSetup(action.client);
+      focusOn(ids.setup);
+    } else if (action.kind === "open_as_folder") {
       changeDraft({ code: "existing", source: action.path });
       props.onStep("code");
     } else void openProject(action);
@@ -1328,6 +1477,11 @@ export function CorePlanStep(props: {
     );
   };
   const showPlan = () => !bound() || reviewing();
+  /** Why «Да» is switched off, beside it. */
+  const blocked = () => {
+    if (planned()?.plan.problems.length) return text.blocked;
+    return planning() && planned() ? text.planLoading : null;
+  };
   // A continue plans from the core's stored arguments, which this window may
   // not have, so only a new creation shows the texts.
   const texts = createMemo(() => {
@@ -1434,6 +1588,23 @@ export function CorePlanStep(props: {
             </>
           )}
         </Show>
+        <Show when={setup()} keyed>
+          {(client) => (
+            <ClientSetup
+              id={ids.setup}
+              client={client}
+              actions={props.accounts}
+              onClose={closeSetup}
+            />
+          )}
+        </Show>
+        <Show
+          when={solved() && !setup() && planned()?.plan.problems.length === 0}
+        >
+          <p id={ids.solved} class="wizard-solved" role="status" tabindex="-1">
+            {text.setup.solved}
+          </p>
+        </Show>
       </Show>
 
       <Show when={bound() && !reviewing()}>
@@ -1508,6 +1679,13 @@ export function CorePlanStep(props: {
       </Show>
 
       <div class="wizard-actions">
+        <Show when={showPlan() && blocked()}>
+          {(why) => (
+            <p id={ids.blocked} class="wizard-blocked">
+              {why()}
+            </p>
+          )}
+        </Show>
         <Show when={!bound() && !reviewing()}>
           <button type="button" onClick={() => props.onBack()}>
             {strings.wizard.back}
@@ -1519,7 +1697,7 @@ export function CorePlanStep(props: {
             onClick={() => {
               setReview({ kind: "new" });
               setChanges(null);
-              focus(ids.progress);
+              focusOn(ids.progress);
             }}
           >
             {strings.wizard.back}
@@ -1546,9 +1724,6 @@ export function CorePlanStep(props: {
           </button>
         </Show>
         <Show when={showPlan()}>
-          <p id={ids.blocked} class="visually-hidden">
-            {text.blocked}
-          </p>
           <button
             type="button"
             class="team-confirm"
@@ -1556,7 +1731,9 @@ export function CorePlanStep(props: {
             aria-describedby={
               planned()?.plan.problems.length
                 ? `${ids.problem} ${ids.blocked}`
-                : undefined
+                : blocked()
+                  ? ids.blocked
+                  : undefined
             }
             onClick={() => void approve()}
           >

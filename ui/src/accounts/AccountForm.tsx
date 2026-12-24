@@ -10,6 +10,7 @@ import type {
   Common_AccountGenerator,
   Common_AccountKind,
   Common_AccountOverage,
+  Common_account_register_args,
 } from "../ipc/wire.generated";
 import { ActionError, Progress, createAction } from "../core/parts";
 import { strings } from "../strings";
@@ -33,6 +34,8 @@ export type AccountFormMode =
       generator: Common_AccountGenerator | null;
       /** The client already said a sign-in is there: nothing to sign in to. */
       signedIn?: boolean;
+      /** How it is paid by what the client reports; the person confirms it. */
+      proposed?: Common_AccountKind;
     }
   | { kind: "create" }
   | {
@@ -40,6 +43,61 @@ export type AccountFormMode =
       account: Common_Account;
       generator: Common_AccountGenerator | null;
     };
+
+interface Answers {
+  label: string;
+  kind: Common_AccountKind;
+  overage: Common_AccountOverage;
+  projection: Projection;
+  makeDefault: boolean;
+}
+
+/** What the form starts with; one press in the wizard takes a folder on it. */
+export function firstAnswers(
+  client: Common_AccountClient,
+  /** Live accounts of the client before this one, and whether one is its default. */
+  count: number,
+  hasDefault: boolean,
+  generator: Common_AccountGenerator | null,
+  kind: Common_AccountKind = "subscription",
+): Answers {
+  const name = text.clients[client];
+  return {
+    label: count === 0 ? name : `${name} ${count + 1}`,
+    kind,
+    overage: "unknown",
+    projection: generator ? "external" : "none",
+    // 1.6: the first account becomes the default. The core counts removed
+    // accounts too, so the form asks for it whenever the client has no live
+    // one, and offers it checked while the client has no default.
+    makeDefault: count === 0 || !hasDefault,
+  };
+}
+
+/** `account.register` with these answers. */
+export function registerArgs(
+  client: Common_AccountClient,
+  path: string,
+  answers: Answers,
+): Common_account_register_args {
+  return {
+    client,
+    path,
+    label: answers.label,
+    kind: answers.kind,
+    ...(answers.kind === "subscription" ? { overage: answers.overage } : {}),
+    projection: answers.projection,
+    ...(answers.makeDefault ? { make_default: true } : {}),
+  };
+}
+
+/** The core keeps a restored account's id and history but saves these answers. */
+export const restoredNotice = (account: Common_Account) =>
+  form.restored(
+    account.label,
+    billingText(account),
+    text.projection[account.projection],
+  );
 
 function Choice<T extends string>(props: {
   legend: string;
@@ -112,30 +170,28 @@ export function AccountForm(props: {
   const [path, setPath] = createSignal(
     mode.kind === "register" ? (mode.path ?? "") : "",
   );
-  const [label, setLabel] = createSignal(
-    existing?.label ??
-      (props.count === 0 ? clientName : `${clientName} ${props.count + 1}`),
+  const first = firstAnswers(
+    props.client,
+    props.count,
+    props.hasDefault,
+    mode.kind === "register" ? mode.generator : null,
+    mode.kind === "register" ? mode.proposed : undefined,
   );
+  const [label, setLabel] = createSignal(existing?.label ?? first.label);
   const [kind, setKind] = createSignal<Common_AccountKind>(
-    existing?.kind ?? "subscription",
+    existing?.kind ?? first.kind,
   );
   const [ceiling, setCeiling] = createSignal(
     String(existing?.limit_ceiling_percent ?? ""),
   );
   const [overage, setOverage] = createSignal<Common_AccountOverage>(
-    existing?.overage ?? "unknown",
+    existing?.overage ?? first.overage,
   );
   const [projection, setProjection] = createSignal<Projection>(
-    existing?.projection ??
-      (mode.kind === "register" && mode.generator ? "external" : "none"),
+    existing?.projection ?? first.projection,
   );
   const [confirmed, setConfirmed] = createSignal(false);
-  // 1.6: the first account becomes the default. The core counts removed
-  // accounts too, so the form asks for it whenever the client has no live
-  // one, and offers it checked while the client has no default.
-  const [makeDefault, setMakeDefault] = createSignal(
-    props.count === 0 || !props.hasDefault,
-  );
+  const [makeDefault, setMakeDefault] = createSignal(first.makeDefault);
 
   const generatorManagesHome =
     mode.kind !== "create" &&
@@ -193,24 +249,19 @@ export function AccountForm(props: {
       if (mode.kind === "register") {
         const result = await props.actions.register(
           {
-            client: props.client,
-            path: path().trim(),
-            label: name,
-            kind: kind(),
-            ...(subscription ? { overage: overage() } : {}),
-            projection: projection(),
+            ...registerArgs(props.client, path().trim(), {
+              label: name,
+              kind: kind(),
+              overage: overage(),
+              projection: projection(),
+              makeDefault: makeDefault(),
+            }),
             ...confirm,
-            ...defaults,
           },
           track,
         );
-        // The core keeps the id and history but saves this form's answers.
         if (result.outcome === "restored")
-          notice = form.restored(
-            result.account.label,
-            billingText(result.account),
-            text.projection[result.account.projection],
-          );
+          notice = restoredNotice(result.account);
       } else if (mode.kind === "create") {
         await props.actions.create(
           {

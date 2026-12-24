@@ -40,7 +40,13 @@ import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { createInstallClient } from "./InstallClient";
 import { OwnSkills } from "./OwnSkills";
-import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
+import {
+  accountClients,
+  clientAccounts,
+  clientFacts,
+  inHome,
+  reportedKind,
+} from "./clients";
 import { accountErrorText, homeMissing, installFix } from "./errors";
 import { ceilingText } from "./gates";
 import { refusedHome } from "./home-state";
@@ -189,7 +195,9 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
   );
 }
 
-function ClientAccounts(props: {
+export function ClientAccounts(props: {
+  /** Outside «Настройки» (the wizard): adding and a sign-in left are in the open. */
+  inPlace?: boolean;
   core: CoreActions;
   actions: AccountActions;
   client: Common_AccountClient;
@@ -276,7 +284,7 @@ function ClientAccounts(props: {
             </Show>
           )}
         </Show>
-        <Show when={!held()}>{add.menu()}</Show>
+        <Show when={!held() && !props.inPlace}>{add.menu()}</Show>
       </div>
       <Show when={openCode}>
         <p>{text.openCode2Description}</p>
@@ -302,6 +310,8 @@ function ClientAccounts(props: {
           <For each={accounts()} keyed={(account) => account.id}>
             {(account) => (
               <AccountItem
+                inPlace={props.inPlace}
+                installed={props.info?.installed === true}
                 core={props.core}
                 actions={props.actions}
                 account={account}
@@ -314,7 +324,9 @@ function ClientAccounts(props: {
         </ul>
       </Show>
 
-      {add.body()}
+      <Show when={!held() && props.inPlace} fallback={add.body()}>
+        {add.inPlace()}
+      </Show>
 
       <Show when={single}>
         <Show
@@ -358,6 +370,8 @@ function knownText(account: Common_Account): string {
 }
 
 function AccountItem(props: {
+  inPlace?: boolean;
+  installed: boolean;
   core: CoreActions;
   actions: AccountActions;
   account: Accessor<Common_Account>;
@@ -445,22 +459,26 @@ function AccountItem(props: {
       account().client === "codex" ||
       account().client === "qwen_code") &&
       account().kind === "subscription" &&
-      !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
-        account().sign_in.method ?? "",
-      ));
+      reportedKind(account().sign_in) === "subscription");
   const showInlineSignIn = () =>
     openedFromLink() &&
     details() &&
     !replaced() &&
     canSignIn() &&
     account().sign_in.state === "signed_out";
-  // A new OpenCode folder has one step left, so the row says it in the open.
+  // A new OpenCode folder has one step left, so the row says it in the open;
+  // in the wizard any account that nobody has signed in to does, once its
+  // client is installed.
   const signInLeft = () =>
-    account().client === "open_code2" &&
     !replaced() &&
     canSignIn() &&
-    account().sign_in.state === "unknown" &&
-    terminalState() !== "running";
+    terminalState() !== "running" &&
+    ((account().client === "open_code2" &&
+      account().sign_in.state === "unknown") ||
+      (props.inPlace === true &&
+        props.installed &&
+        account().sign_in.state !== "signed_in" &&
+        account().sign_in.state !== "configured"));
 
   // Focus after the terminal has rendered, including when the core returns
   // the same tab on a second request.
@@ -759,11 +777,13 @@ function AccountItem(props: {
       <Show when={signInLeft()}>
         <div class="accounts-note">
           <p>
-            {account().kind === "subscription"
-              ? text.openCode2SignIn
-              : text.openCode2KeySignIn}
+            {account().client !== "open_code2"
+              ? text.signInLeft
+              : account().kind === "subscription"
+                ? text.openCode2SignIn
+                : text.openCode2KeySignIn}
           </p>
-          <Show when={remote()}>
+          <Show when={remote() && !props.inPlace}>
             <p class="muted">{text.signInOnHost}</p>
           </Show>
           <div class="core-form-actions">

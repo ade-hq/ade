@@ -4055,7 +4055,23 @@ export const en = {
       model: "Model",
       modelDefault: "default",
       launchOrder: "by launch order",
-      noAccounts: "This client has no accounts: add them in Settings.",
+      /** ADE-664: a missing account or client is solved in the wizard itself. */
+      setup: {
+        add: "Add an account",
+        open: "Open the accounts",
+        other: "Choose another agent",
+        title: (client: string) => `${client} accounts`,
+        kept: "Your answers are kept. When everything is ready, the plan checks itself again.",
+        /** On a device other than the computer running adehq. */
+        remote:
+          "The sign-in runs on the computer where adehq runs, and its browser opens there. If you are away from it, choose another agent or come back later; your answers are kept.",
+        byHand:
+          "adehq does not install this client here. Open “How to install”, then come back to this window.",
+        solved: "Done. The plan was checked again.",
+      },
+      resumed: "Continuing where you left off. Cancel starts over.",
+      linkNotKept:
+        "Type the link again: adehq does not keep it, because it can hold a password.",
       planLoading: "Checking the plan…",
       planFailed: "The core returned no plan.",
       writes: "What adehq will do",
@@ -6456,6 +6472,8 @@ export const en = {
     removing: "Removing the account",
     settingDefault: "Changing the default account",
     signInButton: "Sign in",
+    /** ADE-664: under an account in the wizard. */
+    signInLeft: "One step left: sign in.",
     checkSignIn: "Check sign-in",
     openingSignIn: "Opening the sign-in terminal",
     checkingSignIn: "Checking sign-in",
@@ -6494,6 +6512,8 @@ export const en = {
     },
     generators: { rulesync: "Rulesync", unknown: "another program" },
     addHome: "Add a folder",
+    /** ADE-664: under it in the wizard. */
+    addHomeHint: "If the client is already set up in another folder.",
     newAccount: "New account",
     form: {
       registerTitle: (client: string) => `Add ${withArticle(client)} folder`,

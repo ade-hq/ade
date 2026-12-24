@@ -5,8 +5,15 @@
 // there once known. Where it was found is the row's description. For a
 // client with a status command, «Проверить вход» asks the client who is
 // signed in there; nothing asks before that tap, and the answer is never
-// stored.
-import { For, Show, createSignal, createUniqueId } from "solid-js";
+// stored. In the wizard «Добавить» takes a folder at once, so it asks first.
+import {
+  For,
+  Show,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  untrack,
+} from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import type {
   Common_AccountClient,
@@ -73,6 +80,13 @@ function FoundPath(props: { path: string; home: string | null }) {
   );
 }
 
+/** With what the client said of the sign-in there; null without an answer. */
+type OnAdd = (
+  path: string,
+  generator: Common_AccountGenerator | null,
+  signIn: Common_AccountSignIn | null,
+) => void;
+
 function FoundHome(props: {
   actions: AccountActions;
   candidate: Common_AccountHomeCandidate;
@@ -81,11 +95,10 @@ function FoundHome(props: {
   disabled: boolean;
   /** The line that says what a check writes into the folder. */
   warning: string | undefined;
-  onAdd: (
-    path: string,
-    generator: Common_AccountGenerator | null,
-    signedIn: boolean,
-  ) => void;
+  /** «Добавить» asks the client first, unless the row has its answer. */
+  asks: boolean;
+  forms: () => number;
+  onAdd: OnAdd;
 }) {
   const candidate = props.candidate;
   const described = createUniqueId();
@@ -104,20 +117,41 @@ function FoundHome(props: {
       .filter((part): part is string => Boolean(part))
       .join(". ");
   // Running a client in a folder can write its files there, so nothing asks
-  // until the owner taps «Проверить вход» on this row (accounts.md 2.2).
-  function check() {
+  // until the owner taps «Проверить вход» on this row (accounts.md 2.2), or
+  // takes the folder: its registration runs the same check.
+  function check(): Promise<Common_AccountSignIn | null> {
     setWho("asking");
-    props.actions
+    return props.actions
       .probeHome({ client: candidate.client, path: candidate.path })
       .then(
-        (result) => setWho(result.sign_in),
-        () => setWho("failed"),
+        ({ sign_in }) => {
+          setWho(sign_in);
+          return sign_in;
+        },
+        () => {
+          setWho("failed");
+          return null;
+        },
       );
   }
-  const signedIn = () => {
-    const answer = who();
-    return typeof answer === "object" && answer?.state === "signed_in";
-  };
+  let gone = false;
+  onCleanup(() => (gone = true));
+  async function add() {
+    const row = who();
+    const known = typeof row === "string" ? null : row;
+    // The core answers a check that ran out of time with `unknown`. The client
+    // can have an answer by now, and it decides how the folder is paid.
+    const ask =
+      props.asks &&
+      probed(candidate.client) &&
+      (known === null || known.state === "unknown");
+    const forms = props.forms();
+    const answer = ask ? await check() : known;
+    // The part was closed or a form opened while the client was asked: the
+    // person has moved on, and the answer only stands on the row.
+    if (gone || props.forms() !== forms) return;
+    props.onAdd(candidate.path, candidate.generator, answer);
+  }
   return (
     <li class="candidate" title={`${candidate.path}\n${description()}`}>
       <span
@@ -174,10 +208,8 @@ function FoundHome(props: {
           type="button"
           aria-label={text.found.addLabel(candidate.path)}
           aria-describedby={described}
-          disabled={props.disabled}
-          onClick={() =>
-            props.onAdd(candidate.path, candidate.generator, signedIn())
-          }
+          disabled={props.disabled || (props.asks && who() === "asking")}
+          onClick={() => void add()}
         >
           {text.found.add}
         </button>
@@ -194,17 +226,17 @@ export function FoundHomes(props: {
   home: string | null;
   homeVariables: readonly string[];
   disabled: boolean;
-  onAdd: (
-    path: string,
-    generator: Common_AccountGenerator | null,
-    signedIn: boolean,
-  ) => void;
+  /** In the wizard: unfolded from the start, and «Добавить» asks first. */
+  inPlace?: boolean;
+  /** How many forms were opened beside the list so far. */
+  forms: () => number;
+  onAdd: OnAdd;
 }) {
   const list = createUniqueId();
   const warning = createUniqueId();
   /** Codex writes into the folder it checks: said before any check, once. */
   const warned = () => props.client === "codex";
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal(untrack(() => props.inPlace === true));
   return (
     <div class="accounts-found">
       <button
@@ -235,6 +267,8 @@ export function FoundHomes(props: {
               homeVariables={props.homeVariables}
               disabled={props.disabled}
               warning={warned() ? warning : undefined}
+              asks={props.inPlace === true}
+              forms={props.forms}
               onAdd={props.onAdd}
             />
           )}

@@ -4097,7 +4097,24 @@ export const ru: typeof en = {
       model: "Модель",
       modelDefault: "по умолчанию",
       launchOrder: "по порядку запуска",
-      noAccounts: "Аккаунтов этого клиента нет: добавьте их в Настройках.",
+      /** ADE-664: a missing account or client is solved in the wizard itself. */
+      setup: {
+        add: "Добавить аккаунт",
+        open: "Открыть аккаунты",
+        other: "Выбрать другого агента",
+        title: (client: string) => `Аккаунты ${client}`,
+        kept: "Ваши ответы сохранены. Когда всё будет готово, план проверится сам.",
+        /** On a device other than the computer running adehq. */
+        remote:
+          "Вход идёт на компьютере, где работает adehq: браузер откроется там. Если компьютера нет рядом, выберите другого агента или вернитесь позже, ответы сохранятся.",
+        byHand:
+          "Здесь adehq не ставит клиент сам. Откройте «Как установить», а потом вернитесь в это окно.",
+        solved: "Готово, план проверен заново.",
+      },
+      resumed:
+        "Продолжаем с того места, где вы остановились. «Отмена» начнёт заново.",
+      linkNotKept:
+        "Введите ссылку ещё раз: adehq её не хранит, в ней может быть пароль.",
       planLoading: "Проверяем план…",
       planFailed: "Ядро не вернуло план.",
       writes: "Что сделает adehq",
@@ -6500,6 +6517,8 @@ export const ru: typeof en = {
     removing: "Убираем аккаунт",
     settingDefault: "Меняем аккаунт по умолчанию",
     signInButton: "Войти",
+    /** ADE-664: under an account in the wizard. */
+    signInLeft: "Остался вход в аккаунт.",
     checkSignIn: "Проверить вход",
     openingSignIn: "Открываем терминал для входа",
     checkingSignIn: "Проверяем вход",
@@ -6535,6 +6554,8 @@ export const ru: typeof en = {
     },
     generators: { rulesync: "Rulesync", unknown: "другая программа" },
     addHome: "Добавить папку",
+    /** ADE-664: under it in the wizard. */
+    addHomeHint: "Если клиент уже настроен в другой папке.",
     newAccount: "Новый аккаунт",
     form: {
       registerTitle: (client: string) => `Добавить папку ${client}`,

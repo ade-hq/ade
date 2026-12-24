@@ -55,6 +55,9 @@ import {
   chooseExisting,
   clearDraft,
   draft,
+  goOn,
+  linkNotKept,
+  resumed,
   startsNobody,
   type Draft,
 } from "./draft";
@@ -129,6 +132,8 @@ export function NewProject(props: {
   const join = createAction(core ?? undefined);
   const [checked, setChecked] = createSignal(false);
   const [adding, setAdding] = createSignal(false);
+  /** The role whose settings the plan opens on the step «Агенты». */
+  const [openRole, setOpenRole] = createSignal<string | null>(null);
   const ids = {
     question: createUniqueId(),
     title: createUniqueId(),
@@ -139,6 +144,7 @@ export function NewProject(props: {
     code: createUniqueId(),
     source: createUniqueId(),
     sourceError: createUniqueId(),
+    sourceHint: createUniqueId(),
     form: createUniqueId(),
   };
   let card: HTMLElement | undefined;
@@ -184,8 +190,15 @@ export function NewProject(props: {
   createEffect(
     () => props.step,
     (step, previous) => {
-      if (previous !== undefined && step !== previous)
-        document.getElementById(ids.question)?.focus();
+      if (step !== draft().step) changeDraft({ step });
+      if (previous === undefined || step === previous) return;
+      const role = step === "agents" ? openRole() : null;
+      const client = role
+        ? card?.querySelector<HTMLElement>(
+            `[data-agent="${role}"] .wizard-agent-fields [role="combobox"]`,
+          )
+        : null;
+      (client ?? document.getElementById(ids.question))?.focus();
     },
   );
 
@@ -223,11 +236,15 @@ export function NewProject(props: {
     const following = wizardSteps[at + 1];
     if (!following) return;
     setChecked(false);
+    setOpenRole(null);
+    goOn();
     props.nav.go(following);
   };
 
   const back = () => {
     setChecked(false);
+    setOpenRole(null);
+    goOn();
     props.nav.back(props.step);
   };
 
@@ -277,6 +294,12 @@ export function NewProject(props: {
       </header>
 
       <Stepper current={props.step} />
+
+      <Show when={resumed()}>
+        <p class="role-note wizard-resumed" role="status">
+          {text.core.resumed}
+        </p>
+      </Show>
 
       <section
         class="wizard-card"
@@ -460,7 +483,11 @@ export function NewProject(props: {
                   value={cloning() ? draft().cloneUrl : draft().source}
                   aria-invalid={checked() && sourceError() ? "true" : undefined}
                   aria-describedby={
-                    checked() && sourceError() ? ids.sourceError : undefined
+                    checked() && sourceError()
+                      ? ids.sourceError
+                      : cloning() && linkNotKept()
+                        ? ids.sourceHint
+                        : undefined
                   }
                   onInput={(event) =>
                     change(
@@ -470,6 +497,11 @@ export function NewProject(props: {
                     )
                   }
                 />
+                <Show when={cloning() && linkNotKept()}>
+                  <p id={ids.sourceHint} class="role-hint">
+                    {text.core.linkNotKept}
+                  </p>
+                </Show>
                 <Show when={checked() && sourceError()}>
                   {(message) => (
                     <p id={ids.sourceError} class="role-error" role="alert">
@@ -506,6 +538,7 @@ export function NewProject(props: {
                 control={creation()?.roleControl() ?? false}
                 busy={join.running()}
                 hold={press.hold}
+                openRole={openRole()}
               />
             </Show>
             <Show when={!creation()}>
@@ -584,7 +617,15 @@ export function NewProject(props: {
                   hold={press.hold}
                   register={(path) => core!.registerProject(path)}
                   questionId={ids.question}
-                  onStep={(step) => props.nav.go(step)}
+                  onStep={(step) => {
+                    goOn();
+                    props.nav.go(step);
+                  }}
+                  onRole={(role) => {
+                    setOpenRole(role);
+                    goOn();
+                    props.nav.go("agents");
+                  }}
                   onBack={back}
                   onOpenProject={props.onOpenProject}
                   onDone={props.onOpenProject}
