@@ -389,16 +389,24 @@ fn account(core: &mut Core, word: &str) -> (Value, PathBuf) {
     save_sign_in(&home, word, TimeDelta::days(1));
     // The questions of a first start, answered beforehand, and the account that a real sign-in
     // writes beside them.
-    let state = json!({"hasCompletedOnboarding": true, "theme": "dark", "oauthAccount": {
-        "accountUuid": ACCOUNT, "emailAddress": "owner@example.invalid",
-        "displayName": "Stand-in", "organizationUuid": ORGANIZATION,
-        "organizationName": "Stand-in", "organizationRole": "admin", "workspaceRole": null,
-        "organizationType": "claude_max", "billingType": "stripe_subscription",
-        "hasExtraUsageEnabled": false,
-    }});
+    let state = first_state();
     fs::write(home.join(".claude.json"), state.to_string()).unwrap();
     let id = account["id"].clone();
     assert_eq!(check(core, &id), "signed_in");
+    if !has_copy(&home) {
+        let since = Instant::now();
+        while !has_copy(&home) && since.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        println!(
+            "PROBE {word}: no copy when the check had ended, it came {:.1?} later ({}), clients \
+             there now {}, {}",
+            since.elapsed(),
+            has_copy(&home),
+            asked(&home).len(),
+            stored(core, &id)
+        );
+    }
     (id, home)
 }
 
@@ -409,7 +417,61 @@ fn check(core: &mut Core, id: &Value) -> Value {
 }
 
 fn limits(core: &mut Core, id: &Value) -> Value {
-    core.read("account.read_limits", json!({"account_id": id}))["reading"].clone()
+    let reading = core.read("account.read_limits", json!({"account_id": id}))["reading"].clone();
+    if reading.is_null() {
+        println!("PROBE no reading: {}", stored(core, id));
+    }
+    reading
+}
+
+/// The probe: the file of a client before its first start.
+fn first_state() -> Value {
+    json!({"hasCompletedOnboarding": true, "theme": "dark", "oauthAccount": {
+        "accountUuid": ACCOUNT, "emailAddress": "owner@example.invalid",
+        "displayName": "Stand-in", "organizationUuid": ORGANIZATION,
+        "organizationName": "Stand-in", "organizationRole": "admin", "workspaceRole": null,
+        "organizationType": "claude_max", "billingType": "stripe_subscription",
+        "hasExtraUsageEnabled": false,
+    }})
+}
+
+/// The probe: what the core has stored of the account's limits, and the versions it asks no more.
+fn stored(core: &Core, id: &Value) -> String {
+    let mut folders = vec![core.root.clone()];
+    let mut file = None;
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_name() == "ade.sqlite3" {
+                file = Some(entry.path());
+            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(entry.path());
+            }
+        }
+    }
+    let db = rusqlite::Connection::open(file.expect("the core has a store")).unwrap();
+    let id = id.as_str().unwrap();
+    let reading: Option<String> = db
+        .query_row(
+            "SELECT reading FROM account_readings WHERE account_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .ok();
+    let blocked: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM claude_usage_probe_blocks WHERE account_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    format!("blocked versions {blocked}, stored {reading:?}")
+}
+
+/// The probe: whether the client's file holds limits now.
+fn has_copy(home: &Path) -> bool {
+    let text = fs::read(home.join(".claude.json")).unwrap_or_default();
+    let state: Value = serde_json::from_slice(&text).unwrap_or_default();
+    state[KEPT][GIVEN].is_i64()
 }
 
 /// The reading as the page of limits gets it.
@@ -705,5 +767,98 @@ fn a_reading_shows_what_becomes_of_the_sign_in() {
                 if holds(&home, &word) { "whole" } else { "LOST" },
             );
         }
+    }
+}
+
+/// The probe: the first question of an account, many times, and what the core has when the client
+/// has left.
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn probe_many_first_questions() {
+    let _service = stand_in();
+    let mut core = core();
+    let mut without = Vec::new();
+    for round in 0..40 {
+        let (id, home) = account(&mut core, &format!("first-{round}"));
+        if !asked(&home).is_empty() {
+            without.push(id);
+        }
+    }
+    println!(
+        "PROBE {} of 40 first questions left a held client",
+        without.len()
+    );
+    if !without.is_empty() {
+        thread::sleep(Duration::from_secs(36));
+    }
+    for id in &without {
+        println!("PROBE when it has left: {}", stored(&core, id));
+        println!("PROBE the next reading: {}", limits(&mut core, id));
+    }
+}
+
+/// The probe: the client alone, without the core.
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn probe_how_late_the_client_saves_its_copy() {
+    let _service = stand_in();
+    let vendor = std::env::var("ADE_CLAUDE").unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let mut clients = Vec::new();
+    for round in 0..40 {
+        let word = format!("direct-{round}");
+        let home = scratch.path().join(&word);
+        fs::create_dir_all(&home).unwrap();
+        save_sign_in(&home, &word, TimeDelta::days(1));
+        fs::write(home.join(".claude.json"), first_state().to_string()).unwrap();
+        let mut client = Command::new(&vendor)
+            .args(["--safe-mode", "--setting-sources", "", "--settings"])
+            .args([
+                r#"{"disableAllHooks":true}"#,
+                "--strict-mcp-config",
+                "--tools",
+                "",
+            ])
+            .args(["--print", "--output-format", "stream-json", "--verbose"])
+            .args(["--no-session-persistence", "--input-format", "stream-json"])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", scratch.path())
+            .env("CLAUDE_CONFIG_DIR", &home)
+            .env("LANG", "C.UTF-8")
+            .env("CI", "1")
+            .env("DISABLE_AUTOUPDATER", "1")
+            .env("DISABLE_TELEMETRY", "1")
+            .env("DISABLE_ERROR_REPORTING", "1")
+            .current_dir(scratch.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let since = Instant::now();
+        let mut input = client.stdin.take().unwrap();
+        let request = json!({"type": "control_request", "request_id": "ade-usage",
+            "request": {"subtype": "get_usage", "skip_behaviors": true}});
+        input.write_all(format!("{request}\n").as_bytes()).unwrap();
+        input.flush().unwrap();
+        let mut lines = BufReader::new(client.stdout.take().unwrap()).lines();
+        let answer = lines.find(|line| line.as_ref().unwrap().contains("control_response"));
+        assert!(answer.is_some(), "the client gave no answer");
+        let answered = Instant::now();
+        while !has_copy(&home) && answered.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        println!(
+            "PROBE direct {round}: answered after {:.1?}, its copy {:.1?} later ({})",
+            answered - since,
+            answered.elapsed(),
+            has_copy(&home)
+        );
+        drop(input);
+        clients.push((client, lines));
+    }
+    for (mut client, _lines) in clients {
+        client.wait().unwrap();
     }
 }
