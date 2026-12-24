@@ -9,7 +9,7 @@ use crate::{
     ipc::{Carrier, HELLO_BYTES, Local, Receive},
     wire::{
         JsonObject,
-        common::{CoreState, Error},
+        common::Error,
         envelope::{Approval, Failure as ErrorResponse, RequestEnvelope, RequestTag, Success},
         session::{Auth, Bye, ClientInfo, Hello, HelloTag, ProtocolOffer, Welcome},
     },
@@ -21,6 +21,7 @@ const CONNECT_BOUND: Duration = Duration::from_secs(2);
 const HELLO_BOUND: Duration = Duration::from_secs(5);
 const ANSWER_BOUND: Duration = Duration::from_secs(30);
 const RETRY_BOUND: Duration = Duration::from_secs(30);
+const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 pub(super) struct Client<'a> {
     platform: &'a Platform,
@@ -32,6 +33,22 @@ pub(super) struct Client<'a> {
 }
 
 impl<'a> Client<'a> {
+    /// The first connection of a command. The core finds a session in its store, so a session
+    /// waits for a core that is still starting, as often and as long as a write does. The command
+    /// has sent no request by then.
+    pub async fn open(platform: &'a Platform, auth: Auth) -> Result<Self, Failure> {
+        let deadline = Instant::now() + RETRY_BOUND;
+        let mut opened = Self::connect(platform, auth.clone()).await;
+        while opened.as_ref().err().is_some_and(not_open_yet) && Instant::now() < deadline {
+            sleep_until((Instant::now() + RETRY_PAUSE).min(deadline)).await;
+            match timeout_at(deadline, Self::connect(platform, auth.clone())).await {
+                Ok(next) => opened = next,
+                Err(_) => break,
+            }
+        }
+        opened
+    }
+
     pub async fn connect(platform: &'a Platform, auth: Auth) -> Result<Self, Failure> {
         let connection = platform
             .ipc
@@ -126,31 +143,13 @@ impl<'a> Client<'a> {
         self.request(op, args, None, None, Some(bound)).await
     }
 
+    /// False while the core cannot look the session up yet.
     pub async fn reconnect(&mut self) -> Result<bool, Failure> {
         let mut connected = match Self::connect(self.platform, self.auth.clone()).await {
             Ok(connected) => connected,
-            Err(error) if session_unknown(&error) => {
-                // The socket can accept hellos before the store can look up a CLI session.
-                let mut readiness_auth = self.auth.clone();
-                readiness_auth.proof = None;
-                let probe = Self::connect(self.platform, readiness_auth).await?;
-                match probe.welcome.core.state {
-                    CoreState::Starting | CoreState::Stopping => {
-                        crate::projects::create::fault::point("cli_session_reconnect_starting");
-                        return Ok(false);
-                    }
-                    CoreState::Degraded => {
-                        return Err(Failure::new(
-                            1,
-                            "store_unavailable",
-                            "The store is unavailable",
-                            "Check the store status in ADE.",
-                        ));
-                    }
-                    CoreState::Ready => {}
-                }
-                drop(probe);
-                Self::connect(self.platform, self.auth.clone()).await?
+            Err(error) if not_open_yet(&error) => {
+                crate::projects::create::fault::point("cli_session_reconnect_starting");
+                return Ok(false);
             }
             Err(error) => return Err(error),
         };
@@ -228,7 +227,7 @@ impl<'a> Client<'a> {
                 Err(error) if session_unknown(&error) => return Err(error),
                 Ok(false) | Err(_) => {}
             }
-            sleep_until((Instant::now() + Duration::from_millis(250)).min(deadline)).await;
+            sleep_until((Instant::now() + RETRY_PAUSE).min(deadline)).await;
             if Instant::now() >= deadline {
                 break;
             }
@@ -270,6 +269,11 @@ impl<'a> Client<'a> {
         .ok()
         .flatten()
     }
+}
+
+/// The core answered a hello, but its store is not open yet or is closing.
+fn not_open_yet(failure: &Failure) -> bool {
+    matches!(failure.error.code.as_str(), "not_ready" | "shutting_down")
 }
 
 fn session_unknown(failure: &Failure) -> bool {
@@ -375,7 +379,10 @@ fn bye_error(frame: Value, during_hello: bool) -> Option<Failure> {
         admitted: false,
         details,
     });
-    Some(if failure.exit == 3 {
+    // A session's hello gets the state of a core that is not ready (core-ipc 1.3).
+    let not_ready =
+        during_hello && (not_open_yet(&failure) || failure.error.code == "store_unavailable");
+    Some(if failure.exit == 3 || not_ready {
         failure
     } else {
         handshake_lost()
@@ -445,6 +452,73 @@ mod tests {
             assert!(messages.insert(failure.error.message));
         }
     }
+
+    /// Only a held store opens by itself, so only its answer may promise that.
+    #[test]
+    fn an_unusable_store_is_promised_to_open_only_when_it_is_held() {
+        for state in [
+            "store_too_new",
+            "migration_failed",
+            "foreign",
+            "locked",
+            "unavailable",
+        ] {
+            let failure = bye_error(
+                json!({
+                    "t":"bye","code":"store_unavailable","message":"test",
+                    "reconnect_after_ms":null,"details":{"state":state}
+                }),
+                true,
+            )
+            .unwrap();
+            assert_eq!(failure.error.code, "store_unavailable");
+            assert_eq!(failure.exit, 1);
+            assert_eq!(
+                failure.hint.contains("opens it by itself"),
+                state == "locked",
+                "{state}"
+            );
+        }
+    }
+
+    /// Event: a start takes longer than a command waits, as with a long migration.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_waits_for_a_starting_core_for_thirty_seconds() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) =
+            ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut listener = platform.ipc.bind(&guard).unwrap();
+        let server = tokio::spawn(async move {
+            let bye = json!({
+                "t":"bye","code":"not_ready","message":"The core is starting",
+                "reconnect_after_ms":250,"details":{"retry_after_ms":100}
+            })
+            .to_string();
+            loop {
+                let mut wire = Local::new(listener.accept().await.unwrap().stream);
+                // The last hello is given up at the deadline, before its answer.
+                if receive(&mut wire, HELLO_BYTES).await.is_some() {
+                    let _ = wire.send(&bye).await;
+                }
+            }
+        });
+        let auth = Auth {
+            scheme: AuthScheme::CliApproval,
+            proof: Some("c2Vzc2lvbg==".into()),
+        };
+        let started = Instant::now();
+        let failure = Client::open(&platform, auth).await.err().unwrap();
+        let waited = started.elapsed();
+        assert_eq!(failure.error.code, "not_ready");
+        assert_eq!(failure.exit, 1);
+        assert!(
+            (RETRY_BOUND..RETRY_BOUND + CONNECT_BOUND).contains(&waited),
+            "{waited:?}"
+        );
+        server.abort();
+    }
+
     #[tokio::test]
     async fn lost_write_reply_and_revoked_bye_replay_the_identical_request() {
         let root = tempfile::tempdir().unwrap();
