@@ -1811,8 +1811,9 @@ export const en = {
     demoTitle: "Terminal demo",
     screen: "Terminal input",
     skip: "Skip to the terminal",
-    keyboardExit: "Press Ctrl+Shift+F6 to leave the terminal.",
-    keyboardShell: "Ctrl+Shift+K sends Ctrl+K to the terminal.",
+    keyboardExit: (keys: string) => `Press ${keys} to leave the terminal.`,
+    keyboardShell: (keys: string, sent: string) =>
+      `${keys} sends ${sent} to the terminal.`,
     output: {
       title: "Output actions",
       /** ADE-266: the floating bar's short label. */
@@ -1847,6 +1848,14 @@ export const en = {
       code: (code: number) => `Agent ended with an error (exit code ${code})`,
       signal: (signal: string) =>
         `Agent ended with an error (signal ${signal})`,
+    },
+    endedUnreported: {
+      ended: "The new session ended before the agent sent its first report.",
+      back: "The role is back at its earlier session.",
+      worked: "The agent may have worked on the message it was started with.",
+      output:
+        "Its output is still in the terminal: read it before you send the message again.",
+      check: "Check what is already done before you send the message again.",
     },
     transcript: {
       show: "Show output",
@@ -1902,6 +1911,8 @@ export const en = {
         retry: "Retry send",
         queued: (count: number) => `Queued: ${count}`,
         offline: "Waiting for Claude Code",
+        /** ADE-612: nothing is starting, and a message is refused until then. */
+        stopped: "The agent is stopped. Start it to send a message.",
         message: "Message",
         mail: "Inbox notice",
         permission: (tool: string) => `Allow ${tool}?`,
@@ -4310,7 +4321,7 @@ export const en = {
       disk: "Free disk space",
       average: "One-minute load average",
       sampling: "Collecting system load.",
-      unsupported: "System load is currently available on Linux.",
+      unsupported: "System load is currently available on Linux and macOS.",
       unavailable: "Could not read system load.",
       pendingCpu: "Measuring",
       project: "(project)",

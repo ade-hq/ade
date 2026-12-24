@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { Args, Result } from "../src/ipc/wire";
 import type {
+  Common_AdapterNote,
   Common_Project,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
@@ -19,6 +20,8 @@ type Setup = FixtureBuild & {
   terminal: Common_Terminal;
   alternate?: Common_Terminal;
   locale: "ru" | "en";
+  /** The client runs and has not come online. */
+  offline?: boolean;
 };
 
 function bridge({
@@ -28,6 +31,7 @@ function bridge({
   terminal: initialTerminal,
   alternate,
   locale,
+  offline = false,
 }: Setup) {
   localStorage.setItem("ade.ui.language.v1", locale);
   let terminal = initialTerminal;
@@ -128,13 +132,17 @@ function bridge({
       );
       managedReply = undefined;
     },
-    ADE_MANAGED_EXIT() {
+    ADE_MANAGED_EXIT(notes: Common_AdapterNote[] = []) {
       if (!terminal.agent) throw new Error("Missing Claude tab fixture");
       updateTerminal({
         ...terminal,
         state: "exited",
         process: null,
-        agent: { ...terminal.agent, state: "ended" },
+        agent: {
+          ...terminal.agent,
+          state: "ended",
+          notes: [...terminal.agent.notes, ...notes],
+        },
       });
     },
     ADE_MANAGED_MAIL() {
@@ -297,7 +305,7 @@ function bridge({
                   (receipt && receipt.id === action.id ? receipt : null))
                 : null;
             reply(frame.id, {
-              online: terminal.state === "running",
+              online: !offline && terminal.state === "running",
               current,
               queued: submitted.size,
               approval,
@@ -319,6 +327,7 @@ async function open(
   width: number,
   locale: "ru" | "en",
   addAlternate = false,
+  offline = false,
 ) {
   const source = terminals.find((item) => item.id === workerTerminal);
   if (!source?.agent) throw new Error("Missing Claude tab fixture");
@@ -363,6 +372,7 @@ async function open(
         }
       : {}),
     locale,
+    offline,
   });
   await page.goto(
     `/?project=${project.id}&tab=terminals&terminal=${terminal.id}`,
@@ -518,6 +528,49 @@ for (const locale of ["ru", "en"] as const) {
   }
 }
 
+// ADE-585: such a role has no stopped card and no terminal to read.
+for (const locale of ["ru", "en"] as const) {
+  test(`the Dialogue tells of an unreported session at every width (${locale})`, async ({
+    page,
+  }, info) => {
+    await open(page, 390, locale);
+    await expect(
+      page.getByRole("textbox", {
+        name: locale === "ru" ? "Сообщение агенту" : "Message to agent",
+      }),
+    ).toBeVisible();
+    await page.evaluate(() =>
+      (
+        window as unknown as {
+          ADE_MANAGED_EXIT: (notes: Common_AdapterNote[]) => void;
+        }
+      ).ADE_MANAGED_EXIT(["ended_unreported"]),
+    );
+    const line = page
+      .locator(".role-view-dialogue")
+      .getByText(
+        locale === "ru"
+          ? "Новая сессия закончилась раньше, чем агент прислал первый отчёт. Роль вернулась к прежней сессии. Агент мог поработать над сообщением, с которым его запустили. Проверьте, что уже сделано, прежде чем отправлять сообщение снова."
+          : "The new session ended before the agent sent its first report. The role is back at its earlier session. The agent may have worked on the message it was started with. Check what is already done before you send the message again.",
+        { exact: true },
+      );
+    for (const width of [390, 1024, 1200, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await expect(line).toBeVisible();
+      await expect(line).toHaveCount(1);
+      await line.scrollIntoViewIfNeeded();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`ade-585-managed-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+    }
+  });
+}
+
 // ADE-266 review B11 (lead 13:4x): «Запустить» while the copy is being fetched
 // sends one terminal launch at once; the managed launch that then loses the
 // generation shows nothing.
@@ -613,3 +666,112 @@ test("each managed agent tab owns its draft", async ({ page }) => {
   await page.getByRole("tab", { name: /Review/ }).click();
   await expect(draft).toHaveValue("Review draft");
 });
+
+// ADE-612: a stopped role takes no message, and its Dialogue says so. A role
+// that starts or runs without being online yet keeps the earlier line. The
+// field looks as the window's other fields do, in both themes.
+const composerLines = {
+  ru: {
+    waiting: "Ожидаем Claude Code",
+    stopped: "Агент остановлен. Запустите его, чтобы отправить сообщение.",
+    field: "Сообщение агенту",
+    send: "Отправить",
+    start: "Запустить",
+    draft: "Сверь вывод последнего запуска.",
+  },
+  en: {
+    waiting: "Waiting for Claude Code",
+    stopped: "The agent is stopped. Start it to send a message.",
+    field: "Message to agent",
+    send: "Send",
+    start: "Start",
+    draft: "Compare the output of the last run.",
+  },
+} as const;
+
+for (const theme of ["dark", "light"] as const)
+  for (const locale of ["ru", "en"] as const)
+    for (const width of [390, 1440]) {
+      const at = `${theme}-${locale}-${width}`;
+      test(`a stopped role says to start it before a message, ${at}`, async ({
+        page,
+      }, info) => {
+        const words = composerLines[locale];
+        await page.addInitScript(
+          (value) => localStorage.setItem("ade.ui.theme.v1", value),
+          theme,
+        );
+        await open(page, width, locale, false, true);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        const lines = page.locator(".managed-status > span");
+        const field = page.getByRole("textbox", { name: words.field });
+        const send = page.getByRole("button", {
+          name: words.send,
+          exact: true,
+        });
+        const capture = async (name: string) => {
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await field.scrollIntoViewIfNeeded();
+          await expect(lines).toBeInViewport({ ratio: 0.9 });
+          await expect(send).toBeInViewport({ ratio: 0.9 });
+          await shot(page, {
+            path: info.outputPath(`ade-612-${name}-${at}.png`),
+            animations: "disabled",
+          });
+        };
+        await expect(lines).toHaveText([words.waiting]);
+
+        await page.evaluate(() =>
+          (
+            window as unknown as { ADE_MANAGED_EXIT: () => void }
+          ).ADE_MANAGED_EXIT(),
+        );
+        await expect(lines).toHaveText([words.stopped]);
+        await expect(send).toBeDisabled();
+        await capture("stopped");
+
+        // The draft can be written meanwhile; only sending waits for the start.
+        await field.click();
+        await field.fill(words.draft);
+        await expect(send).toBeDisabled();
+        const look = await field.evaluate((element) => {
+          const probe = document.body.appendChild(document.createElement("i"));
+          probe.style.cssText =
+            "position: absolute; border: 1px solid var(--border); border-radius: var(--radius); background: var(--canvas); color: var(--text); outline: 2px solid var(--accent)";
+          const of = (one: Element) => {
+            const style = getComputedStyle(one);
+            return {
+              background: style.backgroundColor,
+              border: `${style.borderTopWidth} ${style.borderTopStyle} ${style.borderTopColor}`,
+              radius: style.borderTopLeftRadius,
+              text: style.color,
+              outline: `${style.outlineWidth} ${style.outlineStyle} ${style.outlineColor}`,
+            };
+          };
+          const found = { field: of(element), tokens: of(probe) };
+          probe.remove();
+          return found;
+        });
+        expect(look.field).toEqual(look.tokens);
+        await capture("stopped-focus");
+
+        await page
+          .locator(".role-tab-header")
+          .getByRole("button", { name: words.start, exact: true })
+          .click();
+        await expect(lines).toHaveText([words.waiting]);
+        await expect(field).toHaveValue(words.draft);
+        await page.evaluate(() =>
+          (
+            window as unknown as {
+              ADE_MANAGED_REFUSE: (why: "package_unavailable") => void;
+            }
+          ).ADE_MANAGED_REFUSE("package_unavailable"),
+        );
+        await expect(lines).toHaveText([words.stopped]);
+        await expect(field).toHaveValue(words.draft);
+      });
+    }

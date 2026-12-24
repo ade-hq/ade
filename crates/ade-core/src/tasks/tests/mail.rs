@@ -216,16 +216,7 @@ fn owner_mail_keeps_the_source_of_the_admitted_message() {
             .clone();
         assert_eq!(computer["owner_source"], "computer");
 
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        result(
-            &owner
-                .request("lan.configure", json!({"enabled":true,"port":port}), None)
-                .await,
-        );
+        owner.listen_on_lan().await;
         let pairing_code = owner.request("lan.pairing_code", json!({}), None).await;
         let mut pairing = core
             .connect(

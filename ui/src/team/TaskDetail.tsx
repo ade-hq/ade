@@ -33,6 +33,7 @@ import type { TeamSession } from "./session";
 import {
   createStopClock,
   silent,
+  stopTone,
   stopWords,
   stoppedOf,
   type Stopped,
@@ -367,7 +368,7 @@ function StopNote(props: {
   return (
     <>
       <p class="task-ended" role="status">
-        <Badge tone="warn" wraps>
+        <Badge tone={stopTone(why())} wraps>
           {stopWords(why(), now(), props.task.step === "review")}
         </Badge>
         <Show when={!silent(why())}>
@@ -710,9 +711,9 @@ function TaskBody(props: {
                 </Badge>
               }
             >
-              {(label) => (
-                <Badge tone="danger" wraps>
-                  {label()}
+              {(stop) => (
+                <Badge tone={stop().tone} wraps>
+                  {stop().words}
                 </Badge>
               )}
             </Show>

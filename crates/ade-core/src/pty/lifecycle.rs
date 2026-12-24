@@ -907,7 +907,7 @@ impl Manager {
                     .claude_generation(&row.id, row.generation)
                     .map_err(store_failure)?
                 {
-                    adapter.end(at);
+                    adapter.end_unstarted(at);
                     store
                         .save_claude(&row.id, &adapter)
                         .map_err(store_failure)?;

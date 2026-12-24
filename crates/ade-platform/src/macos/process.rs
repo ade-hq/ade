@@ -1,5 +1,6 @@
 //! macOS session containment, process reaping and crash recovery (contract 1.5).
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::RawFd;
 use std::os::unix::process::ExitStatusExt;
@@ -8,17 +9,28 @@ use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::identity::{start_variables, unique_ids};
 use super::kqueue::{self, ExitWatch};
 use super::libproc::{self, ProcInfo, gone, positive_pid};
 use crate::api::process::{KILL_WAIT, MEMBERS_BOUND, SUPERVISOR_BOUND};
 use crate::unix::process::{self as unix, Mailbox, cvt, poll, poll_fd};
 use crate::{
-    BootId, CLOSE_EXTRA, Containment, ExactSurvivor, ExitStatus, KillOutcome, LaunchSpec, Members,
-    NativeContext, PipedChild, PipedStdio, PlatformError, ProcessIdentity, ProcessSupervisor,
-    ProcessTree, RecordedTree, Signal, Stage, StopReport, Survivors, Trace, UnitState, UserId,
+    BootId, CLOSE_EXTRA, Containment, Environment, ExactSurvivor, ExitStatus, KillOutcome,
+    LaunchSpec, Members, NativeContext, PipedChild, PipedStdio, PlatformError, ProcessIdentity,
+    ProcessSupervisor, ProcessTree, RecordedTree, Signal, Stage, StopReport, Survivors, Trace,
+    UnitState, UserId,
 };
 
 const SAMPLE: Duration = Duration::from_millis(15);
+/// How long a stop that found no member keeps checking before it settles for `NoneFound`, so a
+/// zombie launchd has not reaped yet does not decide the answer (platform.md 1.5.1, Mac-3).
+const EMPTY_PROOF_SETTLE: Duration = Duration::from_millis(200);
+/// The variables the core starts each terminal with; a detached process that still carries both
+/// values of a tree is that tree's helper (platform.md 1.5.1, Mac-3).
+const TERMINAL_VARIABLES: [&str; 2] = ["ADE_TERMINAL_ID", "ADE_GENERATION"];
+/// Full listings the proof of an empty session makes one after the other (platform.md 1.5.1,
+/// step 3).
+const SESSION_LISTINGS: usize = 2;
 
 #[derive(Default)]
 struct Registry(Mutex<Vec<Weak<Tree>>>);
@@ -76,6 +88,8 @@ impl Host {
             started: info.started,
             containment: Containment::Session { sid: pid, tty },
             tty,
+            lineage: Mutex::new(Lineage::of_root(pid, info.started)),
+            variables: terminal_variables(&spec.env),
             watch,
             child: Mutex::new(child),
             status: Mutex::new(None),
@@ -100,6 +114,40 @@ pub(super) struct Pipes {
     stderr: Option<ChildStderr>,
 }
 
+/// What any check of one tree has seen, kept for the proof of an empty session (platform.md 1.5.1).
+#[derive(Clone)]
+struct Lineage {
+    /// Members by pid and start time.
+    members: HashSet<(u32, u128)>,
+    /// Process groups of those members.
+    groups: HashSet<u32>,
+    /// Sessions of those members.
+    sessions: HashSet<u32>,
+}
+
+impl Lineage {
+    /// The root leads its own session and group from `setsid` at spawn, so both ids are its pid.
+    fn of_root(pid: u32, started: u128) -> Self {
+        Self {
+            members: HashSet::from([(pid, started)]),
+            groups: HashSet::from([pid]),
+            sessions: HashSet::from([pid]),
+        }
+    }
+
+    fn remember(&mut self, members: &[ProcInfo]) {
+        for info in members {
+            self.members.insert((info.pid, info.started));
+            if info.group != 0 {
+                self.groups.insert(info.group);
+            }
+            if let Some(session) = session_of(info.pid) {
+                self.sessions.insert(session);
+            }
+        }
+    }
+}
+
 pub(super) struct Tree {
     boot: BootId,
     trace: Arc<Trace>,
@@ -108,6 +156,9 @@ pub(super) struct Tree {
     started: u128,
     containment: Containment,
     tty: Option<u64>,
+    lineage: Mutex<Lineage>,
+    /// Both of `TERMINAL_VARIABLES` with their values, when the launch set them.
+    variables: Option<Vec<(OsString, OsString)>>,
     watch: Option<ExitWatch>,
     child: Mutex<Child>,
     status: Mutex<Option<ExitStatus>>,
@@ -235,10 +286,99 @@ impl Tree {
         {
             members.push(root);
         }
+        self.lineage
+            .lock()
+            .expect("tree lineage poisoned")
+            .remember(&members);
         (members, finished && stats.finished)
     }
 
-    fn unit_from(&self, members: Vec<ProcInfo>, finished: bool) -> UnitState {
+    /// `NoneFound` becomes `SessionEmpty` only by the proof of platform.md 1.5.1, finished by
+    /// `deadline`. macOS never reports `Empty`: a process that left the session while no check saw
+    /// it is outside the proof (platform.md 1.5.1, "The scope of `SessionEmpty`"). A detached
+    /// helper that carries the tree's variables turns the answer into `Found`. The flag is true
+    /// when the proof held, so a stop ends without signalling such a helper.
+    fn unit_from(
+        &self,
+        members: Vec<ProcInfo>,
+        finished: bool,
+        deadline: Instant,
+    ) -> (UnitState, bool) {
+        let unit = self.found_from(members, finished);
+        if !matches!(unit, UnitState::NoneFound) || !self.proves_session_empty(deadline) {
+            return (unit, false);
+        }
+        let helpers = self.detached_helpers(deadline);
+        if helpers.is_empty() {
+            (UnitState::SessionEmpty, true)
+        } else {
+            (self.found_from(helpers, true), true)
+        }
+    }
+
+    /// Processes of this user, started after the root, that carry both of the tree's variables
+    /// (platform.md 1.5.1, "A detached helper"). Best effort: a read that fails or passes the
+    /// deadline leaves that process out, because the variables never prove a unit empty.
+    fn detached_helpers(&self, deadline: Instant) -> Vec<ProcInfo> {
+        let Some(variables) = &self.variables else {
+            return Vec::new();
+        };
+        let Ok(pids) = libproc::all_pids(deadline) else {
+            return Vec::new();
+        };
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let user = unsafe { libc::getuid() };
+        let own = std::process::id();
+        let mut helpers = Vec::new();
+        for pid in pids.into_iter().filter_map(|pid| u32::try_from(pid).ok()) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if pid == 0 || pid == own || pid == self.identity.pid {
+                continue;
+            }
+            let Some(before) = unique_ids(pid) else {
+                continue;
+            };
+            let Ok(info) = ProcInfo::read(pid) else {
+                continue;
+            };
+            if !info.alive || info.uid != user || info.started < self.started {
+                continue;
+            }
+            let carries = start_variables(pid).is_some_and(|found| {
+                variables
+                    .iter()
+                    .all(|variable| found.iter().any(|entry| entry == variable))
+            });
+            // The same unique id after the read: the variables are this process's, not those of
+            // a process that took its pid meanwhile.
+            if carries && unique_ids(pid).is_some_and(|after| after.own == before.own) {
+                helpers.push(info);
+            }
+        }
+        helpers
+    }
+
+    /// The four steps of platform.md 1.5.1, in order. False when any step fails or passes the
+    /// deadline: a wrong `SessionEmpty` would say the agent ended while it still runs.
+    fn proves_session_empty(&self, deadline: Instant) -> bool {
+        if self.try_status().is_none() {
+            return false;
+        }
+        let lineage = self.lineage.lock().expect("tree lineage poisoned").clone();
+        let gone = |&(pid, started): &(u32, u128)| {
+            Instant::now() < deadline && matches!(read_matching(pid, started), Ok(None))
+        };
+        lineage.members.iter().all(gone)
+            && (0..SESSION_LISTINGS).all(|_| sessions_empty(&lineage.sessions, deadline))
+            && lineage
+                .groups
+                .iter()
+                .all(|&group| Instant::now() < deadline && group_gone(group))
+    }
+
+    fn found_from(&self, members: Vec<ProcInfo>, finished: bool) -> UnitState {
         if !members.is_empty() {
             UnitState::Found {
                 members: members
@@ -413,24 +553,39 @@ impl Tree {
         (members, finished)
     }
 
-    fn wait_for_unit(&self, timeout: Duration, seen: &mut Vec<ProcInfo>) -> UnitState {
+    /// The unit, and whether the proof of platform.md 1.5.1 held for it.
+    fn wait_for_unit(&self, timeout: Duration, seen: &mut Vec<ProcInfo>) -> (UnitState, bool) {
         let start = Instant::now();
+        let mut settle_until = None;
         loop {
             let _ = self.wait_activity(-1, Some(Duration::ZERO));
             let left = timeout.saturating_sub(start.elapsed());
-            let unit = if left.is_zero() {
-                UnitState::Unknown {
+            let (unit, proved) = if left.is_zero() && settle_until.is_some() {
+                // An earlier check after the reap found nothing; only the proof is missing.
+                return (UnitState::NoneFound, false);
+            } else if left.is_zero() {
+                let unit = UnitState::Unknown {
                     reason: "process unit still live or unreadable at stop deadline",
-                }
+                };
+                (unit, false)
             } else {
-                let (members, finished) =
-                    self.snapshot_with_seen(Instant::now() + left.min(MEMBERS_BOUND), seen);
-                self.unit_from(members, finished)
+                let deadline = Instant::now() + left.min(MEMBERS_BOUND);
+                let (members, finished) = self.snapshot_with_seen(deadline, seen);
+                self.unit_from(members, finished, deadline)
             };
-            if (self.try_status().is_some() && matches!(unit, UnitState::NoneFound))
+            if self.try_status().is_some() && matches!(unit, UnitState::NoneFound) {
+                settle_until.get_or_insert(Instant::now() + EMPTY_PROOF_SETTLE);
+            }
+            if proved
+                || settle_until.is_some_and(|until| Instant::now() >= until)
                 || timeout.saturating_sub(start.elapsed()).is_zero()
             {
-                return unit;
+                let unit = match unit {
+                    // A check that could not finish does not undo an earlier one that found nothing.
+                    UnitState::Unknown { .. } if settle_until.is_some() => UnitState::NoneFound,
+                    unit => unit,
+                };
+                return (unit, proved);
             }
             let pause = timeout.saturating_sub(start.elapsed()).min(SAMPLE);
             if self.try_status().is_some() {
@@ -448,8 +603,15 @@ impl Tree {
         self.emit(if forced { Stage::Kill } else { Stage::Hangup });
         let first_result = self.signal_members(first, &seen);
         if !forced {
-            let unit = self.wait_for_unit(grace.saturating_sub(begun.elapsed()), &mut seen);
-            if matches!(unit, UnitState::NoneFound) {
+            let (unit, proved) =
+                self.wait_for_unit(grace.saturating_sub(begun.elapsed()), &mut seen);
+            // A detached helper found by its variables is reported, not signalled (1.5.1).
+            if proved
+                || matches!(
+                    unit,
+                    UnitState::NoneFound | UnitState::SessionEmpty | UnitState::Empty
+                )
+            {
                 return Ok(StopReport {
                     root: self.try_status().unwrap_or(ExitStatus::Unknown),
                     forced: false,
@@ -462,7 +624,7 @@ impl Tree {
         } else {
             first_result?;
         }
-        let unit = self.wait_for_unit(KILL_WAIT, &mut seen);
+        let (unit, _) = self.wait_for_unit(KILL_WAIT, &mut seen);
         Ok(StopReport {
             root: self.try_status().unwrap_or(ExitStatus::Unknown),
             forced: true,
@@ -475,6 +637,48 @@ fn kill_group(group: u32, signal: i32) -> io::Result<()> {
     let group = positive_pid(group)?;
     // SAFETY: the caller has identified this group. A positive id addresses only that group.
     cvt(unsafe { libc::killpg(group, signal) }).map(drop)
+}
+
+/// The session of a live pid; `None` when it has ended or cannot be read.
+fn session_of(pid: u32) -> Option<u32> {
+    let pid = positive_pid(pid).ok()?;
+    // SAFETY: getsid reads one process's session id and has no memory effects.
+    let session = cvt(unsafe { libc::getsid(pid) }).ok()?;
+    u32::try_from(session).ok()
+}
+
+/// Step 3 of platform.md 1.5.1: one full listing holds no process of these sessions. `getsid`
+/// checks no permission, so other users' processes count. `ESRCH` means the pid has ended; any
+/// other failure, a partial listing or the deadline proves nothing.
+fn sessions_empty(sessions: &HashSet<u32>, deadline: Instant) -> bool {
+    let Ok(pids) = libproc::all_pids(deadline) else {
+        return false;
+    };
+    for pid in pids.into_iter().filter(|&pid| pid > 0) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        // SAFETY: getsid reads one process's session id and has no memory effects.
+        match cvt(unsafe { libc::getsid(pid) }) {
+            Ok(session) if u32::try_from(session).is_ok_and(|id| sessions.contains(&id)) => {
+                return false;
+            }
+            Ok(_) => {}
+            Err(error) if gone(&error) => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Step 4 of platform.md 1.5.1: only `ESRCH` proves that no such group exists. `EPERM` means it
+/// still holds a zombie or a process this user may not signal.
+fn group_gone(group: u32) -> bool {
+    let Ok(group) = positive_pid(group) else {
+        return false;
+    };
+    // SAFETY: signal 0 delivers nothing; a positive id addresses only that group.
+    matches!(cvt(unsafe { libc::killpg(group, 0) }), Err(error) if gone(&error))
 }
 
 fn read_matching(pid: u32, started: u128) -> io::Result<Option<ProcInfo>> {
@@ -548,8 +752,9 @@ impl ProcessTree for ProcessHandle {
     }
 
     fn unit(&self) -> Result<UnitState, PlatformError> {
-        let (members, finished) = self.tree.snapshot(Instant::now() + MEMBERS_BOUND);
-        Ok(self.tree.unit_from(members, finished))
+        let deadline = Instant::now() + MEMBERS_BOUND;
+        let (members, finished) = self.tree.snapshot(deadline);
+        Ok(self.tree.unit_from(members, finished, deadline).0)
     }
 
     fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError> {
@@ -824,4 +1029,15 @@ impl ProcessSupervisor for Host {
         // SAFETY: getuid has no preconditions and cannot fail.
         UserId::Uid(unsafe { libc::getuid() })
     }
+}
+
+/// Both of `TERMINAL_VARIABLES` with their values from the launch, or `None` when one is missing.
+fn terminal_variables(environment: &Environment) -> Option<Vec<(OsString, OsString)>> {
+    TERMINAL_VARIABLES
+        .iter()
+        .map(|&name| {
+            let value = environment.get(OsStr::new(name))?;
+            Some((OsString::from(name), value.to_os_string()))
+        })
+        .collect()
 }

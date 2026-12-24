@@ -70,6 +70,7 @@ import {
 import type { RoleTask } from "./CoreRoster";
 import type { AttemptedLaunch } from "./launch-account";
 import { StartError } from "./StartError";
+import { endedUnreported } from "./ended-unreported";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
@@ -119,6 +120,13 @@ function StoppedCard(props: {
           >
             <time datetime={at()}>{text.stoppedRole.at(at())}</time>
           </Show>
+        )}
+      </Show>
+      <Show when={endedUnreported(props.terminal.agent)}>
+        {(line) => (
+          <p class="ended-unreported" role="status">
+            {line()}
+          </p>
         )}
       </Show>
       <div ref={(element) => props.startRef(element)} />
@@ -1849,6 +1857,7 @@ export function ProjectTerminals(props: {
                   grown={() => props.controls.dialogueUpdate(current().id)}
                   reread={props.controls.dialogueSnapshots}
                   managed={managed()}
+                  ended={endedUnreported(current().agent)}
                   outcome={accountPlan.outcome()}
                   nudge={() => {
                     const agent = current().agent;
@@ -1861,6 +1870,10 @@ export function ProjectTerminals(props: {
                         client={client}
                         terminal={current()}
                         terminalId={id}
+                        starting={
+                          props.controls.managedLaunchFor(current())?.state ===
+                          "preparing"
+                        }
                       />
                     )}
                   </Show>

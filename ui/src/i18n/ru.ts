@@ -1808,8 +1808,9 @@ export const ru: typeof en = {
     demoTitle: "Демо-терминал",
     screen: "Ввод в терминал",
     skip: "К терминалу",
-    keyboardExit: "Ctrl+Shift+F6 возвращает фокус из терминала.",
-    keyboardShell: "Ctrl+Shift+K передаёт Ctrl+K в терминал.",
+    keyboardExit: (keys: string) => `${keys} возвращает фокус из терминала.`,
+    keyboardShell: (keys: string, sent: string) =>
+      `${keys} передаёт ${sent} в терминал.`,
     output: {
       title: "Действия с выводом",
       /** ADE-266: the floating bar's short label. */
@@ -1844,6 +1845,15 @@ export const ru: typeof en = {
       code: (code: number) => `Агент завершился с ошибкой (код выхода ${code})`,
       signal: (signal: string) =>
         `Агент завершился с ошибкой (сигнал ${signal})`,
+    },
+    endedUnreported: {
+      ended: "Новая сессия закончилась раньше, чем агент прислал первый отчёт.",
+      back: "Роль вернулась к прежней сессии.",
+      worked: "Агент мог поработать над сообщением, с которым его запустили.",
+      output:
+        "Его вывод остался в терминале, посмотрите его, прежде чем отправлять сообщение снова.",
+      check:
+        "Проверьте, что уже сделано, прежде чем отправлять сообщение снова.",
     },
     transcript: {
       show: "Показать вывод",
@@ -1899,6 +1909,8 @@ export const ru: typeof en = {
         retry: "Повторить отправку",
         queued: (count: number) => `В очереди: ${count}`,
         offline: "Ожидаем Claude Code",
+        /** ADE-612: nothing is starting, and a message is refused until then. */
+        stopped: "Агент остановлен. Запустите его, чтобы отправить сообщение.",
         message: "Сообщение",
         mail: "Уведомление о письме",
         permission: (tool: string) => `Разрешить ${tool}?`,
@@ -4347,7 +4359,7 @@ export const ru: typeof en = {
       disk: "На диске свободно",
       average: "Нагрузка за минуту",
       sampling: "Собираем показатели нагрузки.",
-      unsupported: "Нагрузка пока доступна только на Linux.",
+      unsupported: "Нагрузка пока доступна только на Linux и macOS.",
       unavailable: "Не удалось прочитать нагрузку на компьютере.",
       pendingCpu: "Измеряем",
       project: "(проект)",
