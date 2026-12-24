@@ -219,3 +219,48 @@ for (const width of [390, 1024, 1200, 1440]) {
     });
   });
 }
+
+for (const theme of ["light", "dark"] as const) {
+  for (const width of [390, 1440]) {
+    // ADE-608: a row is a card, so its frame is a card's quiet one.
+    test(`the rows of the meetings list in ${theme} at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.goto("/");
+      await page
+        .getByRole("list", { name: "Список проектов" })
+        .getByRole("link", { name: "Гранит", exact: true })
+        .click();
+      await page.getByRole("tab", { name: "Встречи", exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      const list = page.getByRole("list", { name: "Записи встреч" });
+      const row = list.locator('button[aria-pressed="false"]').first();
+      await row.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`meetings-rows-ru-${width}-${theme}.png`),
+        animations: "disabled",
+      });
+
+      /** A token's colour as the browser computes it in the list. */
+      const token = (name: string) =>
+        list.evaluate((element, name) => {
+          const probe = document.createElement("li");
+          probe.style.color = `var(${name})`;
+          element.append(probe);
+          const { color } = getComputedStyle(probe);
+          probe.remove();
+          return color;
+        }, name);
+      await expect(row).toHaveCSS(
+        "border-top-color",
+        await token("--glass-edge"),
+      );
+      await expect(list.locator('button[aria-pressed="true"]')).toHaveCSS(
+        "border-top-color",
+        await token("--accent"),
+      );
+    });
+  }
+}
