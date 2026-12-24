@@ -911,7 +911,7 @@ impl Manager {
     }
 
     /// Holds this core's own restart of the terminal between its last check and its stop, or a move
-    /// of the running agent between its stop and its start.
+    /// or a handover of the running agent between its stop and its start.
     pub(crate) fn park_restart_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(terminal)
     }

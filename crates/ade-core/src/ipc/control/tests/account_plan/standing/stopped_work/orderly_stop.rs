@@ -121,13 +121,16 @@ fn told_as_ended(core: &Core, terminal: &Value, work: &Work, key: &str) {
     work.told_once(core, &record, &notice);
 }
 
-fn ended(core: &Core, terminal: &Value, work: &Work, key: &str) -> (Value, String) {
+fn ended_at(core: &Core, terminal: &Value) -> Option<i64> {
     let ended = "SELECT ended_at FROM generations WHERE terminal_id = ?1 AND n = ?2";
     let generation = params![terminal["id"].as_str(), terminal["generation"].as_i64()];
-    let at: i64 = core
-        .db()
+    core.db()
         .query_row(ended, generation, |row| row.get(0))
-        .unwrap();
+        .unwrap()
+}
+
+fn ended(core: &Core, terminal: &Value, work: &Work, key: &str) -> (Value, String) {
+    let at = ended_at(core, terminal).expect("the agent has ended");
     let record = json!({"reason": "exited", "evidence": "process_exit", "at": timestamp(at)});
     (record, work.notice(key, ENDED, at, None, at))
 }
@@ -409,6 +412,16 @@ async fn a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process() {
 /// stopped there and has not started here, so the core's stop finds nothing that runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_way_back_ends_with_the_core_is_told_once_at_the_next_start() {
+    way_back_ends_with_the_core(false).await;
+}
+
+/// The earlier account cannot take the session, so a new one is to go on from its record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_way_back_in_a_new_session_ends_with_the_core_is_told_once() {
+    way_back_ends_with_the_core(true).await;
+}
+
+async fn way_back_ends_with_the_core(in_a_new_session: bool) {
     let mut team = Team::of("").await;
     let reset = now() + 5_000;
     let (started, away, mut peer) =
@@ -417,18 +430,31 @@ async fn an_agent_whose_way_back_ends_with_the_core_is_told_once_at_the_next_sta
     let terminal = json!({"id": started["terminal"]["id"], "generation": 2});
     reset_window(&team.core, &team.pair.first, reset).await;
     observe_clear(&team.core, &team.pair).await;
+    if in_a_new_session {
+        pack_git(&team.core, true);
+        let sessions = team.pair.first.home.join("projects/team-fixture");
+        let other = sessions.join(format!("{}.jsonl", away.session));
+        fs::write(other, b"another history\n").unwrap();
+    }
     let id = terminal["id"].as_str().unwrap();
     let between = team.core.service().pty.park_restart_of(id);
     report_idle(&mut peer, &terminal, &away).await;
     wait("the idle boundary or the way back", || {
         let idle = adapter(&team.core, &terminal)
             .is_some_and(|state| !state["binding"]["idle_confirmed_at"].is_null());
-        (idle || move_states(&team.core, &terminal).len() == 2).then_some(())
+        (idle || ended_at(&team.core, &terminal).is_some()).then_some(())
     })
     .await;
     check_gates(&team.core, &team.pair.project);
     team.ends_at(between).await;
-    assert_eq!(move_states(&team.core, &terminal), ["done", "failed"]);
+    let failed = "role_handovers WHERE phase = 'failed' AND from_generation = 2";
+    if in_a_new_session {
+        assert_eq!(move_states(&team.core, &terminal), ["done"]);
+        assert_eq!(count(&team.core, failed), 1);
+    } else {
+        assert_eq!(move_states(&team.core, &terminal), ["done", "failed"]);
+        assert_eq!(count(&team.core, failed), 0);
+    }
     for _ in 0..2 {
         told_as_ended(&team.core, &terminal, &work, "worker");
         person_hears_nothing(&team.core);
