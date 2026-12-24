@@ -410,16 +410,17 @@ pub(crate) fn flush(service: &Service, store: &Store) {
     }
 }
 
-/// The part of the mail that moves with time (tasks.md 3.2).
-pub(crate) fn tick(service: &Service, store: &mut Store, at: Millis) {
+/// The part of the mail that moves with time (tasks.md 3.2 and 3.6).
+pub(crate) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) {
     if store.expire_mail(service.mail.lease_ms, at).is_err() {
         service.trace("mail.expiry_failed");
     }
+    super::raised::tick(service, store, at);
     flush(service, store);
 }
 
 impl Service {
-    pub(crate) fn mail_tick(&self) {
+    pub(crate) fn mail_tick(self: &Arc<Self>) {
         let Some(store) = self.store_handle() else {
             return;
         };
@@ -481,6 +482,13 @@ pub(crate) fn prepare_send(
     }
     let at = now();
     let from = record::actor(caller)?;
+    // A question to whoever gave the task is about that task, named or not.
+    let task_id = match &args.task_id {
+        None if kind == TaskMailKind::Question => dispatcher(store, caller)?
+            .filter(|(holder, _)| mailbox_holder(&to).as_ref() == Some(holder))
+            .map(|(_, task)| task),
+        named => named.clone(),
+    };
     let owner_source = match (&from, principal.kind, principal.via) {
         (TaskActor::Owner, PrincipalKind::Owner, AuthScheme::Peer) => {
             Some(TaskMailSource::Computer)
@@ -495,7 +503,7 @@ pub(crate) fn prepare_send(
     let mail = NewMail {
         id: Uuid::now_v7().to_string(),
         project_id: project.id,
-        task_id: args.task_id.clone(),
+        task_id,
         from,
         owner_source,
         to,
@@ -520,6 +528,7 @@ pub(crate) fn prepare_send(
         text: mail.text.clone(),
         reply_to: mail.reply_to.clone(),
         sent_at: timestamp(at),
+        raised: None,
         delivery: TaskMailDelivery {
             state: TaskMailDeliveryState::Queued,
             reach: TaskMailDeliveryReach::OnRead,
@@ -651,7 +660,7 @@ fn recipient(
         }
         TaskMailTo::Cli { session: name } => session(name)?,
         TaskMailTo::Owner => TaskMailbox::Owner,
-        TaskMailTo::Dispatcher => match dispatcher(store, caller)? {
+        TaskMailTo::Dispatcher => match dispatcher(store, caller)?.map(|(holder, _)| holder) {
             Some(TaskHolder::Role { role_id }) => role(&role_id)?,
             Some(TaskHolder::Cli { session: name }) => session(&name)?,
             // The owner has no mailbox for this: the agent returns the task as blocked.
@@ -671,8 +680,8 @@ fn recipient(
     Ok(to)
 }
 
-/// Who gave the caller its open `work` or `review` assignment.
-fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<TaskHolder>, TaskFault> {
+/// Who gave the caller its open `work` or `review` assignment, and the task it is of.
+fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<(TaskHolder, String)>, TaskFault> {
     let Caller::Role { role_id, .. } = caller else {
         return Ok(None);
     };
@@ -684,7 +693,7 @@ fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<TaskHolder>, Task
                 && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
                 && matches!(&assignment.holder, TaskHolder::Role { role_id: held } if held == role_id)
         }) {
-            return Ok(chain::dispatcher(&assignments, assignment));
+            return Ok(chain::dispatcher(&assignments, assignment).map(|holder| (holder, id)));
         }
     }
     Ok(None)
@@ -723,7 +732,7 @@ pub(crate) fn sent(service: &Arc<Service>, store: &Store, mail: &NewMail) {
     flush(service, store);
     let question = mail.kind == TaskMailKind::Question && mail.to == TaskMailbox::Owner;
     if question {
-        notify_owner(service, store, mail);
+        notify_owner(service, store, &mail.project_id, &mail.from, &mail.id);
     }
     if !(question || mail.kind == TaskMailKind::Answer) {
         return;
@@ -769,16 +778,20 @@ pub(super) fn asker(store: &Store, from: &TaskActor) -> Option<(String, Option<S
 
 /// The notice of core-ipc 4.9. It names who asks and never what, and opens the
 /// question in the list of what waits.
-fn notify_owner(service: &Arc<Service>, store: &Store, mail: &NewMail) {
-    let (Ok(Some(project)), Some((name, _))) =
-        (store.project(&mail.project_id), asker(store, &mail.from))
-    else {
+pub(super) fn notify_owner(
+    service: &Arc<Service>,
+    store: &Store,
+    project: &str,
+    from: &TaskActor,
+    question: &str,
+) {
+    let (Ok(Some(project)), Some((name, _))) = (store.project(project), asker(store, from)) else {
         service.trace("notifications.question_unreadable");
         return;
     };
     service
         .notifications
-        .owner_asked(service, Asks::Question, (&project.name, &name), &mail.id);
+        .owner_asked(service, Asks::Question, (&project.name, &name), question);
 }
 
 pub(crate) fn inbox(

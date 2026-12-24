@@ -149,6 +149,26 @@ fn a_reset_the_agent_did_not_use_has_words_of_its_own() {
     );
 }
 
+/// The role may stand, so another message would not help: the words send the person to look.
+#[test]
+fn a_role_that_does_not_read_has_words_of_its_own() {
+    use waiting::Language::{English, Russian};
+    assert_eq!(
+        Asks::Unread.words(English),
+        (
+            "Does not read messages about its tasks: see what holds it",
+            "Open in Overview"
+        )
+    );
+    assert_eq!(
+        Asks::Unread.words(Russian),
+        (
+            "Не читает сообщения о задачах: посмотрите, что с этой ролью",
+            "Открыть в «Обзоре»"
+        )
+    );
+}
+
 #[test]
 fn a_quiet_episode_rearms_on_output_but_an_explicit_wait_does_not() {
     let mut episode = Episode::default();

@@ -12,6 +12,8 @@ pub(crate) mod independence;
 pub(crate) mod mail;
 pub(crate) mod merge;
 pub(crate) mod policy;
+mod raised;
+mod raised_text;
 pub(crate) mod record;
 pub(crate) mod returns;
 pub(crate) mod reviews;

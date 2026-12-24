@@ -765,6 +765,7 @@ fn put_mail(connection: &Connection, mail: &RecoveryMail) -> Result<(), StoreErr
         queued_dispatch_id: None,
         error: None,
         subject: None,
+        message_id: None,
         event: mail.event,
         n: None,
         assignment_id: None,
