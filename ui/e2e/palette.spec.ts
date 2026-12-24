@@ -1615,24 +1615,26 @@ for (const language of ["ru", "en"] as const) {
         await expect(dialog).toHaveCount(0);
       });
 
-      test("says on the phone that it opens only on the computer", async ({
-        page,
-      }) => {
-        await page.setViewportSize({ width: 390, height: 844 });
-        await page.addInitScript((language) => {
-          localStorage.setItem("ade.ui.language.v1", language);
-        }, language);
-        await page.goto("/?project=demo-lotos&tab=overview");
-        await expect(page.locator("[data-ui-ready]")).toBeVisible();
-        await page.getByRole("button", { name: text.palette }).click();
-        const palette = page.getByRole("dialog", { name: text.palette });
-        const row = palette.getByRole("option", {
-          name: ide.label,
-          exact: true,
-        });
-        await expect(row).toHaveAttribute("aria-disabled", "true");
-        await expect(row).toHaveAccessibleDescription(ide.only);
-      });
+      test(
+        "says on the phone that it opens only on the computer",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.addInitScript((language) => {
+            localStorage.setItem("ade.ui.language.v1", language);
+          }, language);
+          await page.goto("/?project=demo-lotos&tab=overview");
+          await expect(page.locator("[data-ui-ready]")).toBeVisible();
+          await page.getByRole("button", { name: text.palette }).click();
+          const palette = page.getByRole("dialog", { name: text.palette });
+          const row = palette.getByRole("option", {
+            name: ide.label,
+            exact: true,
+          });
+          await expect(row).toHaveAttribute("aria-disabled", "true");
+          await expect(row).toHaveAccessibleDescription(ide.only);
+        },
+      );
 
       // Review B29: with no project on screen the command lists the projects.
       test("lists the projects from «Настройки» on the phone, each saying why", async ({
