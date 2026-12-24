@@ -938,51 +938,55 @@ for (const language of ["ru", "en"] as const) {
 const text = catalogs.en.accounts.own;
 const cancel = catalogs.en.accounts.cancel;
 
-test("An older read does not undo a decision, and the question waits for its answer", async ({
-  page,
-}) => {
-  const block = await open(page, "en", 1200, "ok");
-  const reads = async () =>
-    (await asked(page, "account.own_skills.get")).length;
-  const button = (name: string) =>
-    block.getByRole("button", { name, exact: true });
-  await show(page, { state: states.changed });
-  await button(text.turnOff).click();
-  const question = block.locator(".core-confirm");
-  await show(page, { hold: true, quiet: true });
-  await question.getByRole("button", { name: text.turnOff }).click();
-  await expect(question.getByRole("button", { name: cancel })).toBeDisabled();
-  // An event asks for the state while the decision is under way.
-  const before = await reads();
-  await show(page, { late: true, state: states.changed });
-  await expect.poll(reads).toBeGreaterThan(before);
-  const during = await reads();
-  await show(page, { hold: false, state: states.off, quiet: true });
-  await expect(button(text.again)).toBeVisible();
-  // The state is read once more after the reply; the older answer comes last.
-  await expect.poll(reads).toBeGreaterThan(during);
-  await show(page, { late: false });
-  await drawn(page);
-  await expect(button(text.again)).toBeVisible();
-  await expect(button(text.turnOff)).toHaveCount(0);
-});
+test(
+  "An older read does not undo a decision, and the question waits for its answer",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const block = await open(page, "en", 1200, "ok");
+    const reads = async () =>
+      (await asked(page, "account.own_skills.get")).length;
+    const button = (name: string) =>
+      block.getByRole("button", { name, exact: true });
+    await show(page, { state: states.changed });
+    await button(text.turnOff).click();
+    const question = block.locator(".core-confirm");
+    await show(page, { hold: true, quiet: true });
+    await question.getByRole("button", { name: text.turnOff }).click();
+    await expect(question.getByRole("button", { name: cancel })).toBeDisabled();
+    // An event asks for the state while the decision is under way.
+    const before = await reads();
+    await show(page, { late: true, state: states.changed });
+    await expect.poll(reads).toBeGreaterThan(before);
+    const during = await reads();
+    await show(page, { hold: false, state: states.off, quiet: true });
+    await expect(button(text.again)).toBeVisible();
+    // The state is read once more after the reply; the older answer comes last.
+    await expect.poll(reads).toBeGreaterThan(during);
+    await show(page, { late: false });
+    await drawn(page);
+    await expect(button(text.again)).toBeVisible();
+    await expect(button(text.turnOff)).toHaveCount(0);
+  },
+);
 
-test("An edit in the person's own folder shows when they come back or look again", async ({
-  page,
-}) => {
-  const block = await open(page, "en", 1200, "ok");
-  await show(page, { state: states.copied });
-  await expect(block.locator('[data-folder="same"]')).toBeVisible();
-  await show(page, { state: states.changed, quiet: true });
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(block.locator('[data-folder="changed"]')).toBeVisible();
-  await show(page, { state: states.gone, quiet: true });
-  await page
-    .getByRole("button", { name: catalogs.en.accounts.detect, exact: true })
-    .click();
-  await expect(block.locator('[data-folder="gone"]')).toBeVisible();
-  expect(await asked(page, "account.own_skills.set")).toEqual([]);
-});
+test(
+  "An edit in the person's own folder shows when they come back or look again",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const block = await open(page, "en", 1200, "ok");
+    await show(page, { state: states.copied });
+    await expect(block.locator('[data-folder="same"]')).toBeVisible();
+    await show(page, { state: states.changed, quiet: true });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(block.locator('[data-folder="changed"]')).toBeVisible();
+    await show(page, { state: states.gone, quiet: true });
+    await page
+      .getByRole("button", { name: catalogs.en.accounts.detect, exact: true })
+      .click();
+    await expect(block.locator('[data-folder="gone"]')).toBeVisible();
+    expect(await asked(page, "account.own_skills.set")).toEqual([]);
+  },
+);
 
 test("The keyboard follows a question and a review, and comes back", async ({
   page,
@@ -1075,18 +1079,22 @@ test("A folder refused at the last moment closes its review", async ({
   await expect(button(text.choose)).toBeFocused();
 });
 
-test("An older core without these calls shows no block", async ({ page }) => {
-  const block = await open(page, "en", 1440, "unknown_op");
-  await expect
-    .poll(async () => (await asked(page, "account.own_skills.get")).length)
-    .toBeGreaterThan(0);
-  // The refusal is in the page already; it is drawn by the next frame.
-  await drawn(page);
-  await expect(block).toHaveCount(0);
-  // The same page shows it once the core knows the call.
-  await show(page, { state: states.first, reading: "ok" });
-  await expect(block).toBeVisible();
-});
+test(
+  "An older core without these calls shows no block",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const block = await open(page, "en", 1440, "unknown_op");
+    await expect
+      .poll(async () => (await asked(page, "account.own_skills.get")).length)
+      .toBeGreaterThan(0);
+    // The refusal is in the page already; it is drawn by the next frame.
+    await drawn(page);
+    await expect(block).toHaveCount(0);
+    // The same page shows it once the core knows the call.
+    await show(page, { state: states.first, reading: "ok" });
+    await expect(block).toBeVisible();
+  },
+);
 
 // ADE-483: a check of a found Codex folder starts Codex, which writes there.
 // The screen says so before any check, once for the client's folders.
