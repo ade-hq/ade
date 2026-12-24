@@ -777,8 +777,8 @@ mod tests {
         },
     };
 
-    const CREATED: &str = "01a254bc-f780-7004-8004-448000000006";
-    const ACCOUNT: &str = "01a254bc-f780-7004-8004-448000000007";
+    const CLAUDE: &str = "01a254bc-f780-7004-8004-448000000006";
+    const CODEX: &str = "01a254bc-f780-7004-8004-448000000007";
     const REVIEW: &str = "01a254bc-f780-7004-8004-448000000008";
 
     /// The row is saved before the first write, so the answer and the account afterwards have to
@@ -789,20 +789,22 @@ mod tests {
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
             return;
         }
-        for (client, no_launchers, reason) in [
+        // The fixture's own account is one of Claude Code, and the store never changes the client of
+        // an account: the one of Codex is a second account.
+        for (id, client, no_launchers, reason) in [
             // No Rulesync is there: the engine refuses.
-            (AccountClient::ClaudeCode, false, "rulesync"),
+            (CLAUDE, AccountClient::ClaudeCode, false, "rulesync"),
             // The launchers of Codex cannot be made: the run stops before the engine.
-            (AccountClient::Codex, true, "io"),
+            (CODEX, AccountClient::Codex, true, "io"),
         ] {
-            let created = fixture::created(&[CREATED]);
+            let created = fixture::created(&[CLAUDE]);
             let service = &created.service;
             let paths = &service.platform.paths;
             if no_launchers {
                 std::fs::write(paths.dirs().data.join("bin"), "").unwrap();
             }
             let mut record = created.records[0].clone();
-            record.account.id = ACCOUNT.into();
+            record.account.id = id.into();
             record.account.client = client;
             record.account.home.origin = HomeOrigin::Adopted;
             record.account.projection = Projection::External;
@@ -846,7 +848,7 @@ mod tests {
                 left_out: Vec::new(),
             };
             service.accounts.generator.reviews.lock().unwrap().insert(
-                ACCOUNT.into(),
+                id.into(),
                 SavedReview {
                     id: REVIEW.into(),
                     file_id: record.file_id.clone(),
@@ -858,7 +860,7 @@ mod tests {
             )
             .unwrap();
             let args: UpdateArgs = serde_json::from_value(json!({
-                "account_id": ACCOUNT,
+                "account_id": id,
                 "projection": "ade",
                 "confirm_sole_writer": true,
                 "handover": {"review": REVIEW, "targets": [0]},
@@ -874,7 +876,7 @@ mod tests {
             let answered = account.projection_state.unwrap();
             assert_eq!(answered.state, ProjectionStateName::Failed, "{reason}");
             assert_eq!(answered.reason.as_deref(), Some(reason));
-            let kept = service.projection_states().read(ACCOUNT).unwrap();
+            let kept = service.projection_states().read(id).unwrap();
             assert_eq!(kept.state, StateName::Failed, "{reason}");
             assert_eq!(kept.reason.as_deref(), Some(reason));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "apples\n");
