@@ -221,13 +221,14 @@ pub struct TaskWorkerEnded {
     /// The id of the tab's wait it stands on (waiting.md 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<String>,
-    /// The reset of the limit or of the bound, or the end of the hold, when known.
+    /// The reset of the limit or of the bound; for `no_account` the first known time that can bring
+    /// an account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
     /// `gate_stop`: the bound that adehq stopped the agent at (accounts.md 4.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<LimitGateKind>,
-    /// `at_limit`, `gate_stop` and `exited`: the agent goes on without anybody.
+    /// `at_limit`, `gate_stop`, `no_account` and `exited`: the agent goes on without anybody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goes_on: Option<bool>,
     /// The client's own code of a failed turn, never its message.

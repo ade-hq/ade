@@ -7,7 +7,7 @@ use crate::wire::accounts::LimitGateKind;
 pub(crate) enum Stopped<'a> {
     /// A bound of the account, and its percentage.
     Gate(LimitGateKind, u8, &'a str),
-    /// The account left the project's plan; `None` when it is gone altogether.
+    /// The account left the project's plan; `None` when the person removed it from adehq.
     Removed(Option<&'a str>),
     /// The client stood at its limit, and the plan had no account for it.
     NoSuccessor,
@@ -55,10 +55,8 @@ impl Stopped<'_> {
                 format!("{label} exceeded the {limit}% overflow maximum")
             }
             Self::Gate(Gate::VendorLimit, _, label) => format!("{label} reached its vendor limit"),
-            Self::Removed(label) => format!(
-                "{} left the project account plan",
-                label.unwrap_or("the current account")
-            ),
+            Self::Removed(Some(label)) => format!("{label} left the project account plan"),
+            Self::Removed(None) => "this role's account was removed from adehq".into(),
         };
         format!("Stopped at the end of its turn: {why}")
     }
@@ -83,7 +81,7 @@ impl Stopped<'_> {
                 format!("лимит аккаунта {label} исчерпан")
             }
             Self::Removed(Some(label)) => format!("аккаунт {label} убран из плана проекта"),
-            Self::Removed(None) => "текущий аккаунт убран из плана проекта".into(),
+            Self::Removed(None) => "аккаунт этой роли удалён из adehq".into(),
         };
         format!("Остановлен в конце хода: {why}")
     }
