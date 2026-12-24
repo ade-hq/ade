@@ -81,6 +81,7 @@ export function ManagedLlama(
   const install = () => runtime().install;
   const version = () => runtime().installed_version ?? runtime().staged_version;
   const running = () => process().state === "running";
+  const canStop = () => runtime().can_stop === true;
   const failure = () => managedFailure(runtime());
   const status = () => {
     const transition = runtime().transition;
@@ -136,10 +137,10 @@ export function ManagedLlama(
               {text.cancel}
             </button>
           </Show>
-          <Show when={running() || process().state === "crashed"}>
+          <Show when={running() || process().state === "crashed" || canStop()}>
             <button
               type="button"
-              disabled={props.disabled}
+              disabled={canStop() ? props.pending : props.disabled}
               onClick={() => props.act({ kind: "stop" })}
             >
               {llama.stop}
@@ -174,6 +175,10 @@ export function LlamaModelActions(
   const running = () =>
     runtime().process.state === "running" &&
     props.engine.loaded_model === props.model;
+  const transition = () =>
+    props.engine.starting_model === props.model
+      ? runtime().transition
+      : undefined;
   const download = () =>
     props.engine.download?.name === props.model
       ? props.engine.download
@@ -247,6 +252,22 @@ export function LlamaModelActions(
                 >
                   {llama.stopRow}
                 </button>
+              </Match>
+              <Match when={transition()}>
+                {(current) => (
+                  <>
+                    <span role="status">{llama.transitions[current()]}</span>
+                    <Show when={runtime().can_stop}>
+                      <button
+                        type="button"
+                        disabled={props.pending}
+                        onClick={() => props.act({ kind: "stop" })}
+                      >
+                        {llama.stopRow}
+                      </button>
+                    </Show>
+                  </>
+                )}
               </Match>
               <Match when={installing(progress()) && progress()}>
                 {(transfer) => (

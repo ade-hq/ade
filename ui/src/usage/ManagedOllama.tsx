@@ -50,6 +50,8 @@ export function ManagedOllama(props: {
     props.row?.install === "installed" && props.row.process !== "running";
   const running = () => props.engine.process.state === "running";
   const crashed = () => props.engine.process.state === "crashed";
+  // A start in progress that Stop can end; an older core never sends it.
+  const canStop = () => props.engine.can_stop === true;
   const staged = () => props.engine.staged_version;
   const stagedFailed = () => props.engine.staged_failed === true;
   const installed = () => props.engine.installed_version;
@@ -127,7 +129,11 @@ export function ManagedOllama(props: {
             </button>
           </Show>
           <Show
-            when={!running() && (installed() || staged() || installedIdle())}
+            when={
+              !running() &&
+              !canStop() &&
+              (installed() || staged() || installedIdle())
+            }
           >
             <button
               class="primary"
@@ -147,10 +153,10 @@ export function ManagedOllama(props: {
               {text.activate}
             </button>
           </Show>
-          <Show when={running() || crashed()}>
+          <Show when={running() || crashed() || canStop()}>
             <button
               type="button"
-              disabled={props.disabled}
+              disabled={canStop() ? props.pending : props.disabled}
               onClick={() => props.act({ action: "stop_managed" })}
             >
               {text.stop}
