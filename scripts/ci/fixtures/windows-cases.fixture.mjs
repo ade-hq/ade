@@ -66,7 +66,7 @@ test("a cut program counts the cases it announced and never finished", () => {
     const text = read(ui, rust, whole, cut, end);
     assert.equal(
       title(text),
-      "# Windows unit tests: 8 cases ran, 2 failed, 3 without a result",
+      "# Windows unit tests: 8 cases ran, 2 failed, 3 without a result, and programs that never started",
     );
     assert.equal(row(text, "test:rust"), "| test:rust | 4 | 1 | 3 | 2 |");
   }
@@ -97,7 +97,25 @@ test("what did not start is named and in no number", () => {
     /\n- test:rust: no test program started\n/,
   );
   assert.match(read(ui.slice(0, 2)), /\n- test:ui: no count printed\n/);
-  assert.match(title(read("")), / 0 cases ran, 0 failed, 0 without a result$/);
+});
+
+test("a headline without a lost case still says when something never started", () => {
+  const red = [
+    running("core"),
+    "running 1 test",
+    "test paths::slash ... FAILED",
+  ];
+  const end =
+    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s";
+  for (const [lines, counts] of [
+    [[ui, rust, red, end, stopped], "5 cases ran, 2 failed"],
+    [[ui, rust, whole, loopback, whole], "8 cases ran, 1 failed"],
+    [[""], "0 cases ran, 0 failed"],
+  ])
+    assert.equal(
+      title(read(...lines)),
+      `# Windows unit tests: ${counts}, 0 without a result, and programs that never started`,
+    );
 });
 
 test("the command reads a Windows log, writes the summary and never judges", () => {
@@ -116,7 +134,7 @@ test("the command reads a Windows log, writes the summary and never judges", () 
   assert.equal(status, 0);
   assert.equal(
     title(stdout),
-    "# Windows unit tests: 6 cases ran, 2 failed, 3 without a result",
+    "# Windows unit tests: 6 cases ran, 2 failed, 3 without a result, and programs that never started",
   );
   assert.equal(readFileSync(summary, "utf8"), stdout);
 });

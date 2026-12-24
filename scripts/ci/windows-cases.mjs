@@ -2,6 +2,8 @@
 // Counts the cases of the Windows job of gate.yml from what its `bun run test` printed: how many
 // ran, how many failed and how many have no result, also when the step was cut at its limit.
 //   node scripts/ci/windows-cases.mjs <log>
+// A case may start its own program again and pass that run's lines on: in a program that was cut
+// they count for the case, so its numbers can be off by such a case.
 // It judges nothing. windows-tests.yml runs every part to its end, and windows-tests.mjs compares
 // the failures with the known ones.
 import { appendFileSync, readFileSync } from "node:fs";
@@ -89,7 +91,7 @@ export function windowsCases(log) {
     results.reduce((total, result) => total + (result[key] ?? 0), 0);
   const notes = results.filter(({ note }) => note);
   return [
-    `# Windows unit tests: ${sum("ran")} cases ran, ${sum("failed")} failed, ${sum("lost")} without a result`,
+    `# Windows unit tests: ${sum("ran")} cases ran, ${sum("failed")} failed, ${sum("lost")} without a result${notes.length ? ", and programs that never started" : ""}`,
     "",
     "| Part of `bun run test` | Ran | Failed | Without a result | Ignored |",
     "| --- | --- | --- | --- | --- |",
