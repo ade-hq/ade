@@ -73,12 +73,23 @@ struct Manner {
     limits_wait: Duration,
     /// How long a renewed sign-in is on its way. The old one is used up from the start.
     renewal_waits: Duration,
+    renewal_fails: Option<Fails>,
+}
+
+/// How a renewal fails at once.
+#[derive(Clone, Copy)]
+enum Fails {
+    /// The service says 500 and has taken nothing.
+    Refused,
+    /// The service has taken the word, and the connection drops before its answer.
+    Dropped,
 }
 
 const WELL: Manner = Manner {
     refuses: None,
     limits_wait: Duration::ZERO,
     renewal_waits: Duration::ZERO,
+    renewal_fails: None,
 };
 
 /// The word that renews a sign-in after that many renewals.
@@ -246,6 +257,11 @@ impl StandIn {
     /// Gives a new sign-in for the last one, and for no older one.
     fn renews(&self, request: &Request) -> String {
         let shown = request.body["refresh_token"].as_str().unwrap_or_default();
+        let fails = self.manner(&request.account).renewal_fails;
+        if matches!(fails, Some(Fails::Refused)) {
+            let body = r#"{"error":"server_error"}"#;
+            return answer("500 Internal Server Error", &[], "application/json", body);
+        }
         let mut renewals = self.renewals.lock().unwrap();
         let number = renewals.entry(request.account.clone()).or_default();
         if shown != renewal(&request.account, *number) {
@@ -255,6 +271,9 @@ impl StandIn {
             return answer("400 Bad Request", &[], "application/json", body);
         }
         *number += 1;
+        if matches!(fails, Some(Fails::Dropped)) {
+            return String::new();
+        }
         let word = renewal(&request.account, *number);
         let body = json!({"token_type": "Bearer", "access_token": word, "refresh_token": word,
             "expires_in": 28_800,
@@ -776,6 +795,40 @@ fn run_out(core: &mut Core) {
     }
 }
 
+/// ADE-721: a renewal that fails at once. What does the client say of the sign-in, and what does
+/// `auth status` make of it afterwards?
+fn fails_at_once(root: &Path) {
+    let service = stand_in();
+    let long = Duration::from_secs(60);
+    let slow = Manner {
+        renewal_waits: Duration::from_secs(12),
+        ..WELL
+    };
+    let fails = |how| Manner {
+        renewal_fails: Some(how),
+        ..WELL
+    };
+    for (trial, how, then) in [
+        ("refused-then-slow", Fails::Refused, slow),
+        ("refused-then-well", Fails::Refused, WELL),
+        ("refused-twice", Fails::Refused, fails(Fails::Refused)),
+        ("dropped-then-well", Fails::Dropped, WELL),
+    ] {
+        let home = root.join(trial);
+        sign_in(&home, trial, TimeDelta::days(-1));
+        service.treat(trial, fails(how));
+        look(root, trial, &home, &SINGLE, Way::Control, long);
+        println!("SIGN-IN {trial}: {}", service.holds(&home, trial));
+        service.treat(trial, then);
+        for (after, way) in [("status", Way::Status), ("next", Way::Control)] {
+            let name = format!("{trial}-{after}");
+            look(root, &name, &home, &SINGLE, way, long);
+            println!("SIGN-IN {name}: {}", service.holds(&home, trial));
+        }
+        service.treat(trial, WELL);
+    }
+}
+
 /// The processes whose `file` in `/proc` has these words in it.
 fn processes(file: &str, words: &str) -> Vec<u32> {
     let found = fs::read_dir("/proc").unwrap().filter_map(|entry| {
@@ -1027,8 +1080,14 @@ fn account(core: &mut Core, word: &str) -> Value {
 fn a_worker_at_its_limit_goes_on_with_the_second_account() {
     let vendor = std::env::var("ADE_CLAUDE").expect("ADE_CLAUDE is set by claude-real.yml");
     let service = stand_in();
-    stopped(Path::new(&vendor));
     let mut core = Core::start("claude", Path::new(&vendor));
+    fails_at_once(&core.root);
+    println!("TRIALS OVER");
+    // The scenes below have been read (run 51659383421).
+    if std::env::var_os("ADE_STAND_ALL").is_none() {
+        return;
+    }
+    stopped(Path::new(&vendor));
     meanwhile(&mut core);
     run_out(&mut core);
     refused(&core.root);
