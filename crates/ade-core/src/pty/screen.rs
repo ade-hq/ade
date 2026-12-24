@@ -971,6 +971,18 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_character_that_comes_back_down_is_not_divided() {
+        let mut screen = printed(Size { cols: 6, rows: 2 }, "a\u{754c}bcdEFGHIJKL$");
+        for (cols, rows) in [(4, 3), (6, 2)] {
+            let size = Size { cols, rows };
+            screen.resize(size);
+            let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size));
+            let text = returned.concat().replace(' ', "");
+            assert!(text.starts_with("a\u{754c}bcd"), "{cols} by {rows}: {text}");
+        }
+    }
+
+    #[test]
     fn a_change_of_size_cuts_no_line_above_the_cursor() {
         // To a phone, narrower and taller at once. Its keyboard opens and
         // closes, it is turned, and the terminal is wide again.
