@@ -24,6 +24,19 @@ use crate::{
 /// What `pick_history.op_id` holds before the operation of a refused choice.
 const REFUSED: &str = "refused:";
 
+/// The unbroken run of a terminal's launches, up to its current one, on the account that one is on
+/// (pick.md, "Who chose the account of a running agent").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AccountStay {
+    /// The launch before the stay, on another account or on none that ADE knows. 0 when there was
+    /// none.
+    pub(crate) after: u64,
+    /// The plan chose the account for a launch of the stay.
+    pub(crate) by_plan: bool,
+    /// When the current launch began.
+    pub(crate) launched_at: Millis,
+}
+
 impl Store {
     pub fn pick_holds(&self, at: Millis) -> Result<(u64, Vec<HoldRecord>), StoreError> {
         let revision = self.connection.query_row(
@@ -117,6 +130,42 @@ impl Store {
             Some(HistoryRecord::Decision(decision)) => Some(*decision),
             _ => None,
         })
+    }
+
+    /// The stay of the launch that is the terminal's current one. `None` when there is no such launch.
+    pub(crate) fn account_stay(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<AccountStay>, StoreError> {
+        let row = self
+            .connection
+            .query_row(
+                "WITH launches AS (
+                   SELECT n, started_at, json_extract(launch, '$.account_id') AS account,
+                          json_extract(launch, '$.decision_id') AS decision
+                   FROM generations WHERE terminal_id = ?1 AND n <= ?2
+                 ), stay AS (
+                   SELECT own.started_at AS launched_at,
+                          (SELECT COALESCE(MAX(n), 0) FROM launches
+                           WHERE account IS NOT own.account) AS left_at
+                   FROM launches AS own WHERE own.n = ?2
+                 )
+                 SELECT left_at, launched_at,
+                        EXISTS (SELECT 1 FROM launches WHERE n > left_at AND decision IS NOT NULL)
+                 FROM stay",
+                params![terminal, sqlite_integer(generation)?],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        row.map(|(after, launched_at, by_plan)| {
+            Ok(AccountStay {
+                after: unsigned(after)?,
+                by_plan,
+                launched_at,
+            })
+        })
+        .transpose()
     }
 
     /// The choice an operation was admitted with. A refused one is not found by its operation.

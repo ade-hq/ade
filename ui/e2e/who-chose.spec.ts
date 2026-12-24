@@ -1,0 +1,256 @@
+// ADE-557 (docs/contracts/pick.md, "Who chose the account of a running agent"): the agent's tab
+// says in the row of its account that the person chose it, and says nothing when the plan or
+// another agent did. A stopped agent has only the line about its next start. The core is the
+// bridge of `control-core.ts`: no real core, client or account.
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type { Result } from "../src/ipc/wire";
+import type {
+  Common_AccountMove,
+  Common_AccountPlanBinding,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import { expectColumns } from "./support/columns";
+import { shot } from "./support/core-build";
+import {
+  addControlCore,
+  ago,
+  endMove,
+  mainAccount,
+  nightAccount,
+  roles,
+  teamId,
+  terminals,
+  workerRole,
+  workerTerminal,
+} from "./support/control-core";
+import { nothingWaits } from "./support/waiting-core";
+
+/** The same words as in `ui/src/i18n`, so that a change there is seen here. */
+const labels = {
+  ru: {
+    worker: "Разработчик",
+    now: "Сейчас",
+    chosen: "Claude, ночной · выбрали вы",
+    mark: "выбрали вы",
+    next: "Продолжится на «Claude, ночной», этот аккаунт выбрали вы",
+    back: "Перенос не удался, сессия вернулась на прежний аккаунт.",
+  },
+  en: {
+    worker: "Developer",
+    now: "Current",
+    chosen: "Claude, ночной · you chose it",
+    mark: "you chose it",
+    next: "Continues on “Claude, ночной”, the account you chose",
+    back: "The move failed and the session is back on the previous account.",
+  },
+} as const;
+type Language = keyof typeof labels;
+type Preview = Result<"account.plan.preview">;
+
+const client = "claude_code";
+
+/** `by`: who chose the account of the agent that runs; `null`: it does not run. */
+function preview(by: Common_AccountPlanBinding["chosen_by"] | null): Preview {
+  const person = by === "person" || by === null;
+  return {
+    active:
+      by === null
+        ? null
+        : { account_id: nightAccount, client, ...(by && { chosen_by: by }) },
+    next: {
+      account_id: nightAccount,
+      client,
+      model: "claude-opus-5-5",
+      transition: "resume",
+    },
+    choice: person
+      ? {
+          account_id: nightAccount,
+          client,
+          applies: true,
+          reason: null,
+          retry_at: null,
+        }
+      : null,
+    outcome: null,
+    limits: [],
+    skipped: [],
+    reason: null,
+    retry_at: null,
+    auto_move: true,
+  };
+}
+
+/** The worker with a proven session on the night account. */
+function worker(language: Language, running: boolean): Common_Terminal {
+  const source = terminals.find((item) => item.id === workerTerminal)!;
+  const { worker: title } = labels[language];
+  return {
+    ...source,
+    title,
+    title_user: title,
+    accounts: [{ client, account_id: nightAccount, resolved_by: "explicit" }],
+    ...(running
+      ? {}
+      : {
+          state: "exited",
+          exit: {
+            status: { kind: "unix_code", code: 0 },
+            reason: "closed",
+            forced: false,
+            at: ago(1),
+          },
+        }),
+    agent: {
+      ...source.agent!,
+      state: running ? "waiting_input" : "ended",
+      session: {
+        ...source.agent!.session,
+        verification: "verified",
+        resumable: true,
+      },
+    },
+  };
+}
+
+/** A move by hand from the night account that went back to it. */
+const returned: Common_AccountMove = {
+  move_id: "01a254bc-f780-7012-8012-5eed00000557",
+  terminal_id: workerTerminal,
+  role_id: workerRole,
+  client,
+  from_account_id: nightAccount,
+  to_account_id: mainAccount,
+  trigger: "manual",
+  evidence: null,
+  vendor_session_id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+  state: "failed",
+  outcome: "rolled_back",
+  lost: [],
+  failure: null,
+  created_at: ago(1),
+  updated_at: ago(0),
+};
+
+async function open(page: Page, language: Language, shown: Preview) {
+  await page.addInitScript((value) => {
+    localStorage.setItem("ade.ui.language.v1", value);
+  }, language);
+  const role = roles.find((item) => item.id === workerRole)!;
+  const { waiting, approvals } = nothingWaits();
+  const running = shown.active !== null;
+  await addControlCore(page, {
+    available: true,
+    approvals,
+    sessions: [],
+    consents: [],
+    waiting: { ...waiting, terminals: [worker(language, running)] },
+    roles: [
+      {
+        ...role,
+        title: labels[language].worker,
+        state: running ? "running" : "ended",
+        // It has worked, so nothing about its launch stands in the tab.
+        control: {
+          ...role.control!,
+          started_by: { kind: "owner" },
+          launch: null,
+        },
+      },
+    ],
+    planPreviews: { [workerRole]: shown },
+    endedMove: {
+      move: returned,
+      preview: {
+        ...shown,
+        outcome: {
+          id: returned.move_id,
+          from_account_id: nightAccount,
+          to_account_id: mainAccount,
+          transition: "resume",
+          done: false,
+          share_percent: null,
+          failure: "rolled_back",
+        },
+      },
+    },
+  });
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  await expect(page.locator("html")).toHaveAttribute("lang", language);
+}
+
+const current = (page: Page, language: Language) =>
+  page
+    .locator(".account-plan-status p")
+    .filter({ hasText: labels[language].now });
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1440]) {
+    const at = `${language}-${String(width)}`;
+    const text = labels[language];
+    const height = width === 390 ? 844 : 950;
+    const frame = async (page: Page, info: TestInfo, name: string) => {
+      await expectColumns(page);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(`ade-557-${name}-${at}.png`),
+        animations: "disabled",
+      });
+    };
+
+    test(`a running agent's account has the person's mark, ${at}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height });
+      await open(page, language, preview("person"));
+      const row = current(page, language);
+      await expect(row).toContainText(text.chosen);
+      await expect(row).toBeInViewport({ ratio: 1 });
+      // A running agent has no line about its next start.
+      await expect(page.locator("[data-launch-account]")).toHaveCount(0);
+      await frame(page, info, "running");
+    });
+
+    test(`a stopped agent says it once, of the next start, ${at}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height });
+      await open(page, language, preview(null));
+      const line = page.locator("[data-launch-account]");
+      await expect(line).toHaveText(text.next);
+      await expect(line).toBeInViewport({ ratio: 1 });
+      await expect(current(page, language)).toHaveCount(0);
+      await frame(page, info, "stopped");
+    });
+  }
+
+for (const by of ["plan", undefined] as const)
+  test(`an account of ${by ? "the plan" : "another agent's request"} has no mark`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await open(page, "ru", preview(by));
+    const row = current(page, "ru");
+    await expect(row).toContainText("Claude, ночной");
+    await expect(row).not.toContainText(labels.ru.mark);
+  });
+
+test("a move that went back is told in a window that did not start it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await open(page, "ru", preview("person"));
+  await expect(current(page, "ru")).toContainText(labels.ru.chosen);
+  const line = page
+    .locator("p.role-tab-notice")
+    .filter({ hasText: labels.ru.back });
+  await expect(line).toHaveCount(0);
+  // Only the event tells of the end: the tab stands as it was.
+  await endMove(page);
+  await expect(line).toBeVisible();
+});

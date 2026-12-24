@@ -47,6 +47,7 @@ pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
 pub(crate) use operations::{DAY, TERMINAL_LIFETIME, USAGE_LIFETIME};
+pub(crate) use pick::AccountStay;
 pub(crate) use recovery::{
     Episode, EpisodeState, HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, held_limit,
 };

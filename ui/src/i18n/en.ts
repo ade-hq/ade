@@ -5516,6 +5516,8 @@ export const en = {
       ranking:
         "adehq picks a model for the task first, then takes the first account in the list that offers it.",
       current: "Current",
+      /** After the account in that row: the person picked it for this agent. */
+      youChose: "you chose it",
       next: "Next",
       account: "Account",
       choose: "Choose an account",

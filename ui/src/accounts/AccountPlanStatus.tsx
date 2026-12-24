@@ -215,6 +215,10 @@ export function AccountPlanStatus(props: {
                       <ClientName client={active().client}>
                         {props.name(active().account_id)}
                       </ClientName>
+                      <Show when={active().chosen_by === "person"}>
+                        {" · "}
+                        {text.youChose}
+                      </Show>
                     </p>
                     <Show when={props.showUsage}>
                       <For
@@ -466,6 +470,7 @@ export function useRoleAccountPlan(input: {
         tab && blockedByOverload(tab),
         tab && blockedByReserve(tab),
         tab?.accounts?.[0]?.account_id,
+        tab?.agent && input.actions()?.lastMoveEnd(tab.agent.role_id),
       ] as const;
     },
   });

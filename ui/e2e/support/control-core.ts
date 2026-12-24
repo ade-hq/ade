@@ -9,6 +9,7 @@ import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
   Common_AccountClientInfo,
+  Common_AccountMove,
   Common_AdapterHandoverFile,
   Common_AdapterRole,
   Common_ControlApproval,
@@ -665,6 +666,14 @@ export type ControlSetup = {
    * it the core offers no `account_plan`.
    */
   planPreviews?: Record<string, Result<"account.plan.preview">>;
+  /**
+   * The move of a role that `endMove` ends, and what `account.plan.preview`
+   * answers for the role from then on.
+   */
+  endedMove?: {
+    move: Common_AccountMove;
+    preview: Result<"account.plan.preview">;
+  };
 };
 
 type PaletteSearchEntry = {
@@ -915,6 +924,16 @@ function controlBridge(setup: BridgeSetup) {
   }
   const publish = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  const { endedMove } = setup;
+  if (endedMove)
+    Object.assign(window, {
+      ADE_CONTROL_END_MOVE: () => {
+        const { move, preview } = endedMove;
+        const role = String(move.role_id);
+        setup.planPreviews = { ...setup.planPreviews, [role]: preview };
+        publish("account.move.updated", { move });
+      },
+    });
   /** The connection ends as a dropped socket would. */
   const drop = () => {
     const end = encoder.encode(
@@ -1852,6 +1871,15 @@ export function publishTerminal(page: Page, terminal: Common_Terminal) {
         window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
       ).ADE_CONTROL_TERMINAL(terminal),
     terminal,
+  );
+}
+
+/** The core says that `endedMove` has ended, and nothing else of its tab. */
+export function endMove(page: Page) {
+  return page.evaluate(() =>
+    (
+      window as unknown as { ADE_CONTROL_END_MOVE: () => void }
+    ).ADE_CONTROL_END_MOVE(),
   );
 }
 

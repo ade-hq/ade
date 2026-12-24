@@ -9,13 +9,14 @@ use crate::{
         Selection, Snapshot,
     },
     store::{
-        AccountRecord, TerminalRecord,
+        AccountRecord, AccountStay, TerminalRecord,
         account_plan::{AccountPlanSource, EffectiveAccountPlan},
     },
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip,
-            LimitVerdict, MoveSignal, MoveSkipReason, ResolveArgs, parse_limit_timestamp,
+            AccountBinding, AccountClient, AccountKind, AccountMoveBlocked, AccountMoveEvidence,
+            AccountMoveSkip, LimitVerdict, MoveSignal, MoveSkipReason, ResolveArgs,
+            parse_limit_timestamp,
         },
         agents::AdapterRole,
         common::{Principal, PrincipalKind},
@@ -1530,7 +1531,7 @@ pub(crate) fn preview(
         } => (project_id, None, None, *client),
     };
 
-    let (role, plan, active, cwd, terminal_id) = {
+    let (role, plan, active, chosen_by, outcome, cwd) = {
         let store = db.lock().expect("store poisoned");
         let role = role_id
             .map(|id| super::roles::live_role(&store, id))
@@ -1578,7 +1579,19 @@ pub(crate) fn preview(
             role.as_ref(),
             terminal.as_ref(),
         )?;
-        (role, plan, active, cwd, terminal.map(|row| row.id))
+        // The account and the last switch are told of one launch, the tab's current one.
+        let (mut chosen_by, mut outcome) = (None, None);
+        if let Some((role, row)) = role.as_ref().zip(terminal.as_ref())
+            && let Some(stay) = store
+                .account_stay(&row.id, row.generation)
+                .map_err(store_failure)?
+        {
+            if let Some(account) = &active {
+                chosen_by = account_chosen_by(&store, &role.id, account, stay)?;
+            }
+            outcome = switch_outcome(&store, role, &row.id, stay)?;
+        }
+        (role, plan, active, chosen_by, outcome, cwd)
     };
     let active_id = active.as_ref().map(|row| row.account_id.as_str());
     let (request, review) = if let Some(role) = &role {
@@ -1651,16 +1664,16 @@ pub(crate) fn preview(
             .then(|| json!({"account_id": id, "reason": blocker.reason}))
     }).collect();
 
-    let outcome = terminal_id
-        .as_deref()
-        .zip(role.as_ref())
-        .map(|(terminal, role)| switch_outcome(&store, role, terminal))
-        .transpose()?
-        .flatten();
-
+    let active = active.map(|row| {
+        let mut active = json!({"account_id": row.account_id, "client": row.client});
+        if let Some(by) = chosen_by {
+            active["chosen_by"] = json!(by);
+        }
+        active
+    });
     Ok(crate::ipc::object(json!({
         "outcome": outcome,
-        "active": active.map(|row| json!({"account_id":row.account_id,"client":row.client})),
+        "active": active,
         "next": next, "reason": reason, "retry_at": retry_at, "limits": limits,
         "auto_move": criteria.plan.plan.auto_move, "skipped": skipped
     })))
@@ -1705,10 +1718,31 @@ fn stored_launch_cwd(
     Ok(location.cwd)
 }
 
+/// Who chose the account that the agent runs on (pick.md, "Who chose the account of a running
+/// agent"). `None`: nobody did, or another agent or a command line session named it.
+fn account_chosen_by(
+    store: &Store,
+    role: &str,
+    account: &AccountBinding,
+    stay: AccountStay,
+) -> Result<Option<&'static str>> {
+    let choice = store.role_choice(role).map_err(store_failure)?;
+    let person =
+        choice.is_some_and(|(client, id)| client == account.client && id == account.account_id);
+    Ok(if person {
+        Some("person")
+    } else {
+        stay.by_plan.then_some("plan")
+    })
+}
+
+/// The last switch of the role's account, while it still explains the agent: a finished one as
+/// long as the role stays on the account it went to, a failed one until the next launch.
 fn switch_outcome(
     store: &Store,
     role: &AdapterRole,
     terminal: &str,
+    stay: AccountStay,
 ) -> Result<Option<serde_json::Value>> {
     use crate::wire::{
         accounts::{LimitGateKind, MoveState},
@@ -1723,7 +1757,8 @@ fn switch_outcome(
                 AdapterHandoverPhase::Done | AdapterHandoverPhase::Failed
             )
     });
-    let (id, from, to, source, transition, done, failure) = match (moved.as_ref(), handover) {
+    let (id, from, to, source, transition, done, failure, ended) = match (moved.as_ref(), handover)
+    {
         (moved, Some(row))
             if moved.is_none_or(|moved| {
                 row.ended_at
@@ -1739,6 +1774,7 @@ fn switch_outcome(
                 "handover",
                 row.phase == AdapterHandoverPhase::Done,
                 None,
+                row.ended_at.clone(),
             )
         }
         (Some(row), _) => (
@@ -1749,9 +1785,18 @@ fn switch_outcome(
             "resume",
             row.state == MoveState::Done,
             row.outcome.map(|outcome| json!(outcome)),
+            row.finished_at.map(crate::supervisor::timestamp),
         ),
         _ => return Ok(None),
     };
+    let explains = if done {
+        stay.after == source
+    } else {
+        ended.is_none_or(|at| crate::supervisor::timestamp(stay.launched_at) <= at)
+    };
+    if !explains {
+        return Ok(None);
+    }
     let share = store
         .claude_generation(terminal, source)
         .map_err(store_failure)?

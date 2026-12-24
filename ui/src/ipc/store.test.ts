@@ -3,6 +3,7 @@ import { createCoreStore } from "./store";
 import { CoreHarness } from "./fake/harness";
 import { fixtureCore, fixtureTerminalId, fixtureWelcome } from "./fake/core";
 import { CoreClient } from "./client";
+import type { Common_AccountMove } from "./wire.generated";
 
 const epoch = fixtureWelcome.core.instance_id;
 const projectId = "01a254bc-f780-7001-8001-5eed00000001";
@@ -294,4 +295,66 @@ it("the fixture returns the requested cursor before replaying its journal and se
   expect(trace.mock.calls).toEqual([[cursor], [1, 1], [2, 0], [3, 1]]);
   unlisten();
   client.close();
+});
+
+it("keeps the last move of each role that ended, and none that still runs", async () => {
+  const store = createCoreStore({ topics: ["terminals"] });
+  const core = new CoreHarness();
+  const client = await core.connect();
+  core.onRequest = (request) =>
+    core.reply(
+      request,
+      { sub: 1, cursor: { epoch, ev: 10 }, snapshot: { terminals: [] } },
+      10,
+    );
+  await store.connect(client);
+  const role = "01a254bc-f780-7003-8003-5eed00000005";
+  let ev = 10;
+  const told = (
+    move_id: string,
+    state: Common_AccountMove["state"],
+    role_id: string | null = role,
+  ) => {
+    const at = "2026-12-24T10:00:00.000Z";
+    const move: Common_AccountMove = {
+      move_id,
+      terminal_id: fixtureTerminalId,
+      role_id,
+      client: "claude_code",
+      from_account_id: "01a254bc-f780-7004-8004-5eed00000008",
+      to_account_id: "01a254bc-f780-7004-8004-5eed00000009",
+      trigger: "manual",
+      evidence: null,
+      vendor_session_id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+      state,
+      outcome: null,
+      lost: [],
+      failure: null,
+      created_at: at,
+      updated_at: at,
+    };
+    core.frame({
+      t: "evt",
+      sub: 1,
+      name: "account.move.updated",
+      ev: ++ev,
+      data: { move },
+    });
+  };
+  const [first, second, other] = [1, 2, 3].map(
+    (n) => `01a254bc-f780-7012-8012-5eed0000000${String(n)}`,
+  ) as [string, string, string];
+
+  told(first, "verifying");
+  expect(store.moveEnds().get(role)).toBeUndefined();
+  told(first, "done");
+  expect(store.moveEnds().get(role)).toBe(first);
+  told(second, "rolling_back");
+  expect(store.moveEnds().get(role)).toBe(first);
+  told(second, "failed");
+  expect(store.moveEnds().get(role)).toBe(second);
+  // A tab without a role has no plan to ask about.
+  told(other, "done", null);
+  expect([...store.moveEnds()]).toEqual([[role, second]]);
+  core.disconnect();
 });
