@@ -14,6 +14,7 @@ use super::{
         Confirmation, Generation, LaunchPlan, LaunchRequest, LaunchedGeneration,
         SessionStartEvidence, StartSource, UsageRecord, version_at_least,
     },
+    refused::Refused,
     turn_end::{Named, OwnTask, TaskKind, TurnOutcome},
 };
 use crate::{
@@ -113,7 +114,7 @@ pub(crate) fn generated_dirs() -> [PathBuf; 5] {
 
 /// Whether this version of the client works with ADE's settings and resumes a session
 /// (adapters.md 4.5 "Version").
-pub(crate) fn supported(version: Option<&str>) -> bool {
+fn supported(version: Option<&str>) -> bool {
     version.is_some_and(|version| version_at_least(version, MIN_VERSION))
 }
 
@@ -159,10 +160,7 @@ pub(crate) fn launch(
     };
     let supported = supported(account.client_version.as_deref());
     if resume.is_some() && !supported {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Antigravity resume requires a supported version",
-        ));
+        return Err(Refused::ClientTooOld.into());
     }
     let subscription = account.kind == AccountKind::Subscription;
     let home = agy_home(owner_home);
@@ -173,14 +171,7 @@ pub(crate) fn launch(
         // Without the per-launch override (before `MIN_VERSION`, or a version that could not be read)
         // the owner's own files could still route the launch to a key or to Cloud credentials.
         if !supported && let Some(route) = owner_route(&home, owner_home) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "Antigravity subscription launch refused: the owner's settings set {route}, \
-                     and this agy version cannot override it; update agy to 1.5.32 or later, or \
-                     remove the setting"
-                ),
-            ));
+            return Err(Refused::BillingRoute(route).into());
         }
     }
     env.set("ADE_TERMINAL_ID", terminal_id);
