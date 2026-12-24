@@ -383,6 +383,9 @@ fn may_be_renumbered(context: &GitContext<'_>, project: &ProjectRecord) -> bool 
         || crate::projects::sandbox::verify_registration(paths, project).is_ok()
 }
 
+/// Whether every linked worktree of Git's list is the one its row records. In a folder that is gone,
+/// or has lost its `.git` file, Git cannot say so, and its own record in the common directory
+/// answers instead: one task folder deleted by hand must not close the whole project.
 fn linked_admins_match(
     context: &GitContext<'_>,
     project: &ProjectRecord,
@@ -396,16 +399,20 @@ fn linked_admins_match(
         let (Some(path), _) = listed_path(context, item)? else {
             return Ok(false);
         };
-        let Some(recorded) = rows
+        let Some((row, recorded)) = rows
             .iter()
             .find(|row| row.canonical_path.as_ref() == Some(&path))
-            .and_then(|row| row.admin_dir.as_ref())
+            .and_then(|row| Some((row, row.admin_dir.as_ref()?)))
         else {
             return Ok(false);
         };
-        if !rev_path(context.runner, path.as_path(), "--git-dir")
-            .is_ok_and(|current| current == *recorded)
-        {
+        let matches = if super::cleanup::git_file_is_gone(path.as_path()) {
+            is_kept_at(project, row, recorded)
+        } else {
+            rev_path(context.runner, path.as_path(), "--git-dir")
+                .is_ok_and(|current| current == *recorded)
+        };
+        if !matches {
             return Ok(false);
         }
     }

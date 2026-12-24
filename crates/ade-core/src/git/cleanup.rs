@@ -462,7 +462,7 @@ pub(super) fn is_left_over(
     cut_off(row).is_some_and(|cut_off| is_left(context, project, row, cut_off.made_at.as_deref()))
 }
 
-fn git_file_is_gone(path: &Path) -> bool {
+pub(super) fn git_file_is_gone(path: &Path) -> bool {
     std::fs::symlink_metadata(path.join(".git"))
         .is_err_and(|failure| failure.kind() == std::io::ErrorKind::NotFound)
 }

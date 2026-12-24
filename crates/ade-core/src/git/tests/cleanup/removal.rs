@@ -684,7 +684,7 @@ fn a_renumbered_disk_changes_no_answer(fails: impl Fn(&Case, &Folder)) {
         let folder = case.done(if renumbered { "renumbered" } else { "same" });
         fails(&case, &folder);
         if renumbered {
-            case.renumbered(&folder);
+            renumber(&case.store, &case.project.id);
         }
         case.core_starts(true);
         let row = case
