@@ -236,6 +236,7 @@ jobs:
     env:
       PLAYWRIGHT_PROJECT: webkit
       ADE_BROWSER_SHARD_TOTAL: "6"
+      ADE_BROWSER_MINUTES: "15"
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -261,7 +262,7 @@ jobs:
 
       # One Playwright worker per CPU of the runner.
       - name: Run browser e2e
-        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'webkit' && 15 || 9 }}
+        timeout-minutes: ${{ fromJSON(env.ADE_BROWSER_MINUTES) }}
         shell: bash
         env:
           LANE: ${{ needs.plan.outputs.lane }}
@@ -319,6 +320,7 @@ jobs:
     env:
       PLAYWRIGHT_PROJECT: chromium
       ADE_BROWSER_SHARD_TOTAL: "5"
+      ADE_BROWSER_MINUTES: "9"
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
