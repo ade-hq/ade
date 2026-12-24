@@ -93,8 +93,7 @@ pub(crate) fn launch_reason(
     account: &crate::store::AccountRecord,
 ) -> Result<Option<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
     use crate::wire::{accounts::AccountOverage, control::ControlApprovalReason};
-    let client = account.account.client.definition();
-    if account.account.kind != AccountKind::Subscription || !client.capabilities.plan_may_choose {
+    if account.account.kind != AccountKind::Subscription {
         return Ok(Some(ControlApprovalReason::ApiAccount));
     }
     if account.account.overage == AccountOverage::None {
