@@ -565,6 +565,12 @@
   margin-block-start: 6px;
 }
 
+/* WebKit sets the number of a row beside the first box of a line, and would
+   pass a plain inline name over for the buttons under it. */
+.project-account-list > li > strong {
+  display: inline-flex;
+}
+
 .project-account-list > li > .account-actions {
   display: flex;
 }
