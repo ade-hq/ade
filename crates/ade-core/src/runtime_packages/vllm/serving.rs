@@ -90,7 +90,7 @@ impl VllmSettings {
     /// `cpu` on the CPU path, the row's backend on a card launch.
     fn effective_backend(&self, version: String) -> EffectiveBackend {
         let backend = match self.placement.mask {
-            DeviceMask::Cpu => self.backend,
+            DeviceMask::Cpu => EngineBackend::Cpu,
             DeviceMask::Cards(_) => self.backend,
         };
         EffectiveBackend {
@@ -157,7 +157,8 @@ impl VllmServing {
         settings.saved_profile()?;
         self.stop()?;
         self.settle().await?;
-        self.launch_or_restore(settings, StartPackage::Active).await
+        self.launch_or_restore(settings, StartPackage::Previous)
+            .await
     }
 
     /// Replace the settings. When the new ones do not start, the previous ones are written back
@@ -171,7 +172,7 @@ impl VllmServing {
             && let Some(previous) = previous
         {
             // The owner needs the reason for the rejected settings, not this second outcome.
-            let _ = &previous;
+            let _ = self.start(&previous).await;
         }
         result
     }
@@ -243,7 +244,7 @@ impl VllmServing {
             }
         }
         // A finish reason without `[DONE]` is still an interrupted answer (local-engines.md 5).
-        builder.finish()
+        Err(ServingError::Interrupted)
     }
 
     /// Stops what a crashed server left behind, then settles what an earlier core recorded in
@@ -251,7 +252,7 @@ impl VllmServing {
     /// (local-engines.md 5).
     async fn settle(&mut self) -> Result<(), ServingError> {
         self.stop()?;
-        Ok(())
+        Ok(self.supervisor.recover().await?)
     }
 
     async fn launch_or_restore(
@@ -260,7 +261,7 @@ impl VllmServing {
         which: StartPackage,
     ) -> Result<(), ServingError> {
         let result = self.launch(settings, which).await;
-        if result.is_err() && settings.model.is_empty() {
+        if result.is_err() {
             // The active build keeps serving; the caller gets the first failure.
             let _ = self.launch(settings, StartPackage::Active).await;
         }
@@ -341,7 +342,7 @@ impl VllmServing {
     fn live_launch(&self) -> Result<&Launch, ServingError> {
         self.launch
             .as_ref()
-            .filter(|_| self.launch.is_some())
+            .filter(|_| self.supervisor.owns_live_root())
             .ok_or(ServingError::NotServing)
     }
 }
