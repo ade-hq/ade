@@ -227,7 +227,7 @@ async fn portal_scheme(bus: zbus::connection::Builder<'_>) -> Result<SystemSchem
             _ => SystemScheme::Unstated,
         }),
         Err(error) if lacks_scheme(&error) => Ok(SystemScheme::Unstated),
-        Err(_) => Err(SchemeUnread),
+        Err(_) => Ok(SystemScheme::Unstated),
     }
 }
 
