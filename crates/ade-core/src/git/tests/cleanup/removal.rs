@@ -168,6 +168,48 @@ impl Case {
         .unwrap();
     }
 
+    /// The computer goes off in the middle of a removal, after Git ran these commands in the folder.
+    /// `core_starts` is the next start.
+    #[track_caller]
+    fn goes_off_in_a_removal(&self, folder: &Folder, cut: &str) {
+        self.git_does(cut, 0);
+        let started = self.started();
+        let publish = |_: SubscriptionData| assert!(!started.exists(), "the core ends here");
+        let mut context = self.context();
+        context.publish = &publish;
+        let request = request("worktree.remove");
+        let removal =
+            AssertUnwindSafe(|| remove_worktree(&context, &request, remove_args(&folder.id)));
+        assert!(catch_unwind(removal).is_err());
+        assert_eq!(self.row(folder).unwrap().state, State::Removing);
+        self.git_as_always();
+    }
+
+    /// A creation that Git was cut off in, as its settlement leaves it.
+    fn failed_creation(&self, folder: &Folder) {
+        let failure = json!({
+            "code": "interrupted", "message": "Git operation was interrupted",
+            "retryable": false, "admitted": true, "details": {"finding": "incomplete_checkout"},
+        });
+        self.sql(
+            "UPDATE worktrees SET state = 'failed', failure = ?2 WHERE id = ?1",
+            params![folder.id, failure.to_string()],
+        );
+    }
+
+    /// The disk of what is at the folder's path now had another number when its row was stored.
+    fn renumbered(&self, folder: &Folder) {
+        let paths = &self.f.runner.platform.paths;
+        let present = paths.file_id(&folder.path).unwrap();
+        let (_, object) = present.as_str().split_once(':').unwrap();
+        self.sql(
+            "UPDATE worktrees SET file_id = ?2 WHERE id = ?1",
+            params![folder.id, format!("other-disk:{object}")],
+        );
+        let stored = self.row(folder).unwrap().file_id.unwrap();
+        assert!(stored != present && stored.same_object(&present));
+    }
+
     fn git_as_always(&self) {
         self.f.use_git(self.f.git.clone());
         let _ = fs::remove_file(self.started());
@@ -627,6 +669,239 @@ fn a_folder_that_git_left_without_its_link_is_told_from_a_replaced_one() {
     write(&folder.path.join("notes.txt"), "somebody's\n");
     for failure in case.waits(&folder, shown) {
         assert_eq!(failure.code, "worktree_identity_mismatch");
+    }
+}
+
+/// Event: the computer restarts, and the disk of the task folders gets another number. What failed
+/// before that or was cut off by it is removed in the end, and what is not saved keeps the folder
+/// with the same answer as under the old number.
+#[track_caller]
+fn a_renumbered_disk_changes_no_answer(fails: impl Fn(&Case, &Folder)) {
+    let Some(case) = case() else {
+        return;
+    };
+    let answers = [false, true].map(|renumbered| {
+        let folder = case.done(if renumbered { "renumbered" } else { "same" });
+        fails(&case, &folder);
+        if renumbered {
+            case.renumbered(&folder);
+        }
+        case.core_starts(true);
+        let row = case
+            .row(&folder)
+            .expect("the row stays for the next removal");
+        assert_eq!(row.state, State::Failed);
+
+        let judged = case.judged(&folder.id);
+        let mut said = vec![json!([judged.reason, judged.partly_removed])];
+        for (file, text) in [
+            ("tracked.txt", "mine\n"),
+            ("notes.txt", "mine\n"),
+            (".env", "KEY=mine\n"),
+        ] {
+            let file = folder.path.join(file);
+            write(&file, text);
+            let refused = case.remove(&folder).unwrap_err();
+            assert!(!refused.admitted, "{refused:?}");
+            said.push(json!([refused.code, refused.details]));
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+            if file.ends_with("tracked.txt") {
+                write(&file, "one\n");
+            } else {
+                fs::remove_file(&file).unwrap();
+            }
+        }
+
+        case.remove(&folder).unwrap();
+        assert!(!folder.path.exists());
+        assert!(case.row(&folder).is_none());
+        said
+    });
+    let codes: Vec<_> = answers[1][1..].iter().map(|said| &said[0]).collect();
+    assert_eq!(
+        codes,
+        ["worktree_dirty", "worktree_dirty", "worktree_has_ignored"]
+    );
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[test]
+fn a_failed_creation_is_removed_on_a_renumbered_disk() {
+    a_renumbered_disk_changes_no_answer(Case::failed_creation);
+}
+
+#[test]
+fn a_removal_cut_off_by_a_restart_is_finished_on_a_renumbered_disk() {
+    a_renumbered_disk_changes_no_answer(|case, folder| {
+        case.goes_off_in_a_removal(folder, "rm tracked.txt");
+    });
+}
+
+/// Git has deleted the folder's own proof, and the time noted before it started takes its place.
+#[test]
+fn a_removal_cut_off_after_the_link_went_is_finished_on_a_renumbered_disk() {
+    a_renumbered_disk_changes_no_answer(|case, folder| {
+        case.goes_off_in_a_removal(folder, "rm tracked.txt .git");
+    });
+}
+
+/// An earlier version noted no time, and some file systems keep none. Then a folder without its
+/// link stays as it is once its disk has another number.
+#[test]
+fn a_folder_without_its_link_and_without_a_creation_time_is_left_alone() {
+    let Some(case) = case() else {
+        return;
+    };
+    for (task, noted) in [
+        ("old-receipt", "json_remove(plan, '$.record.made_at')"),
+        (
+            "no-time",
+            "json_set(plan, '$.record.made_at', json('null'))",
+        ),
+    ] {
+        let folder = case.done(task);
+        let made = registry::folder_made(&folder.path);
+        assert!(
+            made.is_some(),
+            "the file system of the cases keeps the time"
+        );
+        case.goes_off_in_a_removal(&folder, "rm tracked.txt .git");
+        let plan = |column: &str| -> Option<String> {
+            let sql = format!(
+                "SELECT {column} FROM operations WHERE op = 'worktree.remove' AND target_id = ?1"
+            );
+            let db = case.db();
+            db.query_row(&sql, [&folder.id], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(plan("json_extract(plan, '$.record.made_at')"), made);
+        case.sql(
+            &format!(
+                "UPDATE operations SET plan = {noted} WHERE op = 'worktree.remove' AND target_id = ?1"
+            ),
+            [&folder.id],
+        );
+        assert_eq!(plan("json_extract(plan, '$.record.made_at')"), None);
+        case.renumbered(&folder);
+        let left = files(&folder);
+
+        case.core_starts(true);
+        assert!(case.row(&folder).is_none(), "{task}");
+        assert_eq!(files(&folder), left, "{task}");
+        let failure: Value = serde_json::from_str(&plan("error").unwrap()).unwrap();
+        assert_eq!(
+            failure["details"]["leftover_path"],
+            json!(folder.path),
+            "{task}"
+        );
+    }
+
+    // The same for a removal that an earlier version had already settled.
+    let folder = case.done("settled-before");
+    case.cut_off(&folder, &[]);
+    for gone in ["tracked.txt", ".git"] {
+        fs::remove_file(folder.path.join(gone)).unwrap();
+    }
+    case.renumbered(&folder);
+    let left = files(&folder);
+    assert!(case.judged(&folder.id).reason.is_some());
+    let refused = case.remove(&folder).unwrap_err();
+    assert_eq!(refused.code, "worktree_identity_mismatch");
+    assert_eq!(files(&folder), left);
+
+    // Neither time is known here, and that they agree in it proves nothing.
+    if std::env::consts::OS == "linux" {
+        let kernel = Path::new("/proc");
+        assert_eq!(registry::folder_made(kernel), None);
+        let paths = &case.f.runner.platform.paths;
+        let present = paths.file_id(kernel).unwrap();
+        let (_, object) = present.as_str().split_once(':').unwrap();
+        let row = WorktreeRecord {
+            canonical_path: Some(paths.canonicalize(kernel).unwrap()),
+            file_id: serde_json::from_value(json!(format!("other-disk:{object}"))).unwrap(),
+            ..case.row(&folder).unwrap()
+        };
+        let context = case.context();
+        for noted in [None, Some("1970-01-01T00:00:00.000Z")] {
+            assert!(!crate::git::cleanup::is_left(
+                &context,
+                &case.project,
+                &row,
+                noted
+            ));
+        }
+    }
+}
+
+/// Event: another disk is mounted where the task folders were, and the folder at the path has by
+/// chance the object number of the recorded one. It is somebody's.
+#[test]
+fn a_strangers_folder_with_the_same_object_number_is_not_touched() {
+    let Some(case) = case() else {
+        return;
+    };
+    let folder = case.done("stranger");
+    case.goes_off_in_a_removal(&folder, "rm tracked.txt .git");
+    case.core_starts(true);
+    assert!(case.row(&folder).unwrap().failure.is_some());
+    let aside = case.f.projects.as_path().join("aside");
+    fs::rename(&folder.path, aside).unwrap();
+    // A file system stamps by its tick, up to 10 ms behind.
+    std::thread::sleep(Duration::from_millis(20));
+    write(&folder.path.join("package.json"), "{}\n");
+    write(&folder.path.join("notes.txt"), "somebody's\n");
+    case.renumbered(&folder);
+    let theirs = files(&folder);
+
+    assert!(case.judged(&folder.id).reason.is_some());
+    let refused = case.remove(&folder).unwrap_err();
+    assert_eq!(refused.code, "worktree_identity_mismatch");
+    assert_eq!(files(&folder), theirs);
+    case.core_starts(true);
+    case.remove(&folder).unwrap_err();
+    assert_eq!(files(&folder), theirs);
+}
+
+/// The same with a folder of a second copy of the repository, which keeps its worktrees under the
+/// same names. What Git recorded in the copy has the same name and time as the project's own.
+#[test]
+fn a_task_folder_of_a_second_copy_of_the_repository_is_not_touched() {
+    let Some(case) = case() else {
+        return;
+    };
+    for (task, cut_off) in [("copy-cut-off", true), ("copy-failed", false)] {
+        let folder = case.done(task);
+        if cut_off {
+            case.cut_off(&folder, &[]);
+        } else {
+            case.failed_creation(&folder);
+        }
+        let copy = case.f.projects.as_path().join(format!("second-{task}"));
+        let args = [OsStr::new("-a"), case.f.repo.as_os_str(), copy.as_os_str()];
+        case.f.utility("cp", &args);
+        let record = copy.join(".git/worktrees").join(task);
+        write(
+            &folder.path.join(".git"),
+            &format!("gitdir: {}\n", record.display()),
+        );
+        fs::remove_file(folder.path.join("tracked.txt")).unwrap();
+        case.renumbered(&folder);
+        let theirs = files(&folder);
+
+        let context = case.context();
+        let listed = read_git_worktrees(&case.f.runner, &case.f.repo).unwrap();
+        let row = case.row(&folder).unwrap();
+        let item = registry::find_listed(&context, &row, &listed).unwrap();
+        let checkout = registry::inspect_checkout(&context, item.unwrap()).unwrap();
+        assert!(
+            registry::is_recorded(&row, &checkout),
+            "the name and the time alone would take it"
+        );
+
+        assert!(case.judged(&folder.id).reason.is_some(), "{task}");
+        let refused = case.remove(&folder).unwrap_err();
+        assert_eq!(refused.code, "worktree_identity_mismatch", "{task}");
+        assert_eq!(files(&folder), theirs, "{task}");
+        assert!(record.join("HEAD").is_file(), "{task}");
     }
 }
 

@@ -85,6 +85,9 @@ pub(super) struct RemovalRecord {
     pub freed_bytes: Option<u64>,
     /// The build and dependency folders that the last check let go.
     pub build_folders: Vec<String>,
+    /// When the folder was made, noted before Git starts: the one proof that Git cannot delete with
+    /// the files (§4.1). Absent from earlier receipts and where the file system keeps no such time.
+    pub made_at: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

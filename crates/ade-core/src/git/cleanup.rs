@@ -29,11 +29,12 @@ use crate::wire::worktrees::{
 
 use super::create::resolve_ref;
 use super::operation::{
-    CheckoutIdentity, Effect, MEND_OPERATION, Pending, plan_of, publish_worktree,
+    CheckoutIdentity, Effect, MEND_OPERATION, Pending, RemovalRecord, plan_of, publish_worktree,
 };
 use super::porcelain::{CheckoutRead, GitStatus};
 use super::registry::{
-    find_listed, inspect_checkout, kept_record, project, recognised, view, worktree,
+    find_listed, folder_made, inspect_checkout, is_kept_at, kept_record, project, recognised,
+    rev_path, view, worktree,
 };
 use super::remove::{
     digest, foreign_ignored, foreign_lock, grouped, in_main, is_checkout_of, publication_evidence,
@@ -351,6 +352,7 @@ pub(super) struct CutOff {
     branch: Option<String>,
     head: Option<String>,
     build_folders: BTreeSet<Vec<u8>>,
+    made_at: Option<String>,
     /// The finish has put the tracked files back, `.gitignore` among them. What is missing or
     /// untracked now is somebody's doing, and the record stands only for the marks: Git does not
     /// track those, so nothing brings them back.
@@ -379,13 +381,14 @@ impl CutOff {
 pub(super) fn mark_cut_off(
     failure: &mut Error,
     recorded: &CheckoutIdentity,
-    build_folders: &[String],
+    record: &RemovalRecord,
 ) {
     failure.details.extend([
         ("finding".into(), json!(PARTLY_REMOVED)),
         ("branch".into(), json!(recorded.branch)),
         ("head".into(), json!(recorded.head)),
-        ("build_folders".into(), json!(build_folders)),
+        ("build_folders".into(), json!(record.build_folders)),
+        ("made_at".into(), json!(record.made_at)),
     ]);
 }
 
@@ -406,6 +409,7 @@ pub(super) fn cut_off(row: &WorktreeRecord) -> Option<CutOff> {
             .filter_map(Value::as_str)
             .map(|path| path.trim_end_matches('/').as_bytes().to_vec())
             .collect(),
+        made_at: text("made_at").map(str::to_owned),
         mended: false,
     })
 }
@@ -418,15 +422,44 @@ pub(super) fn mended(row: &WorktreeRecord) -> Option<CutOff> {
     })
 }
 
-/// Whether the folder that a cut-off removal left is still there, by the file id alone: its `.git`
-/// file may be gone.
-pub(super) fn is_left(context: &GitContext<'_>, row: &WorktreeRecord) -> bool {
-    row.canonical_path.as_ref().is_some_and(|path| {
-        let found = context.runner.platform.paths.file_id(path.as_path());
-        found
-            .ok()
-            .is_some_and(|found| Some(&found) == row.file_id.as_ref())
-    })
+/// Whether the folder of a removal that Git began is still there. Its file id alone tells while the
+/// disk has the same number. A restart can give the disk another one, and then a stranger's folder
+/// on another disk can have the same object number at this path, so the folder has to prove itself
+/// (§4.1): its `.git` file leads to this project's record or, once Git has deleted that file, it was
+/// made when the removal noted, `made_at`.
+pub(super) fn is_left(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+    made_at: Option<&str>,
+) -> bool {
+    let (Some(path), Some(recorded)) = (&row.canonical_path, &row.file_id) else {
+        return false;
+    };
+    let path = path.as_path();
+    let Ok(found) = context.runner.platform.paths.file_id(path) else {
+        return false;
+    };
+    if found == *recorded {
+        return true;
+    }
+    if !found.same_object(recorded) {
+        return false;
+    }
+    if git_file_is_gone(path) {
+        return made_at.is_some() && made_at == folder_made(path).as_deref();
+    }
+    rev_path(context.runner, path, "--git-dir")
+        .is_ok_and(|admin_dir| is_kept_at(project, row, &admin_dir))
+}
+
+/// The same for a row whose removal is known to be cut off.
+pub(super) fn is_left_over(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+) -> bool {
+    cut_off(row).is_some_and(|cut_off| is_left(context, project, row, cut_off.made_at.as_deref()))
 }
 
 fn git_file_is_gone(path: &Path) -> bool {
@@ -456,9 +489,12 @@ pub(super) fn mend(
     // While the removal itself may still run, a folder without its `.git` file has no record of a
     // cut-off yet. The identity check could only say that somebody replaced it.
     let Some(path) = row.canonical_path.as_ref().filter(|path| {
-        (cut_off(row).is_some() || git_file_is_gone(path.as_path()))
-            && is_left(context, row)
-            && kept_record(project, row).is_some()
+        let left = if cut_off(row).is_some() {
+            is_left_over(context, project, row)
+        } else {
+            git_file_is_gone(path.as_path()) && is_left(context, project, row, None)
+        };
+        left && kept_record(project, row).is_some()
     }) else {
         // The identity check that follows says what is wrong with it.
         return Ok(());
@@ -1188,7 +1224,10 @@ impl<'a> Walk<'a> {
         let paths = context.runner.platform.paths.as_ref();
         let (checkout, record) = match record {
             Some((path, record)) => {
-                let record = record.ok_or_else(differs)?;
+                // Git's record says nothing about the folder that is at the path now.
+                let record = record
+                    .filter(|_| is_left_over(context, self.project, row))
+                    .ok_or_else(differs)?;
                 let checkout = CheckoutIdentity {
                     path: path.clone(),
                     file_id: paths
@@ -1210,7 +1249,7 @@ impl<'a> Walk<'a> {
         let is_at = |branch: &Option<String>, head: &Option<String>| {
             (&item.branch, &item.head) == (branch, head)
         };
-        if !is_checkout_of(row, &checkout)
+        if !is_checkout_of(self.project, row, &checkout)
             || (self.listed.is_none()
                 && row.state == State::Ready
                 && !is_at(&row.branch, &row.head))
