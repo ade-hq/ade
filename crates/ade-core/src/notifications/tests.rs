@@ -172,8 +172,8 @@ fn a_stop_of_the_core_names_the_time_that_is_known_and_invents_none() {
             ceiling(),
             (false, false),
             later,
-            "It does not go on by itself: start it again after the reset at Dec 28, 04:30.",
-            "Сам не продолжит: запустите его снова после сброса в 28 дек., 04:30.",
+            "It does not go on by itself: start it again after the reset on Dec 28, 04:30.",
+            "Сам не продолжит: запустите его снова после сброса 28 дек., 04:30.",
         ),
         (
             ceiling(),

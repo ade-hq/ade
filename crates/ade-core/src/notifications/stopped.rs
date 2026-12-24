@@ -34,7 +34,7 @@ impl Stopped<'_> {
             .and_then(|until| clock(until, now, language));
         let (english, russian): (String, String) = match at {
             // An overloaded model gives one more try, also after the account left the plan.
-            Some(at) if after.no_account && after.goes_on => (
+            Some((at, _)) if after.no_account && after.goes_on => (
                 format!("adehq will try again after {at}."),
                 format!("adehq попробует снова после {at}."),
             ),
@@ -42,15 +42,20 @@ impl Stopped<'_> {
                 "It does not go on by itself: start it on another account.".into(),
                 "Сам не продолжит: запустите его на другом аккаунте.".into(),
             ),
-            Some(at) if after.goes_on => (
+            Some((at, _)) if after.goes_on => (
                 format!("adehq goes on by itself after {at}."),
                 format!("adehq продолжит сам после {at}."),
             ),
             // The end of a hold is not a reset.
-            Some(at) if !after.no_account => (
-                format!("It does not go on by itself: start it again after the reset at {at}."),
-                format!("Сам не продолжит: запустите его снова после сброса в {at}."),
-            ),
+            Some((at, today)) if !after.no_account => {
+                let (on, v) = if today { ("at", "в ") } else { ("on", "") };
+                (
+                    format!(
+                        "It does not go on by itself: start it again after the reset {on} {at}."
+                    ),
+                    format!("Сам не продолжит: запустите его снова после сброса {v}{at}."),
+                )
+            }
             _ if after.goes_on => (
                 "adehq goes on by itself when there is room.".into(),
                 "adehq продолжит сам, когда появится место.".into(),
@@ -115,8 +120,13 @@ impl Stopped<'_> {
     }
 }
 
-/// "04:30" today and "Dec 28, 04:30" on another day, as the window writes a time.
-fn clock<Tz: TimeZone>(until: &str, now: &DateTime<Tz>, language: Language) -> Option<String>
+/// "04:30" today and "Dec 28, 04:30" on another day, as the window writes a time, and whether it is
+/// today.
+fn clock<Tz: TimeZone>(
+    until: &str,
+    now: &DateTime<Tz>,
+    language: Language,
+) -> Option<(String, bool)>
 where
     Tz::Offset: Display,
 {
@@ -138,12 +148,11 @@ where
         .ok()?
         .with_timezone(&now.timezone());
     let time = at.format("%H:%M");
-    Some(if at.date_naive() == now.date_naive() {
-        time.to_string()
-    } else {
-        match language {
-            Language::English => at.format("%b %-d, %H:%M").to_string(),
-            Language::Russian => format!("{} {}, {time}", at.day(), MONTHS[at.month0() as usize]),
-        }
-    })
+    let today = at.date_naive() == now.date_naive();
+    let text = match language {
+        _ if today => time.to_string(),
+        Language::English => at.format("%b %-d, %H:%M").to_string(),
+        Language::Russian => format!("{} {}, {time}", at.day(), MONTHS[at.month0() as usize]),
+    };
+    Some((text, today))
 }
