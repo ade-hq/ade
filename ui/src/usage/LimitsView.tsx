@@ -38,7 +38,6 @@ import {
   roomText,
   rowWindow,
   shareText,
-  windowGroup,
   windowName,
   windowView,
 } from "./texts";
@@ -538,18 +537,16 @@ function AccountLine(props: RowProps & { cut: Cut }) {
     const current = view();
     const primary = window();
     if (primary?.name === "month") return windowName(primary);
-    const status = limitStatus(props.account)?.text;
-    if (status !== undefined) return status;
-    const words = strings.usage.list(
-      [
-        primary?.model ? windowName(primary) : null,
-        current?.note ?? null,
-        current?.end ?? null,
-      ].filter((part) => part !== null),
+    return (
+      limitStatus(props.account)?.text ??
+      strings.usage.list(
+        [
+          primary?.model ? windowName(primary) : null,
+          current?.note ?? null,
+          current?.end ?? null,
+        ].filter((part) => part !== null),
+      )
     );
-    // The number is of these models alone.
-    const group = primary && !primary.model && windowGroup(primary.name);
-    return [group, words].filter(Boolean).join(" · ");
   };
   return (
     <li class="usage-item" data-account={props.account.account_id}>
@@ -585,17 +582,11 @@ function AccountLine(props: RowProps & { cut: Cut }) {
             </span>
           )}
         </Show>
-        <Show when={busy() || said() || slowdowns(props.account).length > 0}>
-          <span class="usage-limit-line">
-            <Show when={busy() || said()}>
-              <span class="usage-limit-text">
-                {busy() ? text.reading : said()}
-              </span>
-            </Show>
-            <SlowedChip account={props.account} />
-          </span>
+        <Show when={busy() || said()}>
+          <span class="usage-limit-text">{busy() ? text.reading : said()}</span>
         </Show>
         <StaleChip account={props.account} />
+        <SlowedChip account={props.account} />
       </Control>
       <AccountObservations account={props.account} />
       <Show when={!expandable() && grantUpdate(props.account)}>
@@ -744,14 +735,8 @@ function AccountCells(
       >
         {(current) => (
           <div class="usage-window-cell">
-            <Show
-              when={
-                kind === "other" || current().model
-                  ? windowName(current())
-                  : windowGroup(current().name)
-              }
-            >
-              {(name) => <span>{name()}</span>}
+            <Show when={kind === "other" || current().model}>
+              <span>{windowName(current())}</span>
             </Show>
             <WindowValue
               window={current()}

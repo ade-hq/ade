@@ -105,11 +105,9 @@
   line-clamp: 3;
 }
 
-/* A question keeps the lines it was asked in. */
 .waiting-title[data-whole] {
   -webkit-line-clamp: none;
   line-clamp: none;
-  white-space: pre-wrap;
 }
 
 .waiting-where {

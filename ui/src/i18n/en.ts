@@ -93,7 +93,6 @@ const {
   isToday,
   clock,
   moment,
-  wholeDay,
   ago,
   when,
   counted,
@@ -253,7 +252,7 @@ export const en = {
     willBe: (language: string) => `Answer language: ${language}`,
   },
   rolePermission: {
-    label: "Access to this computer",
+    label: "Permissions",
     asClient: "As the client",
     full: "Full access",
     nextStart: "Applies on next start",
@@ -2673,7 +2672,7 @@ export const en = {
     /** Local time of an event the concept adds, `HH:MM`. */
     now: () => clock.format(new Date()),
     /** A time the core recorded: «2:05 PM» today, «Dec 12, 2:05 PM» before. */
-    at: (iso: string) => wholeDay(moment(iso)),
+    at: (iso: string) => moment(iso),
     ago,
     /** tasks.md 2.4: the holder stopped and did not return the task. */
     stop: {
@@ -2696,8 +2695,6 @@ export const en = {
       share: "the project used up its share of the account",
       overflow: "overflow account over its maximum",
       resetsAt: (bound: string, time: string) => `${bound}, resets at ${time}`,
-      stoppedSince: (words: string, time: string) =>
-        `${words}, stopped since ${time}`,
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, goes on by itself after ${time ?? "the reset"}`,
       accountRemoved: "its account was taken out of the project's plan",
@@ -5113,7 +5110,7 @@ export const en = {
       } as Partial<Record<string, string>>,
       names: { quota: "Quota", spend_limit: "Spend limit", month: "Month" },
       resets: (time: string) => `resets ${moment(time)}`,
-      notLater: (time: string) => `resets by ${moment(time)}`,
+      notLater: (time: string) => `by ${moment(time)}`,
       wasReset: (time: string) => `window reset ${at(time)}, no new data`,
       ended: (time: string) => `window ended by ${moment(time)}, no new data`,
       reached: "used up",
@@ -6985,7 +6982,7 @@ export const en = {
       },
       openTab: "Open the tab",
       openTabLabel: (title: string) => `Open the tab “${title}”`,
-      changeSet: "Permissions in adehq",
+      changeSet: "Change role permissions",
       save: "Save",
       cancel: "Cancel",
       close: "Close",

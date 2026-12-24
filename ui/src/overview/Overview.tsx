@@ -207,6 +207,7 @@ function Blocks(props: {
       props.coreTeam ? (
         <WaitingCard
           projectId={props.project.id}
+          projectName={props.project.name}
           session={props.team.settled()}
           hasRoster={props.coreTeam.roster.count() > 0}
           terminals={props.coreTeam.roster.terminals()}
@@ -220,6 +221,7 @@ function Blocks(props: {
           {(session) => (
             <WaitingCard
               projectId={props.project.id}
+              projectName={props.project.name}
               session={session}
               allHref={props.links.tabHref("tasks")}
               onAll={() => props.links.onTab("tasks")}

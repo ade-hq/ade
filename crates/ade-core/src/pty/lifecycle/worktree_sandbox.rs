@@ -410,16 +410,6 @@ fn seed(
 // decimal values that do not round-trip through a floating point representation.
 type Object = BTreeMap<String, Box<RawValue>>;
 type Conflicts = BTreeMap<String, Vec<String>>;
-
-/// `key, other (/main); key (/work)`: the keys that differ, with the project entry they stand in.
-fn conflict_words(conflicts: &Conflicts) -> String {
-    let entries: Vec<_> = conflicts
-        .iter()
-        .map(|(entry, keys)| format!("{} ({entry})", keys.join(", ")))
-        .collect();
-    entries.join("; ")
-}
-
 fn parse(text: &[u8]) -> io::Result<Object> {
     serde_json::from_slice(text).map_err(|_| setup("Invalid Claude Code metadata"))
 }
@@ -563,13 +553,12 @@ fn reconcile(
         if !path.try_exists()? {
             write_private(paths, &path, index.as_bytes())?;
         }
-        let keys = conflict_words(&conflicts);
         return Ok(Some(match language {
             Language::English => format!(
-                "Claude Code settings changed both inside and outside the sandbox ({worktree}): {keys}"
+                "Claude Code settings changed both inside and outside the sandbox ({worktree}): {index}"
             ),
             Language::Russian => format!(
-                "Настройки Claude Code изменились и в песочнице, и вне её ({worktree}): {keys}"
+                "Настройки Claude Code изменились и в песочнице, и вне её ({worktree}): {index}"
             ),
         }));
     }

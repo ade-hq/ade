@@ -115,17 +115,10 @@ export function stopWords(
   }
 }
 
-/**
- * The words with their time; a silent agent's minutes are its time. Behind a
- * time in the words, as of a reset, the line says what the second one is.
- */
+/** The words with their time; a silent agent's minutes are its time. */
 export function stopLine(stopped: Stopped, now: number): string {
-  const { at, why } = stopped;
-  const words = stopWords(why, now);
-  if (silent(why)) return words;
-  return why?.until && words.includes(strings.team.at(why.until))
-    ? strings.team.stop.stoppedSince(words, at)
-    : `${words} · ${at}`;
+  const words = stopWords(stopped.why, now);
+  return silent(stopped.why) ? words : `${words} · ${stopped.at}`;
 }
 
 /** Goes on by the minute while the words of a silent agent stand. */

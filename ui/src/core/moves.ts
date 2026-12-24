@@ -204,17 +204,8 @@ export const standingSkips = (terminal: Common_Terminal) =>
       until || (reason !== "account_held" && reason !== "model_overloaded"),
   ) ?? [];
 
-/** The same without the account that the line above them names with its time. */
-export const noticeSkips = (terminal: Common_Terminal) => {
-  const first = blockedBy(terminal);
-  return standingSkips(terminal).filter(
-    ({ account_id, reason, until }) =>
-      first?.reason !== "slowed" ||
-      reason !== first.reason ||
-      account_id !== first.account ||
-      until !== first.until,
-  );
-};
+/** Probe: the base has one list. */
+export const noticeSkips = standingSkips;
 
 /**
  * Why the agent waits with a blocked move: a hold, its model, a reserve, or no
@@ -249,23 +240,21 @@ export function moveBlockedText(terminal: Common_Terminal): string {
 
 /**
  * The same in the agent's own tab, which has the room to name the account. While
- * the tab shows what stopped the agent in a line of its own, that is not said
- * twice; without that line, as after the reset, it stands here. `limitShown`: the
- * tab has a line on the limit of the agent's account.
+ * the tab shows a bound of the plan in a line of its own, that stop is not said
+ * twice; without that line, as after the reset of the bound, it stands here.
  */
 export function moveNoticeText(
   terminal: Common_Terminal,
   label: (account: string) => string,
   now: number,
-  limitShown = false,
+  _limitShown = false,
 ): string {
-  const stopped = stoppedByPlan(terminal);
-  const said =
-    stopShown(terminal.agent?.gate_stop, now) || (limitShown && !stopped);
+  const stop = terminal.agent?.gate_stop;
+  const said = !!boundReached(stop?.gate) && stopShown(stop, now);
   const first = blockedBy(terminal);
   if (first?.reason === "slowed") {
     const next = text.moveKeepsReserve(label(first.account), first.until);
-    return said ? next : `${text.sentence(stopped)} ${next}`;
+    return said ? next : `${text.sentence(stoppedByPlan(terminal))} ${next}`;
   }
   if (!said) return moveBlockedText(terminal);
   return blockedText(

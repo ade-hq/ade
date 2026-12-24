@@ -2,7 +2,6 @@ import { For, Show, createUniqueId } from "solid-js";
 import type { Session_RestoreEntry } from "../ipc/wire.generated";
 import { ChevronRight } from "../shell/icons";
 import { language, strings } from "../strings";
-import { clientNames } from "../terminal/agents";
 import { useCore } from "./parts";
 
 const text = strings.windowClose;
@@ -28,6 +27,14 @@ export function countRestores(
   }
   return counts;
 }
+
+const clientNames = {
+  claude_code: "Claude Code",
+  codex: "Codex",
+  qwen_code: "Qwen Code",
+  antigravity: "Antigravity CLI",
+  open_code2: "OpenCode 2",
+};
 
 export function restoreResetTime(at: string | null | undefined): string | null {
   const date = at ? new Date(at) : null;

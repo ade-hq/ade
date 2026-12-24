@@ -22,7 +22,6 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
-  onCleanup,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -51,7 +50,6 @@ import type {
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
 import { LimitRing } from "../overview/LimitRing";
-import type { Ring } from "../overview/limit-rings";
 import { Card } from "../overview/parts";
 import {
   planReason,
@@ -64,7 +62,6 @@ import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { createPress } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
-import { windowGroup } from "../usage/texts";
 import {
   useWaiting,
   type Waiting as WaitingList,
@@ -764,33 +761,18 @@ function AgentWaiting(props: {
   );
 }
 
-/**
- * A limit window by its length: «5 ч», «неделя», «месяц». Claude's status line
- * leaves the length out, so there the vendor's name of the window tells it.
- */
-function windowPeriod({
-  name,
-  window_minutes: minutes,
-}: Common_AccountLimitWindow): string | undefined {
-  const { periods } = strings.overview.limits;
-  const day = 24 * 60;
-  if (minutes === 300 || name === "five_hour") return periods.fiveHour;
-  if (minutes === 7 * day || name.startsWith("seven_day")) return periods.week;
-  return minutes !== null && minutes >= 28 * day && minutes <= 31 * day
-    ? periods.month
-    : undefined;
-}
-
-/** The period with the models it counts, where it is not all of them. */
+/** A limit window by its length: «5 ч», «неделя», «месяц», else its name. */
 function windowName(window: Common_AccountLimitWindow): string {
-  const { name } = window;
-  const period = windowPeriod(window);
-  if (!period)
-    return name === "spend_limit" || name === "quota"
-      ? strings.usage.limits.names[name]
-      : name;
-  const models = window.model ?? windowGroup(name);
-  return models ? `${period} (${models})` : period;
+  const periods = strings.overview.limits.periods;
+  if (window.window_minutes === 300) return periods.fiveHour;
+  if (window.window_minutes === 7 * 24 * 60) return periods.week;
+  if (
+    window.window_minutes !== null &&
+    window.window_minutes >= 28 * 24 * 60 &&
+    window.window_minutes <= 31 * 24 * 60
+  )
+    return periods.month;
+  return window.name;
 }
 
 type StartSelection = {
@@ -923,34 +905,6 @@ export function AgentLimits(props: {
         (entry) =>
           entry.id === (props.terminal ? boundId() : props.selection?.id),
       );
-  const [now, setNow] = createSignal(Date.now());
-  const timer = setInterval(() => setNow(Date.now()), 60_000);
-  onCleanup(() => clearInterval(timer));
-  /** The window as it stands: the numbers of one that has reset since are of the past. */
-  const ring = (window: Common_AccountLimitWindow): Ring => {
-    const words = strings.usage.limits;
-    const name = windowName(window);
-    const reset = window.resets_at;
-    if (reset && Date.parse(reset) <= now())
-      return {
-        name,
-        percent: null,
-        reached: false,
-        resetsAt: null,
-        note: words.wasReset(reset),
-        end: null,
-      };
-    return {
-      name,
-      percent: window.used_percent,
-      reached: window.reached,
-      resetsAt: reset,
-      note: window.reached ? words.reached : null,
-      end: reset
-        ? strings.overview.limits.reset(strings.overview.when(reset))
-        : null,
-    };
-  };
   const settings = (reason: string) => {
     const href = settingsHref("accounts");
     return (
@@ -1004,18 +958,26 @@ export function AgentLimits(props: {
                 <For each={current().limits?.windows ?? []}>
                   {(window) => (
                     <li class="ov-agent-window">
-                      <LimitRing {...ring(window)} />
+                      <LimitRing
+                        name={windowName(window)}
+                        percent={window.used_percent}
+                        reached={window.reached}
+                        resetsAt={window.resets_at}
+                        note={
+                          window.reached ? strings.usage.limits.reached : null
+                        }
+                        end={
+                          window.resets_at
+                            ? strings.overview.limits.reset(
+                                strings.overview.when(window.resets_at),
+                              )
+                            : null
+                        }
+                      />
                     </li>
                   )}
                 </For>
               </ul>
-              <Show when={current().limits?.read_at}>
-                {(read) => (
-                  <p class="muted ov-agent-read">
-                    {strings.usage.limits.readAt(read())}
-                  </p>
-                )}
-              </Show>
             </Show>
           </div>
         )}

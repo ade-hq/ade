@@ -72,9 +72,9 @@ import {
   moveNoticeText,
   moveErrorText,
   moveSkipText,
+  standingSkips,
   moveStepText,
   moveTargets as targetsOf,
-  noticeSkips,
   originBars,
   ownMoveSpeaks,
   plainHome,
@@ -913,7 +913,6 @@ export function RoleTabHeader(props: {
           (limitHolds() || managedFallback() ? undefined : sessionReason()) ??
           restoreLimitReason(),
         restore: true,
-        limit: false,
         describes: false,
       };
     const reset = resetWait();
@@ -923,7 +922,6 @@ export function RoleTabHeader(props: {
       return {
         line: why ? `${line} ${text.notRestarted(why)}` : line,
         restore: false,
-        limit: false,
         describes: false,
       };
     }
@@ -939,7 +937,6 @@ export function RoleTabHeader(props: {
     return {
       line: more ? `${line} ${more}` : line,
       restore: false,
-      limit: true,
       describes: stopped,
     };
   };
@@ -2485,20 +2482,15 @@ export function RoleTabHeader(props: {
       <Show when={props.terminal.account_move_blocked}>
         <div class="role-tab-notice">
           <p>
-            {moveNoticeText(
-              props.terminal,
-              accountLabel,
-              clock(),
-              limitNote()?.limit,
-            )}
+            {moveNoticeText(props.terminal, accountLabel, clock())}
             <Show when={blockedByHold(props.terminal)}>
               {" "}
               <LiftHoldLink />
             </Show>
           </p>
-          <Show when={noticeSkips(props.terminal).length}>
+          <Show when={standingSkips(props.terminal).length}>
             <ul>
-              {noticeSkips(props.terminal).map(
+              {standingSkips(props.terminal).map(
                 ({ account_id, reason, until }) => (
                   <li>
                     {accountLabel(account_id)} · {moveSkipText(reason, until)}

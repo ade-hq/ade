@@ -76,12 +76,13 @@ function WaitingRow(props: {
 
 /**
  * A question to the owner, as on «Обзор»: the question itself, and under it
- * who asks and who did not answer. A tap shows the whole question there and
- * opens the answer field under it.
+ * who asks and who did not answer. A tap opens it in place with the whole
+ * text and the answer field.
  */
 function QuestionRow(props: {
   session: TeamSession;
   question: OwnerQuestion;
+  project: string;
   open: boolean;
   onToggle: () => void;
   onOpen: (taskId: string) => void;
@@ -99,7 +100,7 @@ function QuestionRow(props: {
     return noAnswer(props.session.partyName(by.asked), pm, by.sentAt);
   };
   const where = () =>
-    [props.question.taskId, asker()]
+    [props.project, props.question.taskId, asker()]
       .filter((part): part is string => Boolean(part))
       .join(" · ");
   return (
@@ -117,11 +118,7 @@ function QuestionRow(props: {
       >
         <QuestionIcon />
         <span class="ov-row-main">
-          <RowText
-            title={props.question.text}
-            whole={open()}
-            where={[asker(), silent()]}
-          />
+          <RowText title={props.question.text} where={[asker(), silent()]} />
         </span>
         <span class="ov-row-meta">
           {strings.overview.ago(props.question.minutes)}
@@ -134,6 +131,9 @@ function QuestionRow(props: {
         <Show when={open()}>
           <p class="ov-question-where">
             <KeyText text={where()} />
+          </p>
+          <p class="ov-question-text">
+            <KeyText text={props.question.text} />
           </p>
           <AnswerForm
             session={props.session}
@@ -161,6 +161,8 @@ function QuestionRow(props: {
 
 export function WaitingCard(props: {
   projectId: string;
+  /** Shown on a question's row (tasks.md 9.2). */
+  projectName?: string;
   session: TeamSession | null;
   hasRoster?: boolean;
   terminals?: readonly Common_Terminal[];
@@ -364,6 +366,7 @@ export function WaitingCard(props: {
                         <QuestionRow
                           session={session()}
                           question={question()}
+                          project={props.projectName ?? ""}
                           open={opened().has(question().id)}
                           onToggle={() => toggle(question().id)}
                           onOpen={props.onOpen}

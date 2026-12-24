@@ -111,11 +111,6 @@ export function createFormatters(locale: string, justNow: string) {
     return isToday(iso, now) ? clock.format(date) : dayClock.format(date);
   }
 
-  /** A `moment` whose day and month stay on one line. */
-  function wholeDay(moment: string): string {
-    return moment.replace(" ", "\u00a0");
-  }
-
   // Times read the local clock; days and «ago» come from Intl, so the forms
   // («вчера», «3 дня назад», «5 мин. назад») follow the locale.
   const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
@@ -169,7 +164,6 @@ export function createFormatters(locale: string, justNow: string) {
     clock,
     isToday,
     moment,
-    wholeDay,
     ago,
     when,
     counted,

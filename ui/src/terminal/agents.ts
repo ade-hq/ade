@@ -32,14 +32,8 @@ export const clientNames = {
   claude_code: "Claude Code",
   codex: "Codex",
   qwen_code: "Qwen Code",
-  antigravity: "Antigravity",
-  open_code2: "OpenCode 2",
-} satisfies Record<Common_AccountClient, string>;
-
-/** What each client calls itself in the title of its terminal. */
-const clientTitles = {
-  ...clientNames,
   antigravity: "Antigravity CLI",
+  open_code2: "OpenCode 2",
 } satisfies Record<Common_AccountClient, string>;
 
 export function agentLaunchRequest(
@@ -95,7 +89,7 @@ export function terminalClient(terminal: Common_Terminal) {
     .replace(/^[✳✶✻]\s*/u, "")
     .toLowerCase();
   return Object.values(clientPrograms).find(
-    (client) => title === clientTitles[client].toLowerCase(),
+    (client) => title === clientNames[client].toLowerCase(),
   );
 }
 
