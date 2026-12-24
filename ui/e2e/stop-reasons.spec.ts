@@ -621,3 +621,186 @@ for (const language of ["ru", "en"] as const)
       }
     });
   }
+
+// ADE-615: red only where somebody must act, and one colour for one stop in
+// every place that says it.
+type Theme = "dark" | "light";
+type Tone = "warn" | "danger";
+
+/** The stops after which nobody has to do anything yet, by their words. */
+const nobodyActs = [
+  "не подаёт признаков работы уже {n} мин",
+  "агент завершился, adehq запустит его снова",
+  "лимит исчерпан, продолжит сам после {time}",
+];
+const toneOf = (n: number): Tone =>
+  nobodyActs.includes(stops[n]!.words.ru) ? "warn" : "danger";
+const goesOn = stops.findIndex(
+  (stop) => stop.reason === "exited" && stop.record.goes_on,
+);
+const exited = index("exited");
+/** When the holder stopped before, and went on. */
+const earlier = ago(40);
+
+/** The project of `world`, with only the stops at `picks`, in `theme`. */
+async function openTones(
+  page: Page,
+  theme: Theme,
+  { width, height, tab }: { width: number; height: number; tab: string },
+  picks: readonly number[] = stops.map((_, n) => n),
+) {
+  await page.setViewportSize({ width, height });
+  await page.addInitScript((value) => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+    localStorage.setItem("ade.ui.theme.v1", value);
+  }, theme);
+  const { setup, listed } = world("ru");
+  const kept = <T>(_: T, n: number) => picks.includes(n);
+  setup.waiting.terminals = setup.waiting.terminals.filter(kept);
+  setup.waiting.tasks = setup.waiting.tasks.filter(kept);
+  for (const [task, events] of Object.entries(setup.waiting.events ?? {})) {
+    const [dispatched, last] = events as [Common_TaskEvent, Common_TaskEvent];
+    setup.waiting.events![task] = [
+      dispatched,
+      {
+        ...last,
+        at: earlier,
+        data: {
+          ...last.data,
+          worker_ended: {
+            reason: "signed_out",
+            evidence: "turn_error",
+            at: earlier,
+          },
+        },
+      },
+      { ...last, n: 3 },
+    ];
+  }
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    roles: listed.filter((role, n) => n === 0 || kept(role, n - 1)),
+    ...setup,
+  });
+  await page.goto(`/?project=${teamId}&tab=${tab}`);
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+}
+
+/** The tone each element's words are drawn in, or their colour without one. */
+function tonesSeen(words: Locator) {
+  return words.evaluateAll((elements) => {
+    const probe = document.body.appendChild(document.createElement("i"));
+    const drawn = (value: string) => {
+      probe.style.color = value;
+      return getComputedStyle(probe).color;
+    };
+    const tones = new Map([
+      [drawn("var(--warn)"), "warn"],
+      [drawn("var(--danger)"), "danger"],
+    ]);
+    probe.remove();
+    return elements.map((element) => {
+      const { color } = getComputedStyle(element);
+      return tones.get(color) ?? color;
+    });
+  });
+}
+
+const rosterLine = (page: Page, n: number) =>
+  page
+    .locator(".roster-item", {
+      has: page.locator(`[data-opener="roster:${tabId(n)}"]`),
+    })
+    .locator(".roster-task-ended");
+const boardBadge = (page: Page, n: number) =>
+  page.locator(`[data-board-card="${key(n)}"] .board-chips .team-badge`);
+
+for (const theme of ["dark", "light"] as const) {
+  test(`only a stop that needs somebody is red in «Агенты» and on the board, ${theme}`, async ({
+    page,
+  }) => {
+    expect(stops.filter((_, n) => toneOf(n) === "warn")).toHaveLength(
+      nobodyActs.length,
+    );
+    const size = { width: 1440, height: 4200 };
+    await openTones(page, theme, { ...size, tab: "agents" });
+    for (const n of stops.keys())
+      await expect
+        .poll(() => tonesSeen(rosterLine(page, n)), stops[n]!.words.ru)
+        .toEqual([toneOf(n)]);
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    for (const n of stops.keys())
+      await expect
+        .poll(() => tonesSeen(boardBadge(page, n)), stops[n]!.words.ru)
+        .toEqual([toneOf(n)]);
+  });
+
+  for (const width of [390, 1440]) {
+    const at = `${theme}-ru-${String(width)}`;
+    const height = width === 390 ? 844 : 900;
+
+    test(`one stop has one colour in every place, ${at}`, async ({
+      page,
+    }, info) => {
+      const picks = [goesOn, exited, index("needs_approval")];
+      const capture = (name: string) => frame(page, info, `615-${name}-${at}`);
+      await openTones(page, theme, { width, height, tab: "agents" }, picks);
+      for (const n of picks)
+        await expect
+          .poll(() => tonesSeen(rosterLine(page, n)))
+          .toEqual([toneOf(n)]);
+      await rosterLine(page, goesOn).scrollIntoViewIfNeeded();
+      await capture("roster");
+
+      await page.goto(`/?project=${teamId}&tab=tasks`);
+      for (const n of picks)
+        await expect
+          .poll(() => tonesSeen(boardBadge(page, n)))
+          .toEqual([toneOf(n)]);
+      await boardBadge(page, exited).scrollIntoViewIfNeeded();
+      await capture("board");
+
+      for (const n of [goesOn, exited]) {
+        const name = n === goesOn ? "goes-on" : "needs-somebody";
+        const words = pattern(stops[n]!.words.ru);
+        await page.goto(`/?project=${teamId}&tab=tasks`);
+        await page
+          .locator(`[data-board-card="${key(n)}"] .board-card-title`)
+          .click();
+        const said = page
+          .locator(".team-view-head .team-badge, .task-ended .team-badge")
+          .filter({ hasText: words });
+        await expect(said).toHaveCount(2);
+        expect(await tonesSeen(said)).toEqual([toneOf(n), toneOf(n)]);
+        await page.locator(".team-view-head").scrollIntoViewIfNeeded();
+        await capture(`task-${name}`);
+
+        const rows = page.locator(".board-events li p");
+        const last = rows.filter({
+          hasText: new RegExp(`^${stops[n]!.words.ru}$`, "i"),
+        });
+        await expect(last).toHaveCount(1);
+        expect(await tonesSeen(last)).toEqual([toneOf(n)]);
+        // Nobody has to act on the stop that is over.
+        const over = rows.filter({ hasText: "Нужно снова войти в аккаунт" });
+        await expect(over).toHaveCount(1);
+        expect((await tonesSeen(over))[0]).toMatch(/^rgb/);
+        await last.scrollIntoViewIfNeeded();
+        await capture(`journal-${name}`);
+
+        await page.goto(
+          `/?project=${teamId}&tab=terminals&terminal=${tabId(n)}`,
+        );
+        const note = page
+          .locator(".project-terminals .role-tab-header .role-tab-notice")
+          .filter({ hasText: key(n) })
+          .locator(".stop-words");
+        await expect(note).toBeVisible();
+        expect(await tonesSeen(note)).toEqual([toneOf(n)]);
+      }
+    });
+  }
+}

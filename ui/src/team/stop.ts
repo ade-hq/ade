@@ -30,6 +30,15 @@ export function silent(why: HolderStop | null | undefined): boolean {
   return why?.reason === "turn_ended" && why.evidence === "quiet";
 }
 
+/**
+ * The colour of a stop, for every place that says its words: red only where
+ * somebody must act. Amber where adehq or the client goes on without anybody,
+ * and while a silent agent may still be working.
+ */
+export function stopTone(why: HolderStop | null): "warn" | "danger" {
+  return why?.goes_on || silent(why) ? "warn" : "danger";
+}
+
 /** `review`: said on the task whose review the holder did not finish. */
 export function stopWords(
   why: HolderStop | null,

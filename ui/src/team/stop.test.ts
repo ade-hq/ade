@@ -2,7 +2,13 @@
 import { flush } from "solid-js";
 import { afterAll, expect, test } from "vitest";
 import { catalogs, languages, setLanguage, strings } from "../strings";
-import { stopLine, stopWords, stoppedOf, type HolderStop } from "./stop";
+import {
+  stopLine,
+  stopTone,
+  stopWords,
+  stoppedOf,
+  type HolderStop,
+} from "./stop";
 import type { Task } from "./team-source";
 
 const now = Date.parse("2026-12-24T09:30:00.000Z");
@@ -196,4 +202,20 @@ test("a stop without a known reason is still a stop", () => {
     at: "09:20",
     why: null,
   });
+});
+
+test("only a stop that somebody must act on is red (ADE-615)", () => {
+  const amber = cases("12:00").filter(([why]) => stopTone(why) === "warn");
+  expect(amber.map(([, words]) => words.ru)).toEqual([
+    "не подаёт признаков работы уже 12 мин",
+    "не подаёт признаков работы уже 1 мин",
+    "агент завершился, adehq запустит его снова",
+    "лимит исчерпан, продолжит сам после 12:00",
+    // It goes on by itself, the core only does not know when.
+    "лимит исчерпан",
+  ]);
+  // A hold's end alone starts nobody: red until the core says it goes on.
+  expect(stopTone(stop("no_account", { until }))).toBe("danger");
+  expect(stopTone(stop("no_account", { until, goes_on: true }))).toBe("warn");
+  expect(stopTone(null)).toBe("danger");
 });

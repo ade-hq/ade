@@ -329,9 +329,9 @@ function TaskCard(props: {
                 <Badge tone={taskTone[props.task.status]}>{status()}</Badge>
               }
             >
-              {(label) => (
-                <Badge tone="danger" wraps>
-                  {label()}
+              {(stop) => (
+                <Badge tone={stop().tone} wraps>
+                  {stop().words}
                 </Badge>
               )}
             </Show>
