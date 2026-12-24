@@ -266,6 +266,18 @@ for (const roundTrip of [0, 100, 300])
       console.log(
         `ADE-661 ${browserName} +${String(roundTrip)} ms | ${what}: median ${middle.toFixed(0)}, worst ${Math.max(...first).toFixed(0)}, in ${String(first.length)} returns, at most ${String(most)} in one`,
       );
+    // The last of each kind says which reads the last trips are spent on.
+    for (const { what } of kinds.filter(
+      ({ what }) => !what.startsWith("socket"),
+    )) {
+      const lasts = trips.flatMap((one) => {
+        const found = one.filter((mark) => mark.what === what).at(-1);
+        return found ? [found.at] : [];
+      });
+      console.log(
+        `ADE-661 ${browserName} +${String(roundTrip)} ms | last ${what}: median ${median(lasts).toFixed(0)}, worst ${Math.max(...lasts).toFixed(0)}`,
+      );
+    }
     console.log(
       `ADE-661 ${browserName} +${String(roundTrip)} ms | unanswered in a return: ${String(trips.filter((one) => one.filter(({ what }) => what.startsWith("sent ")).length !== one.filter(({ what }) => what.startsWith("answered ")).length).length)}`,
     );
