@@ -1,5 +1,6 @@
 //! A return that did not say what it left out is refused (strictness.md 6). The agent gets its own
-//! command back in both forms, quoted for the shell it will run in.
+//! command back in both forms, quoted for the shell it will run in, or one sentence when that shell
+//! would not give back exactly the same arguments.
 
 use std::ffi::OsString;
 
@@ -26,36 +27,47 @@ impl Dialect {
         }
     }
 
-    fn quote(self, arg: &str) -> String {
+    /// `None`: no form is sure to give this argument back as it is.
+    fn quote(self, arg: &str) -> Option<String> {
         let bare = |c: char| {
             c.is_ascii_alphanumeric() || "_-./:".contains(c) || (c == '\\' && self != Self::Posix)
         };
-        if !arg.is_empty() && arg.chars().all(bare) {
-            return arg.into();
+        // PowerShell cuts a bare `-a.b` in two.
+        let cut = self == Self::PowerShell && arg.starts_with('-') && arg.contains(['.', ':']);
+        if !arg.is_empty() && !cut && arg.chars().all(bare) {
+            return Some(arg.into());
         }
         match self {
-            Self::Posix => format!("'{}'", arg.replace('\'', r"'\''")),
+            Self::Posix => Some(format!("'{}'", arg.replace('\'', r"'\''"))),
+            // A line break ends the command, and a `%` can name a variable inside quotes too.
+            Self::Cmd if arg.contains(['\r', '\n', '%']) => None,
             Self::Cmd => {
-                let line = arg.replace("\r\n", " ").replace(['\r', '\n'], " ");
-                let quoted = format!("\"{}\"", argv(&line));
-                if !line.contains(['"', '%']) {
-                    return quoted;
+                let quoted = format!("\"{}\"", argv(arg));
+                if !arg.contains('"') {
+                    return Some(quoted);
                 }
-                // Inside cmd's own quotes neither can be written, so none are opened.
+                // Inside cmd's own quotes it cannot be written, so none are opened.
                 let mut escaped = String::new();
                 for c in quoted.chars() {
-                    if "\"%^&|<>()!".contains(c) {
+                    if "\"^&|<>()!".contains(c) {
                         escaped.push('^');
                     }
                     escaped.push(c);
                 }
-                escaped
+                Some(escaped)
             }
-            // Windows PowerShell 5.1 passes a quote on only behind a backslash. A later one passes
-            // the backslash too, which stays readable.
+            // Before 7.3 a `"` needs a backslash, which a later one passes on, and an empty argument
+            // is dropped. A `\` at the end meets the quote that PowerShell puts around a space.
+            Self::PowerShell
+                if arg.is_empty()
+                    || arg.contains('"')
+                    || (arg.ends_with('\\') && arg.contains(char::is_whitespace)) =>
+            {
+                None
+            }
             Self::PowerShell => {
                 let mut quoted = String::from("'");
-                for c in argv(arg).chars() {
+                for c in arg.chars() {
                     // It takes the typographic ones for a quote as well.
                     if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
                         quoted.push(c);
@@ -63,7 +75,7 @@ impl Dialect {
                     quoted.push(c);
                 }
                 quoted.push('\'');
-                quoted
+                Some(quoted)
             }
         }
     }
@@ -84,13 +96,13 @@ fn argv(arg: &str) -> String {
     escaped
 }
 
-fn command(shell: Dialect, args: &[&str], answer: &str) -> String {
+fn command(shell: Dialect, args: &[&str], answer: &str) -> Option<String> {
     let mut line = String::from("ade ");
     for arg in args {
-        line.push_str(&shell.quote(arg));
+        line.push_str(&shell.quote(arg)?);
         line.push(' ');
     }
-    line + answer
+    Some(line + answer)
 }
 
 fn shells() -> &'static [Dialect] {
@@ -104,8 +116,13 @@ fn shells() -> &'static [Dialect] {
     }
 }
 
-/// Adds the two commands when `raw`, the arguments of this run, had no answer.
+/// Says how to answer when `raw`, the arguments of this run, had no answer.
 pub(super) fn offer(failure: &mut Failure, raw: &[OsString]) {
+    offer_in(shells(), failure, raw);
+}
+
+/// The two commands for each of `shells`, or none when one of them would change an argument.
+fn offer_in(shells: &[Dialect], failure: &mut Failure, raw: &[OsString]) {
     let details = &mut failure.error.details;
     if failure.error.code != "invalid_argument"
         || details.get("pointer").and_then(Value::as_str) != Some("/args/not_done")
@@ -115,20 +132,25 @@ pub(super) fn offer(failure: &mut Failure, raw: &[OsString]) {
     }
     // The run has read them, so they are UTF-8.
     let args: Vec<_> = raw.iter().filter_map(|arg| arg.to_str()).collect();
-    let again: Vec<_> = shells()
+    let again: Option<Vec<_>> = shells
         .iter()
         .map(|shell| {
-            json!({
+            Some(json!({
                 "shell": shell.name(),
-                "all_done": command(*shell, &args, ALL_DONE),
-                "not_done": command(*shell, &args, &format!("{NOT_DONE} \"<what>: <why>\"")),
-            })
+                "all_done": command(*shell, &args, ALL_DONE)?,
+                "not_done": command(*shell, &args, &format!("{NOT_DONE} \"<what>: <why>\""))?,
+            }))
         })
         .collect();
-    details.insert("run_again".into(), again.into());
+    let next = if let Some(again) = again {
+        details.insert("run_again".into(), again.into());
+        "Run one of these".to_owned()
+    } else {
+        format!("Run the same command again with {ALL_DONE} or {NOT_DONE} at its end")
+    };
     failure.error.message = format!(
         "Nothing was handed in: say what this return leaves out, {NOT_DONE} \"<what>: <why>\" for \
-         each thing, or {ALL_DONE}. Run one of these"
+         each thing, or {ALL_DONE}. {next}"
     );
     failure.hint = "Put your own words in place of <what> and <why>.";
 }
@@ -161,19 +183,20 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Dialect, command, lines, offer};
+    use super::{Dialect, command, lines, offer_in};
     use crate::cli::Failure;
 
-    /// What an agent writes: quotes of both kinds, a colon, a variable of each shell, a path.
+    const EVERY: [Dialect; 3] = [Dialect::Posix, Dialect::Cmd, Dialect::PowerShell];
+    /// What an agent writes: an apostrophe, a colon, a variable, a sign of each shell, a path.
     const ARGS: &[&str] = &[
         "task",
         "return",
         "SHOP-12",
         "--ready",
         "--summary",
-        "Paging: \"next\" isn't there at 50% of $HOME, %PATH% & more",
+        "Paging: it isn't there, $HOME & more",
         "--report",
-        r"C:\my work\",
+        r"C:\work\report.md",
     ];
 
     #[test]
@@ -182,32 +205,72 @@ mod tests {
             // zsh, bash and sh.
             (
                 Dialect::Posix,
-                r#"ade task return SHOP-12 --ready --summary 'Paging: "next" isn'\''t there at 50% of $HOME, %PATH% & more' --report 'C:\my work\' --all-done"#,
+                r"ade task return SHOP-12 --ready --summary 'Paging: it isn'\''t there, $HOME & more' --report 'C:\work\report.md' --all-done",
             ),
             (
                 Dialect::Cmd,
-                r#"ade task return SHOP-12 --ready --summary ^"Paging: \^"next\^" isn't there at 50^% of $HOME, ^%PATH^% ^& more^" --report "C:\my work\\" --all-done"#,
+                r#"ade task return SHOP-12 --ready --summary "Paging: it isn't there, $HOME & more" --report C:\work\report.md --all-done"#,
             ),
             (
                 Dialect::PowerShell,
-                r#"ade task return SHOP-12 --ready --summary 'Paging: \"next\" isn''t there at 50% of $HOME, %PATH% & more' --report 'C:\my work\\' --all-done"#,
+                r"ade task return SHOP-12 --ready --summary 'Paging: it isn''t there, $HOME & more' --report C:\work\report.md --all-done",
             ),
         ] {
-            assert_eq!(command(shell, ARGS, "--all-done"), expected, "{shell:?}");
+            assert_eq!(
+                command(shell, ARGS, "--all-done").as_deref(),
+                Some(expected),
+                "{shell:?}"
+            );
         }
     }
 
     #[test]
-    fn more_than_one_line_stays_one_argument() {
-        let text = "one\r\ntwo";
-        assert_eq!(Dialect::Posix.quote(text), "'one\r\ntwo'");
-        assert_eq!(Dialect::PowerShell.quote(text), "'one\r\ntwo'");
-        // cmd ends a command at a line break, whatever stands around it.
-        assert_eq!(Dialect::Cmd.quote(text), "\"one two\"");
-        assert_eq!(
-            Dialect::PowerShell.quote("it\u{2019}s"),
-            "'it\u{2019}\u{2019}s'"
-        );
+    fn an_argument_is_written_exactly_or_not_at_all() {
+        for (arg, posix, cmd, powershell) in [
+            // PowerShell 5.1 and 7.3 want two forms of a quote, so neither is right for both.
+            (
+                "the \"next\" page",
+                Some("'the \"next\" page'"),
+                Some(r#"^"the \^"next\^" page^""#),
+                None,
+            ),
+            // cmd ends a command at a line break, whatever stands around it.
+            (
+                "one\r\ntwo",
+                Some("'one\r\ntwo'"),
+                None,
+                Some("'one\r\ntwo'"),
+            ),
+            ("one\ntwo", Some("'one\ntwo'"), None, Some("'one\ntwo'")),
+            ("in %PATH%", Some("'in %PATH%'"), None, Some("'in %PATH%'")),
+            (
+                r"C:\my work\",
+                Some(r"'C:\my work\'"),
+                Some(r#""C:\my work\\""#),
+                None,
+            ),
+            (
+                r"C:\R&D\",
+                Some(r"'C:\R&D\'"),
+                Some(r#""C:\R&D\\""#),
+                Some(r"'C:\R&D\'"),
+            ),
+            ("", Some("''"), Some("\"\""), None),
+            ("-1.5", Some("-1.5"), Some("-1.5"), Some("'-1.5'")),
+            (
+                "it\u{2019}s",
+                Some("'it\u{2019}s'"),
+                Some("\"it\u{2019}s\""),
+                Some("'it\u{2019}\u{2019}s'"),
+            ),
+        ] {
+            let written = EVERY.map(|shell| shell.quote(arg));
+            assert_eq!(
+                written.each_ref().map(Option::as_deref),
+                [posix, cmd, powershell],
+                "{arg:?}"
+            );
+        }
     }
 
     fn refused(pointer: &str) -> Failure {
@@ -219,24 +282,43 @@ mod tests {
         failure
     }
 
+    fn raw(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
     #[test]
     fn only_a_missing_answer_brings_the_command_back() {
         const ANSWERED: &[&str] = &["task", "return", "--not-done", "x"];
-        let raw = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
         let mut failure = refused("/args/not_done");
-        offer(&mut failure, &raw(ARGS));
+        offer_in(&EVERY, &mut failure, &raw(ARGS));
         let printed = lines(&failure.error.details);
-        assert!(printed.iter().any(|line| line.ends_with(" --all-done")));
-        assert!(
-            printed
-                .iter()
-                .any(|line| line.ends_with(" --not-done \"<what>: <why>\""))
-        );
+        for answer in [" --all-done", " --not-done \"<what>: <why>\""] {
+            let commands = printed.iter().filter(|line| line.ends_with(answer));
+            assert_eq!(commands.count(), EVERY.len(), "{printed:?}");
+        }
         for (pointer, args) in [("/args/summary", ARGS), ("/args/not_done", ANSWERED)] {
             let mut failure = refused(pointer);
-            offer(&mut failure, &raw(args));
+            offer_in(&EVERY, &mut failure, &raw(args));
             assert!(lines(&failure.error.details).is_empty(), "{pointer}");
             assert_eq!(failure.error.message, "Refused");
+        }
+    }
+
+    #[test]
+    fn a_command_that_would_change_is_not_printed() {
+        // Printed for both shells of Windows or for none.
+        let windows = [Dialect::PowerShell, Dialect::Cmd];
+        for summary in ["the \"next\" page", "one\ntwo"] {
+            let mut failure = refused("/args/not_done");
+            let args = ["task", "return", "--ready", "--summary", summary];
+            offer_in(&windows, &mut failure, &raw(&args));
+            assert!(lines(&failure.error.details).is_empty(), "{summary:?}");
+            assert_eq!(
+                failure.error.message,
+                "Nothing was handed in: say what this return leaves out, --not-done \"<what>: <why>\" \
+                 for each thing, or --all-done. Run the same command again with --all-done or \
+                 --not-done at its end"
+            );
         }
     }
 }
