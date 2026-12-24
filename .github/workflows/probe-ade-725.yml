@@ -1,0 +1,40 @@
+name: probe ade-725
+
+# Not for main. A case fails while its core starts; does the next case run?
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-725-*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  probe:
+    name: A case that fails while its core starts
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Compile the test file
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli --no-run
+      - name: Run the two probe cases in order
+        timeout-minutes: 2
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli -- --test-threads=1 --nocapture probe_725_
