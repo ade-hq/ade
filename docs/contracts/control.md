@@ -85,7 +85,7 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 | 6 | The owner's approval is pending, denied or expired (section 5). | Run the same command again after the decision. |
 | 7 | No usable core: not running, too old, without role control (3.3), or the socket is blocked. | Tell the owner. |
 
-`ade event wait` (tasks 4.2) is the one exception: at its deadline it prints `deadline` and exits 0, because it runs for an hour or, for a lead or PM, until an event in the background, where a client reports any other code as a failed command. `ade terminal wait` runs in front of a command that depends on it (`ade terminal wait x && …`), so it must not succeed without an event.
+`ade event wait` (tasks 4.2) is the one exception: at its deadline it prints `deadline` and exits 0. It waits for an hour or, for a role of a team that waits for its mail, until an event. In Claude Code's terminal such a wait runs in the background, where the client reports any other code as a failed command. `ade terminal wait` runs in front of a command that depends on it (`ade terminal wait x && …`), so it must not succeed without an event.
 
 When the connection breaks after a request with an `op_id`, `ade` reconnects and sends the same request with the same `op_id` (core-ipc 2.8) for up to 30 s, then exits 5. Every writing command prints its `op_id` on standard error before it sends the request. Event: the agent's client ends the command at its time limit while the core is still starting the worker, and the answer never reaches anybody.
 
@@ -573,9 +573,11 @@ A running generation of a role tab is at rest when nothing is queued, reserved o
 
 | Client | Evidence |
 | --- | --- |
-| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no unsent line may stand in its input (below). Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). |
+| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no unsent line may stand in its input (below). Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)), also beside a command in the background (below). |
 | Codex | None: never at rest. |
 | Qwen Code, Antigravity | None (adapters 6.4, 6.5): never at rest. |
+
+What runs in the background does not hold this report back. Recorded with 2.1.357 and 2.1.358 alike, in a terminal against a local stand-in for the model: `idle_prompt` came 60.0 s after the `Stop` in a session with nothing in the background, in one with an open `ade event wait`, and in one where `sleep 300` still ran, and again after the next turn. So a role that keeps its wait open (tasks 3.3) comes to rest like any other. The report does not say that nothing runs: a build in the background is not seen here. After a turn that a used-up limit ended with `StopFailure`, it did not come: not in 150 s, and not in 312 s in a scene with a letter.
 
 Text typed or pasted into a Claude Code tab is a possible unsent draft from its first byte, whether a turn runs or not, until Enter sends it and the `UserPromptSubmit` report of a person's prompt follows. A list of suggestions takes an Enter too, so Enter alone does not settle it. The rules, each recorded with 2.1.357 unless it says otherwise:
 
@@ -728,7 +730,7 @@ Result: `{reaped, kept, more}`. `reaped` has `role_id`, `key`, `worktree_id` and
 | `owner_started`, `no_task` | unnamed and automatic only |
 | `working`, `draft_possible`, `needs_owner` | not at rest (7.1) |
 | `no_source` | the client gives no evidence of rest and the generation still runs |
-| `waiting` | the role has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open; unnamed and automatic only |
+| `waiting` | the role has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open; unnamed and automatic only. The wait for its mail that a role in Claude Code's terminal keeps open does not count: it stands open also when the work is over (tasks 3.3) |
 | `busy` | a handover or a move runs |
 | `failed` | the stop failed; `error` |
 | `gone` | the role was already removed |

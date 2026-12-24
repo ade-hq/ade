@@ -282,10 +282,24 @@ impl Registry {
         self.tab(terminal, generation, |tab| tab.left = left);
     }
 
-    /// A request that the role made to ADE. `refused` is the reason, and `None` when ADE took it.
-    /// An accepted look-up ends only the row of its own operation: the `ade` command looks a name
-    /// up before each order, so another one between two refusals says nothing.
+    /// A request that the role made to ADE.
     pub(crate) fn request(
+        &self,
+        tab: (&str, u64),
+        op: &str,
+        order: bool,
+        refused: Result<(), Option<&str>>,
+        at: Millis,
+    ) {
+        self.alive(tab.0, tab.1, at);
+        self.answered(tab, op, order, refused, at);
+    }
+
+    /// The answer to a request, which is no sign of life by itself: `ade event wait` renews its
+    /// wait every minute, also beside an agent that hangs. `refused` is the reason, and `None`
+    /// when ADE took it. An accepted look-up ends only the row of its own operation: the `ade`
+    /// command looks a name up before each order, so another one between two refusals says nothing.
+    pub(crate) fn answered(
         &self,
         (terminal, generation): (&str, u64),
         op: &str,
@@ -293,19 +307,16 @@ impl Registry {
         refused: Result<(), Option<&str>>,
         at: Millis,
     ) {
-        self.tab(terminal, generation, |tab| {
-            tab.life = tab.life.max(Some(at));
-            match refused {
-                Ok(()) => {
-                    for one in &mut tab.refused {
-                        if order || one.op == op {
-                            one.row = 0;
-                        }
+        self.tab(terminal, generation, |tab| match refused {
+            Ok(()) => {
+                for one in &mut tab.refused {
+                    if order || one.op == op {
+                        one.row = 0;
                     }
                 }
-                Err(Some(reason)) => tab.refuse(op, reason, at),
-                Err(None) => {}
             }
+            Err(Some(reason)) => tab.refuse(op, reason, at),
+            Err(None) => {}
         });
     }
 

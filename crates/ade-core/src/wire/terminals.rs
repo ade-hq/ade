@@ -136,7 +136,8 @@ pub struct Terminal {
     /// How many messages `unread_mail` stands for. Absent without unread mail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_mail_count: Option<u64>,
-    /// A lead or PM in Claude Code's terminal stands without an open wait (tasks.md 3.3).
+    /// A role in Claude Code's terminal that keeps a wait for its mail has none open
+    /// (tasks.md 3.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deaf: bool,
 }

@@ -138,7 +138,15 @@ impl Running {
             note(None);
             return Ok(());
         }
-        let left = self.left_by_turns(&[]);
+        // The role's wait for its mail is open all the time and is no work that a turn left.
+        let calls = service
+            .mail
+            .waits
+            .listening_calls(terminal, self.generation);
+        let waits = service
+            .control_roles
+            .peers(terminal, self.generation, &calls);
+        let left = self.left_by_turns(&waits);
         // Nothing tells when a turn of OpenCode begins, so its end stands by itself (tasks.md 2.4).
         note((adapter.binding.client != AccountClient::OpenCode2).then_some(left));
         let left = left.own_work();

@@ -643,7 +643,7 @@ impl Manager {
         if !state.profile.current() {
             return Ok(ClaudeReport::DisplayOnly);
         }
-        open_wait::note_wait(service, &mut state, report);
+        open_wait::note_wait(service, store, &mut state, report)?;
         let verified = state.binding.session.verification == AdapterVerification::Verified;
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.

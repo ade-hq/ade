@@ -1499,6 +1499,43 @@ fn successor_waits_set_the_quiet_boundary_even_with_a_predecessor_wait_open() {
     });
 }
 
+/// Claude Code's role keeps that one open whether it works or not, and `ade` renews it every
+/// minute.
+#[test]
+fn a_wait_for_mail_alone_neither_holds_a_silence_back_nor_starts_it_over() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let mut case = WorkerRelaunch::with_open_wait(&core);
+        Connection::open(core.database())
+            .unwrap()
+            .execute(
+                "UPDATE roles SET client = 'claude_code' WHERE id = ?1",
+                [role_id(&case.worker)],
+            )
+            .unwrap();
+        let started = case.started;
+        let due = started + crate::tasks::warnings::SILENT;
+        let mail = || json!([{"kind":"mail"}]);
+        let (mut renewed, _) = begin(&core, &case.worker, mail(), 60_000).unwrap();
+        renewed.leave(|| due - 1);
+        let _open = begin(&core, &case.worker, mail(), 60_000).unwrap();
+        assert!(case.observe(&core, started, due - 1).is_none());
+        assert_eq!(case.warned(&core), None);
+        assert!(case.observe(&core, started, due).is_none());
+        let warning = case.warned(&core).expect("the wait is no sign of work");
+        assert_eq!(warning.since, crate::supervisor::timestamp(started));
+        case.assert_one_warning(&core);
+
+        // Only the predecessor's wait for a delivery kept the role from being reaped.
+        let waits = &core.service.mail.waits;
+        assert!(waits.open_for_role(role_id(&case.worker)));
+        case.predecessor.leave(|| due);
+        assert!(!waits.open_for_role(role_id(&case.worker)));
+    });
+}
+
 #[test]
 fn a_predecessors_last_drop_does_not_start_the_successors_quiet_interval_over() {
     run(async {

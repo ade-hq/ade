@@ -175,16 +175,18 @@ fn named(body: &JsonObject, at: i64) -> Named {
 
 /// Every entry is work in flight, whatever its type. The command itself is not kept.
 fn task(row: &Value, at: i64) -> OwnTask {
+    let wait = open_wait::own_wait(row);
     OwnTask {
         id: row["id"].as_str().map(str::to_owned),
         kind: match row["type"].as_str() {
-            Some("shell") if open_wait::own_wait(row).is_some() => TaskKind::EventWait,
+            Some("shell") if wait.is_some() => TaskKind::EventWait,
             Some("shell") => TaskKind::Command,
             Some("subagent") => TaskKind::Subagent,
             Some("monitor") => TaskKind::Monitor,
             _ => TaskKind::Other,
         },
         since: at,
+        listens: wait.is_some_and(open_wait::listens),
     }
 }
 
