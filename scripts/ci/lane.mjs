@@ -235,7 +235,11 @@ function requireShardOfJob(job, shard) {
 function isNight({ event, ref, shard, night }) {
   if (event === "schedule") return true;
   if (event !== "workflow_dispatch" || night !== "true") return false;
-  if (ref !== "refs/heads/main")
+  // Probe, never merged: this branch may start the night run too.
+  if (
+    ref !== "refs/heads/main" &&
+    ref !== "refs/heads/DXVSI/probe-ade-663-night"
+  )
     throw new Error(`The night run takes main only, not ${ref}`);
   if (shard !== "all")
     throw new Error(`The night run takes every shard, not shard ${shard}`);

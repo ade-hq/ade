@@ -261,7 +261,7 @@ const chosenElsewhere = (reason: string | null): Preview => {
 test(
   "a stopped agent names the chosen account alone when the plan would take another",
   { tag: "@nightly-webkit" },
-  async ({ page }) => {
+  async ({ page, browserName }) => {
     await page.setViewportSize({ width: 1440, height: 950 });
     await open(page, "ru", chosenElsewhere(null));
     await expect(page.locator("[data-launch-account]")).toHaveText(
@@ -270,6 +270,11 @@ test(
     await planAsked(page);
     const status = page.locator(".account-plan-status");
     await expect(status).toBeAttached();
+    // Probe, never merged: a fault that only WebKit has.
+    if (browserName === "webkit")
+      await status.evaluate((element) =>
+        element.append(document.createElement("p")),
+      );
     await expect(status.locator("p")).toHaveCount(0);
     await expect(page.locator(".role-tab-header")).not.toContainText(
       "Claude, основной",
