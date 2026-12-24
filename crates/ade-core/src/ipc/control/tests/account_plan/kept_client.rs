@@ -366,3 +366,50 @@ async fn a_replacement_by_the_person_on_another_client_is_their_choice() {
         assert_no_launch(&core);
     }
 }
+
+/// Event: the project's PM replaces a working agent on an account whose folder is gone (`ade role
+/// relaunch` sends the same request). Only a person hands over with a pack, so this one goes
+/// without, and it stops nobody either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_names_an_account_that_cannot_start_stops_nobody() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let mut agent = Agent::start(&core, &mut owner, true).await;
+    let mut pm = pm(&core, &mut owner, &agent.mixed).await;
+    let codex = &agent.mixed.codex;
+    fs::remove_dir_all(&codex.home).unwrap();
+
+    let named = json!({"client":"codex", "account_id":codex.id});
+    let args = relaunch_args(&agent.started, 1, named);
+    let refused = pm
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "account_unusable", "{refused}");
+    assert_eq!(error["details"]["reason"], "home_missing", "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+    let mut packed = args;
+    packed["handover"] = json!({"note":"skip"});
+    let denied = pm.mutation("agent.relaunch", packed, Uuid::now_v7()).await;
+    assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
+    agent.mixed.assert_nothing_started(&core);
+
+    // The same process takes the next message and works on in the same session.
+    let terminal = agent.terminal(1);
+    let id = terminal["id"].as_str().unwrap();
+    core.service().pty.test_type(id, b"Fix the build");
+    wait("the message reaches the client", || {
+        core.service().pty.test_prompt_last_write(id)
+    })
+    .await;
+    let prompt = json!({"hook_event_name":"UserPromptSubmit",
+        "session_id":agent.launch.session, "prompt":"Fix the build"});
+    hook(&mut agent.peer, &terminal, "UserPromptSubmit", prompt).await;
+    let working = wait("the turn", || {
+        adapter(&core, &terminal).filter(|adapter| adapter["binding"]["state"] == "running")
+    })
+    .await;
+    let session = &working["binding"]["session"]["id"];
+    assert_eq!(session, &json!(agent.launch.session), "{working}");
+    assert!(terminal_generation(&core, &terminal, 1).is_some());
+}

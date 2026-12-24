@@ -20,7 +20,7 @@ use crate::{
     ipc::{error, internal},
     supervisor::{Service, timestamp},
     wire::{
-        accounts::{AccountKind, HomeLocation, ResolveArgs, ResolvedBy},
+        accounts::{AccountKind, HomeLocation, ResolveArgs, ResolveResult, ResolvedBy},
         agents::{
             AccountClient, AdapterBinding, AdapterNote, AdapterSession, AdapterSessionMode,
             AdapterState, AdapterVerification,
@@ -70,16 +70,15 @@ pub(crate) fn launch_home(
 }
 
 impl LaunchAccount {
-    pub(crate) fn resolve(
+    /// The account of a launch, or why it cannot start: its folder, its sign-in, the client's
+    /// program and the gates. It starts nothing, so a replacement asks it before the agent stops.
+    pub(crate) fn check(
         service: &Service,
         args: &ResolveArgs,
-        cwd: &Path,
-        env: &Environment,
         gated: bool,
         managed: bool,
-    ) -> Result<Self, Error<ErrorCode>> {
-        let client = args.client.definition();
-        let resolution = service
+    ) -> Result<ResolveResult, Error<ErrorCode>> {
+        service
             .resolve_account_gated(args, gated, managed)
             .map_err(|failure| {
                 if failure.code == ErrorCode::AccountUnusable
@@ -89,7 +88,19 @@ impl LaunchAccount {
                     return client_not_installed(args.client);
                 }
                 failure
-            })?;
+            })
+    }
+
+    pub(crate) fn resolve(
+        service: &Service,
+        args: &ResolveArgs,
+        cwd: &Path,
+        env: &Environment,
+        gated: bool,
+        managed: bool,
+    ) -> Result<Self, Error<ErrorCode>> {
+        let client = args.client.definition();
+        let resolution = Self::check(service, args, gated, managed)?;
         let account = resolution.account;
         let home = launch_home(&account)?;
         let platform = &service.platform;

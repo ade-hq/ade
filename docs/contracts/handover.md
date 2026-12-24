@@ -237,7 +237,7 @@ While a handover is unfinished (any phase but `done`, `failed` and `cancelled`):
 
 ### 3.2 Steps
 
-Before admission the core runs the checks of 1.1 and the ignore check of 2.2. Admission then records, in one transaction, the relaunch's receipt and a `role_handovers` row (core-ipc 16.4) in `waiting_idle`, and the core creates the pack folder and the state folder (2.2), with the owner's text in the state folder. The operation's progress names the step.
+Before admission the core runs the checks of 1.1 and the ignore check of 2.2, and asks of the account the new agent goes to what its launch will ask: its folder, its sign-in, the client's program, its hold and the gates of accounts.md 4.4. A refusal is not admitted, stops nothing and has the code and the details of the launch. Event: a person hands a working agent over to an account by name, and that account is signed out. Admission then records, in one transaction, the relaunch's receipt and a `role_handovers` row (core-ipc 16.4) in `waiting_idle`, and the core creates the pack folder and the state folder (2.2), with the owner's text in the state folder. The operation's progress names the step.
 
 | Step | What happens |
 | --- | --- |
