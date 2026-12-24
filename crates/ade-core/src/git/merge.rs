@@ -90,7 +90,8 @@ impl MergeRead<'_> {
             }
             let remote = reference.strip_prefix("refs/remotes/")?;
             let remote = remote.strip_suffix(name)?.strip_suffix('/')?;
-            Some(Some(remote.to_owned()))
+            // `origin/release/try` is the branch `release/try` and no `try`.
+            (!remote.contains('/')).then(|| Some(remote.to_owned()))
         };
         Ok((listed.lines())
             .flat_map(|reference| {

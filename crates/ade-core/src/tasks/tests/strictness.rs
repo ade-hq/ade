@@ -462,7 +462,7 @@ fn one_press_sets_the_step_that_a_pm_proposes() {
         let words = "Just do it there.";
         let first = ask(&shop, json!("draft"), words);
         assert_eq!(ask(&shop, json!("draft"), words), first);
-        assert_eq!(shop.places(&owner), [project.clone()]);
+        assert_eq!(shop.places(&owner), std::slice::from_ref(&project));
 
         // The person corrects the PM, and only the newer card is left.
         let second = ask(&shop, json!("fast"), "Fast, not as a draft.");
@@ -477,7 +477,7 @@ fn one_press_sets_the_step_that_a_pm_proposes() {
         assert_eq!(card["subject"]["text"], "Fast, not as a draft.");
         assert_eq!(
             card["subject"]["terms"]["strictness"],
-            json!({"branch":"try","from":"usual","step":"fast"})
+            json!({"branch":"try","from":"usual","step":"fast","after":"fast"})
         );
         assert_eq!(shop.owner.read().await["name"], "strictness.updated");
         let fast = [project.clone(), (json!("try"), "fast".into(), false)];
@@ -491,6 +491,76 @@ fn one_press_sets_the_step_that_a_pm_proposes() {
         assert_eq!(shop.places(&owner), fast);
         let denied = shop.propose(&pm, Value::Null, "As everywhere again.");
         assert_eq!(denied.unwrap_err().details["reason"], "denied");
+    });
+}
+
+/// Event: the project is at a loose step, one branch is not, and the PM takes the branch's step away.
+#[test]
+fn a_step_taken_away_names_the_one_that_then_counts() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        std::fs::write(core.root.path().join("refs"), "refs/heads/try\n").unwrap();
+        shop.set(&owner, json!("draft"), json!({})).unwrap();
+        shop.set(&owner, json!("usual"), json!({"branch":"try"}))
+            .unwrap();
+        let on_try = (json!("try"), "usual".to_owned(), false);
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let away = || {
+            let asked = shop.propose(&pm, Value::Null, "As everywhere.");
+            let asked = asked.unwrap_err();
+            assert_eq!(asked.code, ErrorCode::ApprovalRequired, "{asked:?}");
+            asked.details["approval_id"].as_str().unwrap().to_owned()
+        };
+
+        // The card said "draft". By the press the project is at another step.
+        let older = away();
+        shop.set(&owner, json!("fast"), json!({})).unwrap();
+        let refused = shop.answer(&older, "approve").unwrap_err();
+        assert_eq!(refused.code, ErrorCode::ApprovalInvalid);
+        assert_eq!(refused.details["reason"], "terms_changed");
+        let project = (Value::Null, "fast".to_owned(), false);
+        assert_eq!(shop.places(&owner), [project.clone(), on_try]);
+
+        let card = shop.answer(&away(), "approve").unwrap();
+        assert_eq!(
+            card["subject"]["terms"]["strictness"],
+            json!({"branch":"try","from":"usual","step":null,"after":"fast"})
+        );
+        assert_eq!(shop.places(&owner), [project]);
+    });
+}
+
+/// Event: the PM has proposed a draft, and before the press the person says to leave it as it is.
+#[test]
+fn a_pm_that_names_the_step_the_branch_holds_takes_its_older_card_away() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        std::fs::write(core.root.path().join("refs"), "refs/heads/try\n").unwrap();
+        shop.set(&owner, json!("usual"), json!({"branch":"try"}))
+            .unwrap();
+        let usual = [(json!("try"), "usual".to_owned(), false)];
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let draft = || {
+            let asked = shop.propose(&pm, json!("draft"), "Let it break.");
+            let asked = asked.unwrap_err();
+            assert_eq!(asked.code, ErrorCode::ApprovalRequired, "{asked:?}");
+            asked.details["approval_id"].as_str().unwrap().to_owned()
+        };
+        let older = draft();
+        let held = shop.propose(&pm, json!("usual"), "No, leave it.").unwrap();
+        assert_eq!(held["strictness"]["step"], "usual");
+        let refused = shop.answer(&older, "approve").unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert_eq!(refused.details["state"], "expired");
+        assert_eq!(shop.places(&owner), usual);
+        // Another change of mind gets a card of its own.
+        assert_ne!(draft(), older);
     });
 }
 

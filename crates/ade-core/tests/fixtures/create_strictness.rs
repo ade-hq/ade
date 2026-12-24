@@ -80,14 +80,16 @@ fn a_new_project_starts_with_usual_where_the_client_knows_the_steps() {
     assert_eq!(steps(&mut knows, &created), usual);
 
     let old = repository(&core, "older-added");
-    let added = register(&mut older, &old)["project"]["id"].clone();
-    assert_eq!(steps(&mut knows, &added), none);
+    let older_added = register(&mut older, &old)["project"]["id"].clone();
+    assert_eq!(steps(&mut knows, &older_added), none);
     let folder = repository(&core, "added");
     let added = register(&mut knows, &folder)["project"]["id"].clone();
     assert_eq!(steps(&mut knows, &added), usual);
 
     // A project that adehq knew before keeps what it had.
+    let removed = knows.mutate("project.remove", json!({"project_id":older_added}));
+    assert_eq!(removed["ok"], true, "{removed}");
     let again = register(&mut knows, &old);
-    assert_ne!(again["outcome"], "registered");
+    assert_eq!(again["outcome"], "restored");
     assert_eq!(steps(&mut knows, &again["project"]["id"]), none);
 }

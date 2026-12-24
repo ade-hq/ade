@@ -183,7 +183,8 @@ impl Steps {
     }
 
     /// A part that is merged elsewhere than its parent loosens neither of the two places. One
-    /// without a step counts with what its policy asks for.
+    /// without a step counts with what its policy asks for. When both ask for the same, the step
+    /// stays, since money and data go by it (`task`).
     fn stricter(
         &self,
         above: Option<StrictnessInForce>,
@@ -199,7 +200,7 @@ impl Steps {
             care: a.care.max(b.care),
             ci: a.ci.max(b.ci),
         };
-        if values == b {
+        if values == b && (place.is_some() || values != a) {
             return place;
         }
         if values == a {

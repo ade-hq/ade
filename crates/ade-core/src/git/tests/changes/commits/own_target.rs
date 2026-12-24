@@ -85,6 +85,16 @@ fn a_branch_is_known_here_and_on_each_remote() {
             place("try", "origin"),
         ]
     );
+    // Two names in one question, and one is the end of the other.
+    assert_eq!(
+        known(&["try", "also/try"]),
+        [
+            place("also/try", "origin"),
+            place("try", ""),
+            place("try", "fork"),
+            place("try", "origin"),
+        ]
+    );
     assert!(known(&["gone"]).is_empty());
     assert!(known(&[]).is_empty());
 }

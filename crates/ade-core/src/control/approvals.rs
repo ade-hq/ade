@@ -358,6 +358,25 @@ impl Approvals {
         Err(refusal)
     }
 
+    /// Nobody waits any more for an answer about the step of this branch, when the branch holds what
+    /// the PM named last.
+    pub(crate) fn proposal_held(&self, service: &Service, project: &str, branch: &str) {
+        self.forget_proposals(service, project, branch, None);
+    }
+
+    fn forget_proposals(&self, service: &Service, project: &str, branch: &str, kept: Option<&Key>) {
+        let mut entries = self.entries.lock().expect("approvals poisoned");
+        for entry in entries.values_mut().filter(|entry| {
+            let proposed = entry.card.subject.terms.strictness.as_ref();
+            entry.card.state == State::Pending
+                && Some(&entry.key) != kept
+                && entry.card.project_id.as_deref() == Some(project)
+                && proposed.is_some_and(|proposed| proposed.branch == branch)
+        }) {
+            transition(service, entry, State::Expired, now());
+        }
+    }
+
     /// Asks the person about the step of a branch, and gives the refusal that says so. A newer
     /// proposal takes the place of the one before, so that no card for an older wish is left.
     pub(crate) fn propose(
@@ -367,21 +386,10 @@ impl Approvals {
         request: &Request,
         terms: Terms,
     ) -> Error<ErrorCode> {
-        let branch = |subject: &ControlApprovalSubject| {
-            let proposed = subject.terms.strictness.as_ref();
-            proposed.map(|proposed| proposed.branch.clone())
-        };
-        let mut entries = self.entries.lock().expect("approvals poisoned");
-        for entry in entries.values_mut().filter(|entry| {
-            entry.card.state == State::Pending
-                && Some(&entry.key) != request.key.as_ref()
-                && entry.card.project_id.as_ref() == Some(&terms.project)
-                && branch(&entry.card.subject)
-                    .is_some_and(|old| Some(old) == branch(&terms.subject))
-        }) {
-            transition(service, entry, State::Expired, now());
+        if let Some(proposed) = &terms.subject.terms.strictness {
+            let kept = request.key.as_ref();
+            self.forget_proposals(service, &terms.project, &proposed.branch, kept);
         }
-        drop(entries);
         // The yes itself sets the step, so no request ever goes through with one.
         match self.check(service, store, request, terms) {
             Ok(_) => internal(),
@@ -578,7 +586,9 @@ fn press(
     at: Millis,
 ) -> Result<ApprovalResult> {
     let branch = proposed.branch.as_str();
-    if strictness::step_at(store, project, branch).map_err(|_| internal())? != proposed.from {
+    let now = strictness::step_at(store, project, branch).map_err(|_| internal())?;
+    let after = strictness::step_after(store, project, proposed.step).map_err(|_| internal())?;
+    if now != proposed.from || after != proposed.after {
         transition(service, entry, State::Expired, at);
         let changed = vec!["strictness".into()];
         return Err(invalid(

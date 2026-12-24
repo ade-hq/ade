@@ -7222,7 +7222,7 @@ export const en = {
           own: "Own settings",
         } satisfies Record<Common_StrictnessStep, string>,
         none: "not chosen",
-        asProject: "as the project",
+        asProject: (step: string) => `as the project (${step})`,
         words: "Your words, as the agent gave them",
         loose:
           "In this branch agents do what you named without a question, with money and data too, and data can be lost. adehq does not know which database and which payment keys the work there uses.",

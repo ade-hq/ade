@@ -21,6 +21,7 @@ const proposal = (
   from: Common_StrictnessStep | null,
   step: Common_StrictnessStep | null,
   words: string,
+  after = step,
 ): Common_ControlApproval => ({
   id: `01a254bc-f780-7005-8005-00000000069${String(serial)}`,
   project_id: teamId,
@@ -33,7 +34,7 @@ const proposal = (
   op: "strictness.set",
   reasons: ["strictness"],
   subject: {
-    terms: { strictness: { branch, from, step } },
+    terms: { strictness: { branch, from, step, after } },
     branch,
     text: words,
     text_truncated: false,
@@ -57,6 +58,16 @@ const strict = proposal(
   null,
   "careful",
   "Форму карты проверяйте как следует.",
+);
+
+// The branch goes by the project's step again, and that one is loose.
+const away = proposal(
+  4,
+  "payments/refunds",
+  "usual",
+  null,
+  "Для возвратов ничего отдельного, пусть будет как везде.",
+  "draft",
 );
 
 const sameMaker: Common_ControlApproval = {
@@ -98,7 +109,7 @@ for (const width of [390, 1440])
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await addControlCore(page, {
         available: true,
-        approvals: [loose, strict, sameMaker],
+        approvals: [loose, strict, sameMaker, away],
         sessions: [],
         consents: [],
       });
@@ -152,6 +163,17 @@ for (const width of [390, 1440])
       });
       await card(strict).getByRole("button", { name: "Отклонить" }).click();
       await expect(card(strict)).toHaveCount(0);
+
+      await expect(card(away).locator(".approval-what")).toHaveText(
+        "Строгость ветки «payments/refunds»: как у проекта (Черновик)",
+      );
+      await card(away).locator(".approval-row").click();
+      await expect(facts(away)).toContainText("как у проекта (Черновик)");
+      await expect(card(away)).toContainText(warning);
+      await shot(card(away), {
+        path: info.outputPath(`proposal-away-${String(width)}.png`),
+        animations: "disabled",
+      });
 
       // A review by the maker of the work stands on the same card.
       await expect(card(sameMaker).locator(".approval-what")).toHaveText(

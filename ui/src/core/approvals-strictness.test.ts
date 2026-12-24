@@ -12,7 +12,11 @@ import { approvalWhat, approvalWhy, proposedStep } from "./approvals";
 const text = strings.control.waiting;
 type Step = Common_StrictnessStep | null;
 
-const proposal = (from: Step, step: Step): Common_ControlApproval => ({
+const proposal = (
+  from: Step,
+  step: Step,
+  after: Step = step,
+): Common_ControlApproval => ({
   id: "01a254bc-f780-7006-8006-5eed00000010",
   project_id: "01a254bc-f780-7006-8006-5eed00000001",
   requester: {
@@ -24,7 +28,7 @@ const proposal = (from: Step, step: Step): Common_ControlApproval => ({
   op: "strictness.set",
   reasons: ["strictness"],
   subject: {
-    terms: { strictness: { branch: "try", from, step } },
+    terms: { strictness: { branch: "try", from, step, after } },
     branch: "try",
     text: "On the test server just do it.",
     text_truncated: false,
@@ -53,7 +57,11 @@ describe("a proposed step", () => {
     });
     expect(proposedStep(proposal("fast", null))).toMatchObject({
       now: steps.fast,
-      next: asProject,
+      next: asProject(none),
+    });
+    expect(proposedStep(proposal("fast", null, "usual"))).toMatchObject({
+      now: steps.fast,
+      next: asProject(steps.usual),
     });
   });
 
@@ -62,6 +70,11 @@ describe("a proposed step", () => {
       (step) => proposedStep(proposal("usual", step))?.loose,
     );
     expect(loose).toEqual(["draft", "fast"]);
+    // A step taken away: the project's is the one that counts then.
+    const left = (["draft", "fast", "usual", "careful", null] as const).filter(
+      (after) => proposedStep(proposal("maximum", null, after))?.loose,
+    );
+    expect(left).toEqual(["draft", "fast"]);
   });
 
   test("a review by the same maker names the task and why it is asked", () => {

@@ -109,6 +109,7 @@ pub(crate) fn propose(
                 branch: branch.clone(),
                 from: step_at(store, project, branch).map_err(|_| internal())?,
                 step: args.step,
+                after: step_after(store, project, args.step).map_err(|_| internal())?,
             }),
             ..ControlTerms::default()
         },
@@ -144,6 +145,19 @@ pub(crate) fn step_at(
         Some(held) => Some(held),
         None => store.project_strictness(project)?,
     };
+    Ok(held.map(|held| held.step))
+}
+
+/// The step that counts on a branch once it holds `step`. None there: the project's.
+pub(crate) fn step_after(
+    store: &Store,
+    project: &str,
+    step: Option<StrictnessStep>,
+) -> Result<Option<StrictnessStep>, StoreError> {
+    if step.is_some() {
+        return Ok(step);
+    }
+    let held = store.project_strictness(project)?;
     Ok(held.map(|held| held.step))
 }
 

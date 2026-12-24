@@ -49,9 +49,28 @@ fn a_listing_takes_the_step_of_a_branch_that_is_gone() {
     f.git(&f.repo, &["update-ref", "-d", fetched]);
     f.list(&context, &project);
     assert_eq!(held(&store, &project), ["main"]);
-    assert_eq!(*told.lock().unwrap(), [project.id.clone()]);
+    assert_eq!(*told.lock().unwrap(), std::slice::from_ref(&project.id));
     f.list(&context, &project);
     assert_eq!(told.lock().unwrap().len(), 1);
+}
+
+/// Event: `release/try` is on the remote, and the person deletes the local `try`.
+#[test]
+fn a_branch_whose_name_ends_the_same_keeps_no_step_alive() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    f.git(&f.repo, &["branch", "try"]);
+    let fetched = "refs/remotes/origin/release/try";
+    f.git(&f.repo, &["update-ref", fetched, "HEAD"]);
+    choose(&store, &project, &["release/try", "try"]);
+    f.list(&context, &project);
+    assert_eq!(held(&store, &project), ["release/try", "try"]);
+    f.git(&f.repo, &["branch", "-D", "try"]);
+    f.list(&context, &project);
+    assert_eq!(held(&store, &project), ["release/try"]);
 }
 
 #[test]

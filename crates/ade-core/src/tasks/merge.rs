@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde_json::json;
 use uuid::Uuid;
@@ -128,10 +128,11 @@ impl Input {
             .iter()
             .map(|member| member.judged.policy.target.clone())
             .collect();
-        if let Some(head) = members
-            .last()
-            .and_then(|member| member.task.summary.head.as_deref())
-        {
+        let heads: BTreeSet<_> = members
+            .iter()
+            .filter_map(|member| member.task.summary.head.as_deref())
+            .collect();
+        for head in heads {
             // Tasks outside this merge can offer the same commit.
             let (checks, offered) = Commits::one(store, project_id, head)
                 .and_then(|mut commits| {

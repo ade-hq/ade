@@ -285,6 +285,9 @@ pub struct ControlStrictness {
     /// `null`: the branch goes by the project's step again.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub step: Option<StrictnessStep>,
+    /// What counts there after a yes: `step`, else the project's. `null`: no step.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub after: Option<StrictnessStep>,
 }
 // A review by the maker of the work, where the step asks for another maker (strictness.md 2).
 wire_struct!(ControlSameMaker {

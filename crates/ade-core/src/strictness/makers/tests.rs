@@ -14,6 +14,7 @@ use crate::{
 
 const PROJECT: &str = "0198c000-0000-7000-8000-0000000000a1";
 const TASK: &str = "0198c000-0000-7000-8000-0000000000b1";
+const WHOLE: &str = "0198c000-0000-7000-8000-0000000000b2";
 
 fn project() -> Fixture {
     let fixture = Fixture::new();
@@ -152,22 +153,61 @@ fn review(fixture: &Fixture, change: &str) -> (Option<StrictnessReview>, TaskInd
     })
 }
 
-#[test]
-fn money_and_data_get_another_maker_where_the_project_has_one() {
-    use StrictnessReview::{Session, Vendor};
-    let fixture = project();
-    add(&fixture, "claude-1", AccountClient::ClaudeCode);
+/// Gives the project a policy: another session reviews, in two rounds at most.
+fn by_role() -> String {
     let policy = json!({
         "prefix":"SHOP","target":{"branch":"main","remote":null},"independence":"role",
         "max_review_rounds":2,"handin":{"pushed":false,"ci":{"mode":"none"}},
         "ci":{"mode":"none"},"refuse_attribution":false,"require_files_named":false
     });
+    format!("UPDATE projects SET task_policy = '{policy}'")
+}
+
+/// Event: a whole goes into the test branch, and its payment part goes into `main`, which has no
+/// step of its own.
+#[test]
+fn a_critical_part_merged_elsewhere_keeps_the_step_of_the_whole() {
+    let fixture = project();
+    add(&fixture, "claude-1", AccountClient::ClaudeCode);
+    let step = json!({"step":"usual","by":{"kind":"owner"},"at":"2026-01-02T03:04:05.000Z"});
+    let into = |branch: &str| json!({"branch":branch,"remote":null}).to_string();
+    let (policy, whole, part) = (by_role(), into("try"), into("main"));
+    let seeded = format!(
+        "{policy};
+         INSERT INTO branch_strictness (project_id, branch, strictness)
+         VALUES ('{PROJECT}', 'try', '{step}');
+         INSERT INTO tasks (id, project_id, key, title, kind, state, last_step, created_by,
+           created_at, opened_at, updated_at, parent_id, target)
+         VALUES
+           ('{WHOLE}', '{PROJECT}', 'SHOP-1', 'Whole', 'implementation', 'open', 'pm',
+             '{{\"kind\":\"owner\"}}', 0, 0, 0, NULL, '{whole}'),
+           ('{TASK}', '{PROJECT}', 'SHOP-2', 'Part', 'critical', 'open', 'pm',
+             '{{\"kind\":\"owner\"}}', 0, 0, 0, '{WHOLE}', '{part}')"
+    );
+    let session = (Some(StrictnessReview::Session), TaskIndependence::Role);
+    assert_eq!(review(&fixture, &seeded), session);
+    add(&fixture, "codex-1", AccountClient::Codex);
+    assert_eq!(
+        review(&fixture, ""),
+        (Some(StrictnessReview::Vendor), TaskIndependence::Vendor)
+    );
+    // Without any step the policy alone holds, as before.
+    let bare = "DELETE FROM branch_strictness";
+    assert_eq!(review(&fixture, bare), (None, TaskIndependence::Role));
+}
+
+#[test]
+fn money_and_data_get_another_maker_where_the_project_has_one() {
+    use StrictnessReview::{Session, Vendor};
+    let fixture = project();
+    add(&fixture, "claude-1", AccountClient::ClaudeCode);
     let project_step = |step: &str| {
         let step = json!({"step":step,"by":{"kind":"owner"},"at":"2026-01-02T03:04:05.000Z"});
         format!("UPDATE projects SET strictness = '{step}'")
     };
+    let policy = by_role();
     let seeded = format!(
-        "UPDATE projects SET task_policy = '{policy}';
+        "{policy};
          INSERT INTO tasks (id, project_id, key, title, kind, state, last_step, created_by,
            created_at, opened_at, updated_at)
          VALUES ('{TASK}', '{PROJECT}', 'SHOP-1', 'Task', 'critical', 'open', 'pm',

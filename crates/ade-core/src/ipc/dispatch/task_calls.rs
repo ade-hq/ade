@@ -57,6 +57,8 @@ impl Service {
             tasks: true,
             not_done,
             strictness: true,
+            // Only a client that knows approvals sends one back.
+            control: message.get("approval").is_some(),
             ..super::Features::default()
         };
         let call = self.decode_call(message, features, false).unwrap();
@@ -515,7 +517,11 @@ impl Service {
                     strictness: strictness.clone(),
                 });
                 let changes = if unchanged { vec![] } else { vec![change] };
-                self.complete_journal(&mut store, receipt, result, &changes)
+                let result = self.complete_journal(&mut store, receipt, result, &changes)?;
+                if unchanged && let Some(branch) = &args.branch {
+                    self.approvals.proposal_held(self, &args.project_id, branch);
+                }
+                Ok(result)
             }
             Request::TaskCreate(request) => {
                 let receipt = receipt.ok_or_else(internal)?;
