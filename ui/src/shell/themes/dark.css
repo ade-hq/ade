@@ -56,12 +56,12 @@
      These five go to xterm's colour parser, which takes a translucent colour
      only as #rrggbbaa or comma rgba(); it replaces `rgb(r g b / a)` with its
      defaults. Selection is the accent at 40 % and 22 %, the scrollbar white
-     at 14, 24 and 32 %. */
+     at 34, 44 and 54 %, from 3:1 up on the background (ADE-681). */
   --terminal-selection: #8f72ff66;
   --terminal-selection-inactive: #8f72ff38;
-  --terminal-scrollbar: #ffffff24;
-  --terminal-scrollbar-hover: #ffffff3d;
-  --terminal-scrollbar-active: #ffffff52;
+  --terminal-scrollbar: #ffffff57;
+  --terminal-scrollbar-hover: #ffffff70;
+  --terminal-scrollbar-active: #ffffff8a;
   /* The 16 ANSI colours (ADE-280), in place of xterm's Tango defaults, whose
      red, blue and magenta reach about 3:1 here and bright black 2.6:1. Red,
      green and yellow are the state colours; every colour but black keeps

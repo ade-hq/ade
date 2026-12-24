@@ -54,9 +54,9 @@ test("the selection and scrollbar colours stay translucent", () => {
   }).toEqual({
     selectionBackground: "#8f72ff66",
     selectionInactiveBackground: "#8f72ff38",
-    scrollbarSliderBackground: "#ffffff24",
-    scrollbarSliderHoverBackground: "#ffffff3d",
-    scrollbarSliderActiveBackground: "#ffffff52",
+    scrollbarSliderBackground: "#ffffff57",
+    scrollbarSliderHoverBackground: "#ffffff70",
+    scrollbarSliderActiveBackground: "#ffffff8a",
   });
 });
 

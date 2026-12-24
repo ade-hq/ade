@@ -50,12 +50,12 @@
   --terminal-cursor: #5236d0;
   /* Translucent, in a form xterm's colour parser takes (dark.css): the
      selection is the accent at 30 % and 16 %, the scrollbar the text colour
-     at 18, 30 and 40 %. */
+     at 48, 58 and 68 %, from 3:1 up on the background (ADE-681). */
   --terminal-selection: #6a48e64d;
   --terminal-selection-inactive: #6a48e629;
-  --terminal-scrollbar: #161a282e;
-  --terminal-scrollbar-hover: #161a284d;
-  --terminal-scrollbar-active: #161a2866;
+  --terminal-scrollbar: #161a287a;
+  --terminal-scrollbar-hover: #161a2894;
+  --terminal-scrollbar-active: #161a28ad;
   --terminal-black: #161a28;
   --terminal-red: #b42318;
   --terminal-green: #1a7a35;
