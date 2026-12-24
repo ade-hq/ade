@@ -1898,9 +1898,12 @@ fn dispatch_module(
         Request::WorktreePin(call) => service.with_git_context(store, |context| {
             git_response(git::pin_worktree(context, &call.args))
         }),
-        Request::WorktreeCleanupPlan(call) => service.with_git_context(store, |context| {
-            git_response(git::cleanup_plan(context, &call.args))
-        }),
+        Request::WorktreeCleanupPlan(call) => {
+            let settings = service.cleanup_settings(&call.args.project_id);
+            service.with_git_context(store, |context| {
+                git_response(git::cleanup_plan(context, &call.args).map(|plan| settings.on(plan)))
+            })
+        }
         Request::WorktreeCleanupLog(call) => service.with_git_context(store, |context| {
             git_response(git::cleanup_log(context, &call.args))
         }),

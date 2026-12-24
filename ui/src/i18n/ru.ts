@@ -575,6 +575,21 @@ export const ru: typeof en = {
       cancel: "Отмена",
       found: "Найденные репозитории",
     },
+    /** core-ipc 4.4.9: «Уборка рабочих папок задач». */
+    cleanup: {
+      modes: {
+        off: "Не убирать",
+        suggest: "Предлагать",
+        automatic: "Убирать автоматически",
+      },
+      inherit: (mode: string) => `Как на компьютере: ${mode}`,
+      suggestHint: "Список будет на вкладке «Worktree» проекта.",
+      automaticHint:
+        "adehq сам удаляет такие папки, когда пройдёт указанный срок. Проверяет после закрытия задачи и раз в сутки.",
+      onComputer: (value: string) => `${value}. Меняется на компьютере.`,
+      inheritOnComputer: (mode: string) =>
+        `Как на компьютере: ${mode}. Меняется там же.`,
+    },
     newProject: {
       title: "Добавить существующий",
       path: "Путь к папке проекта",

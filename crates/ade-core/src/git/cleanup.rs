@@ -149,6 +149,7 @@ pub fn cleanup_plan(
         .cleanup_pass(&project.id)
         .map_err(store_error)?;
     Ok(CleanupPlanResult {
+        // The defaults of the three settings. The dispatcher, which reads them, puts in the saved ones.
         mode: CleanupMode::Suggest,
         project_mode: CleanupProjectMode::Inherit,
         days: 3,

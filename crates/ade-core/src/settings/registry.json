@@ -464,9 +464,71 @@
     "restart_required": false,
     "guard": "none",
     "summary": {
-      "en": "Where projects and their worktrees live",
-      "ru": "Где лежат проекты и их worktree"
+      "en": "Where projects live",
+      "ru": "Где лежат проекты"
     }
+  },
+  {
+    "id": "worktree_cleanup",
+    "section": "folder",
+    "scope": "app",
+    "kind": "choice",
+    "default": "suggest",
+    "allowed": [
+      "off",
+      "suggest",
+      "automatic"
+    ],
+    "not_yet": {
+      "value": "automatic",
+      "reason": {
+        "en": "Coming later. For now adehq does not remove folders by itself.",
+        "ru": "Появится позже. Сейчас adehq сам папки не удаляет."
+      }
+    },
+    "label": {
+      "en": "Cleaning up task folders",
+      "ru": "Уборка рабочих папок задач"
+    },
+    "description": {
+      "en": "adehq makes a separate working folder (worktree) for each task. Once the task is closed and its changes are in the main branch, the folder is no longer needed. The branch always stays.",
+      "ru": "Для каждой задачи adehq создаёт отдельную рабочую папку (worktree). Когда задача закрыта и её изменения уже в основной ветке, папка больше не нужна. Ветка остаётся всегда."
+    },
+    "effect": {
+      "en": "Applies at once. A removal that has already started continues.",
+      "ru": "Действует сразу. Удаление, которое уже началось, продолжится."
+    },
+    "restart_required": false,
+    "guard": "owner_only",
+    "summary": {
+      "en": "cleanup of task folders",
+      "ru": "уборка папок задач"
+    }
+  },
+  {
+    "id": "worktree_cleanup_days",
+    "section": "folder",
+    "scope": "app",
+    "kind": "integer",
+    "default": 3,
+    "allowed": {
+      "min": 0,
+      "max": 90
+    },
+    "label": {
+      "en": "Days to wait after a task closes",
+      "ru": "Сколько дней ждать после закрытия задачи"
+    },
+    "description": {
+      "en": "For automatic cleanup. Counted from the time the task closes, from 0 to 90 days.",
+      "ru": "Для автоматической уборки. Срок считается с закрытия задачи, от 0 до 90 дней."
+    },
+    "effect": {
+      "en": "Applies at once, also to tasks that are already closed.",
+      "ru": "Действует сразу, в том числе для уже закрытых задач."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
   },
   {
     "id": "show_deploy",
@@ -810,5 +872,32 @@
     "restart_required": false,
     "guard": "owner_only",
     "managed_in": "Project Settings > Terminals"
+  },
+  {
+    "id": "worktree_cleanup_project",
+    "section": "project",
+    "scope": "project",
+    "kind": "choice",
+    "default": "inherit",
+    "allowed": [
+      "inherit",
+      "off",
+      "suggest",
+      "automatic"
+    ],
+    "label": {
+      "en": "Cleaning up task folders",
+      "ru": "Уборка рабочих папок задач"
+    },
+    "description": {
+      "en": "Choose the mode for this project, or keep the one set on this computer.",
+      "ru": "Выберите режим для этого проекта или оставьте такой же, как на компьютере."
+    },
+    "effect": {
+      "en": "Applies at once. A removal that has already started continues.",
+      "ru": "Действует сразу. Удаление, которое уже началось, продолжится."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
   }
 ]

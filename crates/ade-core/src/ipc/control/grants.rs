@@ -228,15 +228,24 @@ pub(in crate::ipc) fn coarse(
         {
             return Ok(());
         }
-        // The one setting a paired phone changes; it has no other `settings.*` (core-ipc 20).
-        let setting = match request {
-            Request::SettingsSet(set) => Some(set.args.id.as_str()),
-            Request::SettingsReset(reset) => Some(reset.args.id.as_str()),
-            _ => None,
+        // The one setting a paired phone changes and the three it reads; it has no other
+        // `settings.*` (core-ipc 20).
+        let open_to_phone = match request {
+            Request::SettingsSet(set) => {
+                set.args.id == crate::supervisor::settings::NEW_ROLES_PERMISSION
+            }
+            Request::SettingsReset(reset) => {
+                reset.args.id == crate::supervisor::settings::NEW_ROLES_PERMISSION
+            }
+            Request::SettingsGet(get) => [
+                crate::settings::CLEANUP_MODE,
+                crate::settings::CLEANUP_DAYS,
+                crate::settings::CLEANUP_PROJECT_MODE,
+            ]
+            .contains(&get.args.id.as_str()),
+            _ => false,
         };
-        if principal.kind == crate::wire::common::PrincipalKind::Phone
-            && setting == Some(crate::supervisor::settings::NEW_ROLES_PERMISSION)
-        {
+        if principal.kind == crate::wire::common::PrincipalKind::Phone && open_to_phone {
             return Ok(());
         }
         return Err(denied(caller.seat(), op, "owner_only"));
