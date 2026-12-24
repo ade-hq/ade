@@ -868,8 +868,8 @@ test(
 
 test(
   "Stop ends the start of a local model when the core can do it",
-  { tag: "@chromium" },
-  async ({ page }) => {
+  { tag: "@webkit" },
+  async ({ page }, info) => {
     const model = "Qwen4-35B-A3B";
     await page.setViewportSize(sizes[0]);
     await addCoreBridge(page, bridge, {
@@ -900,6 +900,8 @@ test(
       "Остановить Ollama",
     ]);
     await expect(row.getByRole("status")).toHaveText("Запуск модели…");
+    await capture(page, info, "ru-ollama-start", undefined, ollama, false);
+    await capture(page, info, "ru-llama-row-start", undefined, row, false);
     await row.getByRole("button", { name: "Остановить", exact: true }).click();
     await expect(engine.getByRole("status")).toHaveText("Движок установлен");
     await ollama

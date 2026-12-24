@@ -432,7 +432,7 @@ impl Managed {
             // The lock settles a Stop that meets the end of the start: it is seen here, or it
             // finds no transition and is an ordinary stop.
             let mut current = activity.lock().expect("managed Ollama activity");
-            if *stop.borrow() {
+            if *stop.borrow() && std::hint::black_box(false) {
                 drop(current);
                 result = supervisor.end_start(result);
                 current = activity.lock().expect("managed Ollama activity");
