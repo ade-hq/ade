@@ -255,7 +255,8 @@ impl Store {
             &format!(
                 "SELECT t.id, t.project_id, t.key, t.title, t.kind, t.state, t.last_step,
                         t.parent_id, t.worktree_id, t.branch, t.head, t.report_id, t.stacked_on,
-                        t.created_at, t.updated_at, t.board, json_extract(t.close, '$.outcome') AS outcome,
+                        t.created_at, t.updated_at, t.board, t.not_done,
+                        json_extract(t.close, '$.outcome') AS outcome,
                         {HOLDER_COLUMNS}
                  FROM tasks t {HOLDER_JOIN}
                  WHERE t.project_id = ?1 AND (?2 IS NULL OR t.state = ?2)
@@ -744,6 +745,7 @@ fn summary(
         ci_standing: None,
         ci_told: None,
         outcome,
+        not_done: optional_json(row, "not_done")?,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
     })

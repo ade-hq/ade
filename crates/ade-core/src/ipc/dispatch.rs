@@ -300,6 +300,7 @@ impl Service {
                 && !features.account_profile_recovery)
             || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
             || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
+            || (op == crate::wire::tasks::NOT_DONE_OP && !features.not_done)
             || (crate::wire::worktrees::CLEANUP_OPS.contains(&op.as_str())
                 && !features.worktree_cleanup)
             || (op == crate::wire::worktrees::CHANGES_OP && !features.worktree_changes)
@@ -326,6 +327,14 @@ impl Service {
                         return Err(DecodeError::InvalidArgument {
                             id,
                             pointer: "/args/expected_task".into(),
+                        });
+                    }
+                    if !features.not_done
+                        && matches!(&request, Request::TaskReturn(call) if call.args.not_done.is_some())
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/not_done".into(),
                         });
                     }
                     if !sandbox

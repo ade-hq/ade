@@ -535,6 +535,32 @@
         }
       }
     },
+    "task_not_done_seen_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "task.not_done.seen"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/task_not_done_seen_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_not_done_seen_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/task_result"
+        }
+      }
+    },
     "task_policy_get_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

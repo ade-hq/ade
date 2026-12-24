@@ -180,7 +180,7 @@ const TABLE: &[Row] = &[
         cells: b"OO-OO--",
     },
     Row {
-        ops: &["task.policy.set"],
+        ops: &["task.policy.set", "task.not_done.seen"],
         cells: b"-------",
     },
 ];
@@ -313,7 +313,10 @@ pub(in crate::ipc) fn coarse(
     }
     match cell(caller.seat(), scoped_op(op, request)) {
         None => Err(denied(caller.seat(), op, "owner_only")),
-        Some(b'-') if caller.seat().is_none() || op == "task.policy.set" => {
+        Some(b'-')
+            if caller.seat().is_none()
+                || matches!(op, "task.policy.set" | "task.not_done.seen") =>
+        {
             Err(denied(caller.seat(), op, "owner_only"))
         }
         Some(b'-') => Err(denied(caller.seat(), op, "not_in_set")),
@@ -1064,6 +1067,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (!crate::wire::usage::OPS.contains(&op) || features.usage)
         && (!crate::wire::tasks::OPS.contains(&op) || features.tasks)
         && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
+        && (op != crate::wire::tasks::NOT_DONE_OP || features.not_done)
         && (op != "agent.start with task" || features.tasks)
         && (!crate::wire::worktrees::CLEANUP_OPS.contains(&op) || features.worktree_cleanup)
         && (op != crate::wire::worktrees::CHANGES_OP || features.worktree_changes)

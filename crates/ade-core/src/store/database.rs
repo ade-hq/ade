@@ -17,7 +17,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 34;
+pub(super) const SCHEMA_VERSION: u64 = 35;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -370,6 +370,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v32(&transaction)?;
     install_v33(&transaction)?;
     install_v34(&transaction)?;
+    install_v35(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -480,6 +481,7 @@ fn migrate_transaction(
         31 => install_v32(&transaction)?,
         32 => install_v33(&transaction)?,
         33 => install_v34(&transaction)?,
+        34 => install_v35(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -716,6 +718,12 @@ fn install_v33(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v34(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v34.sql"))?;
+    Ok(())
+}
+
+/// What the returns of a task left out (strictness.md 6).
+fn install_v35(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch("ALTER TABLE tasks ADD COLUMN not_done TEXT;")?;
     Ok(())
 }
 

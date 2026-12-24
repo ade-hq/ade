@@ -220,11 +220,10 @@ Two features, both requiring `tasks`. `not_done` adds the field to `task.return`
 | `strictness.set` | `project_id`, one of `branch` and `task_id` or neither, `step` (null takes it away), `own?`, `why?` |
 | `strictness.conflict` | `setting`, `source` |
 
-Who may call them, with the letters and columns of tasks 7.3. A row moves there together with its code, since the core's cases compare that table with the core's own.
+Who may call them, with the letters and columns of tasks 7.3, where `task.not_done.seen` stands. A row moves there together with its code, since the core's cases compare that table with the core's own.
 
 | Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `task.not_done.seen` | no | no | no | no | no | no | no |
 | `strictness.get` | P | P | P | P | P | P | all |
 | `strictness.set` | P | no | no | no | no | no | no |
 | `strictness.conflict` | P | P | P | P | P | P | no |

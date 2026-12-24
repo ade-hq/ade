@@ -1306,7 +1306,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | `event.wait` | P | P | P | P | P | P | no |
 | `review.submit` | O | O | no | O | O | no | no |
 | `review.resolve`, `review.verify_fix`, `review.allow_same_maker`, `merge.approve`, `merge.record` | H | H | no | no | no | no | no |
-| `task.policy.set` | no | no | no | no | no | no | no |
+| `task.policy.set`, `task.not_done.seen` | no | no | no | no | no | no | no |
 
 In single-agent projects, the mailbox operations reach project-run failure messages only, and waits accept the mailbox condition only.
 
