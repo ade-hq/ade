@@ -1070,6 +1070,10 @@
         "can_rollback": {
           "type": "boolean"
         },
+        "can_stop": {
+          "description": "True while Stop can end a start or rollback in progress. Absent otherwise.",
+          "type": "boolean"
+        },
         "process": {
           "$ref": "#/$defs/managed_process"
         },
@@ -1585,6 +1589,12 @@
             ],
             "additionalProperties": false
           }
+        },
+        "starting_model": {
+          "description": "The model of the start in progress, also while Stop ends it.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         },
         "loaded_model": {
           "anyOf": [

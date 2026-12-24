@@ -78,6 +78,8 @@ function bridge(
     licenceExclusions: typeof licenceExclusions;
     failFirstLoad?: boolean;
     activeInstall?: NonNullable<View["managed"]>["install"];
+    /** Ollama and this llama.cpp model are starting when the page opens. */
+    startingModel?: string;
     llama?: NonNullable<View["llama"]>;
     reviewedHardware?: Pick<
       View,
@@ -169,6 +171,20 @@ function bridge(
     managed,
     ...(setup.llama && { llama: setup.llama }),
   };
+  const starting = [managed, ...(local.llama ? [local.llama.runtime] : [])];
+  if (setup.startingModel) {
+    for (const engine of starting) {
+      engine.installed_version = engine.pin_version;
+      engine.can_install = false;
+      engine.transition = "starting";
+    }
+    for (const model of local.llama?.models ?? [])
+      model.installed ||= model.name === setup.startingModel;
+    window.addEventListener("ade-fixture-start-can-stop", () => {
+      for (const engine of starting) engine.can_stop = true;
+      if (local.llama) local.llama.starting_model = setup.startingModel;
+    });
+  }
   let checks = 0;
   let cancelRefused = false;
   let refuseRefresh = setup.failFirstLoad ?? false;
@@ -237,6 +253,9 @@ function bridge(
         }
         break;
       case "stop":
+        runtime.transition = null;
+        delete runtime.can_stop;
+        delete llama.starting_model;
         runtime.process = { state: "stopped" };
         llama.loaded_model = null;
         delete llama.running;
@@ -270,6 +289,10 @@ function bridge(
         local.using_managed = true;
         local.models = [];
         local.job = null;
+        break;
+      case "stop_managed":
+        managed.transition = null;
+        delete managed.can_stop;
         break;
       case "activate_managed":
         managed.failure = { code: "readiness" };
@@ -840,6 +863,59 @@ test(
     await expect(engines.getByRole("progressbar")).toBeVisible();
     await engines.getByRole("button", { name: "Отмена", exact: true }).click();
     await expect(engines).toHaveJSProperty("open", false);
+  },
+);
+
+test(
+  "Stop ends the start of a local model when the core can do it",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const model = "Qwen4-35B-A3B";
+    await page.setViewportSize(sizes[0]);
+    await addCoreBridge(page, bridge, {
+      catalogue,
+      reviewedCatalogue,
+      licenceExclusions,
+      llama: llamaFixture(),
+      startingModel: model,
+    });
+    await page.goto("/?section=local-models");
+    const ollama = page.getByRole("region", {
+      name: "Ollama под управлением adehq",
+    });
+    const engine = page.getByRole("region", { name: "llama-server" });
+    const row = page.getByRole("group", { name: model, exact: true });
+    const stop = page.getByRole("button", { name: /^Остановить/ });
+    await expect(ollama.getByRole("status")).toContainText("Запускаем Ollama…");
+    await expect(engine.getByRole("status")).toHaveText("Запуск модели…");
+    // An older core answers a stop during a start with a refusal, and sends no field.
+    await expect(stop).toHaveCount(0);
+
+    await page.evaluate(() =>
+      dispatchEvent(new Event("ade-fixture-start-can-stop")),
+    );
+    await expect(stop).toHaveText([
+      "Остановить",
+      "Остановить модель",
+      "Остановить Ollama",
+    ]);
+    await expect(row.getByRole("status")).toHaveText("Запуск модели…");
+    await row.getByRole("button", { name: "Остановить", exact: true }).click();
+    await expect(engine.getByRole("status")).toHaveText("Движок установлен");
+    await ollama
+      .getByRole("button", { name: "Остановить Ollama", exact: true })
+      .click();
+    // With nothing left to watch the block folds, as after an ordinary stop.
+    const engines = page.locator(".local-models-engines");
+    await expect(engines).toHaveJSProperty("open", false);
+    await engines.locator(":scope > summary").click();
+    await expect(ollama.getByRole("status")).toHaveText("Готова к запуску");
+    await expect(
+      row.getByRole("button", { name: "Запустить модель", exact: true }),
+    ).toBeEnabled();
+    await expect(
+      page.locator('[data-usage="local-models"]').getByRole("alert"),
+    ).toHaveCount(0);
   },
 );
 

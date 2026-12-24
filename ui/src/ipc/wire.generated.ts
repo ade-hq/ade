@@ -5574,6 +5574,7 @@ export type Local_models_managed = {
   staged_failed?: boolean;
   storage_path?: string;
   can_rollback: boolean;
+  can_stop?: boolean;
   process: Local_models_managed_process;
   transition: ("starting" | "stopping" | "rolling_back") | null;
   install: Local_models_managed_install | null;
@@ -5591,6 +5592,7 @@ export type Local_models_llama = {
     name: string;
     installed: boolean;
   }[];
+  starting_model?: string;
   loaded_model: string | null;
   download: {
     name: string;
