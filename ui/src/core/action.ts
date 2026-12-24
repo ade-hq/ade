@@ -2,7 +2,7 @@
 import { createEffect, createSignal, untrack, type Accessor } from "solid-js";
 import { arrivalTicket } from "../actions/arrival";
 import type { CoreActions } from "../data/projects-source";
-import { neverSent } from "../data/start-reason";
+import { cutShort, neverSent } from "../data/start-reason";
 import type { CoreClient } from "../ipc/client";
 
 export interface Action {
@@ -10,9 +10,17 @@ export interface Action {
   error: Accessor<unknown>;
   /** The phase the core recorded for the running operation. */
   phase: Accessor<string | null>;
-  /** Runs `work`; false when it failed, and the error stays on screen. */
+  /**
+   * Runs `work`; false when it failed, and the error stays on screen.
+   *
+   * `"shown"`: the next connection brings the outcome of `work` to the page, or
+   * `work` only read. The line about a cut request then goes with that
+   * connection. Without it the line stays: a form may still be open as if
+   * nothing was done (ADE-671).
+   */
   run(
     work: (track: (opId: string) => void) => Promise<unknown>,
+    outcome?: "shown",
   ): Promise<boolean>;
   clear(): void;
   /**
@@ -29,13 +37,16 @@ export function createAction(core: CoreActions | undefined): Action {
     cause: unknown;
     /** The connection the run began on: it may fail when the next one stands. */
     began: CoreClient | undefined;
+    /** Untrue or needless once there is a connection again. */
+    passes: boolean;
   } | null>(null);
   // «Нет связи» is untrue once there is a connection again (ADE-658). What had
-  // gone out may have been done, so that line stays until the next press.
+  // gone out may have been done: unless the page shows it, that line stays
+  // until the next press.
   createEffect(
     () => {
       const failed = error();
-      if (!failed || !neverSent(failed.cause)) return false;
+      if (!failed?.passes) return false;
       const now = core?.terminalClient();
       return now !== undefined && now !== failed.began;
     },
@@ -52,7 +63,7 @@ export function createAction(core: CoreActions | undefined): Action {
       const id = opId();
       return id ? (core?.phase(id) ?? null) : null;
     },
-    async run(work) {
+    async run(work, outcome) {
       const mine = generation;
       const began = untrack(() => core?.terminalClient());
       // A request a palette action started holds its ticket until the
@@ -67,7 +78,13 @@ export function createAction(core: CoreActions | undefined): Action {
         });
         return true;
       } catch (cause) {
-        if (mine === generation) setError({ cause, began });
+        if (mine === generation)
+          setError({
+            cause,
+            began,
+            passes:
+              neverSent(cause) || (outcome === "shown" && cutShort(cause)),
+          });
         return false;
       } finally {
         if (mine === generation) setRunning(false);

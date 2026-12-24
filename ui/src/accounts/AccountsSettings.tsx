@@ -452,13 +452,18 @@ function AccountItem(props: {
 
   async function makeDefault() {
     setActivity("settingDefault");
-    await action.run(() => props.actions.setDefault(account().id));
+    await action.run(() => props.actions.setDefault(account().id), "shown");
   }
 
   async function remove() {
     setConfirming(false);
     setActivity("removing");
-    if (await action.run((track) => props.actions.remove(account().id, track)))
+    if (
+      await action.run(
+        (track) => props.actions.remove(account().id, track),
+        "shown",
+      )
+    )
       props.onChanged();
   }
 
@@ -482,7 +487,7 @@ function AccountItem(props: {
 
   function checkSignIn() {
     setActivity("checkingSignIn");
-    void action.run(() => props.actions.checkSignIn(account().id));
+    void action.run(() => props.actions.checkSignIn(account().id), "shown");
   }
 
   return (

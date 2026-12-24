@@ -103,8 +103,10 @@ export function SettingsTab(props: {
                 event.currentTarget.checked = !projectLayout(
                   props.project.id,
                 ).hidden.includes("deploy");
-                void action.run(() =>
-                  saveDeployPreference(props.core, props.project.id, visible),
+                void action.run(
+                  () =>
+                    saveDeployPreference(props.core, props.project.id, visible),
+                  "shown",
                 );
               }}
             />

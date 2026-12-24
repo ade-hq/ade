@@ -184,7 +184,7 @@ function FolderTrust(props: { core: CoreActions }) {
             props.core.terminalClient()?.welcome.principal.kind !== "owner"
           }
           onChange={(checked) =>
-            void action.run(() => props.core.setFolderTrust(checked))
+            void action.run(() => props.core.setFolderTrust(checked), "shown")
           }
         />
         <Show when={action.error()}>
@@ -244,7 +244,10 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           disabled={action.running()}
           options={languageOptions()}
           onChange={(value) =>
-            void action.run(() => savePreference(core, "language", value))
+            void action.run(
+              () => savePreference(core, "language", value),
+              "shown",
+            )
           }
         />
       </div>
@@ -261,7 +264,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           disabled={action.running()}
           options={themeOptions()}
           onChange={(value) =>
-            void action.run(() => savePreference(core, "theme", value))
+            void action.run(() => savePreference(core, "theme", value), "shown")
           }
         />
       </div>
@@ -275,8 +278,9 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         checked={screenReaderMode()}
         disabled={action.running()}
         onChange={(checked) =>
-          void action.run(() =>
-            savePreference(core, "terminal_screen_reader", checked),
+          void action.run(
+            () => savePreference(core, "terminal_screen_reader", checked),
+            "shown",
           )
         }
       />
@@ -292,8 +296,9 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           checked={optionAsMeta()}
           disabled={action.running()}
           onChange={(checked) =>
-            void action.run(() =>
-              savePreference(core, "terminal_option_as_meta", checked),
+            void action.run(
+              () => savePreference(core, "terminal_option_as_meta", checked),
+              "shown",
             )
           }
         />
@@ -310,8 +315,9 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           checked={developerMode()}
           disabled={action.running()}
           onChange={(checked) =>
-            void action.run(() =>
-              savePreference(core, "developer_mode", checked),
+            void action.run(
+              () => savePreference(core, "developer_mode", checked),
+              "shown",
             )
           }
         />

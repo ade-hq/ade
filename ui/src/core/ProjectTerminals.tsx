@@ -447,7 +447,7 @@ export function createProjectTerminals(
           return;
         throw cause;
       }
-    });
+    }, "shown");
   }
 
   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
@@ -503,27 +503,31 @@ export function createProjectTerminals(
     }
     setActivity("changingRole");
     const from = startPlace();
+    // A form that waits for the answer stays open, and so does its line.
     void action
-      .run(async (track) => {
-        const operation = prepareOperation(op, args);
-        track(operation.opId);
-        const result = await operation
-          .attempt(connected)
-          .catch((error: unknown) => {
-            if ("go_on" in args && args.go_on && "role_id" in args)
-              setGoOnRefused({ roleId: args.role_id, error });
-            if (op === "agent.start" && "role" in args)
-              setStartRefused({ key: args.role.key, error });
-            throw error;
-          });
-        if ("terminal" in result) {
-          const { id, generation } = result.terminal;
-          if (op === "agent.start" || op === "agent.relaunch")
-            showStarted({ id, generation, from });
-          else setChosen(id);
-        }
-        onSuccess?.(result);
-      })
+      .run(
+        async (track) => {
+          const operation = prepareOperation(op, args);
+          track(operation.opId);
+          const result = await operation
+            .attempt(connected)
+            .catch((error: unknown) => {
+              if ("go_on" in args && args.go_on && "role_id" in args)
+                setGoOnRefused({ roleId: args.role_id, error });
+              if (op === "agent.start" && "role" in args)
+                setStartRefused({ key: args.role.key, error });
+              throw error;
+            });
+          if ("terminal" in result) {
+            const { id, generation } = result.terminal;
+            if (op === "agent.start" || op === "agent.relaunch")
+              showStarted({ id, generation, from });
+            else setChosen(id);
+          }
+          onSuccess?.(result);
+        },
+        onSuccess || replaces ? undefined : "shown",
+      )
       .then((ok) => {
         if (!ok) onFailure?.();
       });
@@ -545,7 +549,7 @@ export function createProjectTerminals(
       if (agent) showStarted({ id, generation, from });
       else setChosen(id);
       onCreated?.(created.id);
-    });
+    }, "shown");
   }
 
   // The account moves of the project's roles, the newest of each (accounts.md 5).
@@ -728,7 +732,7 @@ export function createProjectTerminals(
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     setActivity("closing");
-    void action.run((track) => core.closeTerminal(current, track));
+    void action.run((track) => core.closeTerminal(current, track), "shown");
   }
 
   function close() {
@@ -750,7 +754,7 @@ export function createProjectTerminals(
           ? undefined
           : { id: current.id, generation: current.generation + 1, from },
       );
-    });
+    }, "shown");
   }
 
   const accounts = () => core.accounts();
@@ -843,8 +847,10 @@ export function createProjectTerminals(
       const connected = client();
       if (!connected || busy()) return;
       setActivity("changingRole");
-      void action.run(() =>
-        connected.request("role.set_sandbox", { role_id: roleId, sandbox }),
+      void action.run(
+        () =>
+          connected.request("role.set_sandbox", { role_id: roleId, sandbox }),
+        "shown",
       );
     },
     /** The owner turned off that adehq answers the clients' trust questions. */
@@ -895,7 +901,7 @@ export function createProjectTerminals(
         setListedRoles((listed) =>
           listed.map((each) => (each.id === role.id ? role : each)),
         );
-      });
+      }, "shown");
     },
     worktrees,
     worktreeId,

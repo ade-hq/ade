@@ -115,22 +115,24 @@ function WorktreeRow(
             !!current.head &&
             current.head === current.base_commit,
         });
-    });
+    }, "shown");
     setChecking(false);
   };
 
   const remove = async (confirmed: RemovalConfirmation) => {
     setConfirmation(undefined);
-    const done = await action.run((track) =>
-      props.core.removeWorktree(
-        {
-          worktreeId: props.worktree.id,
-          confirmExternal: props.worktree.location === "external",
-          deleteBranch: confirmed.deleteBranch,
-          ignoredDigest: confirmed.ignored?.digest,
-        },
-        track,
-      ),
+    const done = await action.run(
+      (track) =>
+        props.core.removeWorktree(
+          {
+            worktreeId: props.worktree.id,
+            confirmExternal: props.worktree.location === "external",
+            deleteBranch: confirmed.deleteBranch,
+            ignoredDigest: confirmed.ignored?.digest,
+          },
+          track,
+        ),
+      "shown",
     );
     if (done) return;
     const ignored = ignoredFiles(action.error());
@@ -492,7 +494,7 @@ export function CoreWorktreeTab(props: {
         void reconcile.run(async () => {
           people.listed(await props.core.reconcileWorktrees(projectId));
           setListed((count) => count + 1);
-        });
+        }, "shown");
     },
   );
   return (

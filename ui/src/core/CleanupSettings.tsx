@@ -154,7 +154,7 @@ function createSaved(props: {
       } finally {
         changes += 1;
       }
-    });
+    }, "shown");
   return {
     saved,
     action,

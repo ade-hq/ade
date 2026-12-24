@@ -184,14 +184,16 @@ export function ProjectWithoutRoles(props: {
     const client = controls.client();
     if (!client || mode.running()) return;
     const actions = settings();
-    void mode.run(() =>
-      actions
-        ? actions.setAgentMode(props.project.id, "team")
-        : client.request("settings.set", {
-            id: "agent_mode",
-            project_id: props.project.id,
-            value: "team",
-          }),
+    void mode.run(
+      () =>
+        actions
+          ? actions.setAgentMode(props.project.id, "team")
+          : client.request("settings.set", {
+              id: "agent_mode",
+              project_id: props.project.id,
+              value: "team",
+            }),
+      "shown",
     );
   };
   return (

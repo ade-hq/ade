@@ -47,7 +47,7 @@ export function GeneratorChoices(props: {
           ...(path ? { source: path } : {}),
         }),
       );
-    });
+    }, "shown");
   }
 
   async function changeLayer(disable: boolean) {
@@ -90,7 +90,7 @@ export function GeneratorChoices(props: {
           action: "check",
         }),
       );
-    });
+    }, "shown");
   }
 
   async function readPreview() {
@@ -104,20 +104,22 @@ export function GeneratorChoices(props: {
           source: dir,
         }),
       );
-    });
+    }, "shown");
   }
 
   async function commit() {
     const review = preview();
     if (!review || !selected().length || !confirmed()) return;
     if (
-      await action.run(() =>
-        props.actions.update({
-          account_id: props.account.id,
-          projection: "ade",
-          confirm_sole_writer: true,
-          handover: { review: review.review, targets: selected() },
-        }),
+      await action.run(
+        () =>
+          props.actions.update({
+            account_id: props.account.id,
+            projection: "ade",
+            confirm_sole_writer: true,
+            handover: { review: review.review, targets: selected() },
+          }),
+        "shown",
       )
     ) {
       clearReview();
@@ -199,11 +201,13 @@ export function GeneratorChoices(props: {
                       class="quiet"
                       disabled={action.running()}
                       onClick={() =>
-                        void action.run(() =>
-                          props.actions.update({
-                            account_id: props.account.id,
-                            projection: "external",
-                          }),
+                        void action.run(
+                          () =>
+                            props.actions.update({
+                              account_id: props.account.id,
+                              projection: "external",
+                            }),
+                          "shown",
                         )
                       }
                     >
