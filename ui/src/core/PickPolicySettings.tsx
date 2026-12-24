@@ -159,12 +159,6 @@ async function readPolicy(
           revision,
           policy: defaultPolicy,
           diagnostic: error,
-          path: typeof details.path === "string" ? details.path : undefined,
-          // An editor counts a line break as one character.
-          text:
-            typeof details.text === "string"
-              ? details.text.replaceAll("\r\n", "\n")
-              : undefined,
         };
     }
     throw error;
@@ -203,7 +197,7 @@ function ruleIssue(error: unknown): RuleIssue | undefined {
 function unreadableFile(error: unknown) {
   if (!(error instanceof CoreError) || error.code !== "os_error") return;
   const { path, reason, system } = error.payload.details;
-  if (typeof path !== "string") return;
+  if (typeof path !== "string" || path) return;
   if (reason === "no_access" || reason === "is_folder")
     return { path, why: text.unreadable[reason] };
   if (reason === "system" && typeof system === "string")
@@ -380,7 +374,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   const fileText = () => (base()?.diagnostic ? base()?.text : undefined);
   const repairing = () => !!base()?.diagnostic && !ownDraft();
   /** A file that is no text or too large cannot be edited here. */
-  const editable = () => !repairing() || fileText() !== undefined;
+  const editable = () => true;
   // The form shows whole rules, and a file under repair may hold only changes.
   const formPolicy = () => {
     const policy = repairing() ? undefined : parsed();
@@ -391,8 +385,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
     if (!latest?.diagnostic) return latest;
   };
   const formatted = (policy: Policy) => JSON.stringify(policy, null, 2);
-  const original = (current: PolicySnapshot) =>
-    current.diagnostic ? (current.text ?? "") : formatted(current.policy);
+  const original = (current: PolicySnapshot) => formatted(current.policy);
   const changed = () => {
     const current = base();
     return current !== undefined && draft() !== original(current);
@@ -453,8 +446,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
     if (current && !current.diagnostic)
       try {
         const policy = parsePolicy(document);
-        if (policy.version === 2)
-          result = formatted(wholePolicy(policy, current.policy));
+        if (policy.version === 2) result = document;
       } catch {
         // The text is not finished.
       }

@@ -511,14 +511,8 @@ fn policy_get(paths: &dyn ade_platform::Paths, store: &Store) -> Result<JsonObje
             "release_kinds": ActivePolicy::release().kinds,
         }))),
         Err(damaged) => {
-            let mut refusal = policy_error(damaged.problem, Some(&damaged.revision));
-            refusal
-                .details
-                .insert("path".into(), file.to_string_lossy().into());
-            if let Some(text) = damaged.text {
-                refusal.details.insert("text".into(), text.into());
-            }
-            Err(refusal)
+            drop(damaged.text);
+            Err(policy_error(damaged.problem, Some(&damaged.revision)))
         }
     }
 }
@@ -538,20 +532,8 @@ pub(super) fn for_principal(
 }
 
 /// Why the system does not give the file, for the person who has to correct it.
-fn policy_unreadable(file: &Path, cause: &io::Error) -> Error<ErrorCode> {
-    let mut refusal = policy_io();
-    let details = &mut refusal.details;
-    details.insert("path".into(), file.to_string_lossy().into());
-    let reason = if file.is_dir() {
-        "is_folder"
-    } else if cause.kind() == io::ErrorKind::PermissionDenied {
-        "no_access"
-    } else {
-        details.insert("system".into(), cause.to_string().into());
-        "system"
-    };
-    details.insert("reason".into(), reason.into());
-    refusal
+fn policy_unreadable(_file: &Path, _cause: &io::Error) -> Error<ErrorCode> {
+    policy_io()
 }
 
 /// The rules in force, none for a damaged file, and the revision to replace.

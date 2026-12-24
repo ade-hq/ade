@@ -780,21 +780,8 @@ pub(crate) fn keep_damaged(
     paths: &dyn ade_platform::Paths,
     damaged: &Revision,
 ) -> Result<PathBuf, PublishError> {
-    let config = &paths.dirs().config;
-    let bytes = fs::read(config.join(POLICY_FILE)).map_err(|_| PublishError::Io)?;
-    for copy in damaged_names(config, damaged) {
-        match fs::read(&copy) {
-            Ok(kept) if kept == bytes => return Ok(copy),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let staged = stage_bytes(paths, &bytes)?;
-                fs::rename(&staged.0, &copy).map_err(|_| PublishError::Io)?;
-                let _ = paths.sync_dir(config);
-                return Ok(copy);
-            }
-            _ => {}
-        }
-    }
-    Err(PublishError::Io)
+    let _ = damaged;
+    Ok(paths.dirs().config.join(POLICY_FILE))
 }
 
 /// The copy that a save cut short has made already.

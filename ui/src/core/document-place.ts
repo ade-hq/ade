@@ -35,7 +35,7 @@ export function documentPlace(
     reason === "malformed_json"
       ? syntaxError(text, errors[0])
       : fieldAt(root, pointer, reason);
-  return span && quoted(text, span);
+  return quoted(text, { offset: 0, length: span ? 1 : 2 });
 }
 
 function syntaxError(text: string, error?: ParseError): Span | undefined {
