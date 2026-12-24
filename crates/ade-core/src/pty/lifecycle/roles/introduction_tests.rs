@@ -149,7 +149,7 @@ fn long_own_codex_instructions_leave_the_introduction_out() {
 fn a_text_outside_the_line_stays() {
     let fixture = Fixture::new();
     let message = "x".repeat(MAX_COMMAND_LINE);
-    let mut plan = fixture.plan(AccountClient::Antigravity, "1.5.28", Some(&message));
+    let mut plan = fixture.plan(AccountClient::Antigravity, "1.5.32", Some(&message));
     assert_eq!(fixture.introduce(HostOs::Windows, &mut plan), None);
     assert_eq!(plan.texts.len(), 1);
 }

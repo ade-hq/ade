@@ -1771,6 +1771,9 @@ export const en = {
           `${appName} cannot see what the agent is doing: ${client} runs without the ${appName} hooks. Check the ${client} settings and restart the agent.`,
         tooOld: (client: string) =>
           `${appName} cannot see what the agent is doing: the ${client} version is too old or unknown. Update ${client} and restart the agent.`,
+        /** The refusal of a resume: the update alone does not help that session. */
+        tooOldToResume: (client: string) =>
+          `The session was not resumed: the ${client} version is too old or unknown. Update ${client} and start a new session.`,
         beforeStart: `At the start Codex will ask about ${appName}'s hooks: trust them, and ${appName} will see what the agent is doing and when it waits for you.`,
         asks: `The agent waits for your answer: Codex asks whether to trust ${appName}'s hooks. Answer in the agent's tab: through the hooks ${appName} sees what the agent is doing.`,
         asksShort: `Answer Codex about ${appName}'s hooks`,

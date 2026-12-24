@@ -97,6 +97,10 @@ impl Link {
     }
 }
 
+/// Sorts after the core's `state`, as `~/project` does after `~/.local/state`: Antigravity before
+/// 1.5.32 took the first folder by name for the agent's commands (ADE-644).
+pub const PROJECTS: &str = "z-projects";
+
 /// The core of a scratch home. It stops with this value.
 pub struct Core {
     child: Child,
@@ -118,10 +122,10 @@ impl Core {
             ..PlatformConfig::default()
         })
         .unwrap();
-        for dir in ["home", "xdg", "bin", "config", "projects"] {
+        for dir in ["home", "xdg", "bin", "config", PROJECTS] {
             platform.paths.ensure_private_dir(&root.join(dir)).unwrap();
         }
-        let projects = json!(root.join("projects"));
+        let projects = json!(root.join(PROJECTS));
         let config = format!("config_version = 1\nprojects_root = {projects}\n");
         fs::write(root.join("config/config.toml"), config).unwrap();
         let (home, bin) = (root.join("home"), root.join("bin"));
@@ -175,7 +179,7 @@ impl Core {
 
     /// A Git project of the person's with one commit. Returns its id.
     pub fn project(&mut self, name: &str) -> Value {
-        let path = self.root.join("projects").join(name);
+        let path = self.root.join(PROJECTS).join(name);
         fs::create_dir(&path).unwrap();
         let who = [
             "-c",

@@ -1766,6 +1766,9 @@ export const ru: typeof en = {
           `${appName} не видит, чем занят агент: ${client} работает без хуков ${appName}. Проверьте настройки ${client} и перезапустите агента.`,
         tooOld: (client: string) =>
           `${appName} не видит, чем занят агент: версия ${client} слишком старая или не определена. Обновите ${client} и перезапустите агента.`,
+        /** The refusal of a resume: the update alone does not help that session. */
+        tooOldToResume: (client: string) =>
+          `Сессия не продолжена: версия ${client} слишком старая или не определена. Обновите ${client} и начните новую сессию.`,
         beforeStart: `При запуске Codex спросит о хуках ${appName}: подтвердите доверие, и ${appName} будет видеть, чем занят агент и когда он ждёт вас.`,
         asks: `Агент ждёт вашего ответа: Codex спрашивает, доверять ли хукам ${appName}. Ответьте во вкладке агента: через хуки ${appName} видит, чем занят агент.`,
         asksShort: `Ответить Codex о хуках ${appName}`,
