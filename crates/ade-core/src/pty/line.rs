@@ -73,7 +73,6 @@ impl Line {
                 // Escape closes the question. Claude Code before 2.1.335 reports nothing then,
                 // and the next key begins a line.
                 _ if self.question && !self.text => self.question = !matches!(key, Key::Escape),
-                _ if self.dialog && !self.text => {}
                 Key::Digit | Key::Enter | Key::Escape if answers => self.requests -= 1,
                 Key::Text | Key::Digit => self.text = true,
                 Key::Enter => self.sent |= std::mem::take(&mut self.text),
@@ -145,7 +144,6 @@ impl Line {
                 self.question &= state.is_none_or(|state| state != "idle");
             }
             // Antigravity asks for no permission to ask.
-            Some("PreToolUse") if own_dialogs && question => self.question = true,
             Some("PermissionRequest") if question => self.question = true,
             Some("PermissionRequest") => self.requests += 1,
             // A cut report does not say whose tool ended.

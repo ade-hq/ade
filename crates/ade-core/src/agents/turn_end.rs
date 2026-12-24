@@ -207,7 +207,7 @@ impl Turn {
 
     /// When the client itself reported the end of its turn, and not only its display.
     pub(crate) fn reported_end(&self) -> Option<i64> {
-        self.end.as_ref().filter(|end| !end.shown).map(|end| end.at)
+        self.end.as_ref().map(|end| end.at)
     }
 
     fn end_as(&mut self, at: i64, outcome: TurnOutcome, code: Option<&str>) {
