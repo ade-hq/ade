@@ -1,3 +1,4 @@
+// Probe: runs this file on the branch of ADE-461 for its pictures.
 // ADE-280: shots of the terminal's rendering for the side-by-side comparison
 // with a native terminal (the same sample in foot, captured once on the CI
 // runner while ADE-280 was open). The demo terminal draws
