@@ -126,14 +126,38 @@ function branchChanges() {
   }
 }
 
+const requestLimit = 10_000;
+
 function gh(endpoint) {
   return JSON.parse(
     execFileSync("gh", ["api", endpoint], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 10_000,
+      timeout: requestLimit,
     }),
   );
+}
+
+// One request that got no answer once started every job of main again. Such a
+// request, or one answered with a 5xx, is asked again up to twice, as long as
+// the repeat ends before the deadline. A 4xx is an answer.
+const repeatPause = 2;
+function ghWithRepeats(endpoint, deadline) {
+  for (let repeats = 0; ; repeats++) {
+    try {
+      return gh(endpoint);
+    } catch (error) {
+      const repeatEnds = Date.now() + repeatPause * 1000 + requestLimit;
+      if (
+        repeats === 2 ||
+        repeatEnds > deadline ||
+        /\bHTTP 4\d\d\b/.test(error.stderr)
+      )
+        throw error;
+      console.error(`Asking GitHub again: ${error.message}`);
+      execFileSync("sleep", [String(repeatPause)]);
+    }
+  }
 }
 
 export function isFullPush(run, repository, sha, currentRunId) {
@@ -162,14 +186,17 @@ function greenElsewhere() {
     GITHUB_SHA: sha,
     GITHUB_RUN_ID: currentRunId,
   } = process.env;
+  const deadline = Date.now() + 60_000;
   try {
-    const { workflow_runs: runs } = gh(
+    const { workflow_runs: runs } = ghWithRepeats(
       `repos/${repository}/actions/workflows/gate.yml/runs?head_sha=${sha}&event=push&status=success&per_page=100`,
+      deadline,
     );
     for (const run of runs) {
       if (!isFullPush(run, repository, sha, currentRunId)) continue;
-      const { jobs } = gh(
+      const { jobs } = ghWithRepeats(
         `repos/${repository}/actions/runs/${run.id}/jobs?per_page=100`,
+        deadline,
       );
       if (passedGate(jobs)) return String(run.id);
     }
