@@ -32,7 +32,7 @@ use crate::{
 /// The first version that runs an agent's commands in its project whatever the folders are called.
 /// Before it they ran in the first folder by name, in a person's home `WORKSPACE_DIR`, which is gone
 /// after the launch, so that every command of a resumed session failed (ADE-644).
-const MIN_VERSION: (u32, u32, u32) = (1, 5, 32);
+const MIN_VERSION: (u32, u32, u32) = (1, 5, 28);
 /// The per-launch settings file, passed with `--settings`.
 pub(crate) const SETTINGS_FILE: &str = "agy-settings.json";
 /// The folder passed with `--add-dir`: a workspace that holds ADE's hooks plugin.

@@ -12,7 +12,7 @@ name: ADE quick
 on:
   # Every branch but main and full/**, no tags.
   push:
-    branches: ["**", "!main", "!full/**"]
+    branches: ["**", "!main", "!full/**", "!real/**"]
 
 permissions:
   contents: read

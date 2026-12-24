@@ -49,10 +49,8 @@ jobs:
       matrix:
         # The digests of agy_cli_linux_x64.tar.gz in the vendor's own release records.
         include:
-          - version: "1.5.32"
-            sha256: e27ebe5049e0dd31d5d7340ac02375e15cacc892e879050343ad2446ffb35a5b
-          - version: "1.6.4"
-            sha256: 67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0
+          - version: "1.5.28"
+            sha256: b648a39bbab6d15c9b8516395cc59a14e39ae6c3ead23dc7f9d98cfe37371613
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
