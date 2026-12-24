@@ -19,7 +19,10 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -48,7 +51,36 @@ struct StandIn {
     given: Mutex<u64>,
     /// The requests since the last look, of every account.
     seen: Mutex<Vec<String>>,
+    /// The accounts that are not treated well.
+    manners: Mutex<HashMap<String, Manner>>,
+    /// How often each account's sign-in was renewed. Only the last renewal can be renewed again:
+    /// "A refresh token works once, because the exchange replaces it", says the vendor.
+    renewals: Mutex<HashMap<String, u64>>,
+    /// Whether every connection is dropped, as without a network.
+    gone: AtomicBool,
     reset: chrono::DateTime<Utc>,
+}
+
+/// How the stand-in treats one account.
+#[derive(Clone, Copy)]
+struct Manner {
+    /// The refusal that the question for the limits gets.
+    refuses: Option<&'static str>,
+    /// How long the answer to that question takes.
+    limits_wait: Duration,
+    /// How long a renewed sign-in is on its way. The old one is used up from the start.
+    renewal_waits: Duration,
+}
+
+const WELL: Manner = Manner {
+    refuses: None,
+    limits_wait: Duration::ZERO,
+    renewal_waits: Duration::ZERO,
+};
+
+/// The word that renews a sign-in after that many renewals.
+fn renewal(word: &str, number: u64) -> String {
+    format!("{word}~{number}")
 }
 
 struct Request {
@@ -65,6 +97,9 @@ fn stand_in() -> &'static StandIn {
         asked: Mutex::default(),
         given: Mutex::default(),
         seen: Mutex::default(),
+        manners: Mutex::default(),
+        renewals: Mutex::default(),
+        gone: AtomicBool::new(false),
         reset: Utc::now() + TimeDelta::hours(3),
     });
     STARTED.get_or_init(|| {
@@ -85,6 +120,9 @@ fn stand_in() -> &'static StandIn {
         let listener = TcpListener::bind("127.0.0.1:443").unwrap();
         thread::spawn(move || {
             for stream in listener.incoming() {
+                if stand_in.gone.load(Ordering::SeqCst) {
+                    continue;
+                }
                 let config = config.clone();
                 thread::spawn(move || {
                     // A client that goes away in between is no failure of the case.
@@ -125,10 +163,22 @@ fn read_request(stream: &mut impl BufRead) -> std::io::Result<Request> {
         GzDecoder::new(&body[..]).read_to_end(&mut whole)?;
         body = whole;
     }
+    // A question for a renewal can come as a form.
+    let body = serde_json::from_slice(&body).unwrap_or_else(|_| {
+        let text = String::from_utf8_lossy(&body);
+        let fields = text.split('&').filter_map(|field| field.split_once('='));
+        fields
+            .map(|(name, value)| (name.to_owned(), json!(value.replace("%7E", "~"))))
+            .collect()
+    });
+    if let Some(shown) = body["refresh_token"].as_str() {
+        account = shown.to_owned();
+    }
+    let word = account.split('~').next().unwrap_or_default().to_owned();
     Ok(Request {
         line: line.trim_end().to_owned(),
-        account,
-        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+        account: word,
+        body,
     })
 }
 
@@ -159,6 +209,58 @@ impl StandIn {
         asked.get(account).map(Value::to_string)
     }
 
+    fn treat(&self, account: &str, manner: Manner) {
+        let mut manners = self.manners.lock().unwrap();
+        manners.insert(account.to_owned(), manner);
+    }
+
+    fn manner(&self, account: &str) -> Manner {
+        let manners = self.manners.lock().unwrap();
+        manners.get(account).copied().unwrap_or(WELL)
+    }
+
+    /// Gives a new sign-in for the last one, and for no older one.
+    fn renews(&self, request: &Request) -> String {
+        let shown = request.body["refresh_token"].as_str().unwrap_or_default();
+        let mut renewals = self.renewals.lock().unwrap();
+        let number = renewals.entry(request.account.clone()).or_default();
+        if shown != renewal(&request.account, *number) {
+            println!("stand-in: {shown} is used up, {number} renewals before it");
+            let body =
+                r#"{"error":"invalid_grant","error_description":"Refresh token is used up"}"#;
+            return answer("400 Bad Request", &[], "application/json", body);
+        }
+        *number += 1;
+        let word = renewal(&request.account, *number);
+        let body = json!({"token_type": "Bearer", "access_token": word, "refresh_token": word,
+            "expires_in": 28_800,
+            "scope": "user:inference user:profile user:sessions:claude_code",
+            "account": {"uuid": "00000000-0000-4000-8000-000000000001",
+                "email_address": "owner@example.invalid"},
+            "organization": {"uuid": "00000000-0000-4000-8000-000000000002",
+                "name": "Stand-in"}});
+        answer("200 OK", &[], "application/json", &body.to_string())
+    }
+
+    /// Whether the sign-in in `home` is the one that the service still takes.
+    fn holds(&self, home: &Path, word: &str) -> String {
+        let renewals = self.renewals.lock().unwrap();
+        let number = renewals.get(word).copied().unwrap_or_default();
+        let saved = fs::read(home.join(".credentials.json")).unwrap_or_default();
+        let saved: Value = serde_json::from_slice(&saved).unwrap_or(Value::Null);
+        let held = &saved["claudeAiOauth"]["refreshToken"];
+        let left = fs::read_dir(home).unwrap().map(|entry| {
+            let name = entry.unwrap().file_name();
+            name.to_string_lossy().into_owned()
+        });
+        let locks: Vec<_> = left.filter(|name| name.contains("lock")).collect();
+        let whole = *held == renewal(word, number);
+        format!(
+            "{}, renewed {number} times, saved {held}, locks left {locks:?}",
+            if whole { "WHOLE" } else { "LOST" }
+        )
+    }
+
     /// The requests since the last call.
     fn seen(&self) -> Vec<String> {
         std::mem::take(&mut *self.seen.lock().unwrap())
@@ -183,6 +285,12 @@ impl StandIn {
             request.account,
             answer.lines().next().unwrap_or_default()
         );
+        let manner = self.manner(&request.account);
+        if request.line.contains("/oauth/token") {
+            thread::sleep(manner.renewal_waits);
+        } else if request.line.contains("/api/oauth/usage") {
+            thread::sleep(manner.limits_wait);
+        }
         let tls = stream.get_mut();
         tls.write_all(answer.as_bytes())?;
         tls.conn.send_close_notify();
@@ -195,7 +303,12 @@ impl StandIn {
         let path = path.split('?').next().unwrap_or_default();
         self.seen.lock().unwrap().push(path.to_owned());
         match path {
+            path if path.ends_with("/oauth/token") => self.renews(request),
             "/api/oauth/usage" => {
+                if let Some(status) = self.manner(&request.account).refuses {
+                    let body = r#"{"type":"error","error":{"type":"api_error","message":"No."}}"#;
+                    return answer(status, &[], "application/json", body);
+                }
                 let number = {
                     let mut given = self.given.lock().unwrap();
                     *given += 1;
@@ -206,10 +319,20 @@ impl StandIn {
                     json!({"utilization": used,
                         "resets_at": reset.to_rfc3339_opts(SecondsFormat::Secs, true)})
                 };
+                let used = if limited { 100 } else { number };
+                // The same as rows, which `/usage` gives on as they are.
+                let row = |kind: &str, group: &str, used: u64, days: i64| {
+                    let window = window(used, days);
+                    json!({"kind": kind, "group": group, "percent": used,
+                        "resets_at": window["resets_at"], "scope": null,
+                        "severity": "normal", "is_active": days == 0})
+                };
                 let body = json!({
-                    "five_hour": window(if limited { 100 } else { number }, 0),
+                    "five_hour": window(used, 0),
                     "seven_day": window(20, 5), "seven_day_oauth_apps": null,
                     "seven_day_opus": null, "seven_day_sonnet": null,
+                    "limits": [row("session", "session", used, 0),
+                        row("weekly_all", "weekly", 20, 5)],
                     "extra_usage": {"is_enabled": false, "monthly_limit": null,
                         "used_credits": null, "utilization": null},
                 });
@@ -320,12 +443,13 @@ impl StandIn {
     }
 }
 
-/// A made-up sign-in with `word`, and the account that a real one writes beside it.
-fn sign_in(home: &Path, word: &str) {
+/// A made-up sign-in with `word` that lasts so much longer, and the account that a real one writes
+/// beside it.
+fn sign_in(home: &Path, word: &str, lasts: TimeDelta) {
     let organization = "00000000-0000-4000-8000-000000000002";
-    let expires = (Utc::now() + TimeDelta::days(1)).timestamp_millis();
+    let expires = (Utc::now() + lasts).timestamp_millis();
     let sign_in = json!({"organizationUuid": organization, "claudeAiOauth": {
-        "accessToken": word, "refreshToken": word, "expiresAt": expires,
+        "accessToken": word, "refreshToken": renewal(word, 0), "expiresAt": expires,
         "scopes": ["user:inference", "user:profile", "user:sessions:claude_code"],
         "subscriptionType": "max", "rateLimitTier": "default_claude_max_5x"}});
     // The questions of a first start, answered beforehand.
@@ -346,8 +470,6 @@ fn sign_in(home: &Path, word: &str) {
 const KEPT: &str = "cachedUsageUtilization";
 /// The switch that the core sets for its probe.
 const SWITCH: &str = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
-/// No switch at all.
-const OPEN: [&str; 0] = [];
 /// The vendor's switches for the parts of it that a probe has to keep off.
 const SINGLE: [&str; 4] = [
     "DISABLE_AUTOUPDATER",
@@ -392,33 +514,52 @@ fn age(home: &Path, by: TimeDelta) -> usize {
     times
 }
 
+/// What a look runs. The core runs all three for one reading, the sign-in first.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Status,
+    Control,
+    Command,
+}
+
 /// One look at the client's limits, with the words and the environment of the core
-/// (`accounts/claude_usage.rs`) but for the `switches`. `command` asks by `/usage`, the core's
-/// second way.
-fn look(core: &Core, trial: &str, home: &Path, switches: &[&str], command: bool) {
+/// (`accounts/claude_usage.rs`) but for the `switches`. After `cut` the client is stopped as the
+/// core stops it: asked to end, and killed 2 s later.
+fn look(root: &Path, trial: &str, home: &Path, switches: &[&str], way: Way, cut: Duration) {
     let service = stand_in();
-    let folder = core.root.join("empty");
-    let log = core.root.join(format!("{trial}.log"));
+    let folder = root.join("empty");
+    let log = root.join(format!("{trial}.log"));
     fs::create_dir_all(&folder).unwrap();
     let mut client = Command::new("timeout");
     client
-        .arg("20")
-        .arg(core.root.join("bin/claude"))
-        .arg("--debug-file")
-        .arg(&log)
-        .args(["--safe-mode", "--setting-sources", "", "--settings"])
-        .args([r#"{"disableAllHooks":true}"#, "--strict-mcp-config"])
-        .args(["--tools", "", "--print", "--output-format", "stream-json"])
-        .args(["--verbose", "--no-session-persistence"])
-        .args(if command {
-            &["/usage"][..]
-        } else {
-            &["--input-format", "stream-json"][..]
-        })
+        .args(["--signal=TERM", "--kill-after=2"])
+        .arg(cut.as_secs().to_string())
+        .arg(root.join("bin/claude"));
+    if matches!(way, Way::Status) {
+        client.args(["--safe-mode", "auth", "status"]);
+    } else {
+        client
+            .arg("--debug-file")
+            .arg(&log)
+            .args(["--safe-mode", "--setting-sources", "", "--settings"])
+            .args([r#"{"disableAllHooks":true}"#, "--strict-mcp-config"])
+            .args(["--tools", "", "--print", "--output-format", "stream-json"])
+            .args(["--verbose", "--no-session-persistence"]);
+    }
+    match way {
+        Way::Status => {}
+        Way::Control => {
+            client.args(["--input-format", "stream-json"]);
+        }
+        Way::Command => {
+            client.arg("/usage");
+        }
+    }
+    client
         .current_dir(&folder)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap())
-        .env("HOME", core.root.join("home"))
+        .env("HOME", root.join("home"))
         .env("LANG", "C.UTF-8")
         .env("CI", "1")
         .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")
@@ -430,10 +571,10 @@ fn look(core: &Core, trial: &str, home: &Path, switches: &[&str], command: bool)
         .stderr(Stdio::piped());
     let before = state(home)[KEPT].clone();
     service.seen();
-    let since = Utc::now();
+    let since = Instant::now();
     let mut child = client.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
-    if !command {
+    if matches!(way, Way::Control) {
         let request = json!({"type": "control_request", "request_id": "ade-usage",
             "request": {"subtype": "get_usage", "skip_behaviors": true}});
         // A client that ends before it reads has said why in its log.
@@ -455,106 +596,171 @@ fn look(core: &Core, trial: &str, home: &Path, switches: &[&str], command: bool)
         }
     });
     let seen = service.seen();
-    println!("RESULT {trial}: {}, at {since:?}", output.status);
-    println!("  switches   {switches:?}");
-    println!("  the client {}", report["rate_limits"]);
-    println!("  its costs  {}", report["session"]);
-    println!(
-        "  server     limits asked {}, a turn {}, all {seen:?}",
+    // In one piece, since two looks can run at once.
+    let mut told = format!(
+        "RESULT {trial}: {way:?}, {} after {:?}, now {}\n",
+        output.status,
+        since.elapsed(),
+        Utc::now().timestamp_millis(),
+    );
+    if matches!(way, Way::Status) {
+        let said = said.split_whitespace().collect::<String>();
+        told += &format!("  the client {said}\n");
+    } else {
+        told += &format!("  the client {}\n", report["rate_limits"]);
+    }
+    told += &format!(
+        "  server     limits asked {}, renewed {}, a turn {}, all {seen:?}\n",
         seen.iter().any(|path| path == "/api/oauth/usage"),
+        seen.iter().any(|path| path.ends_with("/oauth/token")),
         seen.iter().any(|path| path == "/v1/messages"),
     );
-    println!("  kept then  {before}");
-    println!("  kept now   {}", state(home)[KEPT]);
+    told += &format!("  kept then  {before}\n");
+    told += &format!("  kept now   {}\n", state(home)[KEPT]);
     let log = fs::read_to_string(log).unwrap_or_default();
     let telling = log.lines().filter(|line| {
         let line = line.to_lowercase();
-        ["utiliz", "usage", "essential", "[error]"]
+        ["utiliz", "usage", "oauth", "token", "lock", "[error]"]
             .iter()
             .any(|word| line.contains(word))
     });
-    for line in telling.take(20) {
-        println!(
-            "  log        {}",
-            line.chars().take(300).collect::<String>()
-        );
+    for line in telling.take(24) {
+        let line = line.chars().take(300).collect::<String>();
+        told += &format!("  log        {line}\n");
     }
-    if !output.status.success() {
-        println!("  said       {}", String::from_utf8_lossy(&output.stderr));
-    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    told += &format!("  said       {}", error.trim());
+    println!("{told}");
 }
 
-/// A home whose client has kept an answer of the server, which a look without the switch leaves
-/// there, made older `by` that much.
-fn kept(core: &Core, trial: &str, by: TimeDelta) -> PathBuf {
-    let home = core.root.join(trial);
-    sign_in(&home, trial);
-    look(core, &format!("{trial}-first"), &home, &[], false);
-    println!("AGED {trial}: {} times by {by}", age(&home, by));
-    home
-}
-
-/// ADE-721: what the client says of its limits, and where it has it from.
-fn trials(core: &mut Core) {
-    let (none, minutes) = (TimeDelta::zero(), TimeDelta::seconds(90));
-    let (hours, days) = (TimeDelta::hours(2), TimeDelta::days(3));
-    for (trial, by, switches) in [
-        ("switch-fresh", none, &[SWITCH][..]),
-        ("switch-90s", minutes, &[SWITCH][..]),
-        ("switch-45m", TimeDelta::minutes(45), &[SWITCH][..]),
-        ("switch-2h", hours, &[SWITCH][..]),
-        ("switch-3d", days, &[SWITCH][..]),
-        ("open-fresh", none, &OPEN[..]),
-        ("open-90s", minutes, &OPEN[..]),
-        ("open-2h", hours, &OPEN[..]),
-        ("single-fresh", none, &SINGLE[..]),
-        ("single-90s", minutes, &SINGLE[..]),
-        ("single-3d", days, &SINGLE[..]),
+/// ADE-721: what becomes of a sign-in that has run out, as in an account that nobody has worked
+/// with for a day, when the client is asked for its limits.
+fn run_out(core: &mut Core) {
+    let service = stand_in();
+    let root = core.root.clone();
+    let after = |seconds| Manner {
+        renewal_waits: Duration::from_secs(seconds),
+        ..WELL
+    };
+    let slow_limits = Manner {
+        limits_wait: Duration::from_secs(8),
+        ..WELL
+    };
+    let gone_by = TimeDelta::days(-1);
+    for (trial, way, switches, manner, cut) in [
+        ("expired", Way::Control, &SINGLE[..], WELL, 20),
+        ("expired-switch", Way::Control, &[SWITCH][..], WELL, 20),
+        ("expired-status", Way::Status, &SINGLE[..], WELL, 20),
+        // Slow, and nobody cuts the client off.
+        ("patient", Way::Control, &SINGLE[..], after(12), 40),
+        ("patient-status", Way::Status, &SINGLE[..], after(12), 40),
+        // The answer comes between the request to end and the kill.
+        ("grace", Way::Control, &SINGLE[..], after(4), 3),
+        ("grace-status", Way::Status, &SINGLE[..], after(4), 3),
+        // The answer comes when the client is gone.
+        ("cut", Way::Control, &SINGLE[..], after(8), 3),
+        ("cut-switch", Way::Control, &[SWITCH][..], after(8), 3),
+        ("cut-status", Way::Status, &SINGLE[..], after(8), 3),
+        // Renewed at once, and cut off while it waits for the limits.
+        ("cut-limits", Way::Control, &SINGLE[..], slow_limits, 3),
     ] {
-        let home = kept(core, trial, by);
-        look(core, trial, &home, switches, false);
+        let home = root.join(trial);
+        sign_in(&home, trial, gone_by);
+        service.treat(trial, manner);
+        let cut = Duration::from_secs(cut);
+        look(&root, trial, &home, switches, way, cut);
+        println!("SIGN-IN {trial}: {}", service.holds(&home, trial));
+        service.treat(trial, WELL);
+        let next = format!("{trial}-next");
+        let cut = Duration::from_secs(20);
+        look(&root, &next, &home, &SINGLE, Way::Control, cut);
+        println!("SIGN-IN {next}: {}", service.holds(&home, trial));
     }
-    // Nothing kept, as in an account that nobody has worked with.
-    let mut ways = vec![
-        ("none-switch".to_owned(), vec![SWITCH]),
-        ("none-open".to_owned(), vec![]),
-        ("none-single".to_owned(), SINGLE.to_vec()),
-    ];
-    ways.extend(SINGLE.map(|name| (format!("none-{name}"), vec![name])));
-    for (trial, switches) in &ways {
-        let home = core.root.join(trial);
-        sign_in(&home, trial);
-        look(core, trial, &home, switches, false);
-    }
-    let home = core.root.join("none-command");
-    sign_in(&home, "none-command");
-    look(core, "none-command", &home, &SINGLE, true);
 
-    // The core's own reading, and the time it writes beside it.
-    for (word, by) in [
-        ("core-none", None),
-        ("core-fresh", Some(none)),
-        ("core-2h", Some(hours)),
-        ("core-3d", Some(days)),
+    // Two at once in one home.
+    let home = root.join("both");
+    sign_in(&home, "both", gone_by);
+    service.treat("both", after(3));
+    thread::scope(|scope| {
+        for (trial, way) in [("both-status", Way::Status), ("both-control", Way::Control)] {
+            let (root, home) = (&root, &home);
+            let cut = Duration::from_secs(20);
+            scope.spawn(move || look(root, trial, home, &SINGLE, way, cut));
+        }
+    });
+    println!("SIGN-IN both: {}", service.holds(&home, "both"));
+
+    // The core itself, which gives a whole reading 15 s, and half of what is left to its question.
+    for (word, seconds) in [
+        ("core-expired", 0),
+        ("core-expired-9s", 9),
+        ("core-expired-20s", 20),
     ] {
         let (id, home) = create(core, word);
-        if let Some(by) = by {
-            look(core, &format!("{word}-first"), &home, &[], false);
-            println!("AGED {word}: {} times by {by}", age(&home, by));
-        }
-        // Far enough apart to tell the time of the answer from the time of the look.
-        thread::sleep(Duration::from_secs(3));
         checked(core, &id);
-        let kept = state(&home)[KEPT].clone();
-        stand_in().seen();
+        sign_in(&home, word, gone_by);
+        service.treat(word, after(seconds));
+        service.seen();
+        let since = Instant::now();
         let read = core.read("account.read_limits", json!({"account_id": id}));
-        println!("CORE {word}: read by {:?}", Utc::now());
+        println!("CORE {word}: after {:?}", since.elapsed());
         println!("  the core   {}", read["reading"]);
-        println!("  server     {:?}", stand_in().seen());
-        println!("  kept then  {kept}");
-        println!("  kept now   {}", state(&home)[KEPT]);
+        println!("  server     {:?}", service.seen());
+        println!("SIGN-IN {word}: {}", service.holds(&home, word));
+        service.treat(word, WELL);
+        let args = json!({"account_id": id});
+        let account = core.read("account.check_sign_in", args)["account"].clone();
+        println!("  after it   {}", account["sign_in"]);
+        println!("SIGN-IN {word}-next: {}", service.holds(&home, word));
     }
-    println!("TRIALS OVER");
+}
+
+/// ADE-721: what the client says when the server does not give the limits.
+fn refused(root: &Path) {
+    let service = stand_in();
+    let refuses = |status| Manner {
+        refuses: Some(status),
+        ..WELL
+    };
+    let (busy, broken) = ("429 Too Many Requests", "500 Internal Server Error");
+    let silent = Manner {
+        limits_wait: Duration::from_secs(12),
+        ..WELL
+    };
+    let day = TimeDelta::days(1);
+    let (hours, minutes) = (Some(TimeDelta::hours(2)), Some(TimeDelta::minutes(45)));
+    // The core's own time for its question, when the sign-in was checked at once.
+    let cut = Duration::from_secs(7);
+    let (asked, usage) = (Way::Control, Way::Command);
+    for (trial, way, manner, by) in [
+        ("busy-none", asked, Some(refuses(busy)), None),
+        ("busy-45m", asked, Some(refuses(busy)), minutes),
+        ("busy-2h", asked, Some(refuses(busy)), hours),
+        ("broken-45m", asked, Some(refuses(broken)), minutes),
+        ("broken-2h", asked, Some(refuses(broken)), hours),
+        ("silent-45m", asked, Some(silent), minutes),
+        ("gone-45m", asked, None, minutes),
+        ("gone-2h", asked, None, hours),
+        ("usage-well", usage, Some(WELL), hours),
+        ("usage-busy-45m", usage, Some(refuses(busy)), minutes),
+    ] {
+        let home = root.join(trial);
+        sign_in(&home, trial, day);
+        if let Some(by) = by {
+            // A look that the server answers leaves the answer in the home.
+            let first = format!("{trial}-first");
+            look(root, &first, &home, &SINGLE, Way::Control, cut);
+            println!("AGED {trial}: {} times by {by}", age(&home, by));
+        }
+        service.treat(trial, manner.unwrap_or(WELL));
+        service.gone.store(manner.is_none(), Ordering::SeqCst);
+        look(root, trial, &home, &SINGLE, way, cut);
+        service.gone.store(false, Ordering::SeqCst);
+        service.treat(trial, WELL);
+        // Does it ask again at once, now that the server answers?
+        let next = format!("{trial}-next");
+        look(root, &next, &home, &SINGLE, Way::Control, cut);
+    }
 }
 
 /// An account that the core made and that signs in with `word`: its id and its home.
@@ -563,7 +769,7 @@ fn create(core: &mut Core, word: &str) -> (Value, PathBuf) {
         "overage": "none"});
     let account = core.write("account.create", args)["account"].clone();
     let home = PathBuf::from(account["home"]["path"].as_str().unwrap());
-    sign_in(&home, word);
+    sign_in(&home, word, TimeDelta::days(1));
     (account["id"].clone(), home)
 }
 
@@ -578,7 +784,8 @@ fn checked(core: &mut Core, id: &Value) {
 /// client's kept answer, so the client gets one first.
 fn account(core: &mut Core, word: &str) -> Value {
     let (id, home) = create(core, word);
-    look(core, word, &home, &[], false);
+    let cut = Duration::from_secs(20);
+    look(&core.root, word, &home, &SINGLE, Way::Control, cut);
     checked(core, &id);
     let read = core.read("account.read_limits", json!({"account_id": id}));
     if read["reading"]["verdict"] != "room" {
@@ -594,10 +801,15 @@ fn a_worker_at_its_limit_goes_on_with_the_second_account() {
     let vendor = std::env::var("ADE_CLAUDE").expect("ADE_CLAUDE is set by claude-real.yml");
     let service = stand_in();
     let mut core = Core::start("claude", Path::new(&vendor));
-    trials(&mut core);
+    run_out(&mut core);
+    refused(&core.root);
+    println!("TRIALS OVER");
     let first = account(&mut core, "worker-first");
     let second = account(&mut core, "worker-second");
     let project = core.project("one");
+    let args = json!({"project_id": project, "mode": "team"});
+    let changed = core.read("project.set_agent_mode", args);
+    assert_eq!(changed["project"]["agent_mode"], "team", "{changed}");
     let allowed = [&first, &second].map(|id| json!({"account_id": id, "spend_cap": null}));
     let args = json!({"project_id": project, "auto_move": true, "allowed": allowed});
     core.read("account.project.set", args);

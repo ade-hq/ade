@@ -104,8 +104,8 @@ jobs:
           echo "CASES=$cases" >> "$GITHUB_ENV"
 
       # Claude Code reads the system's own store, and ADE's reading of the limits passes the client
-      # no variable that could name a certificate. The authority may sign for this one name only,
-      # and its key is gone before anything uses it.
+      # no variable that could name a certificate. The authority may sign for two names only,
+      # the service and the host that renews a sign-in, and its key is gone before anything uses it.
       - name: Make the stand-in's certificate for this run
         timeout-minutes: 1
         run: |
@@ -123,12 +123,12 @@ jobs:
           basicConstraints = critical, CA:TRUE, pathlen:0
           keyUsage = critical, keyCertSign
           subjectKeyIdentifier = hash
-          nameConstraints = critical, permitted;DNS:api.anthropic.com
+          nameConstraints = critical, permitted;DNS:api.anthropic.com, permitted;DNS:platform.claude.com
           [server]
           basicConstraints = critical, CA:FALSE
           keyUsage = critical, digitalSignature
           extendedKeyUsage = serverAuth
-          subjectAltName = DNS:api.anthropic.com
+          subjectAltName = DNS:api.anthropic.com, DNS:platform.claude.com
           EOC
           curve=(-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -config request.cnf)
           openssl req -x509 "${curve[@]}" -days 2 -keyout authority.key -out authority.crt
