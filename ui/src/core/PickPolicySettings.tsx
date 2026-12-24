@@ -232,12 +232,28 @@ function PickError(props: { error: unknown }) {
   );
 }
 
-/** Columns before a place, with the browser's tab stops. */
-function columns(line: string) {
-  return [...line].reduce(
-    (count, char) => count + (char === "\t" ? 8 - (count % 8) : 1),
-    0,
-  );
+/**
+ * The width of texts in the field's font, in widths of a zero (`ch`). A tab takes more than one, and
+ * an accent written as a character of its own takes none.
+ */
+function textWidths(field: HTMLTextAreaElement, texts: string[]) {
+  const ruler = document.createElement("span");
+  Object.assign(ruler.style, {
+    position: "absolute",
+    visibility: "hidden",
+    whiteSpace: "pre",
+    font: getComputedStyle(field).font,
+  });
+  document.body.append(ruler);
+  const width = (text: string) => {
+    ruler.textContent = text;
+    return ruler.getBoundingClientRect().width;
+  };
+  // Browsers round the width of one character.
+  const zero = width("0".repeat(1000)) / 1000;
+  const widths = texts.map((text) => width(text) / zero);
+  ruler.remove();
+  return widths;
 }
 
 function PolicyDocument(props: {
@@ -252,22 +268,39 @@ function PolicyDocument(props: {
 }) {
   let field: HTMLTextAreaElement | undefined;
   let revealed: DocumentPlace | undefined;
+  const [measured, setMeasured] = createSignal<{
+    place: DocumentPlace;
+    column: number;
+    length: number;
+  }>();
   const mark = () => {
-    const place = props.place;
-    if (!place) return;
-    const start = props.value.lastIndexOf("\n", place.offset - 1) + 1;
+    const found = measured();
+    if (!found || found.place !== props.place) return;
     return {
-      "--place-line": String(place.line - 1),
-      "--place-column": String(columns(props.value.slice(start, place.offset))),
-      "--place-length": String(place.length),
+      "--place-line": String(found.place.line - 1),
+      "--place-column": String(found.column),
+      "--place-length": String(found.length),
     };
   };
-  createEffect(
-    () => (props.visible ? props.place : undefined),
-    (place) => {
-      if (!field || !place || place === revealed) return;
-      revealed = place;
-      field.setSelectionRange(place.offset, place.offset + place.length);
+  async function reveal(field: HTMLTextAreaElement, place: DocumentPlace) {
+    const { offset, length } = place;
+    field.setSelectionRange(offset, offset + length);
+    const { scrollLeft, scrollTop } = field;
+    // The browser loads the font for the first text in it. Until then the characters have the
+    // width of another font, and over a long line the place is thousands of pixels away.
+    await document.fonts.load(getComputedStyle(field).font).catch(() => []);
+    await document.fonts.ready;
+    if (props.place !== place) return;
+    const start = props.value.lastIndexOf("\n", offset - 1) + 1;
+    const [column = 0, end = 0] = textWidths(field, [
+      props.value.slice(start, offset),
+      props.value.slice(start, offset + length),
+    ]);
+    setMeasured({ place, column, length: end - column || 1 });
+    onSettled(() => {
+      // The person has moved the text meanwhile.
+      if (field.scrollLeft !== scrollLeft || field.scrollTop !== scrollTop)
+        return;
       const [left = 0, top = 0] = getComputedStyle(field)
         .backgroundPosition.split(" ")
         .map(Number.parseFloat);
@@ -275,6 +308,14 @@ function PolicyDocument(props: {
         left - field.clientWidth / 2,
         top - field.clientHeight / 2,
       );
+    });
+  }
+  createEffect(
+    () => (props.visible ? props.place : undefined),
+    (place) => {
+      if (!field || !place || place === revealed) return;
+      revealed = place;
+      void reveal(field, place);
     },
   );
   return (
@@ -289,7 +330,7 @@ function PolicyDocument(props: {
         spellcheck={false}
         autocomplete="off"
         translate="no"
-        data-place={props.place ? "" : undefined}
+        data-place={mark() ? "" : undefined}
         style={mark()}
         value={props.value}
         readonly={props.readonly}

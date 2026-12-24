@@ -2053,8 +2053,15 @@ const markInSight = (field: Locator) =>
     const [left = 0, top = 0] = getComputedStyle(element)
       .backgroundPosition.split(" ")
       .map(Number.parseFloat);
+    const [width = 0, height = 0] = getComputedStyle(element)
+      .backgroundSize.split(" ")
+      .map(Number.parseFloat);
     const { scrollLeft, scrollTop, clientWidth, clientHeight } = element;
+    const { scrollWidth, scrollHeight } = element;
     return {
+      // From the mark to the end of the text, which the browser has laid out itself.
+      characters: Math.round((scrollWidth - left) / width),
+      lines: Math.round((scrollHeight - top) / height),
       selected: element.value.slice(
         element.selectionStart,
         element.selectionEnd,
@@ -2097,6 +2104,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(notice.locator("mark")).toHaveText(",");
     const document = editor.getByRole("textbox", { name: text.document });
     await expect(document).toHaveValue(damagedLines);
+    await expect(document).toHaveAttribute("data-place");
     await expect
       .poll(() => markInSight(document))
       .toMatchObject({ selected: ",", inSight: true });
@@ -2212,32 +2220,89 @@ for (const width of [390, 1440]) {
   });
 }
 
-test("a file in one long line is scrolled to its error", async ({ page }) => {
+/** A comma too many before the last bracket of a file that is one long line. */
+function longLine(note = "") {
   const rules = Object.fromEntries(
     Array.from({ length: 40 }, (_, index) => [
       `01a254bc-f780-7001-8001-5eed000001${String(index).padStart(2, "0")}`,
       { reserve_pct: 5 },
     ]),
   );
-  const line = JSON.stringify({ version: 2, account_rules: rules });
+  const line = JSON.stringify({ version: 2, note, account_rules: rules });
+  return `${line.slice(0, -1)},}`;
+}
+const damagedText = (text: string) => ({
+  path: policyPath,
+  pointer: "",
+  reason: "malformed_json",
+  text,
+});
+
+for (const [name, note] of [
+  ["one long line", ""],
+  ["a long line with accents of their own", "e\u0301".repeat(200)],
+] as const) {
+  test(`a file in ${name} is scrolled to its error`, async ({ page }) => {
+    const line = longLine(note);
+    const editor = await open(page, "en", "invalid", {
+      policy: defaultPolicy,
+      damaged: damagedText(line),
+    });
+    const document = editor.getByRole("textbox", { name: labels.en.document });
+    await expect(document).toHaveAttribute("data-place");
+    await expect
+      .poll(() => markInSight(document))
+      .toMatchObject({
+        selected: ",",
+        scrolled: true,
+        inSight: true,
+        characters: 2,
+      });
+    // The page does not take the focus for it.
+    await expect(document).not.toBeFocused();
+    await expect(
+      editor.getByText(`Line 1, character ${String(line.length - 1)}:`),
+    ).toBeVisible();
+  });
+}
+
+test("a whole file of many lines is scrolled to its error", async ({
+  page,
+}) => {
+  const whole = JSON.stringify(defaultPolicy, null, 2);
   const editor = await open(page, "en", "invalid", {
     policy: defaultPolicy,
-    damaged: {
-      path: policyPath,
-      pointer: "",
-      reason: "malformed_json",
-      text: `${line.slice(0, -1)},}`,
-    },
+    damaged: damagedText(whole.replace(/\n}$/, ",\n}")),
   });
   const document = editor.getByRole("textbox", { name: labels.en.document });
+  await expect(document).toHaveAttribute("data-place");
   await expect
     .poll(() => markInSight(document))
-    .toEqual({ selected: ",", scrolled: true, inSight: true });
-  // The page does not take the focus for it.
-  await expect(document).not.toBeFocused();
-  await expect(
-    editor.getByText(`Line 1, character ${String(line.length)}:`),
-  ).toBeVisible();
+    .toMatchObject({ selected: ",", inSight: true, lines: 2 });
+});
+
+/** Event: the font comes late over a slow connection, and the person already reads the text. */
+test("a damaged file stays where the person has moved it", async ({ page }) => {
+  await page.addInitScript(() => {
+    const { fonts } = window.document;
+    const load = fonts.load.bind(fonts);
+    const held = new Promise<void>((release) =>
+      Object.assign(window, { releaseFont: release }),
+    );
+    fonts.load = (font, text) => held.then(() => load(font, text));
+  });
+  const editor = await open(page, "en", "invalid", {
+    policy: defaultPolicy,
+    damaged: damagedText(longLine()),
+  });
+  const document = editor.getByRole("textbox", { name: labels.en.document });
+  await document.evaluate((field) => (field.scrollLeft = 300));
+  await expect(document).not.toHaveAttribute("data-place");
+  await page.evaluate(() => {
+    (Reflect.get(window, "releaseFont") as () => void)();
+  });
+  await expect(document).toHaveAttribute("data-place");
+  await expect(document).toHaveJSProperty("scrollLeft", 300);
 });
 
 test("a damaged file that is no text leaves adehq's rules", async ({
