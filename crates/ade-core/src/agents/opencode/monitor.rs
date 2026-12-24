@@ -186,6 +186,13 @@ impl Snapshot {
         self.question = question;
     }
 
+    /// This request is over, and its question goes with it, before the next look.
+    fn settle(&mut self, id: &str) {
+        self.settled.insert(id.to_owned());
+        let question = self.question.clone();
+        self.asks(question);
+    }
+
     /// The question while the tab waits with it.
     fn open_question(&self) -> Option<&Question> {
         self.question
@@ -657,9 +664,7 @@ async fn send_answers(
             let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
             snapshot.answering.remove(&reply.id);
             if settled {
-                snapshot.settled.insert(reply.id);
-                let question = snapshot.question.clone();
-                snapshot.asks(question);
+                snapshot.settle(&reply.id);
             }
         }
         if settled {
@@ -827,7 +832,7 @@ fn receive_event(
     let mut look = agent_asks(event);
     if let Some(id) = settles(event) {
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
-        snapshot.settled.insert(id.to_owned());
+        snapshot.settle(id);
         look = true;
     }
     // A form names its session inside.
@@ -1728,8 +1733,9 @@ mod tests {
             );
             let active = json!({"ses_fixture": {}});
             let server = tokio::spawn(serve(listener, cwd.clone(), active, permissions, forms));
-            let snapshot = Mutex::new(Snapshot::default());
-            reconcile(&endpoint, "ses_fixture", &snapshot, 1000).await;
+            let monitor = Monitor::alone();
+            let snapshot = &monitor.snapshot;
+            reconcile(&endpoint, "ses_fixture", snapshot, 1000).await;
             {
                 let snapshot = snapshot.lock().unwrap();
                 assert_eq!(
@@ -1737,16 +1743,21 @@ mod tests {
                     Some(AdapterState::WaitingApproval),
                     "{kind}"
                 );
-                let id = snapshot.open_question().map(|open| open.id.as_str());
-                assert_eq!(id, asked["id"].as_str(), "{kind}");
-                assert!(snapshot.asks_anew, "{kind}");
             }
+            let id = asked["id"].as_str().unwrap();
+            assert_eq!(monitor.question().unwrap().id, id, "{kind}");
+            assert!(monitor.asks_anew(), "{kind}");
             let event = json!({"type": kind, "created": 2000, "data": data});
-            let looks = receive_event(&endpoint, "ses_fixture", &snapshot, 1000, &event);
+            let looks = receive_event(&endpoint, "ses_fixture", snapshot, 1000, &event);
             assert!(looks, "{kind}");
+            // A press before that look finds nothing to answer.
+            assert!(monitor.question().is_none(), "{kind}");
+            assert!(monitor.asks_anew(), "{kind}");
+            let press = monitor.answer(id, "once").err();
+            assert_eq!(press, Some(NotSent::Gone), "{kind}");
             // The list has it for more than one look.
             for _ in 0..2 {
-                reconcile(&endpoint, "ses_fixture", &snapshot, 1000).await;
+                reconcile(&endpoint, "ses_fixture", snapshot, 1000).await;
                 let snapshot = snapshot.lock().unwrap();
                 assert_eq!(snapshot.state, Some(AdapterState::Running), "{kind}");
                 assert!(snapshot.unanswered.is_none(), "{kind}");
