@@ -180,7 +180,7 @@ jobs:
           cd crates/ade-core
           # A case that is not built or not marked any more must not pass for one that ran.
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 4 ]] || { echo "::error title=Wrong cases::$found cases found, 4 belong here"; exit 1; }
+          [[ $found == 6 ]] || { echo "::error title=Wrong cases::$found cases found, 6 belong here"; exit 1; }
           "$CASES" --ignored --nocapture --test-threads=1
           EOS
           runtime="/run/user/$(id -u)"

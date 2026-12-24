@@ -236,6 +236,8 @@ pub fn script() -> String {
     printf '%s\n' '{named}'
     exit 0
   fi
+  # The time has whole seconds here, and must not be before the question.
+  sleep 1
   given="$(date +%s)000"
   rest=$(sed '1s/^{{//' "$file" 2>/dev/null)
   case $rest in ''|'}}') rest='}}' ;; *) rest=",$rest" ;; esac

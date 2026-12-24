@@ -531,7 +531,7 @@ impl Service {
                 );
                 match run {
                     Run::Ended(output, _) => output,
-                    Run::GoesOn => return None,
+                    Run::Held(..) | Run::GoesOn => return None,
                 }
             }
         };
