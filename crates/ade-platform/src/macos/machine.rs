@@ -597,8 +597,8 @@ mod tests {
         // The kernel refreshes the load average every few seconds, so it can change during the read.
         let load_before = load_average_hundredths();
         let second = source.read(&root).unwrap();
-        let load_after = load_average_hundredths();
         let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
+        let load_after = load_average_hundredths();
 
         let memory: u64 = sysctl("hw.memsize").trim().parse().unwrap();
         assert_eq!(second.ram_total_bytes, memory);
