@@ -10,6 +10,8 @@ A manual run can spoil one check (`break`: `window`, `core`, `welcome`, `termina
 
 The Intel build is packaged and inspected, and no job starts it. The check does not cover the first launch of a downloaded copy, which macOS may block as described below, or start at login.
 
+The icons come from two drawings in `app/src-tauri/icons`: `icon.svg`, and `icon-small.svg` with a thicker line for sizes up to 48. After changing one, run `node app/src-tauri/icons/make.mjs` to make every icon file again, those of the browser tab and the phone's home screen included.
+
 | Mac           | Archive                |
 | ------------- | ---------------------- |
 | Apple Silicon | `ADE-macos-arm64.zip`  |

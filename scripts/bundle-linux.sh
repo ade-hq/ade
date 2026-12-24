@@ -82,6 +82,9 @@ if command -v rpm >/dev/null; then
     echo "The RPM package is named $package_name, not ade" >&2
     exit 1
   fi
+  # An icon for every size that tauri.conf.json names.
+  [[ $(rpm -qpl "$rpm" | grep -c '/apps/ade-desktop\.png$') == $(grep -c '"icons/[0-9x]*\.png"' app/src-tauri/tauri.conf.json) ]] ||
+    { echo "The RPM lacks an icon size that tauri.conf.json names" >&2; exit 1; }
   if ! rpm -qpl "$rpm" | grep -qx '/usr/bin/ade-core'; then
     echo "The RPM does not hold the core at /usr/bin/ade-core" >&2
     exit 1
