@@ -1,10 +1,11 @@
 name: ADE quick
 
-# A probe branch only, never merged (ADE-637): a real Antigravity CLI in empty homes, without an
-# account, without a secret and, while it runs, without a network.
+# A probe branch only, never merged (ADE-644): in which folder a real Antigravity CLI runs the
+# agent's commands, by version. No account, no secret and, while it runs, no network. The archives
+# come from the vendor's addresses and go into no artifact and no cache.
 on:
   push:
-    branches: ["DXVSI/probe-ade-637-agy"]
+    branches: ["DXVSI/probe-ade-644-agy"]
 
 permissions:
   contents: read
@@ -15,42 +16,35 @@ concurrency:
 
 jobs:
   antigravity:
-    name: Antigravity ${{ matrix.version }}
+    name: Antigravity ${{ matrix.name }}
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 20
     strategy:
       fail-fast: false
-      # The archive's address and its SHA-512, both from the vendor's release manifest.
       matrix:
         include:
-          - version: 1.5.28
-            build: 1.5.28-5974023193100288
-            sha512: 011437903a2f6ecd91e7ad84730a8601429ae143efdbd3ffe1878147674bd5d083a692d6af5324dd85bb81806d7e78deacf0b97b2cb24e5a75711699597ebc11
-          - version: 1.6.4
-            build: 1.6.4-4620199824064512
-            sha512: ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272
+          - name: 1.6.3
+            versions: 1.6.3
+          - name: 1.6.2 to 1.5.29 and the two known
+            versions: 1.6.2 1.6.1 1.6.0 1.5.32 1.5.31 1.5.30 1.5.29 1.6.4 1.5.28
+    env:
+      WANTED: ${{ matrix.versions }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Fetch the client and the terminal library
-        timeout-minutes: 4
-        env:
-          BUILD: ${{ matrix.build }}
-          SHA512: ${{ matrix.sha512 }}
+      - name: Fetch the clients, check their hashes, and fetch the terminal library
+        timeout-minutes: 6
         run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 2 --max-time 150 -o agy.tar.gz \
-            "https://storage.googleapis.com/antigravity-public/antigravity-cli/$BUILD/linux-x64/cli_linux_x64.tar.gz"
-          echo "$SHA512  agy.tar.gz" | sha512sum -c -
-          mkdir agy
-          tar -xzf agy.tar.gz -C agy --no-same-owner antigravity
-          python3 -m venv venv
-          venv/bin/pip install -q pyte==0.8.2
+          read -ra versions <<< "$WANTED"
+          scripts/probe/agy_fetch.sh "$RUNNER_TEMP" "${versions[@]}"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q pyte==0.8.2
       - name: Run the cases without a network
-        timeout-minutes: 11
+        timeout-minutes: 13
         run: |
+          read -ra versions <<< "$WANTED"
           sudo unshare --net -- bash -c 'ip link set lo up && user=$1 && shift && exec runuser -u "$user" -- "$@"' - \
             "$(id -un)" env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 \
-            "$GITHUB_WORKSPACE/scripts/probe/agy_cases.sh" "$RUNNER_TEMP"
+            "$GITHUB_WORKSPACE/scripts/probe/agy_cases.sh" "$RUNNER_TEMP" "${versions[@]}"

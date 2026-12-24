@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Case 4 of agy_rights.py five times, three at a time, each with its own home and its own stand-in.
+# Cases 7 and 8 of agy_rights.py for each named version, three at a time, each in its own home.
 # Called in a network namespace that holds only the loopback.
 set -euo pipefail
-scratch=$1
+scratch=$1; shift
 probe=$(dirname "$(readlink -f "$0")")/agy_rights.py
-agy=$scratch/agy/antigravity
 mkdir "$scratch/out" "$scratch/version-home"
-echo "version: $(HOME=$scratch/version-home AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 30 "$agy" --version)"
+for version in "$@"; do
+  said=$(HOME=$scratch/version-home AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 30 "$scratch/agy/$version/antigravity" --version)
+  [[ $said == "$version" ]] || { echo "SETUP: $version says $said"; exit 1; }
+done
 # shellcheck disable=SC2016 # the inner shell expands these
-seq 1 5 | xargs -P 3 -I{} sh -c \
-  'timeout 240 "$1/venv/bin/python" -u "$2" "$3" "$1" 4 {} > "$1/out/{}.txt" 2>&1 || true' - "$scratch" "$probe" "$agy"
-echo "version: $(HOME=$scratch/version-home AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 30 "$agy" --version)"
-grep -h '^RESULT' "$scratch"/out/*.txt || true
-for number in $(seq 1 5); do cat "$scratch/out/$number.txt"; done
-[[ $(grep -lx 'RAN TO ITS END' "$scratch"/out/*.txt | wc -l) == 5 ]]
+printf '%s\n' "$@" | sed 's/.*/& 7\n& 8/' | xargs -P 3 -L 1 sh -c \
+  'timeout 200 "$0/venv/bin/python" -u "$1" "$0/agy/$2/antigravity" "$0" "$3" > "$0/out/$2-$3.txt" 2>&1 || true' "$scratch" "$probe"
+for version in "$@"; do grep -h '^COMMAND' "$scratch/out/$version"-*.txt || echo "no command: $version"; done
+for file in "$scratch"/out/*.txt; do echo "##### ${file##*/}"; cat "$file"; done
+[[ $(grep -lx 'RAN TO ITS END' "$scratch"/out/*.txt | wc -l) == $((2 * $#)) ]]

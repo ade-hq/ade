@@ -203,7 +203,7 @@ class Tab:
                 break
         return None
 
-    def message(self, kind, path):
+    def message(self, kind, path, approve=False):
         """One message, and what became of the tool that the stand-in asked for."""
         since, before, answered, sent = len(self.events()), len(calls), len(returned), time.time()
         self.send(f"{kind} {path}")
@@ -220,8 +220,10 @@ class Tab:
         if pending:
             self.pump(0.8)
             print("  the question:", " / ".join(" ".join(line.split()) for line in self.text().splitlines()[-9:])[:600])
-            self.send("\x1b")
-            self.pump(3)
+            self.send("\r" if approve else "\x1b")
+            end = time.monotonic() + (20 if approve else 3)
+            while time.monotonic() < end and not (approve and any(row["event"] == "Stop" for row in self.events(since))):
+                self.pump(0.4)
         tool = None
         for row in self.events(since):
             if row["event"] == "PreToolUse":
@@ -316,6 +318,36 @@ def run(home, phase, full=False, session=None, named={}):
         tab.close()
 
 
+def folder(full):
+    """Where the agent's commands run: two in the first launch, two in the resumed one (ADE-644)."""
+    home, session = Home(ASK), None
+    how = "full access" if full else "each question approved"
+    for phase in ("start", "resume"):
+        print(f"\n--- {phase}", flush=True)
+        tab = Tab(home, full, session, {})
+        try:
+            state = tab.ready()
+            if state is None:
+                print(f"SETUP: the client did not become ready; the screen:\n{tab.text()}")
+                return
+            for kind in ("RUN", "TELL"):
+                since = len(tab.events())
+                seen = tab.message(kind, f"{home.work}/{phase}-{kind.lower()}", approve=True)
+                done = [row["payload"] for row in tab.events(since) if row["event"] == "PostToolUse"]
+                place = done[-1].get("cwd") if done else None
+                result = " ".join((done[-1].get("result") or "").split()) if done else "no result"
+                line = f"{how} | {phase} | {kind} | asked {seen['asked']} | file {seen['file']} | folder {place} | {result}"
+                print(f"COMMAND {state.get('version')} | " + line.replace(str(home.root), "<case>")[:420], flush=True)
+            ids = {row["payload"].get("conversationId") for row in tab.events() if row["event"] == "PreInvocation"}
+            if len(ids) != 1 or (session and ids != {session}):
+                print("SETUP: not the one saved conversation:", len(ids))
+                return
+            session = ids.pop()
+        finally:
+            tab.close()
+    print("RAN TO ITS END")
+
+
 def case(own, first, then, later=None, new=False):
     home = Home(own)
     session = run(home, "start", **first)
@@ -342,6 +374,8 @@ CASES = [
     ("nothing at the start, full access at the resume", lambda: case(ASK, {}, {"full": True})),
     ("the person's own settings were open and now ask", lambda: case(OPEN, {}, {}, later=ASK)),
     ("full access at the start, the resume names the person's own values", lambda: case(ASK, {"full": True}, {"named": ASK})),
+    ("the folder of the commands, each question approved", lambda: folder(False)),
+    ("the folder of the commands, full access", lambda: folder(True)),
 ]
 print(f"\n================ {NUMBER}. {CASES[NUMBER - 1][0]}", flush=True)
 try:
