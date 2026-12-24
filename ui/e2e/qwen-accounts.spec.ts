@@ -336,14 +336,25 @@ function coreBridge(setup: Setup) {
                 break;
               case "account.generator.get":
                 reply(frame.id, {
-                  evidence: ["QWEN.md holds the Rulesync fence line"],
+                  evidence: [
+                    "Rulesync: /fixture/person/projects/shared-agent-settings/clients/rulesync-for-every-machine",
+                    "QWEN.md holds the Rulesync fence line",
+                  ],
+                  signs: [
+                    {
+                      kind: "source",
+                      folder:
+                        "/fixture/person/projects/shared-agent-settings/clients/rulesync-for-every-machine",
+                    },
+                    { kind: "fence", file: "QWEN.md" },
+                  ],
                   sources: [rulesync],
                   layer: {
                     base: `${rulesync}/rulesync.jsonc`,
                     folder: rulesync,
                     destination,
                     content,
-                    blockers: [],
+                    blockers: ["local_file", "version"],
                   },
                   layer_on: layerOn,
                 });
@@ -663,7 +674,9 @@ for (const width of [390, 1440]) {
       path: info.outputPath(`generator-layer-${width}.png`),
       animations: "disabled",
     });
-    await dialog.getByRole("button", { name: "Добавить слой adehq" }).click();
+    await dialog
+      .getByRole("button", { name: "Подготовить слой и показать настройку" })
+      .click();
     await expect(
       dialog.getByRole("button", { name: "Отключить слой" }),
     ).toBeVisible();
