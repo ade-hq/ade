@@ -4562,6 +4562,10 @@
         },
         "blocked": {
           "type": "boolean"
+        },
+        "chosen": {
+          "description": "Present and true only in a new review after source_changed, on a target that the owner had handed over.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -4849,10 +4853,10 @@
       "additionalProperties": false
     },
     "AccountProjectionReason": {
-      "description": "client_running and foreign_write explain waiting and paused; the others are the reasons of projection_failed (homes.md 1.1, 1.7, 1.8).",
+      "description": "client_running and foreign_write explain waiting and paused; the others are the reasons of projection_failed (homes.md 1.1, 1.7, 1.8). source_changed: the owner's Rulesync source is not the one they reviewed for a handover, of which nothing is written yet; account.generator.preview takes the account again (homes.md 1.5).",
       "enum": [
         "client_running", "foreign_write", "link", "not_approved", "plan_version", "unsupported_source", "unexpected_output", "literal_secret",
-        "guard", "rulesync", "source", "io"
+        "guard", "rulesync", "source", "source_changed", "io"
       ]
     },
     "AccountProjectionPause": {
