@@ -6,7 +6,9 @@ import { guardLocalTests } from "../scripts/local-test-guard.mjs";
 guardLocalTests("playwright");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const port = 47200;
+// Below 32768: Linux gives the ports from there on to outgoing connections, and one of those can
+// hold the preview's. The core's LAN tests take theirs from 20000 on.
+const port = 14720;
 
 export default defineConfig({
   testDir: "./e2e",
