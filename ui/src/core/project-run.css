@@ -105,6 +105,11 @@
   }
 }
 
+/* Whatever opened it: the mouse or the focus may still be on the button. */
+.run-tooltip[data-hidden] {
+  visibility: hidden;
+}
+
 .notice-region.run-notice {
   justify-content: flex-end;
 }

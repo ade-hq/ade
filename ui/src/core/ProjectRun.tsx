@@ -313,6 +313,13 @@ export function ProjectRunButton(props: {
   // A refusal opens the hint, which lies over the page: a press elsewhere or
   // Escape puts it away, and pointing at the button shows it again.
   const [putAway, setPutAway] = createSignal<unknown>(null);
+  // Escape hides it under a mouse or a focus that stays on the button too,
+  // until either comes back or another refusal arrives.
+  const [escaped, setEscaped] = createSignal<unknown>(null);
+  const refusalHidden = () => {
+    const error = props.run.action.error();
+    return Boolean(error) && error === escaped();
+  };
   const refusalOpen = () => {
     const error = props.run.action.error();
     return Boolean(error) && error !== putAway();
@@ -337,7 +344,10 @@ export function ProjectRunButton(props: {
   onSettled(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Tab") setPointerFocus(false);
-      else if (event.key === "Escape") closeHint();
+      else if (event.key === "Escape") {
+        closeHint();
+        setEscaped(() => props.run.action.error());
+      }
     };
     const onPointerDown = (event: PointerEvent) => {
       if (
@@ -494,6 +504,8 @@ export function ProjectRunButton(props: {
           }
           ref={(element) => (runButton = element)}
           onPointerDown={() => setPointerFocus(true)}
+          onPointerEnter={() => setEscaped(null)}
+          onFocus={() => setEscaped(null)}
           onClick={() => press()}
         >
           <Show when={!live()}>
@@ -573,6 +585,7 @@ export function ProjectRunButton(props: {
         class="run-tooltip"
         data-unbound={unbound() ? "" : undefined}
         data-open={(unbound() && hint()) || refusalOpen() ? "true" : "false"}
+        data-hidden={refusalHidden() ? "" : undefined}
         ref={(element) => (hintPanel = element)}
       >
         <span id={hintId} role={showAskAgent() ? undefined : "tooltip"}>
