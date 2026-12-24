@@ -38,18 +38,31 @@ fn fixture() -> Value {
 
 /// `None`: the server fails.
 fn answer(server: &Value, request: &str) -> Option<Value> {
-    let (route, query) = request.split_once('?').unwrap_or((request, ""));
-    let route: Vec<_> = route.trim_start_matches("/api/").split('/').collect();
+    let url = reqwest::Url::parse(&format!("http://opencode{request}")).unwrap();
+    let route: Vec<_> = url.path().trim_start_matches("/api/").split('/').collect();
     let data = match route[..] {
         ["session"] => {
-            assert!(
-                query.starts_with("directory=")
-                    && query.ends_with("&parentID=null&archived=false&order=desc&limit=100"),
-                "{query}"
-            );
+            let query: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+            for (name, value) in [
+                ("parentID", "null"),
+                ("archived", "false"),
+                ("order", "desc"),
+            ] {
+                assert_eq!(query[name], value);
+            }
+            let text = query.get("search").cloned().unwrap_or_default();
             let sessions = server["sessions"].as_object().unwrap().values();
-            let roots = sessions.filter(|session| session["parentID"].is_null());
-            Value::Array(roots.cloned().collect())
+            let mut found: Vec<_> = sessions
+                .filter(|session| {
+                    session["parentID"].is_null()
+                        && session["location"]["directory"] == query["directory"]
+                        && session["title"].as_str().unwrap().contains(&text)
+                })
+                .cloned()
+                .collect();
+            found.sort_by_key(|session| -session["time"]["updated"].as_i64().unwrap());
+            found.truncate(query["limit"].parse().unwrap());
+            Value::Array(found)
         }
         ["session", "active"] => server["active"].clone(),
         ["permission", "request"] => json!([]),
@@ -243,6 +256,19 @@ impl Tab {
         assert_eq!(self.shown(), (SECOND, "standin/other"));
     }
 
+    /// The folder has a hundred more sessions, all newer than the others.
+    fn has_newer(&self, name: impl Fn(usize) -> String) {
+        let mut server = self.server.lock().unwrap();
+        for n in 0..100 {
+            let id = format!("ses_newer{n}");
+            let mut session = server["sessions"][FIRST].clone();
+            session["id"] = json!(id);
+            session["title"] = json!(name(n));
+            session["time"]["updated"] = json!(9000 + n);
+            server["sessions"][&id] = session;
+        }
+    }
+
     fn shown(&self) -> (&str, &str) {
         (
             self.role.binding.session.id.as_deref().unwrap(),
@@ -405,6 +431,37 @@ async fn the_tab_comes_back_with_the_person() {
         titled(&tab.monitor, Some(title));
         tab.look().await;
         assert_eq!(tab.shown().0, SECOND, "{title}");
+    }
+}
+
+/// Event: a hundred sessions of the folder are newer than the one the person goes back to.
+#[tokio::test]
+async fn a_title_finds_its_session_behind_a_hundred_newer_ones() {
+    let mut tab = Tab::open().await;
+    tab.begin_second().await;
+    tab.has_newer(|n| format!("Something else {n}"));
+    titled(&tab.monitor, Some(FIRST_TITLE));
+    tab.look().await;
+    assert_eq!(tab.shown().0, FIRST);
+}
+
+/// Event: a newer session has the name of the old one that the person goes back to.
+#[tokio::test]
+async fn a_title_that_two_sessions_can_have_leaves_the_tab_where_it_is() {
+    let fixture = fixture();
+    let name = fixture["sessions"][FIRST]["title"].as_str().unwrap();
+    // The other names do not have the text of the title in them, and then they do: OpenCode gives
+    // no more than a hundred, and the old session is not among those.
+    for others in ["Something else", "Rename the settings page and move its"] {
+        let mut tab = Tab::open().await;
+        tab.begin_second().await;
+        tab.has_newer(|n| match n {
+            99 => name.into(),
+            _ => format!("{others} {n}"),
+        });
+        titled(&tab.monitor, Some(FIRST_TITLE));
+        tab.look().await;
+        assert_eq!(tab.shown().0, SECOND, "{others}");
     }
 }
 

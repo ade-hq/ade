@@ -810,7 +810,7 @@ The account's sign-in tab (accounts.md 1.8) gets the same `OPENCODE_CONFIG_CONTE
 | `session.created` without `parentID`, `session.forked` | the person begins a session or a fork |
 | `session.inbox.enqueued` with an item of type `user` | they write in one |
 | `session.viewed` | they see an answer for the first time. OpenCode sends it for no session whose answer was seen before |
-| the terminal's title, `OC \| <name>` | they go back to an old session to read it, which sends no event. ADE looks the name up among the 100 newest sessions of the folder. It says nothing when two have that name, when the session has none yet, or when the person switched the titles off; the tab then follows at their next message |
+| the terminal's title, `OC \| <name>` | they go back to an old session to read it, which sends no event. ADE has OpenCode search the sessions of the folder for the name. It says nothing when two have that name, when 100 or more names have the text of the title in them, when the session has no name yet, or when the person switched the titles off; the tab then follows at their next message |
 
 Before the tab moves, ADE asks the server for the session: a subagent's, an archived one and one of another folder move nothing. Neither does one that another role or tab has: the client lists the sessions of the whole folder, and two agents never go on with one conversation. When OpenCode fails to answer, nothing is decided: ADE asks again at its next look, unless the person has gone on to another session by then.
 

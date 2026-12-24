@@ -41,6 +41,8 @@ const MAX_LIST: usize = 16 * 1024 * 1024;
 const MAX_READY: u64 = 4096;
 /// Subagents that start subagents.
 const MAX_DEPTH: usize = 16;
+/// Sessions whose names have the text of one title.
+const MAX_NAMED: usize = 100;
 /// How the client begins the terminal's title while it shows a session that has a name.
 pub(super) const SHOWN: &str = "OC | ";
 
@@ -737,18 +739,28 @@ impl Endpoint {
         Ok(None)
     }
 
-    /// The newest sessions of this folder that the client shows under this terminal title.
+    /// The sessions of this folder that the client shows under this terminal title. OpenCode finds
+    /// the text anywhere in a name. When it finds more names than it gives here, another session
+    /// can have this title too, so there is none to tell.
     pub(crate) async fn titled(&self, title: &str) -> io::Result<Vec<String>> {
         let directory = self.cwd.to_str().ok_or_else(unavailable)?;
+        // The client can have cut the name, also in the middle of a character.
+        let name = title.strip_prefix(SHOWN).unwrap_or(title);
+        let name = name.trim_end_matches(['…', char::REPLACEMENT_CHARACTER]);
+        let limit = MAX_NAMED.to_string();
         let query = [
             ("directory", directory),
             ("parentID", "null"),
             ("archived", "false"),
             ("order", "desc"),
-            ("limit", "100"),
+            ("limit", limit.as_str()),
+            ("search", name),
         ];
         let sessions = body(self.request_with_query(Method::GET, "/api/session", &query)).await?;
         let sessions = sessions["data"].as_array().ok_or_else(unavailable)?;
+        if sessions.len() >= MAX_NAMED {
+            return Ok(Vec::new());
+        }
         Ok(sessions
             .iter()
             .filter(|session| {
