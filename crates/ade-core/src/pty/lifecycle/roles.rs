@@ -2404,8 +2404,7 @@ impl Manager {
                 .as_ref()
                 .is_some_and(|receipt| is_person(&receipt.request.principal));
         // A move's rollback and a relaunch that stopped its agent go on with work that was running.
-        let unless_paused =
-            (!by_person && !rollback && !replaces_running).then(|| role.project_id.clone());
+        let unless_paused = (!rollback && !replaces_running).then(|| role.project_id.clone());
         let mut progress = progress("spawning");
         let prepared;
         let assignment_id;

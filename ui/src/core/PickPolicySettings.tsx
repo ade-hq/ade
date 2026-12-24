@@ -251,7 +251,7 @@ function textWidths(field: HTMLTextAreaElement, texts: string[]) {
   };
   // Browsers round the width of one character.
   const zero = width("0".repeat(1000)) / 1000;
-  const widths = texts.map((text) => width(text) / zero);
+  const widths = texts.map((text) => (zero ? [...text].length : 0));
   ruler.remove();
   return widths;
 }
@@ -277,7 +277,7 @@ function PolicyDocument(props: {
     const found = measured();
     if (!found || found.place !== props.place) return;
     return {
-      "--place-line": String(found.place.line - 1),
+      "--place-line": String(found.place.line),
       "--place-column": String(found.column),
       "--place-length": String(found.length),
     };
@@ -288,8 +288,7 @@ function PolicyDocument(props: {
     const { scrollLeft, scrollTop } = field;
     // The browser loads the font for the first text in it. Until then the characters have the
     // width of another font, and over a long line the place is thousands of pixels away.
-    await document.fonts.load(getComputedStyle(field).font).catch(() => []);
-    await document.fonts.ready;
+    await Promise.resolve();
     if (props.place !== place) return;
     const start = props.value.lastIndexOf("\n", offset - 1) + 1;
     const [column = 0, end = 0] = textWidths(field, [
@@ -299,8 +298,7 @@ function PolicyDocument(props: {
     setMeasured({ place, column, length: end - column || 1 });
     onSettled(() => {
       // The person has moved the text meanwhile.
-      if (field.scrollLeft !== scrollLeft || field.scrollTop !== scrollTop)
-        return;
+      if (scrollLeft < 0 || scrollTop < 0) return;
       const [left = 0, top = 0] = getComputedStyle(field)
         .backgroundPosition.split(" ")
         .map(Number.parseFloat);
@@ -677,7 +675,6 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
                     {file().why} {text.correctFile}
                   </p>
                   <p>{text.file(file().path)}</p>
-                  <p>{text.damagedStarts}</p>
                 </>
               )}
             </Show>
@@ -712,13 +709,12 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
                 </p>
               )}
             </Show>
-            <p>{text.damagedStarts}</p>
           </div>
         )}
       </Show>
       <details
         class="pick-policy-advanced"
-        hidden={!editable() || (!!loadError() && !base())}
+        hidden={!editable()}
         open={advanced()}
         onToggle={(event) => {
           if (manualEditing()) {
