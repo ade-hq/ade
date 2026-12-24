@@ -509,7 +509,8 @@ const words = {
     cpu: "Можно запустить на процессоре",
     noCpu: "Нужна видеокарта",
     cpuOnly: "Только на процессоре",
-    gpuWait: "Установить и запустить можно будет после проверки на видеокарте.",
+    gpuWait:
+      "Установить и запустить пока нельзя: разработчики adehq ещё не проверили этот движок на видеокарте.",
     ollama: "Ollama под управлением adehq",
     startOllama: "Запустить Ollama",
     installCpu: "Установить для процессора",
@@ -543,7 +544,8 @@ const words = {
     cpu: "Can run on the CPU",
     noCpu: "Needs a GPU",
     cpuOnly: "CPU only",
-    gpuWait: "You can install and run it once it is verified on a GPU.",
+    gpuWait:
+      "You cannot install or run it yet: the adehq developers have not checked this engine on a GPU.",
     ollama: "Ollama managed by adehq",
     startOllama: "Start Ollama",
     installCpu: "Install for the CPU",

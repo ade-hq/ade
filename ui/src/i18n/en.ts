@@ -4674,7 +4674,8 @@ export const en = {
       requested: (placement: string) => `Chosen: ${placement}`,
       effective: (placement: string) => `Now: ${placement}`,
       placement: (placement: string) => `Device: ${placement}`,
-      gpuWait: "You can install and run it once it is verified on a GPU.",
+      gpuWait:
+        "You cannot install or run it yet: the adehq developers have not checked this engine on a GPU.",
       modelLabel: "Model",
       install_accelerated: "Install",
       install_cpu: "Install for the CPU",
