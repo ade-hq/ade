@@ -269,6 +269,7 @@ pub(crate) mod tests {
                 location: HomeLocation::Elsewhere,
                 origin: HomeOrigin::Adopted,
                 state: HomeState::Ok,
+                changed: false,
             },
             is_default: true,
             sign_in: Default::default(),

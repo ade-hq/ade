@@ -457,7 +457,9 @@ pub(super) fn sandbox_account_preflight(
             .map_err(store_failure)?
             .ok_or_else(|| sandbox_error("The selected account is missing"))?;
         if record.account.client != client
-            || paths.file_id(record.canonical.as_path()).ok() != Some(record.file_id)
+            || !paths
+                .file_id(record.canonical.as_path())
+                .is_ok_and(|id| id.same_object(&record.file_id))
             || paths
                 .canonicalize(Path::new(&record.account.home.path))
                 .ok()

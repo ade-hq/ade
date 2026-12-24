@@ -2843,6 +2843,7 @@ export type Common_account_resolve_result = {
 
 export type Common_account_check_sign_in_args = {
   account_id: Common_Uuid7;
+  same_account?: boolean;
 };
 
 export type Common_account_check_sign_in_result = {
@@ -5296,6 +5297,7 @@ export type Common_UsageLimitsAccount = {
   kind: Common_AccountKind;
   is_default: boolean;
   sign_in: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
+  home?: "missing" | "not_a_directory" | "changed";
   place?: "allowed" | "bound" | "saved" | "used" | "other";
   reading: Common_UsageLimitsReading;
   qwen_console_why?: Common_UsageNoneWhy;
@@ -6764,6 +6766,7 @@ export type Common_AccountHome = {
   location: "client_default" | "ade" | "elsewhere";
   origin: "adopted" | "created";
   state: "ok" | "missing" | "not_a_directory";
+  changed?: boolean;
 };
 
 export type Common_AccountLimitGate = {
@@ -7913,6 +7916,7 @@ export type Common_TaskSameMaker = {
     vendor: Common_TaskVendor;
     reason:
       | "home_missing"
+      | "home_changed"
       | "own_home"
       | "signed_out"
       | "expired"

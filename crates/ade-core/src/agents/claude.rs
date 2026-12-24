@@ -85,7 +85,7 @@ impl ProfileDirectory {
     }
 
     pub(crate) fn same_directory(&self, other: &Self) -> bool {
-        self.canonical == other.canonical && self.file_id == other.file_id
+        self.canonical == other.canonical && self.file_id.same_object(&other.file_id)
     }
 
     pub(crate) fn matches(&self, path: &Path, directory: Option<&Self>) -> bool {
@@ -108,7 +108,9 @@ impl ProfileDirectory {
             && paths
                 .canonicalize(path)
                 .is_ok_and(|path| path == self.canonical)
-            && paths.file_id(path).is_ok_and(|id| id == self.file_id)
+            && paths
+                .file_id(path)
+                .is_ok_and(|id| id.same_object(&self.file_id))
     }
 }
 

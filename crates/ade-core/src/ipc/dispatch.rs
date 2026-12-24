@@ -1270,7 +1270,12 @@ impl Service {
             }
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {
-                object(self.check_sign_in(&call.args.account_id, Some(principal))?)
+                let id = &call.args.account_id;
+                object(if call.args.same_account == Some(true) {
+                    self.same_account(id, Some(principal))?
+                } else {
+                    self.check_sign_in(id, Some(principal))?
+                })
             }
             Request::AccountReadLimits(call) => {
                 let result = self.read_account_limits(&call.args.account_id)?;

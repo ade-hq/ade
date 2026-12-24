@@ -367,6 +367,7 @@ impl Service {
     /// journal is recovered; waiting work runs once its client has stopped, as after a
     /// generation's exit.
     pub(crate) fn projection_tick(&self) {
+        self.settle_homes();
         let queued = std::mem::take(
             &mut *self
                 .accounts
@@ -705,6 +706,7 @@ pub(super) mod fixture {
                             location: HomeLocation::Ade,
                             origin: HomeOrigin::Created,
                             state: HomeState::Ok,
+                            changed: false,
                         },
                         is_default: false,
                         sign_in: AccountSignIn::default(),

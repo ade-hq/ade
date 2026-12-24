@@ -517,7 +517,9 @@ impl AccountRecord {
     ) -> std::io::Result<Vec<PathBuf>> {
         let moved = || std::io::Error::other("The selected client home or shared storage changed");
         let home = self.canonical.as_path();
-        if paths.file_id(home).ok().as_ref() != Some(&self.file_id)
+        if !paths
+            .file_id(home)
+            .is_ok_and(|id| id.same_object(&self.file_id))
             || paths
                 .canonicalize(Path::new(&self.account.home.path))
                 .ok()

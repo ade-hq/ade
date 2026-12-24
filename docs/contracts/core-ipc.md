@@ -1971,7 +1971,7 @@ registration.
 
 | Error | Meaning |
 | --- | --- |
-| `profile_changed` | The directory's canonical path or file identity differs from the saved binding. |
+| `profile_changed` | The directory's canonical path or file identity differs from the saved binding, and the account has not been settled on it (accounts.md 1.3). A disk with another device number alone is no difference. |
 | `profile_missing` | The registered directory is absent. |
 | `profile_not_directory` | The registered path cannot resolve to a directory because a component or the target is not a directory. |
 | `profile_unreadable` | The core could not read the directory or verify its binding. |
