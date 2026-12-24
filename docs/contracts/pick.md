@@ -261,6 +261,8 @@ The refusal is `no_account`. Its `candidates` are the accounts weighed for the n
 its reasons, or one row with `no_account_in_plan` when the plan has no account of that client.
 `retry_at` is there when the time is known.
 
+A relaunch with a new session and its preview follow the same rules.
+
 ### A start on a chosen client
 
 A start that names a client and no model does not say whether somebody chose that client or the
@@ -282,14 +284,12 @@ Claude Code in the form, leaves the account to the plan, and the agent runs on C
   for the same start.
 
 The refusal is `no_account`, with `details.client`: the chosen client. Its message names the client,
-and its `candidates` name that client only. When no model was weighed there is one row, with `account_id`, `model` and `effort` null
-and one reason, which is also `details.reason`:
+and its `candidates` name that client only. When no model was weighed there is one row, with
+`account_id`, `model` and `effort` null and one reason, which is also `details.reason`:
 
 - `no_account_in_plan`: the plan has no account of the client.
 - `client_not_in_table`: neither the kind's table nor the fallback kind has a model of the client.
   A start that names a model or an account can run on it.
-
-A relaunch with a new session and its preview follow the same rules.
 
 ### An overloaded model
 
