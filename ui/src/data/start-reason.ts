@@ -31,14 +31,12 @@ export function neverSent(error: unknown): boolean {
 }
 
 /**
- * For what the page reads by itself: no connection to ask, or this side has
- * closed it. The last answer stands then, and the next connection asks again.
+ * For what the page reads by itself: no connection to ask, or it ended before
+ * the answer, whoever ended it. The last answer stands then, and the next
+ * connection asks again.
  */
 export function notConnected(error: unknown): boolean {
-  return (
-    error instanceof ClosedHere ||
-    (error instanceof CoreNotReady && error.state === "disconnected")
-  );
+  return cutShort(error) || neverSent(error);
 }
 
 /** Causes the desktop bridge names (app/src-tauri/src/start_cause.rs). */
