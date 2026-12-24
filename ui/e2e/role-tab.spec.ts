@@ -5658,7 +5658,7 @@ for (const language of ["ru", "en"] as const) {
   }
 }
 
-for (const limit of [50, 0])
+for (const limit of [50, 0, null])
   test(`probe 730 project limit ${limit}`, async ({ page }, info) => {
     const accounts: Common_Account[] = [
       subscription,
@@ -5679,7 +5679,7 @@ for (const limit of [50, 0])
         limit_ceiling_percent: undefined,
       },
     ];
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 390, height: 2000 });
     await addCoreBridge(page, coreBridge, {
       project,
       terminal,
@@ -5690,14 +5690,14 @@ for (const limit of [50, 0])
         project_id: projectId,
         auto_move: false,
         allowed: [],
-        limit_share_percent: limit,
+        limit_share_percent: limit ?? undefined,
       } satisfies Common_AccountProjectSettings,
       shares: accounts.map((account) => ({
         account_id: account.id,
         state:
           limit === 0
             ? ("at" as const)
-            : account.client === "qwen_code"
+            : limit === null || account.client === "qwen_code"
               ? ("none" as const)
               : ("under" as const),
         percent: limit === 0 || account.client === "qwen_code" ? null : 12,

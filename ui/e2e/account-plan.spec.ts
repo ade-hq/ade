@@ -1075,7 +1075,8 @@ for (const language of ["ru", "en"] as const) {
 for (const width of [390, 1024])
   test(`probe 730 plan editor ${width}`, async ({ page }, info) => {
     const text = catalogs.ru.accounts.plan;
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+    // Tall, so that no list of the page scrolls inside itself.
+    await page.setViewportSize({ width, height: width === 390 ? 2600 : 2200 });
     await open(page, "ru", projectSettings);
     const editor = page.locator(".account-plan");
     await editor.getByRole("button", { name: text.edit }).click();
@@ -1085,9 +1086,12 @@ for (const width of [390, 1024])
     });
     const row = (id: string) => editor.locator(`[data-account-id="${id}"]`);
     await row(next.id).getByRole("spinbutton", { name: text.weekly }).fill("0");
-    await row(overflow.id)
-      .getByRole("button", { name: text.remove, exact: true })
-      .click();
+    const taken = row(overflow.id);
+    if (width === 390)
+      await taken
+        .getByRole("button", { name: `${text.actions} · Qwen запасной` })
+        .click();
+    await taken.getByRole("button", { name: text.remove, exact: true }).click();
     await shot(editor, {
       path: info.outputPath(`ade-730-plan-editor-zero-removed-ru-${width}.png`),
     });

@@ -825,7 +825,8 @@ for (const ceiling of [undefined, 50])
   test(`probe 730 account form, ceiling ${ceiling ?? "none"}`, async ({
     page,
   }, info) => {
-    await page.setViewportSize({ width: 390, height: 844 });
+    // Tall, so that the whole form stands in one frame.
+    await page.setViewportSize({ width: 390, height: 2600 });
     await addCoreBridge(page, coreBridge, {
       project,
       accounts: accounts.map((account) =>
@@ -852,11 +853,10 @@ for (const ceiling of [undefined, 50])
     const qwen = section(page, screen, "Qwen Code");
     const name = ceiling ? "ceiling" : "none";
     await page.evaluate(() => document.fonts.ready);
-    await shot(row(qwen, "Qwen рабочий"), {
-      path: info.outputPath(`ade-730-account-card-${name}-ru-390.png`),
-    });
     await menu(qwen, "Qwen рабочий");
-    await qwen.getByRole("button", { name: "Изменить", exact: true }).click();
+    await qwen
+      .getByRole("button", { name: "Изменить: Qwen рабочий", exact: true })
+      .click();
     const form = page.locator("form.accounts-form");
     await expect(form).toBeVisible();
     await shot(form, {
