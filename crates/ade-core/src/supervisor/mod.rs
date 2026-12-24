@@ -1172,7 +1172,7 @@ async fn accept_local(
 ) -> Result<IpcConnection, PlatformError> {
     loop {
         match listener.accept().await {
-            Err(error) if accept_error_passes(&error) => {
+            Err(error) if accept_error_passes(&error) && false => {
                 if !std::mem::replace(failing, true) {
                     service.trace("endpoint.accept_waits");
                 }
@@ -1260,7 +1260,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                             Duration::from_millis(service.limits.hello_timeout_ms)));
                     }
                     Ok(_) | Err(PlatformError::PeerRejected { .. }) => {}
-                    Err(error) => break Err(StartError::endpoint(error)),
+                    Err(_) => {
+                        service.trace("endpoint.accept_waits");
+                        tokio::time::sleep(accept_pause).await;
+                    }
                 }
             }
             stream = accept_websocket(
