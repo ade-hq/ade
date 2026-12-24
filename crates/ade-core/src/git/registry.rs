@@ -329,7 +329,7 @@ pub(super) fn read_for_project(
         worktree,
         common_dir,
     } = &identity
-        && (!reverify || project.origin == crate::wire::projects::ProjectOrigin::Sandbox)
+        && (!reverify || !may_be_renumbered(context, project))
     {
         return Err(repository_mismatch(
             project,
@@ -375,6 +375,19 @@ pub(super) fn read_for_project(
     Ok(listed)
 }
 
+/// Whether a changed file id of the project may be stored at all. ADE deletes the demo project as a
+/// whole, so there it has to be the same folder on a renumbered disk, with ADE's marker inside.
+fn may_be_renumbered(context: &GitContext<'_>, project: &ProjectRecord) -> bool {
+    let paths = context.runner.platform.paths.as_ref();
+    project.origin != crate::wire::projects::ProjectOrigin::Sandbox
+        || crate::projects::sandbox::verify_registration(paths, project).is_ok()
+}
+
+/// Whether every linked worktree of Git's list is the one its row records. In a folder that is gone,
+/// or has lost its `.git` file, Git cannot say so, and its own record in the common directory
+/// answers instead: one task folder deleted by hand must not close the whole project. A path without
+/// a recorded directory was added since the last listing, or was gone when the project was added;
+/// if it is there, it only has to belong to this repository.
 fn linked_admins_match(
     context: &GitContext<'_>,
     project: &ProjectRecord,
@@ -384,20 +397,25 @@ fn linked_admins_match(
         .store()?
         .worktrees(&project.id)
         .map_err(store_error)?;
+    let worktrees = project.common_dir.as_path().join("worktrees");
     for item in listed.iter().skip(1) {
         let (Some(path), _) = listed_path(context, item)? else {
             return Ok(false);
         };
-        let Some(recorded) = rows
+        let recorded = rows
             .iter()
             .find(|row| row.canonical_path.as_ref() == Some(&path))
-            .and_then(|row| row.admin_dir.as_ref())
-        else {
-            return Ok(false);
+            .and_then(|row| Some((row, row.admin_dir.as_ref()?)));
+        let gone = super::cleanup::git_file_is_gone(path.as_path());
+        let current = || rev_path(context.runner, path.as_path(), "--git-dir").ok();
+        let matches = match recorded {
+            Some((row, recorded)) if gone => is_kept_at(project, row, recorded),
+            Some((_, recorded)) => current().as_ref() == Some(recorded),
+            None => {
+                gone || current().is_some_and(|dir| dir.as_path().parent() == Some(&*worktrees))
+            }
         };
-        if !rev_path(context.runner, path.as_path(), "--git-dir")
-            .is_ok_and(|current| current == *recorded)
-        {
+        if !matches {
             return Ok(false);
         }
     }
@@ -653,8 +671,17 @@ pub(crate) fn is_recorded_repository(
         .filter(|row| row.location == Location::Main)
         .filter_map(|row| row.seen_at)
         .fold(project.added_at, Millis::max);
-    millis(std::fs::metadata(common_dir).and_then(|dir| dir.created()))
-        .is_some_and(|made| made <= seen)
+    made(common_dir).is_some_and(|made| made <= seen)
+}
+
+fn made(dir: &Path) -> Option<Millis> {
+    millis(std::fs::metadata(dir).and_then(|dir| dir.created()))
+}
+
+/// When a folder was made. A restart leaves it alone, and so does the deletion of what is inside.
+/// None where the file system keeps no such time; some then say 1970.
+pub(super) fn folder_made(folder: &Path) -> Option<String> {
+    made(folder).filter(|made| *made > 0).map(timestamp)
 }
 
 /// The time to store with a checkout just inspected. A network folder stamps files by its server's
@@ -699,6 +726,16 @@ pub(super) fn kept_record(project: &ProjectRecord, row: &WorktreeRecord) -> Opti
     let name = row.admin_dir.as_ref()?.as_path().file_name()?;
     let admin_dir = project.common_dir.as_path().join("worktrees").join(name);
     written_before_seen(row, &admin_dir).then_some(admin_dir)
+}
+
+/// Whether this is Git's record of the row's worktree in this very project, by its whole path. A
+/// second copy of the repository keeps a worktree under the same name.
+pub(super) fn is_kept_at(
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+    admin_dir: &CanonicalPath,
+) -> bool {
+    kept_record(project, row).is_some_and(|record| record == admin_dir.as_path())
 }
 
 /// The location of a listed path and, for a sibling, its folder under the project's worktrees.
@@ -947,7 +984,7 @@ fn reconcile_rows(
         }
         rows.push(match entry.row {
             Some(row) => (
-                refreshed(context, row, entry.item, entry.checkout, settled),
+                refreshed(context, project, row, entry.item, entry.checkout, settled),
                 false,
             ),
             None => {
@@ -972,7 +1009,7 @@ fn reconcile_rows(
         if frozen(&row) {
             continue;
         }
-        let row = refreshed_if_changed(context, row, entry.item, entry.checkout, settled)?;
+        let row = refreshed_if_changed(context, project, row, entry.item, entry.checkout, settled)?;
         if row.state == State::Ready {
             super::recovery::retry_unlock(context, project, &row)?;
         }
@@ -994,12 +1031,13 @@ fn reconcile_rows(
 /// Store and publish the row where Git's list or its checkout changed it.
 fn refreshed_if_changed(
     context: &GitContext<'_>,
+    project: &ProjectRecord,
     row: WorktreeRecord,
     item: &PorcelainWorktree,
     checkout: Option<CheckoutIdentity>,
     settled: &BTreeSet<String>,
 ) -> Result<WorktreeRecord, Error> {
-    let next = refreshed(context, row.clone(), item, checkout, settled);
+    let next = refreshed(context, project, row.clone(), item, checkout, settled);
     let unchanged = WorktreeRecord {
         updated_at: row.updated_at,
         seen_at: row.seen_at,
@@ -1015,6 +1053,7 @@ fn refreshed_if_changed(
 /// The row as Git's list and its checkout show it now.
 fn refreshed(
     context: &GitContext<'_>,
+    project: &ProjectRecord,
     mut row: WorktreeRecord,
     item: &PorcelainWorktree,
     checkout: Option<CheckoutIdentity>,
@@ -1023,7 +1062,7 @@ fn refreshed(
     if item.prunable.is_some() {
         // Git says this of a folder without its `.git` file too. What a cut-off removal left stays
         // a failure, or nobody would finish it (§4.4.6).
-        if super::cleanup::cut_off(&row).is_some() && super::cleanup::is_left(context, &row) {
+        if super::cleanup::is_left_over(context, project, &row) {
             return row;
         }
         row.state = State::Missing;

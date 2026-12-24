@@ -1291,6 +1291,203 @@ fn worktree_records_survive_a_moved_project_folder_and_a_restored_copy() {
     );
 }
 
+/// What the core stored of a project and its folders, as if an earlier start of the computer had
+/// given their disk another number.
+fn renumber(store: &Mutex<Store>, project_id: &str) {
+    let other = |id: &ade_platform::FileId| -> ade_platform::FileId {
+        let (_, object) = id.as_str().split_once(':').unwrap();
+        serde_json::from_value(json!(format!("other-disk:{object}"))).unwrap()
+    };
+    let mut store = store.lock().unwrap();
+    let mut project = store.project(project_id).unwrap().unwrap();
+    project.file_id = other(&project.file_id);
+    project.common_dir_file_id = other(&project.common_dir_file_id);
+    store.apply(&[Change::PutProject(&project)]).unwrap();
+    for mut row in store.worktrees(project_id).unwrap() {
+        row.file_id = row.file_id.as_ref().map(other);
+        store.apply(&[Change::PutWorktree(&row)]).unwrap();
+    }
+}
+
+/// Event: a person deletes a task folder by hand, or only its `.git` file, and the computer
+/// restarts. The folder is missing, and the project stays open.
+#[test]
+fn a_task_folder_that_is_gone_does_not_close_its_project_on_a_renumbered_disk() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let [kept, deleted, unlinked] = ["kept", "deleted", "unlinked"].map(|task| {
+        let path = f.target(task);
+        f.add(&path, task);
+        path
+    });
+    let before = f.list(&context, &project).worktrees;
+    assert_eq!(before.len(), 4);
+    fs::remove_dir_all(&deleted).unwrap();
+    fs::remove_file(unlinked.join(".git")).unwrap();
+    renumber(&store, &project.id);
+
+    recover_worktrees_at_startup(&context).unwrap();
+    let stored = registry::project(&context, &project.id).unwrap();
+    assert_eq!(stored.state, ProjectState::Ok);
+    assert_eq!(
+        (stored.file_id, stored.common_dir_file_id),
+        (project.file_id.clone(), project.common_dir_file_id.clone())
+    );
+    let after = f.list(&context, &project).worktrees;
+    assert!(
+        after
+            .iter()
+            .map(|tree| &tree.id)
+            .eq(before.iter().map(|tree| &tree.id))
+    );
+    for (path, state) in [
+        (&f.repo, State::Ready),
+        (&kept, State::Ready),
+        (&deleted, State::Missing),
+        (&unlinked, State::Missing),
+    ] {
+        let path = path.to_str().unwrap();
+        let tree = after.iter().find(|tree| tree.path == path).unwrap();
+        assert_eq!(tree.state, state, "{path}");
+    }
+}
+
+/// Event: a person or a tool adds or deletes worktrees while ADE is closed, and the computer
+/// restarts. Nothing is recorded of such a path yet.
+#[test]
+fn a_worktree_without_a_recorded_directory_does_not_close_its_project_on_a_renumbered_disk() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let [gone, back, added] = ["gone", "back", "added"].map(|task| f.target(task));
+    let away = f.root.path().join("away");
+    f.add(&gone, "gone");
+    f.add(&back, "back");
+    fs::remove_dir_all(&gone).unwrap();
+    fs::rename(&back, &away).unwrap();
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let before = f.list(&context, &project).worktrees;
+    assert_eq!(before.len(), 3);
+    for tree in &before[1..] {
+        assert_eq!(tree.state, State::Missing);
+        let row = registry::worktree(&context, &tree.id).unwrap();
+        assert_eq!(row.admin_dir, None);
+    }
+    fs::rename(&away, &back).unwrap();
+    f.add(&added, "added");
+    renumber(&store, &project.id);
+
+    recover_worktrees_at_startup(&context).unwrap();
+    let stored = registry::project(&context, &project.id).unwrap();
+    assert_eq!(stored.state, ProjectState::Ok);
+    assert_eq!(stored.file_id, project.file_id);
+    let rows = store.lock().unwrap().worktrees(&project.id).unwrap();
+    assert_eq!(rows.len(), 4);
+    for (path, state) in [
+        (&gone, State::Missing),
+        (&back, State::Ready),
+        (&added, State::Ready),
+    ] {
+        let path = path.to_str().unwrap();
+        let row = rows.iter().find(|row| row.path == path).unwrap();
+        assert_eq!(row.state, state, "{path}");
+        if let Some(tree) = before.iter().find(|tree| tree.path == path) {
+            assert_eq!(row.id, tree.id, "{path}");
+        }
+    }
+}
+
+/// Puts another worktree in the place of the one at the path.
+type Replacement = fn(&Fixture, &Path);
+
+/// The folder becomes a worktree of a second copy of the repository, under the same name.
+fn link_to_a_second_copy(f: &Fixture, path: &Path) {
+    let copy = f.projects.as_path().join("second");
+    let args = [OsStr::new("-a"), f.repo.as_os_str(), copy.as_os_str()];
+    f.utility("cp", &args);
+    let record = copy.join(".git/worktrees").join(path.file_name().unwrap());
+    assert!(record.join("HEAD").is_file());
+    let link = format!("gitdir: {}\n", record.display());
+    fs::write(path.join(".git"), link).unwrap();
+}
+
+#[test]
+fn an_unrecorded_worktree_of_another_repository_closes_its_project_on_a_renumbered_disk() {
+    for has_row in [true, false] {
+        let Some(f) = Fixture::new() else {
+            return;
+        };
+        let (_guard, store, project) = f.store();
+        let context = f.context(&store);
+        let path = f.target("task");
+        if has_row {
+            let away = f.root.path().join("away");
+            f.add(&path, "task");
+            fs::rename(&path, &away).unwrap();
+            assert_eq!(f.list(&context, &project).worktrees.len(), 2);
+            fs::rename(&away, &path).unwrap();
+        } else {
+            assert_eq!(f.list(&context, &project).worktrees.len(), 1);
+            f.add(&path, "task");
+        }
+        link_to_a_second_copy(&f, &path);
+        renumber(&store, &project.id);
+
+        recover_worktrees_at_startup(&context).unwrap();
+        let stored = registry::project(&context, &project.id).unwrap();
+        assert_eq!(stored.state, ProjectState::IdentityChanged, "{has_row}");
+        assert_ne!(stored.file_id, project.file_id, "{has_row}");
+    }
+}
+
+/// The record in the common directory stands in only for a folder that is gone, and a record made
+/// after the row was last seen belongs to a later worktree.
+#[test]
+fn another_worktree_at_a_recorded_path_still_closes_its_project_on_a_renumbered_disk() {
+    let changes: [(&str, Replacement); 3] = [
+        ("deleted, with a newer record", |f, path| {
+            add_again(f, path, "task");
+            fs::remove_dir_all(path).unwrap();
+        }),
+        (
+            "linked to a second copy of the repository",
+            link_to_a_second_copy,
+        ),
+        ("with a link that leads nowhere", |f, path| {
+            let nowhere = f.projects.as_path().join("nowhere");
+            let link = format!("gitdir: {}\n", nowhere.display());
+            fs::write(path.join(".git"), link).unwrap();
+        }),
+    ];
+    for (name, change) in changes {
+        let Some(f) = Fixture::new() else {
+            return;
+        };
+        let (_guard, store, project) = f.store();
+        let context = f.context(&store);
+        let path = f.target("task");
+        f.add(&path, "task");
+        assert_eq!(f.list(&context, &project).worktrees.len(), 2);
+        change(&f, &path);
+        renumber(&store, &project.id);
+
+        recover_worktrees_at_startup(&context).unwrap();
+        let stored = registry::project(&context, &project.id).unwrap();
+        assert_eq!(stored.state, ProjectState::IdentityChanged, "{name}");
+        assert_ne!(stored.file_id, project.file_id, "{name}");
+        let args = ListArgs {
+            project_id: project.id.clone(),
+            status: None,
+        };
+        let refused = list_worktrees(&context, args).unwrap_err();
+        assert_eq!(refused.code, "repository_identity_mismatch", "{name}");
+    }
+}
+
 #[test]
 fn verify_identity_persists_missing_moved_and_bare_projects() {
     let Some(f) = Fixture::new() else {

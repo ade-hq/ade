@@ -2,6 +2,7 @@
 // one account and never goes on to the next (accounts.md 3.1), so a refusal of that one does not
 // say that the client's other accounts cannot start.
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { refusedHome } from "../accounts/home-state";
 import { notAsked, refusedStart, type Start } from "../accounts/StartAccounts";
 import type { AccountActions } from "../data/projects-source";
 import type { Args } from "../ipc/wire";
@@ -21,10 +22,10 @@ export type ReplaceTarget =
   | { refused: Start; others: readonly Common_Account[] };
 
 /** The registry's own part of the question; the core answers the rest. */
-export const mayStart = ({ home, sign_in }: Common_Account) =>
-  home.state === "ok" &&
-  sign_in.state !== "signed_out" &&
-  sign_in.state !== "expired";
+export const mayStart = (account: Common_Account) =>
+  refusedHome(account) === null &&
+  account.sign_in.state !== "signed_out" &&
+  account.sign_in.state !== "expired";
 
 /** What the core says of a client for this role, and of its other accounts after a refusal. */
 export async function askTarget(
