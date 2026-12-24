@@ -123,6 +123,19 @@ const pairs: readonly [Colour, Colour, number, string][] = [
   ["--ok", "--surface", text, "«успешно», live terminals"],
   ["--warn", "--surface", text, "«идёт», a folder problem"],
   ["--danger", "--surface", text, "«ошибка», a broken repository"],
+  // ADE-615: why an agent stopped, on its own 12% tint (.team-badge[data-wraps]).
+  [
+    "--warn",
+    { mix: ["--warn", 12, "--surface"] },
+    text,
+    "a stop that adehq settles itself",
+  ],
+  [
+    "--danger",
+    { mix: ["--danger", 12, "--surface"] },
+    text,
+    "a stop that needs somebody",
+  ],
   ["--on-accent", "--accent-primary", text, "primary buttons"],
   ["--on-accent", "--accent-gradient-end", text, "the gradient button's end"],
   ["--on-accent", "--accent-primary-hover", text, "a primary button hovered"],
