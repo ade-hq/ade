@@ -408,7 +408,14 @@ export function ProjectAccounts(props: {
                               />
                             </span>
                             <Show when={lineOf(entry)}>
-                              {(line) => <span class="muted">{line()}</span>}
+                              {(line) => (
+                                <>
+                                  {/* A block here would take the number of
+                                      the row down to itself in WebKit. */}
+                                  <br />
+                                  <span class="muted">{line()}</span>
+                                </>
+                              )}
                             </Show>
                           </li>
                         )}
