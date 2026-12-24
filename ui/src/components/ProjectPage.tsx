@@ -121,8 +121,11 @@ export function ProjectPage(props: {
         });
     },
   );
-  const hasOwnerPages = () =>
-    !single() && !props.project.sandbox && ownerPages().enabled;
+  // A memo: every connection sets the pages again, and «Агенты» would be drawn
+  // anew with them, without what was typed into its forms (ADE-670).
+  const hasOwnerPages = createMemo(
+    () => !single() && !props.project.sandbox && ownerPages().enabled,
+  );
   const agentSection = () =>
     props.navigation.agentSection(projectId) ?? "roles";
   const rolesOpen = () => !hasOwnerPages() || agentSection() === "roles";
