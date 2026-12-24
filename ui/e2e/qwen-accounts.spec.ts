@@ -534,50 +534,55 @@ for (const width of [390, 1440]) {
 
   // What no width changes runs at one width.
   if (width === 390)
-    test(`Qwen Code has a sign-in tab and no sign-in check, Claude Code and Codex keep both at ${width}px`, async ({
-      page,
-    }) => {
-      await open(page, width);
-      const screen = page.getByRole("region", { name: "Аккаунты агентов" });
+    test(
+      `Qwen Code has a sign-in tab and no sign-in check, Claude Code and Codex keep both at ${width}px`,
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await open(page, width);
+        const screen = page.getByRole("region", { name: "Аккаунты агентов" });
 
-      // Claude Code and Codex: unchanged, with the sign-in and its check.
-      for (const [client, label] of [
-        ["Claude Code", "Claude рабочий"],
-        ["Codex", "Codex рабочий"],
-      ] as const) {
-        const scope = section(page, screen, client);
-        await menu(scope, label);
-        await expect(
-          scope.getByRole("button", { name: "Войти", exact: true }),
-        ).toBeVisible();
-        await expect(
-          scope.getByRole("button", { name: "Проверить вход", exact: true }),
-        ).toBeVisible();
-        await menu(scope, label);
-      }
+        // Claude Code and Codex: unchanged, with the sign-in and its check.
+        for (const [client, label] of [
+          ["Claude Code", "Claude рабочий"],
+          ["Codex", "Codex рабочий"],
+        ] as const) {
+          const scope = section(page, screen, client);
+          await menu(scope, label);
+          await expect(
+            scope.getByRole("button", { name: "Войти", exact: true }),
+          ).toBeVisible();
+          await expect(
+            scope.getByRole("button", { name: "Проверить вход", exact: true }),
+          ).toBeVisible();
+          await menu(scope, label);
+        }
 
-      // Qwen Code: the tab, without a check that the client cannot answer
-      // (1.5, 1.8).
-      const qwen = section(page, screen, "Qwen Code");
-      await menu(qwen, "Qwen личный");
-      await expect(
-        qwen.getByRole("button", { name: "Проверить вход", exact: true }),
-      ).toHaveCount(0);
-      await qwen.getByRole("button", { name: "Войти", exact: true }).click();
-      await expect
-        .poll(() =>
-          page.evaluate(() =>
-            (
-              window as unknown as {
-                ADE_CORE_CALLS: { op: string; args: { account_id?: string } }[];
-              }
-            ).ADE_CORE_CALLS.filter(
-              (call) => call.op === "account.sign_in",
-            ).map((call) => call.args.account_id),
-          ),
-        )
-        .toEqual([personalId]);
-    });
+        // Qwen Code: the tab, without a check that the client cannot answer
+        // (1.5, 1.8).
+        const qwen = section(page, screen, "Qwen Code");
+        await menu(qwen, "Qwen личный");
+        await expect(
+          qwen.getByRole("button", { name: "Проверить вход", exact: true }),
+        ).toHaveCount(0);
+        await qwen.getByRole("button", { name: "Войти", exact: true }).click();
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              (
+                window as unknown as {
+                  ADE_CORE_CALLS: {
+                    op: string;
+                    args: { account_id?: string };
+                  }[];
+                }
+              ).ADE_CORE_CALLS.filter(
+                (call) => call.op === "account.sign_in",
+              ).map((call) => call.args.account_id),
+            ),
+          )
+          .toEqual([personalId]);
+      },
+    );
 }
 
 for (const width of [390, 1440]) {
