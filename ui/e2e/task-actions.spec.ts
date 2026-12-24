@@ -488,6 +488,38 @@ type OpenOptions = {
   supportsDiff?: boolean;
   ready?: boolean;
   truncated?: boolean;
+  noChecks?: boolean;
+};
+
+const withoutChecks: Common_TaskMergeCheck = {
+  ...check,
+  ready: true,
+  items: [
+    { name: "base_contained", state: "pass", reason: null, evidence: {} },
+    {
+      name: "ci_passed",
+      state: "not_required",
+      reason: "no_checks",
+      evidence: {},
+    },
+  ],
+  members: check.members.map((member) => ({
+    ...member,
+    items: [
+      { name: "head_is_tip", state: "pass", reason: null, evidence: {} },
+      { name: "worktree_clean", state: "pass", reason: null, evidence: {} },
+      { name: "review_approved", state: "pass", reason: null, evidence: {} },
+      { name: "review_independent", state: "pass", reason: null, evidence: {} },
+      { name: "findings_settled", state: "pass", reason: null, evidence: {} },
+      { name: "files_named", state: "pass", reason: null, evidence: {} },
+      {
+        name: "no_attribution",
+        state: "not_required",
+        reason: null,
+        evidence: {},
+      },
+    ],
+  })),
 };
 
 async function openBoard(
@@ -501,18 +533,22 @@ async function openBoard(
     supportsDiff: options.supportsDiff ?? true,
     truncated: options.truncated ?? false,
     epoch,
-    task,
+    task: options.noChecks
+      ? { ...task, ci: "none", ci_reason: "no_checks" }
+      : task,
     roles,
     terminals,
-    check: options.ready
-      ? {
-          ...check,
-          ready: true,
-          items: [
-            { name: "ci_passed", state: "pass", reason: null, evidence: {} },
-          ],
-        }
-      : check,
+    check: options.noChecks
+      ? withoutChecks
+      : options.ready
+        ? {
+            ...check,
+            ready: true,
+            items: [
+              { name: "ci_passed", state: "pass", reason: null, evidence: {} },
+            ],
+          }
+        : check,
     projects: [teamProject, singleProject],
     assignment: uuid(3),
   });
@@ -1062,4 +1098,31 @@ test("a truncated change view cannot acknowledge a ready comparison", async ({
     merge.getByRole("button", { name: labels.en.approve }),
   ).toBeDisabled();
   expect(await actionRequests(page)).toEqual([]);
+});
+
+test("probe: a repository without checks at 390px in ru", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, "ru", { noChecks: true });
+  await shot(page, {
+    path: info.outputPath("no-checks-task-ru-390.png"),
+    animations: "disabled",
+    fullPage: true,
+  });
+  const merge = await openMerge(page);
+  const history = merge.getByRole("list", {
+    name: "Условия слияния",
+    exact: true,
+  });
+  await expect(
+    history.getByText("В этом репозитории нет проверок", { exact: true }),
+  ).toBeVisible();
+  await history.evaluate((list) =>
+    list.scrollIntoView({ block: "center", behavior: "instant" }),
+  );
+  await shot(page, {
+    path: info.outputPath("no-checks-merge-ru-390.png"),
+    animations: "disabled",
+  });
 });
