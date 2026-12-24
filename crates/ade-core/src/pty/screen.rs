@@ -171,7 +171,7 @@ impl Screen {
                 end = index + 1;
             }
             match self.read_sign(before, byte) {
-                Some(sign) if links::is_mark(sign) && self.scan == 1 => {
+                Some(sign) if links::is_mark(sign) => {
                     self.pending.extend_from_slice(&bytes[done..=index]);
                     self.pending.truncate(self.pending.len() - sign.len_utf8());
                     done = index + 1;
@@ -413,10 +413,10 @@ impl Screen {
                 } else {
                     // Older rows come as plain text, and the oldest looks give
                     // way to them down to the newest rows.
-                    if output.len() >= STYLED_ROWS && limit == 1 {
+                    if output.len() >= STYLED_ROWS {
                         row.strip();
                     }
-                    while limit == 1 && row.length() > budget && styled > STYLED_ROWS {
+                    while row.length() > budget && styled > STYLED_ROWS {
                         styled -= 1;
                         budget += output[styled].length();
                         output[styled].strip();
@@ -883,6 +883,12 @@ mod tests {
         lines
     }
 
+    /// The same without the blanks at the end, which can have a colour.
+    fn texts(screen: &vt100::Screen) -> Vec<String> {
+        let lines = lines(screen.clone()).into_iter();
+        lines.map(|line| line.trim_end().to_owned()).collect()
+    }
+
     /// Rows that hold every style, a tab and a cursor move over untouched
     /// cells, a background up to the edge, wide characters and a wrapped line.
     const STYLED: &str = concat!(
@@ -1041,10 +1047,10 @@ mod tests {
         let size = Size { cols: 8, rows: 4 };
         let line = "\u{4f60}\u{597d}\u{4f60}\u{597d}";
         let mut screen = printed(size, &format!("\x1b[31m{line}\u{4f60}\x1b[2K\x1b[Gnew"));
-        assert_eq!(lines(screen.parser.screen().clone()), [line, "new"]);
+        assert_eq!(texts(screen.parser.screen()), [line, "new"]);
         screen.resize(Size { cols: 20, rows: 4 });
         let shown = screen.parser.screen();
-        assert_eq!(lines(shown.clone()), [line, "new"]);
+        assert_eq!(texts(shown), [line, "new"]);
         assert_eq!(shown.cursor_position(), (1, 3));
         for (row, column) in [(0, 0), (0, 6), (1, 0), (1, 2)] {
             let cell = shown.cell(row, column).unwrap();
@@ -1069,16 +1075,49 @@ mod tests {
         // An answer without a line end and the prompt right behind it. Neither
         // the page nor the core wraps this line again: what is on the screen
         // is cut in both, and what has left it is not.
+        // The rows that come back down from there are whole as well.
         let answer: String = ('a'..='z').cycle().take(400).collect();
-        let mut screen = printed(Size { cols: 40, rows: 4 }, &format!("{answer}$ "));
-        for (cols, rows) in [(10, 4), (40, 4), (100, 4), (40, 8)] {
+        for sizes in [
+            [(10, 4), (40, 4), (100, 4), (40, 8)],
+            [(10, 8), (10, 4), (10, 20), (10, 5)],
+            [(10, 4), (10, 8), (10, 4), (10, 20)],
+        ] {
+            let mut screen = printed(Size { cols: 40, rows: 4 }, &format!("{answer}$ "));
+            for (cols, rows) in sizes {
+                let size = Size { cols, rows };
+                screen.resize(size);
+                let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size)).concat();
+                assert!(
+                    returned.starts_with(&answer[..280]),
+                    "{cols} by {rows} in {sizes:?}: {returned}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_size_cuts_no_line_above_the_cursor() {
+        // To a phone, narrower and taller at once. Its keyboard opens and
+        // closes, it is turned, and the terminal is wide again.
+        let line = |row: usize| {
+            let text = if row.is_multiple_of(3) {
+                ADDRESS
+            } else {
+                "a line of the build log"
+            };
+            format!("{row} {text}")
+        };
+        let mut expected: Vec<String> = (0..20).map(line).collect();
+        let mut screen = printed(
+            Size { cols: 40, rows: 4 },
+            &format!("{}\r\n$", expected.join("\r\n")),
+        );
+        expected.push("$".into());
+        for (cols, rows) in [(12, 10), (12, 5), (12, 14), (30, 5), (12, 30), (40, 4)] {
             let size = Size { cols, rows };
             screen.resize(size);
-            let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size)).concat();
-            assert!(
-                returned.starts_with(&answer[..280]),
-                "{cols} by {rows}: {returned}"
-            );
+            let returned = view(&screen.snapshot(MAX_HISTORY, LIMIT), size);
+            assert_eq!(lines(returned), expected, "{cols} by {rows}");
         }
     }
 
@@ -1152,12 +1191,7 @@ mod tests {
         let first = format!("\x1b[31m{ADDRESS}\x1b[m\r\n\x1b[41mbar\x1b[K\x1b[m\r\n");
         let screen = printed(NARROW, &format!("{first}{output}"));
         let whole = screen.snapshot(MAX_HISTORY, LIMIT).len();
-        // Plain text ends where the background went on.
-        let texts = |screen| -> Vec<String> {
-            let lines = lines(screen).into_iter();
-            lines.map(|line| line.trim_end().to_owned()).collect()
-        };
-        let all = texts(screen.parser.screen().clone());
+        let all = texts(screen.parser.screen());
         for (limit, every_line, styled) in [
             // Room for the text of every row and the looks of some.
             (whole * 2 / 3, true, 1_300..2_000),
@@ -1172,7 +1206,7 @@ mod tests {
                 replay.len()
             );
             let returned = view(&replay, NARROW);
-            let kept = texts(returned.clone());
+            let kept = texts(&returned);
             assert_eq!(kept.len() == all.len(), every_line, "{} lines", kept.len());
             assert_eq!(kept, all[all.len() - kept.len()..]);
             let looks: Vec<_> = rows(returned)

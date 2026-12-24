@@ -47,10 +47,12 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
         .max(2 * usize::from(old.rows.max(size.rows)))
         .min(REACH)
         .min(history);
-    // The line that goes on over the top edge. Where it does not wrap again,
-    // its rows stay in the history as they are, whole, unless they come down.
+    // The line on top of the screen can go on over the edge. Where it does not
+    // wrap again, its rows stay in the history as they are, whole, unless some
+    // of them come down.
     let (upper, lower) = shown.rows.split_at(usize::from(shown.cursor.0) + 1);
-    let stays = size.cols == old.cols || upper.iter().skip(1).all(|row| row.joined);
+    let own = upper.iter().skip(1).all(|row| row.joined);
+    let stays = own || size.cols == old.cols;
     // Rows that can come down onto the screen: one for each that is added to it
     // while the cursor is in the last one, and one for each that a wider line
     // gives up.
@@ -66,17 +68,34 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
             wanted += joined(upper);
         }
     }
-    let above = if stays { wanted.min(reach) } else { reach };
+    let above = if stays && wanted == 0 { 0 } else { reach };
     let mut rows = line_before(screen, 0, true, above);
     let mut taken = rows.len();
-    let edge = rows.len();
-    if stays {
-        wanted -= edge;
-    } else if size.cols > old.cols {
-        wanted += edge;
-    }
+    let mut edge = taken;
     if let Some(first) = shown.rows.first_mut() {
         first.joined = edge > 0;
+    }
+    // The history can hold that line in rows of an earlier width. They get the
+    // one of the rows they come beside, so that nothing is cut off them.
+    let (on, cols) = if own {
+        (0, width)
+    } else {
+        let more = shown.rows.iter().skip(1).take_while(|row| row.joined);
+        (1 + more.count(), usize::from(old.cols))
+    };
+    if rows.iter().any(|row| row.cells.len() != cols) {
+        rows.extend(shown.rows.drain(..on));
+        rows = wrap(&cells(&rows), cols);
+        rows.resize_with(rows.len().max(on), || Row {
+            cells: Vec::new(),
+            joined: true,
+        });
+        edge = rows.len() - on;
+    }
+    if stays {
+        wanted = wanted.saturating_sub(edge);
+    } else if size.cols > old.cols {
+        wanted += edge;
     }
     rows.append(&mut shown.rows);
 
@@ -104,18 +123,22 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
         buffer.narrow(width, usize::from(size.rows));
     }
 
-    // vt100 gives rows of the history back only to a taller screen.
+    // vt100 gives rows of the history back only to a taller screen, and to every
+    // taller screen, cut to its width. So this one takes the rows that were
+    // read, and for what it still grows by there are blank ones to take.
     let read = u16::try_from(taken).expect("within the reach");
+    let taller = old.rows + read;
     parser.set_size(
-        NonZeroU16::MIN.saturating_add(old.rows - 1 + read),
+        NonZeroU16::new(taller).expect("validated PTY rows"),
         NonZeroU16::MIN,
     );
-    parser.process(b"\x1b[m\x1b[H\x1b[2J");
+    let blank = "\n".repeat(usize::from(size.rows.saturating_sub(taller)));
+    parser.process(format!("\x1b[m\x1b[2J\x1b[{taller}H{blank}\x1b[H").as_bytes());
     parser.set_size(
         NonZeroU16::new(size.rows).expect("validated PTY rows"),
         NonZeroU16::new(size.cols).expect("validated PTY columns"),
     );
-    let mut text = String::new();
+    let mut text = String::from("\x1b[H");
     lines.append(&mut buffer.rows);
     draw(&lines, width, &mut text);
     buffer.place(&shown, size, &saved_style, &mut text);

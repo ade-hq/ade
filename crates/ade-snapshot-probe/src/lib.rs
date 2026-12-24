@@ -85,6 +85,38 @@ mod tests {
         lines
     }
 
+    /// The text above the line with the cursor, and all of it, without blanks.
+    /// Of that line only what is in the history counts as above.
+    fn kept(mut screen: vt100::Screen) -> (String, String) {
+        let (height, width) = screen.size();
+        let history = screen.scrollback_len();
+        let mut start = history + usize::from(screen.cursor_position().0);
+        let mut rows: Vec<(String, bool)> = Vec::new();
+        for offset in (0..=history).rev() {
+            screen.set_scrollback(offset);
+            let shown = if offset == 0 { height.get() } else { 1 };
+            for row in 0..shown {
+                let mut text = String::new();
+                for column in 0..width.get() {
+                    text.push_str(screen.cell(row, column).unwrap().contents().trim());
+                }
+                rows.push((text, screen.row_wrapped(row)));
+            }
+        }
+        while start > history && rows[start - 1].1 {
+            start -= 1;
+        }
+        let mut above = String::new();
+        let mut all = String::new();
+        for (index, (text, _)) in rows.iter().enumerate() {
+            if index < start {
+                above.push_str(text);
+            }
+            all.push_str(text);
+        }
+        (above, all)
+    }
+
     fn size_of(value: &Value) -> Size {
         let number = |index: usize| u16::try_from(value[index].as_u64().unwrap()).unwrap();
         Size {
@@ -136,6 +168,55 @@ mod tests {
             let made = std::hint::black_box($run);
             $times.push(start.elapsed());
             made
+        }};
+    }
+
+    /// Whether a change of size loses text above the line with the cursor, by
+    /// the core's own word before and after it.
+    macro_rules! losses {
+        ($report:ident, $version:ident, $scenarios:expr) => {{
+            let scenarios: &[Value] = $scenarios;
+            let (mut resizes, mut lost) = (0, 0);
+            let mut example = String::new();
+            for scenario in scenarios {
+                // A full-screen program draws anew.
+                if scenario["suite"] == "full" {
+                    continue;
+                }
+                let mut size = size_of(&scenario["size"]);
+                let mut screen = $version::screen::Screen::new(size, HISTORY);
+                let steps = scenario["steps"].as_array().unwrap();
+                for (index, step) in steps.iter().enumerate() {
+                    if let Some(output) = step["output"].as_str() {
+                        let head = screen.scan() + output.len() as u64;
+                        screen.render(0, head, output.as_bytes(), size);
+                        continue;
+                    }
+                    let (before, _) = kept(view(&screen.snapshot(HISTORY, LIMIT), size));
+                    size = size_of(&step["size"]);
+                    screen.resize(size);
+                    let (_, after) = kept(view(&screen.snapshot(HISTORY, LIMIT), size));
+                    resizes += 1;
+                    if after.starts_with(&before) {
+                        continue;
+                    }
+                    lost += 1;
+                    let mut text = format!("    size {}\n", scenario["size"]);
+                    for step in &steps[..=index] {
+                        writeln!(text, "      {}{}", step["output"], step["size"]).unwrap();
+                    }
+                    writeln!(text, "      was {before}\n      is  {after}").unwrap();
+                    if example.is_empty() || text.len() < example.len() {
+                        example = text;
+                    }
+                }
+            }
+            writeln!(
+                $report,
+                "text lost above the cursor's line, {}: {lost} of {resizes} resizes\n{example}",
+                stringify!($version),
+            )
+            .unwrap();
         }};
     }
 
@@ -461,6 +542,11 @@ mod tests {
         compare_with_xterm(&mut report, &["cursor", "screen"]);
         compare_with_xterm(&mut report, &["lines"]);
         compare_links(&mut report);
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/xterm-steps.json");
+        let scenarios: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        losses!(report, before, &scenarios);
+        losses!(report, commit1, &scenarios);
+        losses!(report, after, &scenarios);
         let machine = std::fs::read_to_string("/proc/cpuinfo").unwrap();
         let machine = machine
             .lines()
