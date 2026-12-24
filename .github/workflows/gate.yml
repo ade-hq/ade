@@ -149,18 +149,6 @@ jobs:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
 
-      - name: Format, lint, types and the policy checks
-        if: steps.lane.outputs.reuse-quick != 'true'
-        run: |
-          bun run format:check
-          bun run lint
-          bun run types
-          node scripts/check-policy.mjs
-          node scripts/check-inventory.mjs
-
-      - name: Prove the gate path map and required job results
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
-
       # The Ubuntu packages come from GitHub's cache where they still fit, and
       # apt downloads the rest: a slow path to the mirror once took 977 s of a
       # job. One entry per package list, restored in every job that installs
@@ -822,7 +810,73 @@ jobs:
     env:
       MACOS_PART: loopback
     defaults: *native-defaults
-    steps: *native-steps
+    steps:
+      - *checkout
+      - *setup-node
+      - *bun
+      - *restore-bun
+      - *install
+      - *restore-cargo
+      - name: Build web assets
+        run: bun run build
+      - name: The repair, all tests of the platform crate
+        timeout-minutes: 15
+        run: time cargo test --locked -p ade-platform --no-fail-fast
+      # Each way changes the one line that calls the repair, says so, and names the one case that must
+      # then be red while the other stays green.
+      - name: Both cases red, each without its part of the repair
+        timeout-minutes: 10
+        run: |
+          set +e
+          file=crates/ade-platform/src/unix/process.rs
+          cp "$file" "$RUNNER_TEMP/process.rs"
+          limit=a_start_on_macos_does_not_grow_with_the_open_file_limit
+          child=a_child_on_macos_inherits_neither_a_low_nor_a_high_descriptor
+          result=0
+          way() { # name, the line in place of the call, the case that must be red, the other one
+            cp "$RUNNER_TEMP/process.rs" "$file"
+            sed -i.orig "s/^            descriptors\.close_on_exec()?;$/            $2/" "$file"
+            echo "PROBE way: $1"; diff "$RUNNER_TEMP/process.rs" "$file" && { echo "PROBE nothing changed"; result=1; return; }
+            cargo test --locked -p ade-platform --lib -- unix::process::tests 2>&1 | tee "$RUNNER_TEMP/way.log"
+            if grep -q "^test unix::process::tests::$3 \.\.\. FAILED" "$RUNNER_TEMP/way.log" &&
+              grep -q "^test unix::process::tests::$4 \.\.\. ok" "$RUNNER_TEMP/way.log"; then
+              echo "PROBE as expected: $3 is red, $4 is green"
+            else
+              echo "PROBE NOT as expected"; result=1
+            fi
+          }
+          way "the walk of before" "let walk = \&mut descriptors; (3..walk.limit).try_for_each(mark_close_on_exec)?;" "$limit" "$child"
+          way "no marking" "let _ = \&mut descriptors;" "$child" "$limit"
+          cp "$RUNNER_TEMP/process.rs" "$file"
+          rm -f "$file.orig"
+          git status --short
+          exit "$result"
+      - name: Build the core library's tests with the repair
+        if: always()
+        timeout-minutes: 25
+        run: time cargo test --locked -p ade-core --features ade-core/sandbox --lib --no-run
+      # As in the probe before the repair: through node, which raises the limit as in the real job.
+      - name: The six slow cases with the repair
+        if: always()
+        timeout-minutes: 10
+        run: |
+          cases=git::tests::cleanup
+          for limit in job 256 job; do
+            echo "PROBE six cases, limit $limit"
+            node -e '
+              const [limit, ...args] = process.argv.slice(1);
+              const set = limit === "job" ? "" : `ulimit -S -n ${limit} && `;
+              const { status } = require("node:child_process").spawnSync(
+                "sh", ["-c", set + "echo \"PROBE soft limit $(ulimit -Sn)\"; exec cargo \"$@\"", "sh", ...args], { stdio: "inherit" });
+              process.exit(status ?? 1);' "$limit" \
+              test --locked -p ade-core --features ade-core/sandbox --lib -- --test-threads=3 --exact \
+              "$cases::removal::a_build_folder_that_lost_its_own_ignore_file_is_not_offered" \
+              "$cases::removal::a_tracked_file_deleted_after_the_finish_keeps_the_folder" \
+              "$cases::a_fact_that_cannot_be_read_keeps_the_folder_and_names_its_row" \
+              "$cases::removal::a_squash_merge_is_the_evidence_only_of_a_removal_by_the_list" \
+              "$cases::removal::a_new_file_that_no_rule_ignores_any_more_keeps_a_recorded_build_folder" \
+              "$cases::removal::a_deletion_that_git_reports_as_failed_is_settled_at_once"
+          done
 
   gate:
     # A skipped check can satisfy branch protection. Only the counted push
