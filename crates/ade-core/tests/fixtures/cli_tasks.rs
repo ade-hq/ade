@@ -1733,7 +1733,12 @@ setInterval(() => {}, 30_000);
         let node = String::from_utf8(result(Command::new("which").arg("node"), 0).stdout).unwrap();
         ade_platform::fixture_fs::write_script(
             &bin.join("claude"),
-            &format!("#!/bin/sh\nexec {:?} {:?} \"$@\"\n", node.trim(), script),
+            &format!(
+                "#!/bin/sh\n{}exec {:?} {:?} \"$@\"\n",
+                crate::claude_answers::script(),
+                node.trim(),
+                script
+            ),
             0o700,
         )
         .unwrap();

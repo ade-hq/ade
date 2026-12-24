@@ -288,6 +288,7 @@ impl Mortal {
         let (send, launches) = mpsc::channel();
         core.launches = launches;
         let double = mortal.clone();
+        let registrations = claude_answers::Registrations::default();
         core.machine.register_program(
             core.root.path().canonicalize().unwrap().join("bin/claude"),
             Arc::new(move |ctx: ProcCtx, args| {
@@ -298,10 +299,15 @@ impl Mortal {
                         return;
                     }
                     ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                        registrations.status(&ctx);
                         let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                         let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
                                             "configDirectory": home.map(PathBuf::from)});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
+                        return;
+                    }
+                    ["--safe-mode", ..] if registrations.open(&ctx) => {
+                        claude_answers::answer(&ctx);
                         return;
                     }
                     ["--safe-mode", ..] => {

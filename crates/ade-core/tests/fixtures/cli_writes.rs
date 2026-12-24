@@ -18,7 +18,8 @@ pub(super) fn start_core<'a>(root: &'a Root, fault: Option<&str>) -> Core<'a> {
         ade_platform::fixture_fs::write_script(
             &client,
             &format!(
-                "#!/bin/sh\nexport ADE_CT5_VENDOR={vendor}\nexec {:?} {:?} \"$@\"\n",
+                "#!/bin/sh\n{}export ADE_CT5_VENDOR={vendor}\nexec {:?} {:?} \"$@\"\n",
+                claude_answers::script(),
                 node.trim(),
                 script
             ),

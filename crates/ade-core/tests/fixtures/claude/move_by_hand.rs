@@ -19,13 +19,16 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio::io::AsyncReadExt;
 
 use super::*;
+use crate::claude_answers;
 
-/// What the fake `claude` answers to `/usage` for one config directory.
+/// What the fake `claude` says about its limits for one config directory.
 #[derive(Clone, Copy)]
 enum Usage {
     Room,
     Full,
     Unreadable,
+    /// The service gives no numbers for some minutes.
+    Refused,
 }
 
 struct Launch {
@@ -36,7 +39,7 @@ struct Launch {
 /// The client command a hold stops.
 #[derive(Clone, Copy, PartialEq)]
 enum Held {
-    /// The `/usage` read of a move's check.
+    /// The question about the limits in a move's check.
     Usage,
     /// The version probe of a launch's planning.
     Version,
@@ -69,6 +72,7 @@ struct Claude {
     usage: Mutex<HashMap<PathBuf, Usage>>,
     method: Mutex<HashMap<PathBuf, &'static str>>,
     probes: Mutex<HashMap<PathBuf, usize>>,
+    statuses: Mutex<HashMap<PathBuf, usize>>,
     hold: Mutex<Option<Arc<Hold>>>,
 }
 
@@ -105,6 +109,16 @@ impl Claude {
 
     fn probes(&self, home: &Path) -> usize {
         self.probes.lock().unwrap().get(home).copied().unwrap_or(0)
+    }
+
+    /// How often `claude auth status` ran for `home`.
+    fn statuses(&self, home: &Path) -> usize {
+        let statuses = self.statuses.lock().unwrap();
+        statuses.get(home).copied().unwrap_or(0)
+    }
+
+    fn says(&self, home: &Path, usage: Usage) {
+        self.usage.lock().unwrap().insert(home.to_owned(), usage);
     }
 }
 
@@ -181,6 +195,9 @@ fn moving_with_resolve_hook(
                     process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
                 }
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                    let mut statuses = shared.statuses.lock().unwrap();
+                    *statuses.entry(home.clone()).or_default() += 1;
+                    drop(statuses);
                     let method = shared
                         .method
                         .lock()
@@ -193,8 +210,7 @@ fn moving_with_resolve_hook(
                     });
                     process.write_out(status.to_string().as_bytes()).unwrap();
                 }
-                [.., "--input-format", "stream-json"] => process.exit(1),
-                [.., "/usage"] => {
+                question if claude_answers::asked(question) => {
                     *shared
                         .probes
                         .lock()
@@ -211,13 +227,26 @@ fn moving_with_resolve_hook(
                         .get(&home)
                         .copied()
                         .unwrap_or(Usage::Room);
-                    let output = match usage {
-                        Usage::Room => include_str!("idle-usage.jsonl").to_owned(),
-                        Usage::Full => include_str!("idle-usage.jsonl")
-                            .replace("\"percent\":25", "\"percent\":100"),
-                        Usage::Unreadable => "not json\n".to_owned(),
+                    let used = match usage {
+                        Usage::Room => 25,
+                        Usage::Full => 100,
+                        Usage::Unreadable => {
+                            process.write_out(b"not json\n").unwrap();
+                            return;
+                        }
+                        Usage::Refused => {
+                            claude_answers::without_numbers(&process);
+                            return;
+                        }
                     };
-                    process.write_out(output.as_bytes()).unwrap();
+                    let given = unix_seconds() * 1_000;
+                    let reset = given + 3_600_000;
+                    let limits = claude_answers::Limits {
+                        given,
+                        five_hour: (used, reset),
+                        seven_day: Some((used, reset + 24 * 3_600_000)),
+                    };
+                    claude_answers::answer_with(&process, limits);
                 }
                 _ => {
                     shared.launches.lock().unwrap().push(Launch {
@@ -1076,11 +1105,16 @@ impl Fixture {
 
     /// Store a reading of `account` the way the readers do.
     fn mv_stale_reading(&self, account: &Value, age_seconds: i64) {
+        self.mv_reading(account, 10, age_seconds);
+    }
+
+    fn mv_reading(&self, account: &Value, used: u8, age_seconds: i64) {
+        let full = used == 100;
         let reading = json!({
             "source":"claude_usage_command","read_at":rfc3339(unix_seconds() - age_seconds),
-            "verdict":"room",
-            "windows":[{"name":"five_hour","used_percent":10,"resets_at":rfc3339(unix_seconds() + 3_600),
-                        "window_minutes":null,"reached":false}],
+            "verdict":if full { "full" } else { "room" },
+            "windows":[{"name":"five_hour","used_percent":used,"resets_at":rfc3339(unix_seconds() + 3_600),
+                        "window_minutes":null,"reached":full}],
         });
         self.db()
             .execute(
@@ -1090,6 +1124,29 @@ impl Fixture {
             )
             .unwrap();
     }
+}
+
+/// Several starts in a row can bring the service to refuse the numbers for some minutes. The client
+/// still names the plan, and the stored reading alone says whether there is room.
+#[test]
+fn without_new_numbers_a_target_goes_by_its_stored_reading() {
+    let Some(mut setup) = at_limit() else { return };
+    let (target, home) = (setup.target.clone(), setup.target_home.clone());
+    let generation = setup.generation();
+    setup.claude.says(&home, Usage::Refused);
+    let ran = setup.claude.statuses(&home);
+    let of_minutes = |age: i64| age * 60;
+    for (used, age, reason) in [(10, 8, "reading_unknown"), (100, 3, "reading_full")] {
+        setup.fixture.mv_reading(&target, used, of_minutes(age));
+        let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+        let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
+        assert_eq!(skipped["reason"], reason, "{used}% of {age} minutes ago");
+        assert_eq!(setup.claude.statuses(&home), ran, "{reason}");
+    }
+    setup.fixture.mv_reading(&target, 10, of_minutes(3));
+    let started = setup.start_move();
+    assert_eq!(started["state"], "waiting_turn_end");
+    assert!(setup.claude.statuses(&home) > ran);
 }
 
 #[test]

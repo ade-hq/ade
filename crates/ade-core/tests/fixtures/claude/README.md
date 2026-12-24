@@ -55,6 +55,16 @@ The values are as written, except for the temporary folder (`/work`), the stand-
 
 Not recorded: the "Opus is experiencing high load" text, which no case brought about, an overload that arrives inside a stream that has begun, one that only a subagent meets, and a real provider.
 
+## The question about the limits (ADE-721)
+
+`question.json` is what Claude Code 2.1.358 answered on Linux to `get_usage` in `--safe-mode`, recorded on 2026-12-24 against a stand-in for the service on loopback. The account, its ids and its numbers belong to the stand-in.
+
+- `good`: the answer with a sign-in that had run out and was renewed on the way.
+- `kept`: what the client wrote into its `.claude.json` beside it (`cachedUsageUtilization`).
+- `nobody`: the answer in a folder where nobody is signed in.
+
+`question.rs` answers with them for every fake `claude`, in Rust and as a shell script, and sets only the times anew. After a change of the client these two files are the one place to mend. When the service gives no numbers, the client names the plan with `rate_limits: null`; that form is made from `good`.
+
 ## Compaction of a real Claude Code (ADE-564)
 
 `recorded-compaction.json` comes from an installed Claude Code with a subscription sign-in on Linux, recorded on 2026-12-23: 2.1.357 in a terminal and 2.1.345 in the managed dialogue. The overlay had the hooks ADE writes, and the forwarder was ADE's own. A stand-in for the core answered it with `prepared` or `partial` text of made-up files that changed between the compactions.

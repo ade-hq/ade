@@ -172,6 +172,10 @@ impl Fixture {
                     process.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }
+                if crate::claude_answers::asked(&args) {
+                    crate::claude_answers::answer(&process);
+                    return;
+                }
                 if stop_record.is_some() {
                     process.catch_signals();
                 }

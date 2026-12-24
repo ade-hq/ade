@@ -87,6 +87,14 @@ fn refused_terminal_admission_leaves_no_session() {
     machine.register_program(
         claude.clone(),
         Arc::new(move |ctx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap();
+                return;
+            }
+            if crate::claude_answers::asked(&args) {
+                crate::claude_answers::nobody(&ctx);
+                return;
+            }
             assert_eq!(args, ["auth", "status"]);
             let directory = ctx
                 .environment()
