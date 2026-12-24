@@ -110,9 +110,11 @@ export async function readStarts(
 export function createStarts(
   actions: () => AccountActions | null,
   projectId: () => string,
-  clients: readonly Common_AccountClient[],
+  clients:
+    readonly Common_AccountClient[] | (() => readonly Common_AccountClient[]),
   shown: () => boolean,
 ) {
+  const wanted = () => (typeof clients === "function" ? clients() : clients);
   const [asked, setAsked] = createSignal<{
     stamp: readonly unknown[];
     entries: readonly StartEntry[];
@@ -131,7 +133,9 @@ export function createStarts(
     const stamp = stampOf(owner);
     const current = asked();
     if (current && sameStamp(current.stamp, stamp)) return current.entries;
-    return keptStarts.read(owner, projectId(), stamp) ?? null;
+    // Another form of the project may have kept a client that this one does not ask for.
+    const kept = keptStarts.read(owner, projectId(), stamp);
+    return kept?.filter((entry) => wanted().includes(entry.client)) ?? null;
   };
   const [focus, setFocus] = createSignal(0);
   const focused = () => setFocus((count) => count + 1);
@@ -147,9 +151,10 @@ export function createStarts(
         revision: current?.projectRevision(projectId()),
         project: projectId(),
         focus: focus(),
+        clients: wanted(),
       };
     },
-    ({ current, accounts, revision, project }) => {
+    ({ current, accounts, revision, project, clients }) => {
       if (!current) return;
       const stamp = [accounts, revision] as const;
       let live = true;

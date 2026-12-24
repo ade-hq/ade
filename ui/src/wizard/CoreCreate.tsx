@@ -20,7 +20,8 @@ import {
   createModelOptions,
   heldModelOptions,
 } from "../clients/ModelPicker";
-import { ClientMark, ClientName } from "../clients/ClientMark";
+import { createClientChoice, type ClientChoice } from "../clients/ClientChoice";
+import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { ErrorMessage } from "../core/parts";
@@ -85,12 +86,6 @@ import {
 import type { WizardStep } from "./wizard-nav";
 
 const text = strings.wizard.core;
-const clients: readonly Common_AccountClient[] = [
-  "claude_code",
-  "codex",
-  "qwen_code",
-  "antigravity",
-];
 
 interface Member {
   key: AgentKey;
@@ -199,10 +194,13 @@ function AgentIntroductionField(props: {
     <RoleTextField
       label={text.agentIntroduction}
       hint={
-        // No real run has shown yet that Antigravity reads it.
-        props.client === "antigravity"
-          ? text.agentIntroductionUnchecked
-          : text.agentIntroductionHint
+        // The core passes it to every client but OpenCode (adapters.md 4.6), and no real run has
+        // shown yet that Antigravity reads it.
+        props.client === "open_code2"
+          ? text.agentIntroductionNotPassed
+          : props.client === "antigravity"
+            ? text.agentIntroductionUnchecked
+            : text.agentIntroductionHint
       }
       maxLength={maxAgentIntroduction}
       value={props.prompt ?? agentIntroduction(props.control)}
@@ -225,6 +223,7 @@ function AgentRow(props: {
   /** An added role can leave the team again. */
   onRemove?: () => void;
   accounts: readonly Common_Account[];
+  choice: ClientChoice;
   actions: AccountActions | null;
   /** The wizard's press: the rows stand over its buttons. */
   hold: Hold;
@@ -305,11 +304,7 @@ function AgentRow(props: {
             id={ids.client}
             label={text.client}
             value={props.pick.client}
-            options={clients.map((client) => ({
-              value: client,
-              label: strings.accounts.clients[client],
-              icon: () => <ClientMark client={client} />,
-            }))}
+            options={props.choice.options(props.pick.client)}
             onChange={(client) =>
               props.onPick({ client, account: "", model: "", effort: "" })
             }
@@ -547,6 +542,7 @@ export function CoreAgentsStep(props: {
     form: createUniqueId(),
   };
   const accounts = props.hold(() => props.accounts?.list() ?? []);
+  const choice = createClientChoice(() => props.accounts);
   const [adding, setAdding] = createSignal(false);
   // The rows follow the mode alone: rebuilt on every change of the draft,
   // they would lose the field being typed in and their open settings.
@@ -603,6 +599,7 @@ export function CoreAgentsStep(props: {
               pick={draft().agents[member.key]}
               onPick={(patch) => changeAgent(member.key, patch)}
               accounts={accounts()}
+              choice={choice}
               actions={props.accounts}
               hold={props.hold}
             />
@@ -628,6 +625,7 @@ export function CoreAgentsStep(props: {
                   focus(ids.add);
                 }}
                 accounts={accounts()}
+                choice={choice}
                 actions={props.accounts}
                 hold={props.hold}
               />

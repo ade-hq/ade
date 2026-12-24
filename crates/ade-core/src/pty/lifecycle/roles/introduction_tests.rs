@@ -271,16 +271,18 @@ fn a_long_introduction_leaves_the_language_in() {
     assert_eq!(plan.recorded, recorded);
 }
 
-/// A role that moved to OpenCode with a language starts there without it and says so.
+/// A role that moved to OpenCode with a language answers in it where OpenCode starts. Elsewhere the
+/// launch is left as it was and says so.
 #[test]
-fn opencode_starts_without_the_saved_language() {
+fn opencode_takes_the_saved_language_only_where_it_starts() {
     let fixture = Fixture::new();
     let mut plan = fixture.plan(AccountClient::OpenCode2, "2.4.1", None);
     let (args, settings) = (plan.spec.args.clone(), plan.settings.clone());
-    assert!(!ask(&fixture, HostOs::Linux, &mut plan));
+    let starts = AccountClient::OpenCode2.definition().launch_available;
+    assert_eq!(ask(&fixture, HostOs::Linux, &mut plan), starts);
     assert_eq!(plan.spec.args, args);
-    assert_eq!(plan.settings, settings);
-    assert!(plan.texts.is_empty());
+    assert_eq!(plan.settings != settings, starts);
+    assert_eq!(plan.texts.len(), usize::from(starts));
 }
 
 /// The text can hold a key. The error, the record of the launch and what a log line could print of

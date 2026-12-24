@@ -10,6 +10,7 @@ import {
   heldModelOptions,
   ModelPicker,
 } from "../clients/ModelPicker";
+import { createClientChoice } from "../clients/ClientChoice";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { CoreError, newOpId } from "../ipc/client";
@@ -61,14 +62,6 @@ import { StartError } from "./StartError";
 import { PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
-// Match the clients the core can launch as managed roles.
-const clients: readonly Common_AccountClient[] = [
-  "claude_code",
-  "codex",
-  "qwen_code",
-  "antigravity",
-];
-
 // The clients «Писать в диалоге» is offered for, as the core's
 // `check_launch_client` admits them. A client that gets the mode joins both.
 const dialogueClients: readonly Common_AccountClient[] = ["claude_code"];
@@ -87,10 +80,6 @@ export type RoleLaunchDefaults = {
     "confirm_stop"
   >;
 };
-
-export function canStartRole(client: Common_AccountClient) {
-  return clients.includes(client);
-}
 
 export function adoptionReason(error: unknown) {
   if (!(error instanceof CoreError)) return undefined;
@@ -173,13 +162,14 @@ export function CoreRoleForm(props: {
   const planGivesClient = () => planned() && !resume() && !picked();
   /** The client that a start from here keeps for the role. */
   const stays = () => (planned() && !resume() ? picked() : undefined);
+  const choice = createClientChoice(props.controls.accounts);
   /** The client field stands on «По плану». */
   const onPlan = () => planGivesClient() && !selectedAccount();
   const clientLine = () => clientAtLimit(atLimit(), stays(), onPlan());
   const accounts = () =>
     accountsOf(
       props.controls.accounts()?.list(),
-      planGivesClient() ? clients : [ownClient()],
+      planGivesClient() ? choice.open() : [ownClient()],
     );
   const pickedAccount = (listed = accounts()) =>
     listed.find((entry) => entry.id === account());
@@ -454,10 +444,9 @@ export function CoreRoleForm(props: {
                   ...(planned()
                     ? [{ value: "" as const, label: text.clientByPlan }]
                     : []),
-                  ...clients.map((value) => ({
-                    value,
-                    label: clientNames[value],
-                    icon: () => <ClientMark client={value} />,
+                  ...choice.options(client()).map((option) => ({
+                    ...option,
+                    label: clientNames[option.value],
                   })),
                 ]}
                 onChange={(value) => {
