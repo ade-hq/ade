@@ -12,7 +12,7 @@ use std::{
 use ade_platform::{
     LaunchSpec, PipedStdio, Platform, PlatformError, ProcessTree, RecordedTree, Signal,
 };
-use reqwest::{Client, Method, RequestBuilder, Response, Url, redirect::Policy};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -39,6 +39,12 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 /// The models of every provider the person signed in to.
 const MAX_LIST: usize = 16 * 1024 * 1024;
 const MAX_READY: u64 = 4096;
+/// Subagents that start subagents.
+const MAX_DEPTH: usize = 16;
+/// Sessions whose names have the text of one title.
+const MAX_NAMED: usize = 100;
+/// How the client begins the terminal's title while it shows a session that has a name.
+pub(super) const SHOWN: &str = "OC | ";
 
 /// The private server of one launch. It writes the session, so the launch has not ended while this
 /// process can still run.
@@ -681,24 +687,89 @@ impl Endpoint {
         Ok(response)
     }
 
-    /// The tab's own session, while it is one.
-    pub(crate) async fn session(&self, id: &str) -> Option<Session> {
-        if !valid_id(id) {
-            return None;
-        }
-        let payload = body(self.request(Method::GET, &format!("/api/session/{id}")))
-            .await
-            .ok()?;
-        let session = serde_json::from_value::<SessionResponse>(payload)
-            .ok()?
-            .data;
-        (session.id == id
-            && session.parent_id.is_none()
-            && session.time.archived.is_none()
-            && self.matches_location(&session.location.directory))
-        .then(|| Session {
+    /// A session the tab can show as its own: of its folder, and not a subagent's. `None`: it is
+    /// not one. An error says nothing about it.
+    pub(crate) async fn session(&self, id: &str) -> io::Result<Option<Session>> {
+        let session = self.session_data(id).await?.filter(|session| {
+            session.parent_id.is_none()
+                && session.time.archived.is_none()
+                && self.matches_location(&session.location.directory)
+        });
+        Ok(session.map(|session| Session {
             model: Model::read(&session.model),
-        })
+        }))
+    }
+
+    /// `None`: OpenCode has no such session, or not as the pinned versions have one. To ask again
+    /// would change neither.
+    async fn session_data(&self, id: &str) -> io::Result<Option<SessionData>> {
+        if !valid_id(id) {
+            return Ok(None);
+        }
+        let request = self
+            .request(Method::GET, &format!("/api/session/{id}"))
+            .timeout(REQUEST_TIMEOUT);
+        let response = request.send().await.map_err(|_| unavailable())?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let session = serde_json::from_value::<SessionResponse>(decode_body(response).await?);
+        Ok(session
+            .ok()
+            .map(|response| response.data)
+            .filter(|session| session.id == id))
+    }
+
+    /// The session a subagent's session works for, or the session itself. `None`: OpenCode names
+    /// none.
+    pub(crate) async fn root(&self, id: &str) -> io::Result<Option<String>> {
+        let mut id = id.to_owned();
+        for _ in 0..MAX_DEPTH {
+            let Some(session) = self.session_data(&id).await? else {
+                return Ok(None);
+            };
+            let Some(parent) = session.parent_id else {
+                return Ok(Some(id));
+            };
+            id = parent;
+        }
+        Ok(None)
+    }
+
+    /// The sessions of this folder that the client shows under this terminal title. OpenCode finds
+    /// the text anywhere in a name. When it finds more names than it gives here, another session
+    /// can have this title too, so there is none to tell.
+    pub(crate) async fn titled(&self, title: &str) -> io::Result<Vec<String>> {
+        let directory = self.cwd.to_str().ok_or_else(unavailable)?;
+        // The client can have cut the name, also in the middle of a character.
+        let name = title.strip_prefix(SHOWN).unwrap_or(title);
+        let name = name.trim_end_matches(['…', char::REPLACEMENT_CHARACTER]);
+        let limit = MAX_NAMED.to_string();
+        let query = [
+            ("directory", directory),
+            ("parentID", "null"),
+            ("archived", "false"),
+            ("order", "desc"),
+            ("limit", limit.as_str()),
+            ("search", name),
+        ];
+        let sessions = body(self.request_with_query(Method::GET, "/api/session", &query)).await?;
+        let sessions = sessions["data"].as_array().ok_or_else(unavailable)?;
+        if sessions.len() >= MAX_NAMED {
+            return Ok(Vec::new());
+        }
+        Ok(sessions
+            .iter()
+            .filter(|session| {
+                session["title"]
+                    .as_str()
+                    .is_some_and(|name| terminal_title(name) == title)
+            })
+            .filter_map(|session| Some(session["id"].as_str()?.to_owned()))
+            .collect())
     }
 
     /// Give the session the person's first message. The answer comes once OpenCode has it for
@@ -764,6 +835,17 @@ impl Endpoint {
             return Err(unavailable());
         }
         envelope.get("data").cloned().ok_or_else(unavailable)
+    }
+}
+
+/// The client's title for a terminal in which it shows a session of this name: up to 40 UTF-16
+/// units of it (`packages/tui/src/app.tsx`, the same in 2.4.1 and 2.5.1).
+fn terminal_title(name: &str) -> String {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    if units.len() > 40 {
+        format!("{SHOWN}{}…", String::from_utf16_lossy(&units[..37]))
+    } else {
+        format!("{SHOWN}{name}")
     }
 }
 

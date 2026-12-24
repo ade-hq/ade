@@ -2193,7 +2193,8 @@ export type Common_adapter_start_args = {
     title: string;
   };
   cwd?: Common_AdapterCwd;
-  client: Common_AccountClient;
+  client?: Common_AccountClient;
+  client_chosen?: boolean;
   resume_past?: Common_PastSessionRef;
   resume_from_session?: {
     terminal_id: Common_Uuid7;
@@ -2349,6 +2350,7 @@ export type Common_role_set_profile_args = {
   role_id: Common_Uuid7;
   answer_language?: Common_AnswerLanguage | null;
   permission?: Common_RolePermission;
+  client_chosen?: boolean;
 };
 
 export type Common_role_apply_permission_default_args = {
@@ -2462,6 +2464,7 @@ export type Common_account_plan_preview_args =
   | {
       project_id: Common_Uuid7;
       target: "new_agent";
+      client?: Common_AccountClient;
       role_id?: never;
       plan?: never;
     }
@@ -3510,6 +3513,7 @@ export type Common_mail_list_args = {
   holder?: Common_TaskHolder;
   to_owner?: boolean;
   unanswered?: boolean;
+  unread_raised?: boolean;
   before?: Common_Uuid7;
   limit?: number;
 };
@@ -5841,6 +5845,7 @@ export type Common_TaskEvent = {
     | "session_changed"
     | "reassigned"
     | "worker_ended"
+    | "raised"
     | "head_changed"
     | "review_submitted"
     | "finding_resolved"
@@ -5876,6 +5881,8 @@ export type Common_TaskEvent = {
     to?: Common_TaskHolder;
     note?: Common_TaskText;
     worker_ended?: Common_TaskWorkerEnded;
+    message_id?: Common_Uuid7;
+    raised_to?: "pm" | "owner";
   };
 };
 
@@ -6040,6 +6047,11 @@ export type Common_TaskMail = {
   reply_to: Common_Uuid7 | null;
   sent_at: Common_Timestamp;
   delivery: Common_TaskMailDelivery;
+  raised?: {
+    to: "pm" | "owner";
+    at: Common_Timestamp;
+    pm?: Common_Uuid7;
+  };
 };
 
 export type Common_TaskWaitFor =
@@ -6975,6 +6987,7 @@ export type Common_ControlRole = {
   restart_path?: string;
   corrections_path?: string;
   compaction?: Common_CompactionEvidence;
+  chosen_client?: Common_AccountClient;
 };
 
 export type Common_RoleStanding = {
@@ -7863,6 +7876,7 @@ export type Common_TaskSameMaker = {
     vendor: Common_TaskVendor;
     reason:
       | "home_missing"
+      | "own_home"
       | "signed_out"
       | "expired"
       | "client_not_installed"
@@ -8028,6 +8042,9 @@ export type Common_TaskNotice = {
     | "verdict"
     | "withdrawn"
     | "worker_stopped"
+    | "unanswered"
+    | "unread"
+    | "answered"
     | "ci_final"
     | "ci_stalled"
     | "reassigned"
@@ -8035,6 +8052,7 @@ export type Common_TaskNotice = {
     | "mail_failed"
     | "recovered"
     | "recovery_failed";
+  message_id?: Common_Uuid7;
   n: number | null;
   assignment_id: Common_Uuid7 | null;
   receipt_id: Common_Uuid7 | null;
@@ -8843,6 +8861,7 @@ export type Common_ControlAuthenticationReason =
   | "capability_required"
   | "session_unknown"
   | "peer_gone"
+  | "peer_unidentified"
   | "control_unavailable";
 
 export type Common_ControlApprovalInvalidReason =

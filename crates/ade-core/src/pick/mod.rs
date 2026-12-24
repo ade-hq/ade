@@ -16,7 +16,8 @@ pub use evaluate::{
     Successor, Tuple, WeekSpare, WindowUse, evaluate,
 };
 pub(crate) use evaluate::{
-    CAPACITY_BLOCK_MS, ForNewWorkers, OVERLOADED, evaluate_with_account_check,
+    CAPACITY_BLOCK_MS, CLIENT_NOT_IN_TABLE, ForNewWorkers, NO_ACCOUNT_IN_PLAN, OVERLOADED,
+    evaluate_with_account_check,
 };
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,

@@ -240,6 +240,12 @@ impl Settings {
 }
 
 impl Switches {
+    /// What is off on a server that no text is sent to.
+    pub(crate) const WITHOUT_MODEL: Self = Self {
+        free: false,
+        model: None,
+    };
+
     /// Put the pick and what is off into `content`, the strongest settings of the person's
     /// environment: a project's file is stronger than ADE's own, and could name another model or
     /// turn a tool back on. Returns the content to pass, and `None` when the person's cannot be

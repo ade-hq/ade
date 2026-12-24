@@ -118,6 +118,27 @@ impl Store {
             .unwrap_or_default())
     }
 
+    /// The client that a person chose for the role of this tab. Its newest launch keeps it, and the
+    /// next one takes it over. A generation that a hand-over never got to run has no launch.
+    pub(crate) fn chosen_client(
+        &self,
+        terminal: &str,
+    ) -> Result<Option<AccountClient>, StoreError> {
+        let client = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.chosen_client') FROM generations
+                 WHERE terminal_id = ?1 AND launch IS NOT NULL ORDER BY n DESC LIMIT 1",
+                [terminal],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(client
+            .map(|client| serde_json::from_value(serde_json::Value::from(client)))
+            .transpose()?)
+    }
+
     pub(crate) fn set_profile_paths(&mut self, paths: std::sync::Arc<dyn ade_platform::Paths>) {
         self.profile_paths = Some(paths);
     }
@@ -1347,6 +1368,29 @@ mod tests {
             _guard: guard,
             store,
         }
+    }
+
+    /// Event: the successor of a hand-over never started, so its generation has no launch.
+    #[test]
+    fn a_chosen_client_stays_with_the_newest_launch() {
+        let mut fixture = fixture();
+        let codex = Some(AccountClient::Codex);
+        assert_eq!(fixture.store.chosen_client(TERMINAL).unwrap(), None);
+        let change = |client| crate::store::Change::SetChosenClient(TERMINAL, client);
+        fixture.store.apply(&[change(codex)]).unwrap();
+        fixture
+            .store
+            .connection
+            .execute_batch(&format!(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                   core_instance, started_at)
+                   VALUES ('{TERMINAL}', 2, 'running', 'boot', 'session', '/', 'core', 1);
+                 UPDATE terminals SET generation = 2 WHERE id = '{TERMINAL}';"
+            ))
+            .unwrap();
+        assert_eq!(fixture.store.chosen_client(TERMINAL).unwrap(), codex);
+        fixture.store.apply(&[change(None)]).unwrap();
+        assert_eq!(fixture.store.chosen_client(TERMINAL).unwrap(), None);
     }
 
     #[test]

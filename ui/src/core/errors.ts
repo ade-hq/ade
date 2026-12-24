@@ -5,7 +5,7 @@ import { CoreBye, CoreError } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
-import { heldText, overloadedText } from "./holds";
+import { chosenClientText, heldText, overloadedText } from "./holds";
 
 const text = strings.core;
 
@@ -94,16 +94,15 @@ export function reasonText(
     sandboxReason(details.platform_code ?? details.what) ??
     heldText(code, details) ??
     overloadedText(code, details) ??
+    chosenClientText(code, details) ??
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??
-    (details.what === "role_profile_client"
-      ? strings.answerLanguage.unavailable
-      : details.what === "permission_profile_blocked"
-        ? strings.rolePermission.blocked
-        : details.what === "permission_profile_launcher"
-          ? strings.rolePermission.launcher
-          : undefined)
+    (details.what === "permission_profile_blocked"
+      ? strings.rolePermission.blocked
+      : details.what === "permission_profile_launcher"
+        ? strings.rolePermission.launcher
+        : undefined)
   );
 }
 

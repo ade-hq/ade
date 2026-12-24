@@ -30,6 +30,7 @@ import {
   startWaitingRole,
 } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
+import { createClientPick } from "../core/launch-account";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import {
@@ -47,7 +48,6 @@ import {
   singleAgentMode,
   type Project,
 } from "../data/projects-source";
-import type { Common_AccountClient } from "../ipc/wire.generated";
 import { desktopWindow } from "../desktop";
 import { folderName, isRendered } from "../format";
 import { hasDemoMeetings } from "../meetings/demo";
@@ -138,8 +138,9 @@ export function ProjectPage(props: {
   let openTeam: ((target: TeamTarget) => void) | undefined;
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
   const terminals = core && createProjectTerminals(core, () => projectId);
-  const [chosenSingleClient, setSingleClient] =
-    createSignal<Common_AccountClient>();
+  const [chosenSingleClient, setSingleClient] = createClientPick(() =>
+    terminals?.savedChoice("agent"),
+  );
   const singleTerminal = createMemo(() =>
     leadingAgentTerminal(terminals?.terminals() ?? []),
   );
@@ -159,6 +160,7 @@ export function ProjectPage(props: {
         single() &&
         ((overviewOpen() && !singleTerminal()) ||
           (terminalsOpen() && canStartFromTerminals())),
+      chosenSingleClient,
     );
   const roleAdoption = terminals && createRoleAdoption(terminals, single);
   const roster =
@@ -500,6 +502,7 @@ export function ProjectPage(props: {
                       open={overviewOpen()}
                       terminal={singleTerminal()}
                       startClient={singleClient()}
+                      pickedClient={chosenSingleClient()}
                       startSelection={singleStart?.()}
                       onStartClient={setSingleClient}
                       adoption={roleAdoption}
@@ -601,6 +604,7 @@ export function ProjectPage(props: {
                       controls={terminalControls()}
                       open={terminalsOpen()}
                       client={singleClient()}
+                      picked={chosenSingleClient()}
                       selection={singleStart?.()}
                       onClient={setSingleClient}
                       compact

@@ -1,0 +1,700 @@
+//! Each notice in both languages of the interface, by the text that goes out.
+
+use std::{collections::BTreeMap, fs};
+
+use super::*;
+use crate::{
+    pty::lifecycle::finish_sandbox,
+    store::Store,
+    tasks::ended::AfterStop,
+    wire::{
+        accounts::LimitGateKind,
+        agents::AccountClient,
+        control::{ControlApproval, ControlApprovalState, ControlRequester},
+        session::{RestoreEntry, RestoreOutcome},
+    },
+};
+
+/// Saves the language as the window does.
+pub(super) fn save(service: &Service, language: &str) {
+    let paths = service.platform.paths.as_ref();
+    let file = paths.dirs().state.join("ui-settings.json");
+    records::save_json(paths, &file, &json!({"language": language})).unwrap();
+}
+
+struct Core {
+    service: Arc<Service>,
+    store: Store,
+    _root: tempfile::TempDir,
+}
+
+impl Core {
+    /// Its desktop switch is on, and `prepare` can change the service before it is shared.
+    fn start(prepare: impl FnOnce(&mut Service)) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let fake = ade_platform::fake::FakeConfig::new(root.path());
+        let (platform, _) = ade_platform::fake::platform(fake).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let projects = platform.paths.canonicalize(root.path()).unwrap();
+        let mut service = Service::new(
+            platform,
+            guard,
+            projects,
+            crate::ipc::default_limits(),
+            crate::pty::Manager::new(524_288, 1000, Duration::from_secs(3)),
+        )
+        .unwrap();
+        service.notifications.desktop_capture = Some(Mutex::default());
+        prepare(&mut service);
+        let core = Self {
+            service: Arc::new(service),
+            store,
+            _root: root,
+        };
+        core.switch(true, false);
+        core
+    }
+
+    fn switch(&self, desktop: bool, telegram: bool) {
+        let channels = Channels { desktop, telegram };
+        self.service
+            .notifications
+            .configure(&self.service, channels)
+            .unwrap();
+    }
+
+    /// What the desktop was given since the last look.
+    fn shown(&self) -> Vec<Shown> {
+        let shown = self.service.notifications.desktop_capture.as_ref();
+        std::mem::take(&mut *shown.unwrap().lock().unwrap())
+    }
+
+    /// `send` makes one notice: its title, text and link words in English, then in Russian.
+    fn says(&self, expected: [[&str; 3]; 2], send: impl Fn(&Arc<Service>)) {
+        for (language, [title, text, label]) in ["en", "ru"].into_iter().zip(expected) {
+            save(&self.service, language);
+            send(&self.service);
+            let shown = self.shown();
+            let [(shown_title, shown_text, shown_label)] = shown.as_slice() else {
+                panic!("one notice in {language}: {shown:?}");
+            };
+            assert_eq!(
+                (shown_title.as_str(), shown_text.as_str(), *shown_label),
+                (title, text, Some(label))
+            );
+        }
+    }
+
+    /// The same for a notice of the agent "Role" in "Project" that opens its tab.
+    fn tab_says(&self, [english, russian]: [&str; 2], send: impl Fn(&Arc<Service>)) {
+        let title = "Project · Role";
+        self.says(
+            [
+                [title, english, "Open terminal"],
+                [title, russian, "Открыть терминал"],
+            ],
+            send,
+        );
+    }
+}
+
+fn waits() -> Message {
+    Message {
+        project: "Project".into(),
+        agent: "Role".into(),
+        link: None,
+    }
+}
+
+#[test]
+fn a_saved_language_wins_over_the_machine_and_without_one_the_machine_decides() {
+    let core = Core::start(|_| {});
+    let machine = Language::of(None, ade_platform::interface_locale().as_deref());
+    for (saved, language) in [
+        (None, machine),
+        (Some("ru"), Language::Russian),
+        (Some("en"), Language::English),
+        (Some("system"), machine),
+    ] {
+        if let Some(saved) = saved {
+            save(&core.service, saved);
+        }
+        core.service
+            .notifications
+            .dispatch(&core.service, Reason::Input, waits());
+        let expected = match language {
+            Language::English => "Waiting for your input",
+            Language::Russian => "Ждёт вашего сообщения",
+        };
+        assert_eq!(core.shown()[0].1, expected, "{saved:?}");
+    }
+}
+
+#[test]
+fn a_tab_without_a_role_tells_what_its_client_reports() {
+    let core = Core::start(|_| {});
+    for (reason, texts) in [
+        (
+            Reason::Input,
+            ["Waiting for your input", "Ждёт вашего сообщения"],
+        ),
+        (
+            Reason::Approval,
+            ["Needs your permission", "Нужно ваше разрешение"],
+        ),
+        (
+            Reason::NoOutput,
+            [
+                "No terminal output for 5 minutes. Check whether the agent needs input.",
+                "В терминале 5 минут нет вывода. Проверьте, не ждёт ли агент ответа.",
+            ],
+        ),
+        (
+            Reason::Limit,
+            [
+                "The agent reached its usage or rate limit",
+                "Агент исчерпал лимит или превысил частоту запросов",
+            ],
+        ),
+    ] {
+        core.tab_says(texts, |service| {
+            service.notifications.dispatch(service, reason, waits());
+        });
+    }
+}
+
+#[test]
+fn an_approval_without_a_project_is_named_after_adehq() {
+    let core = Core::start(|_| {});
+    let at = "2026-12-24T10:00:00.000Z";
+    let card = ControlApproval {
+        id: uuid::Uuid::now_v7().to_string(),
+        project_id: None,
+        requester: ControlRequester::Cli { session: None },
+        op: "role.stop".into(),
+        reasons: Vec::new(),
+        subject: Default::default(),
+        state: ControlApprovalState::Pending,
+        created_at: at.into(),
+        expires_at: at.into(),
+        decided_at: None,
+    };
+    core.says(
+        [
+            ["adehq · CLI", "Needs your permission", "Open the request"],
+            ["adehq · CLI", "Нужно ваше разрешение", "Открыть запрос"],
+        ],
+        |service| {
+            service
+                .notifications
+                .control_approval(service, &core.store, &card);
+        },
+    );
+}
+
+#[test]
+fn a_stop_of_the_core_says_why() {
+    use LimitGateKind::{Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, VendorLimit};
+    let core = Core::start(|_| {});
+    let after = AfterStop {
+        no_account: false,
+        goes_on: false,
+        until: None,
+    };
+    let share = [
+        "Stopped at the end of its turn: the project reached its 30% share of Work",
+        "Остановлен в конце хода: проект израсходовал свою долю 30% аккаунта Work",
+    ];
+    let again = [
+        "start it again when there is room",
+        "запустите его снова, когда появится место",
+    ];
+    let elsewhere = [
+        "start it on another account",
+        "запустите его на другом аккаунте",
+    ];
+    for (why, [english, russian], [then, then_russian]) in [
+        (
+            Stopped::Gate(Ceiling, 90, "Work"),
+            [
+                "Stopped at the end of its turn: Work reached its 90% ceiling",
+                "Остановлен в конце хода: на аккаунте Work достигнут потолок 90%",
+            ],
+            again,
+        ),
+        (Stopped::Gate(ProjectShare, 30, "Work"), share, again),
+        (Stopped::Gate(FiveHourShare, 30, "Work"), share, again),
+        (
+            Stopped::Gate(OverflowMaximum, 80, "Work"),
+            [
+                "Stopped at the end of its turn: Work exceeded the 80% overflow maximum",
+                "Остановлен в конце хода: на резервном аккаунте Work превышен порог 80%",
+            ],
+            again,
+        ),
+        (
+            Stopped::Gate(VendorLimit, 100, "Work"),
+            [
+                "Stopped at the end of its turn: Work reached its vendor limit",
+                "Остановлен в конце хода: лимит аккаунта Work исчерпан",
+            ],
+            again,
+        ),
+        (
+            Stopped::Removed(Some("Work")),
+            [
+                "Stopped at the end of its turn: Work left the project account plan",
+                "Остановлен в конце хода: аккаунт Work убран из плана проекта",
+            ],
+            elsewhere,
+        ),
+        (
+            Stopped::Removed(None),
+            [
+                "Stopped at the end of its turn: this role's account was removed from adehq",
+                "Остановлен в конце хода: аккаунт этой роли удалён из adehq",
+            ],
+            elsewhere,
+        ),
+        (
+            Stopped::NoSuccessor,
+            [
+                "Stopped at the account limit: the project plan has no account to move to",
+                "Остановлен на лимите аккаунта: в плане проекта нет аккаунта для переноса",
+            ],
+            again,
+        ),
+    ] {
+        let english = format!("{english}. It does not go on by itself: {then}.");
+        let russian = format!("{russian}. Сам не продолжит: {then_russian}.");
+        core.tab_says([&english, &russian], |service| {
+            service.notifications.agent_stopped(
+                service,
+                ("Project", "Role"),
+                ("terminal", "project"),
+                &why,
+                &after,
+            );
+        });
+    }
+}
+
+fn back(title: &str, account: Option<&str>, outcome: RestoreOutcome) -> RestoreEntry {
+    let id = || uuid::Uuid::now_v7().to_string();
+    RestoreEntry {
+        role_id: id(),
+        project_id: id(),
+        terminal_id: id(),
+        generation: 1,
+        title: title.into(),
+        client: AccountClient::Codex,
+        account_label: account.map(str::to_owned),
+        outcome,
+    }
+}
+
+#[test]
+fn restored_agents_are_counted_in_the_forms_of_each_language() {
+    use RestoreOutcome::{Continued, Interrupted, Removed, StartedNew, WaitingLimit};
+    let core = Core::start(|_| {});
+    let waiting = WaitingLimit { resets_at: None };
+    for (count, outcome, english, russian) in [
+        (
+            1,
+            Continued,
+            "Restored 1 agent: 1 resumed",
+            "Восстановлен 1 агент: 1 продолжает",
+        ),
+        (
+            2,
+            Continued,
+            "Restored 2 agents: 2 resumed",
+            "Восстановлено 2 агента: 2 продолжают",
+        ),
+        (
+            5,
+            Continued,
+            "Restored 5 agents: 5 resumed",
+            "Восстановлено 5 агентов: 5 продолжают",
+        ),
+        (
+            11,
+            Continued,
+            "Restored 11 agents: 11 resumed",
+            "Восстановлено 11 агентов: 11 продолжают",
+        ),
+        (
+            21,
+            Continued,
+            "Restored 21 agents: 21 resumed",
+            "Восстановлен 21 агент: 21 продолжает",
+        ),
+        (
+            1,
+            Interrupted,
+            "Restored 1 agent: 1 interrupted",
+            "Восстановлен 1 агент: 1 прерван",
+        ),
+        (
+            2,
+            Interrupted,
+            "Restored 2 agents: 2 interrupted",
+            "Восстановлено 2 агента: 2 прерваны",
+        ),
+        (
+            1,
+            waiting.clone(),
+            "Restored 1 agent: 1 waiting for a limit reset",
+            "Восстановлен 1 агент: 1 ждёт сброса лимита",
+        ),
+        (
+            2,
+            waiting,
+            "Restored 2 agents: 2 waiting for a limit reset",
+            "Восстановлено 2 агента: 2 ждут сброса лимита",
+        ),
+        (
+            1,
+            StartedNew,
+            "Restored 1 agent: 1 started anew",
+            "Восстановлен 1 агент: 1 начал заново",
+        ),
+        (
+            2,
+            StartedNew,
+            "Restored 2 agents: 2 started anew",
+            "Восстановлено 2 агента: 2 начали заново",
+        ),
+        (
+            1,
+            Removed,
+            "Restored 0 agents: 1 skipped",
+            "Восстановлено 0 агентов: пропущено 1",
+        ),
+    ] {
+        let entries: Vec<_> = (0..count)
+            .map(|_| back("Role", None, outcome.clone()))
+            .collect();
+        for (language, title) in [("en", english), ("ru", russian)] {
+            save(&core.service, language);
+            core.service
+                .notifications
+                .window_restored(&core.service, &entries);
+            let shown = core.shown();
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].0, title);
+        }
+    }
+}
+
+#[test]
+fn each_restored_agent_has_a_line_with_what_became_of_it() {
+    let core = Core::start(|_| {});
+    // The middle of a month, so that it is January in every time zone.
+    let reset = "2027-01-15T12:00:00Z";
+    let limit = |resets_at: Option<&str>| RestoreOutcome::WaitingLimit {
+        resets_at: resets_at.map(str::to_owned),
+    };
+    let entries = [
+        back("One", None, RestoreOutcome::Continued),
+        back("Two", None, RestoreOutcome::Interrupted),
+        back("Three", Some("Work"), limit(Some(reset))),
+        back("Four", None, limit(None)),
+        back("Five", None, RestoreOutcome::StartedNew),
+        back("Six", None, RestoreOutcome::Removed),
+        back("Seven", None, RestoreOutcome::Unavailable),
+    ];
+    let at = chrono::DateTime::parse_from_rfc3339(reset)
+        .unwrap()
+        .with_timezone(&chrono::Local);
+    let (day, time) = (at.format("%-d"), at.format("%H:%M"));
+    let english = format!(
+        "One: session resumed\n\
+         Two: interrupted mid-turn; continue when ready\n\
+         Three: waiting for the account limit to reset (Work) at {day} Jan {time}\n\
+         Four: waiting for the account limit to reset\n\
+         Five: started a new session: adehq cannot resume sessions with this version of Codex\n\
+         Six: role or project removed\n\
+         Seven: could not restore the session"
+    );
+    let russian = format!(
+        "One: сессия возобновлена\n\
+         Two: остановлен посреди работы, продолжите, когда нужно\n\
+         Three: ждёт сброса лимита (Work), {day} янв., {time}\n\
+         Four: ждёт сброса лимита\n\
+         Five: начата новая сессия, adehq не поддерживает возобновление с этой версией Codex\n\
+         Six: роль или проект удалены\n\
+         Seven: не удалось восстановить сессию"
+    );
+    core.says(
+        [
+            [
+                "Restored 5 agents: 1 resumed, 1 interrupted, 2 waiting for a limit reset, \
+                 1 started anew, 2 skipped",
+                &english,
+                "Open terminal",
+            ],
+            [
+                "Восстановлено 5 агентов: 1 продолжает, 1 прерван, 2 ждут сброса лимита, \
+                 1 начал заново, пропущено 2",
+                &russian,
+                "Открыть терминал",
+            ],
+        ],
+        |service| service.notifications.window_restored(service, &entries),
+    );
+}
+
+/// `control.recovery.reasons` in the window's dictionary.
+fn window_reasons(dictionary: &str) -> BTreeMap<&str, &str> {
+    let (before, after) = dictionary.split_once("crash_budget:").unwrap();
+    let start = before.rfind("reasons: {").unwrap();
+    let end = dictionary.len() - after.len() + after.find('}').unwrap();
+    regex::Regex::new(r#"(\w+):\s+"([^"]+)""#)
+        .unwrap()
+        .captures_iter(&dictionary[start..end])
+        .map(|found| {
+            let (_, [code, words]) = found.extract();
+            (code, words)
+        })
+        .collect()
+}
+
+#[test]
+fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_code() {
+    /// Only a recovery that was called off, or one attempt of it, has these: no notice.
+    const UNTOLD: [&str; 9] = [
+        "stopped",
+        "removed",
+        "reaped",
+        "superseded",
+        "authority_changed",
+        "policy_off",
+        "outside_authority",
+        "core_restart",
+        "ended",
+    ];
+    let core = Core::start(|_| {});
+    let failed = |code: Option<&str>, texts: [&str; 2]| {
+        core.tab_says(texts, |service| {
+            let names = (Some("Project".into()), Some("Role".into()));
+            service
+                .notifications
+                .recovery_failed(service, names, code, None);
+        });
+    };
+    let bare = [
+        "Not recovered. Resume it when ready.",
+        "Не восстановлен. Возобновите его, когда нужно.",
+    ];
+
+    let english = window_reasons(include_str!("../../../../../ui/src/i18n/en.ts"));
+    let russian = window_reasons(include_str!("../../../../../ui/src/i18n/ru.ts"));
+    assert!(english.keys().eq(russian.keys()));
+    assert!(UNTOLD.iter().all(|code| english.contains_key(code)));
+    for (code, english) in &english {
+        if UNTOLD.contains(code) {
+            failed(Some(code), bare);
+            continue;
+        }
+        failed(
+            Some(code),
+            [
+                &format!("Not recovered: {english}. Resume it when ready."),
+                &format!(
+                    "Не восстановлен: {}. Возобновите его, когда нужно.",
+                    russian[code]
+                ),
+            ],
+        );
+    }
+
+    // A recovery can also end with the code of an error, or with a reason that only the core has.
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../../../contracts/core-ipc/common.schema.json"
+    ))
+    .unwrap();
+    let errors: Vec<_> = schema["$defs"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name.contains("ErrorCode"))
+        .filter_map(|(_, codes)| codes["enum"].as_array())
+        .flatten()
+        .map(|code| code.as_str().unwrap())
+        .filter(|code| !english.contains_key(code))
+        .collect();
+    assert!(errors.contains(&"internal"));
+    for code in errors
+        .into_iter()
+        .chain(["lease_held", "pending", "unknown"])
+    {
+        failed(Some(code), bare);
+    }
+    failed(None, bare);
+}
+
+#[test]
+fn a_failed_recovery_without_records_names_adehq_and_a_role() {
+    let core = Core::start(|_| {});
+    core.says(
+        [
+            [
+                "adehq · A role",
+                "Not recovered: three attempts failed. Resume it when ready.",
+                "Open terminal",
+            ],
+            [
+                "adehq · Роль",
+                "Не восстановлен: три попытки не удались. Возобновите его, когда нужно.",
+                "Открыть терминал",
+            ],
+        ],
+        |service| {
+            service
+                .notifications
+                .recovery_failed(service, (None, None), Some("attempts"), None);
+        },
+    );
+}
+
+/// What the sandbox of one tab left in a generation.
+fn sandbox(service: &Service, generation: u64) -> PathBuf {
+    let states = service.platform.paths.dirs().state.join("worktree-sandbox");
+    let state = states.join("tab").join(generation.to_string());
+    fs::create_dir_all(state.join("home")).unwrap();
+    state
+}
+
+#[test]
+fn settings_a_sandbox_left_apart_are_told_by_the_desktop_while_its_switch_is_on() {
+    let core = Core::start(|_| {});
+    let service = &core.service;
+    let home = service.platform.paths.home();
+    let changed = |value: &str| json!({"projects": {"/main": {"key": value}}}).to_string();
+    fs::create_dir_all(home).unwrap();
+    fs::write(home.join(".claude.json"), changed("outside")).unwrap();
+    // Generation 1 left a file that cannot be read, the others a conflict each.
+    fs::write(sandbox(service, 1).join("projects.json"), "{").unwrap();
+    for generation in 2..=4 {
+        let state = sandbox(service, generation);
+        fs::write(state.join("projects.json"), r#"["/main","/work"]"#).unwrap();
+        fs::write(state.join("base"), changed("before")).unwrap();
+        fs::write(state.join("home/.claude.json"), changed("inside")).unwrap();
+    }
+
+    let told = |language: &str, generation: u64| {
+        save(service, language);
+        finish_sandbox(service, "tab", generation);
+        core.shown()
+    };
+    let notice = |text: &str| -> Vec<Shown> { vec![("adehq".to_owned(), text.to_owned(), None)] };
+    for (language, conflict, unread, both) in [
+        (
+            "en",
+            2,
+            "Could not merge Claude Code settings. adehq kept the private copy.",
+            r#"Claude Code settings changed both inside and outside the sandbox (/work): {"/main":["key"]}"#,
+        ),
+        (
+            "ru",
+            3,
+            "Не удалось объединить настройки Claude Code. adehq сохранил отдельную копию.",
+            r#"Настройки Claude Code изменились и в песочнице, и вне её (/work): {"/main":["key"]}"#,
+        ),
+    ] {
+        assert_eq!(told(language, 1), notice(unread));
+        assert_eq!(told(language, conflict), notice(both));
+    }
+
+    core.switch(false, false);
+    assert!(told("en", 1).is_empty());
+    assert!(told("en", 4).is_empty());
+    // The conflict itself is kept as before.
+    assert!(sandbox(service, 4).join("conflicts.json").is_file());
+}
+
+#[tokio::test]
+async fn settings_a_sandbox_left_apart_stay_off_a_connected_chat() {
+    let core = Core::start(|service| {
+        let inner = service.notifications.inner.get_mut().unwrap();
+        inner.settings.binding = Some(Binding {
+            chat: 42,
+            bot: 501,
+            label: None,
+        });
+    });
+    let service = &core.service;
+    core.switch(true, true);
+    fs::write(sandbox(service, 1).join("projects.json"), "{").unwrap();
+    // A delivery to the chat takes its place before it starts.
+    let deliveries = &service.notifications.telegram_deliveries;
+    let free = deliveries.available_permits();
+    finish_sandbox(service, "tab", 1);
+    assert_eq!(core.shown().len(), 1);
+    assert_eq!(deliveries.available_permits(), free);
+    // Any other notice goes to both.
+    service
+        .notifications
+        .dispatch(service, Reason::Input, waits());
+    assert_eq!(core.shown().len(), 1);
+    assert_eq!(deliveries.available_permits(), free - 1);
+}
+
+#[tokio::test]
+async fn a_connected_chat_is_greeted_and_told_in_russian() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let core = Core::start(|service| service.notifications.telegram_origin = Some(origin));
+    let service = &core.service;
+    save(service, "ru");
+    // A made-up token for the bot on loopback.
+    let token = format!("{}:{}", 501, "language-fixture");
+    service
+        .platform
+        .secrets
+        .set(
+            &SecretKey {
+                account: TOKEN_ACCOUNT.into(),
+            },
+            "Fake bot",
+            &SecretValue::new(token.as_bytes().to_vec()).unwrap(),
+            Interaction::NotAllowed,
+        )
+        .unwrap();
+    core.switch(false, true);
+    service.notifications.connect(service).unwrap();
+
+    let identity = json!({"id": 501, "username": "fixture_bot"});
+    let (stream, _) = bot_request(&listener, &token, "getMe").await;
+    bot_reply(stream, &identity).await;
+    let (stream, _) = bot_request(&listener, &token, "getUpdates").await;
+    let Pairing::Waiting { link } = service.notifications.status().pairing else {
+        panic!("the core should publish the Start link before polling");
+    };
+    let (_, code) = link.split_once("?start=").unwrap();
+    let start = json!({
+        "update_id": 1,
+        "message": {
+            "chat": {"id": 42, "type": "private", "first_name": "Fixture"},
+            "text": format!("/start {code}")
+        }
+    });
+    bot_reply(stream, &json!([start])).await;
+    let (stream, greeting) = bot_request(&listener, &token, "sendMessage").await;
+    assert_eq!(
+        greeting["text"],
+        "Уведомления adehq подключены к этому чату."
+    );
+    bot_reply(stream, &json!({"message_id": 1})).await;
+
+    service
+        .notifications
+        .dispatch(service, Reason::Input, waits());
+    let (stream, _) = bot_request(&listener, &token, "getMe").await;
+    bot_reply(stream, &identity).await;
+    let (stream, sent) = bot_request(&listener, &token, "sendMessage").await;
+    assert_eq!(sent["text"], "Project · Role\nЖдёт вашего сообщения");
+    bot_reply(stream, &json!({"message_id": 2})).await;
+}

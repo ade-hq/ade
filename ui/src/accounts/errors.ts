@@ -10,6 +10,9 @@ const text = strings.accounts;
 export const accountErrorText: ErrorTexts = (code, details) => {
   if (code === "invalid_argument" && details.reason === "home_fixed")
     return text.errors.home_fixed;
+  // A role that starts on such an account gets the same words.
+  if (code === "invalid_argument" && details.reason === "own_home")
+    return strings.core.unusable.own_home;
   if (code === "conflict" && details.state === "generator_changed")
     return text.generator.changed;
   if (code === "conflict" && details.state === "generator_failed")

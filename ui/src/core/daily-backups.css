@@ -22,7 +22,7 @@
 
 .daily-backups {
   padding-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .daily-backups h4,
@@ -47,7 +47,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   padding-block: var(--space-2);
 }
 
@@ -76,7 +76,7 @@
   padding: clamp(var(--space-4), 3vw, var(--space-6));
   max-inline-size: 44rem;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
 }
 

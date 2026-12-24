@@ -502,6 +502,8 @@ pub enum Change<'a> {
     SetRoleSandbox(&'a str, &'a crate::wire::agents::SandboxPreference, Millis),
     /// Only the values the profile names. The permission column keeps what it holds.
     SetRoleProfile(&'a str, crate::wire::agents::RoleProfile, Millis),
+    /// The client that a person chose for the role of this tab, or `None` for the plan's.
+    SetChosenClient(&'a str, Option<crate::wire::agents::AccountClient>),
     PutClaudeLaunch(&'a claude::PreparedLaunch),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),
@@ -517,6 +519,7 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    PutAnswered(&'a tasks::AnsweredNotice),
     OwnerRound(&'a serde_json::Value),
     OwnerVerdict(
         &'a str,

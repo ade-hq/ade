@@ -308,7 +308,8 @@ describe("theme light controls", () => {
     (background) => {
       const edge = values.get("--border");
       const under = values.get(background);
-      if (!edge || !under) throw new Error(`light: no ${background} pair`);
+      if (edge?.[3] !== 1 || under?.[3] !== 1)
+        throw new Error(`light: --border or ${background} is not opaque`);
       expect(
         contrast([edge[0], edge[1], edge[2]], [under[0], under[1], under[2]]),
       ).toBeGreaterThanOrEqual(part);

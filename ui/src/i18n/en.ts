@@ -53,6 +53,8 @@ import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 
 const locale = "en-US";
+const withArticle = (name: string) =>
+  `${/^[aeiou]/i.test(name) ? "an" : "a"} ${name}`;
 const utcMonth = new Intl.DateTimeFormat(locale, {
   month: "long",
   year: "numeric",
@@ -241,9 +243,6 @@ export const en = {
     asClient: "As the client",
     names: { ru: "Russian", en: "English" },
     nextStart: "Applies on next start",
-    unavailable: "Not available for OpenCode yet",
-    openCode:
-      "Answer language is not applied in OpenCode yet. OpenCode runs with its own settings.",
     notApplied:
       "This launch did not set the answer language. The agent answers as its client is set up.",
     willBe: (language: string) => `Answer language: ${language}`,
@@ -253,7 +252,6 @@ export const en = {
     asClient: "As the client",
     full: "Full access",
     nextStart: "Applies on next start",
-    unavailable: "Not available for OpenCode yet",
     clientDoesNotAsk:
       "The client will not ask for permission: its own settings say so.",
     clientReviews:
@@ -265,10 +263,6 @@ export const en = {
     codexNote:
       "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
     qwenTrust: "Qwen Code will ask for permission until it trusts this folder.",
-    openCode:
-      "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
-    openCodeBoth:
-      "Answer language and full access are not applied in OpenCode yet. OpenCode runs with its own settings.",
     blocked:
       "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
     launcher:
@@ -286,8 +280,6 @@ export const en = {
       changed: (roles: number) =>
         `Permissions changed for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
       none: "There are no roles to change.",
-      skipped: (roles: number) =>
-        `Roles on OpenCode left as they were: ${numbers.format(roles)}.`,
     },
   },
   worktreeSandbox: {
@@ -831,6 +823,8 @@ export const en = {
     unusable: {
       home_missing:
         "The account's folder is missing: it was deleted, moved or is not a folder",
+      own_home:
+        "adehq does not start roles in your own OpenCode folder. Add a separate OpenCode account for them: Settings → Accounts.",
       client_not_installed: "This account's client is not installed",
       signed_out: "The account is signed out",
       expired: "The account's sign-in has expired",
@@ -854,6 +848,10 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      byPlanNoAccountOf: (client: string) =>
+        `By the project plan: no ${client} account`,
+      byPlanNoModelFor: (client: string) =>
+        `By the project plan: no model for ${client}`,
       byPlanOverloaded:
         "By the project plan: the provider's model is overloaded right now",
       byPlanOverloadedLine: (until?: string) =>
@@ -903,6 +901,18 @@ export const en = {
       planNoRoom: "The plan has no account with room now either.",
       planOverloaded: (until?: string) =>
         `The plan cannot start it now either: the provider's model is overloaded.${again(until)}`,
+      chosenClient: {
+        noRoom: (client: string, until?: string) =>
+          `The project's plan has no ${client} account with room now.${again(until)}`,
+        held: (client: string, until: string) =>
+          `The project's plan has no free ${client} account: a suitable one is on hold until ${moment(until)}.`,
+        noAccount: (client: string) =>
+          `The project's plan has no ${client} account. Choose an account or another client.`,
+        noModel: (client: string) =>
+          `The project's plan has no model for ${client}. Choose a model or an account.`,
+        noModelLocked: (client: string) =>
+          `The project's plan has no model for ${client}. Choose an account.`,
+      },
       chooseAnother: "Choose another account",
       changed: (from: string, to: string) =>
         `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
@@ -1507,6 +1517,7 @@ export const en = {
       newSession: "Restart with a new session",
       start: "Start",
       changeAccount: "Switch account",
+      changeClient: "Switch client",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
@@ -1751,6 +1762,13 @@ export const en = {
       account: "Account",
       model: "Model",
       modelDefault: "The agent's default model",
+      clientByPlan: "By the plan",
+      clientFromPlan:
+        "The project's plan chooses the client: at a limit the agent may also move to an account of another client.",
+      clientStays: (client: string) =>
+        `The agent stays on ${client}: at a limit it moves to another account of this client or waits for the reset. To let it change the client, choose By the plan.`,
+      clientWaits: (client: string) =>
+        `The agent stays on ${client}. At a limit it waits for the reset: automatic account switching is off in the plan.`,
       noAdapter: (client: string) => `${client}: not supported yet`,
       launchOrder: "By launch order",
       launchOrderAccount: (label: string) => `By launch order: “${label}”`,
@@ -2206,6 +2224,7 @@ export const en = {
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
+      unread: "Not reading messages",
       permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
@@ -2218,12 +2237,23 @@ export const en = {
         `Could not read the proposals of “${project}”.`,
       questions: (project: string) =>
         `Could not read the questions of “${project}”.`,
+      unread: (project: string) =>
+        `Could not check who is not reading messages in “${project}”.`,
       permissions: () => "Could not read what agents ask permission for.",
       approvals: () => "Could not read the approval requests.",
       moves: () => "Could not read the blocked account moves.",
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
     },
+    /** On a question that went up to the owner. */
+    noAnswer: (role: string, minutes: number) =>
+      minutes < 60
+        ? `No answer from ${role} for ${numbers.format(minutes)}\u00a0min`
+        : `No answer from ${role} for ${numbers.format(Math.floor(minutes / 60))}\u00a0h`,
+    noAnswerOfBoth: (role: string, pm: string) =>
+      `No answer from ${role} or ${pm}`,
+    doesNotRead: (role: string, count: number) =>
+      `${role} does not read messages about its tasks: ${numbers.format(count)}`,
     /** On the row a pressed notification opened. */
     fromNotice: "From the notification",
     retry: "Retry",
@@ -2823,6 +2853,7 @@ export const en = {
         session_changed: "Changed session",
         reassigned: "Reassigned work",
         worker_ended: "Agent stopped working",
+        raised: "No response: PM told",
         head_changed: "Updated commit",
         dispatch_queued: "Queued dispatch",
         dispatch_settled: "Settled dispatch",
@@ -2838,6 +2869,7 @@ export const en = {
         reopened: "Reopened",
         regression: "Reopened for a regression",
       },
+      raisedToOwner: "No response: you were told",
       system: appName,
       taskArchived: "Archived task",
       taskMoved: "Moved task",
@@ -2977,6 +3009,12 @@ export const en = {
         label: (asker: string) => `Your answer to ${asker}`,
         send: "Answer",
         sent: (asker: string) => `Answer to ${asker} sent.`,
+        // While the text is still being written, and once it was sent
+        // (tasks.md 3.6).
+        closed: "This question is already closed. Your text has not been sent.",
+        keep: "Save as a note",
+        noted:
+          "This question is already closed. Your text is kept in the task as a note.",
       },
       write: {
         label: (holder: string) => `Write to ${holder}`,
@@ -6121,7 +6159,15 @@ export const en = {
       "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
     openCode2Off:
       "Image and video generation, OpenCode automations and publishing files to OpenCode Console are off in adehq.",
+    openCode2Search:
+      "At its first web search OpenCode asks in its own tab: allow searching, choose a service, or switch it off. With no answer in a minute, that search is cancelled. The words of an allowed search go to an outside service: OpenCode picks it unless you choose one.",
     openCode2Pending: "Account setup is pending qualification.",
+    openCode2SignIn:
+      "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
+    openCode2KeySignIn:
+      "One step is left, the sign-in: a terminal opens, and you choose the model provider there and enter the key.",
+    openCode2FinishSignIn:
+      "Choose a provider in the terminal, then sign in in your browser or type its key. The terminal ends by itself.",
     clients: {
       open_code2: "OpenCode 2",
       claude_code: "Claude Code",
@@ -6198,7 +6244,7 @@ export const en = {
     removeLabel: (label: string) => `Remove from adehq: ${label}`,
     more: (label: string) => `Actions: ${label}`,
     details: (label: string) => `Details: ${label}`,
-    addMenu: (client: string) => `Add a ${client} account`,
+    addMenu: (client: string) => `Add ${withArticle(client)} account`,
     confirmRemove: (label: string, path: string) =>
       `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add it again.`,
     confirmRemoveButton: "Yes, remove",
@@ -6246,7 +6292,7 @@ export const en = {
     addHome: "Add a folder",
     newAccount: "New account",
     form: {
-      registerTitle: (client: string) => `Add a ${client} folder`,
+      registerTitle: (client: string) => `Add ${withArticle(client)} folder`,
       createTitle: (client: string) => `New ${client} account`,
       editTitle: (label: string) => `Edit “${label}”`,
       path: "Absolute path to the client folder",
@@ -6264,6 +6310,8 @@ export const en = {
         "Check this in the account's settings with the vendor. adehq does not move sessions between accounts yet. When it does, it will take only accounts answered “Checked”, as long as the project has no spending cap.",
       keyNote:
         "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
+      openCodeKeyNote:
+        "adehq keeps no keys. After adding, press Sign in and type the key in the terminal: OpenCode itself keeps it.",
       pickTitle: "Client folder",
       alreadySignedIn:
         "A sign-in is already there in this folder: there is no need to sign in again.",
@@ -6448,6 +6496,7 @@ export const en = {
       },
       reasons: {
         home_missing: "its folder is missing",
+        own_home: "it is your own OpenCode folder",
         signed_out: "it is signed out",
         expired: "its sign-in expired",
         client_not_installed: "the client is not installed",

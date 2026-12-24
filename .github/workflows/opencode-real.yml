@@ -9,6 +9,10 @@ name: real opencode
 # A push to the branch itself starts nothing here. The push that creates real/<branch> starts
 # nothing either. So a fresh real/<branch> first gets the commit of main that the reviewed head
 # contains (`git merge-base origin/main <head>`), and then, once and without force, that head.
+#
+# The second job gives one case a real model in place of the stand-in: a small one under Apache 2.0,
+# in the llama.cpp build that ADE pins for local models, on the runner's own processor. It too needs
+# no account, no key and no money, and runs without a network.
 on:
   push:
     branches: ["real/**"]
@@ -37,7 +41,7 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
+    strategy: &versions
       fail-fast: false
       matrix:
         # The digests of opencode-linux-x64.tar.gz in the vendor's own release records.
@@ -47,14 +51,17 @@ jobs:
           - version: "2.5.1"
             sha256: 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check that both of ADE's pins are run here
+      - &both-pins
+        name: Check that both of ADE's pins are run here
         run: grep -F 'matches!(version.trim(), "2.4.1" | "2.5.1")' crates/ade-core/src/agents/opencode.rs
 
-      - name: Download the official build and the stand-in
+      - &download
+        name: Download the official build and the stand-in
         env:
           VERSION: ${{ matrix.version }}
         run: |
@@ -69,7 +76,8 @@ jobs:
             "$RUNNER_TEMP/opencode.tar.gz"
           get https://registry.npmjs.org/@copilotkit/aimock/-/aimock-1.62.0.tgz "$RUNNER_TEMP/aimock.tgz"
 
-      - name: Check the pinned hashes
+      - &hashes
+        name: Check the pinned hashes
         env:
           SHA256: ${{ matrix.sha256 }}
           AIMOCK_SHA512: oggjCqQKl2u9/Ps5WNWLpj27txUHsEJBaMPdyBTdjd4wug7hWfgEPZJBR+mRJcmwEvqKcztyxDacIboHjCw7Jw==
@@ -80,18 +88,21 @@ jobs:
           tar -xzf "$RUNNER_TEMP/opencode.tar.gz" -C "$RUNNER_TEMP/opencode" opencode
           tar -xzf "$RUNNER_TEMP/aimock.tgz" -C "$RUNNER_TEMP/aimock" --strip-components=1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
 
       # Restored here and saved only by gate.yml on main (see there).
-      - name: Name the package cache entry
+      - &packages
+        name: Name the package cache entry
         id: packages
         shell: bash
         run: bash scripts/ci/hosted-setup.sh package-key build user-bus
 
-      - name: Restore the Ubuntu packages
+      - &restore-packages
+        name: Restore the Ubuntu packages
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -99,25 +110,30 @@ jobs:
           key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
           restore-keys: ${{ steps.packages.outputs.list }}-
 
-      - name: Install pinned Bun, the build libraries and a user bus
+      - &install-tools
+        name: Install pinned Bun, the build libraries and a user bus
         shell: bash
         run: bash scripts/ci/hosted-setup.sh bun build user-bus
 
-      - name: Install locked dependencies
+      - &install
+        name: Install locked dependencies
         run: bun install --frozen-lockfile
 
       # The core embeds the built web interface, so it must exist before the core compiles.
-      - name: Build the web assets
+      - &build-web
+        name: Build the web assets
         run: bun run build
 
       # ADE offers OpenCode only after this check is green, so the check switches it on in its own
       # checkout. It does nothing once the product has it on.
-      - name: Switch OpenCode on in this checkout
+      - &switch-on
+        name: Switch OpenCode on in this checkout
         run: |
           sed -i 's/launch_available: false/launch_available: true/' crates/ade-core/src/clients.rs
           git diff --stat
 
-      - name: Build the core and the cases
+      - &build-cases
+        name: Build the core and the cases
         run: |
           cargo test --locked -p ade-core --features test-loopback --test opencode_real --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
@@ -154,7 +170,7 @@ jobs:
             echo '::error title=Wrong setup::the core cannot prove here that a tab is gone, so no session could go on'
             exit 1
           }
-          "$CASES" --ignored --nocapture --test-threads=3 --skip "$proof"
+          "$CASES" --ignored --nocapture --test-threads=3 --skip "$proof" --skip a_real_model
           EOF
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
@@ -163,5 +179,118 @@ jobs:
             CASES="$CASES" RUST_BACKTRACE=1 \
             ADE_OPENCODE="$RUNNER_TEMP/opencode/opencode" ADE_OPENCODE_VERSION="$VERSION" \
             ADE_AIMOCK="$RUNNER_TEMP/aimock/dist/cli.js" \
+            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+            bash "$RUNNER_TEMP/cases.sh"
+
+  real-model:
+    name: A real model, OpenCode ${{ matrix.version }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: *versions
+    env:
+      MODEL_SERVER: b13361
+      MODEL_SERVER_SHA256: 8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274
+      # OpenCode sends a limit with a turn and none with its request for the conversation's title, and
+      # a small model can think about a title without an end. --predict is for a request without one.
+      # --reasoning off: a title that is thought about takes the only slot for a minute and stays empty.
+      MODEL_SERVER_FLAGS: --ctx-size 32768 --parallel 1 --predict 1024 --reasoning off --device none --no-webui --metrics --offline
+    steps:
+      - *checkout
+      - *both-pins
+
+      - name: Check that the model's server is the one ADE pins
+        run: |
+          grep -F "const LLAMA_VERSION: &str = \"$MODEL_SERVER\";" crates/ade-core/src/local_models/managed.rs
+          grep -F "const LLAMA_LINUX_SHA256: &str = \"$MODEL_SERVER_SHA256\";" crates/ade-core/src/local_models/managed.rs
+
+      - *download
+      - *hashes
+
+      - name: Download the model and its server
+        run: |
+          get() {
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' "$1" -o "$2" || {
+              echo "::error title=Download failed::$1 could not be fetched. Nothing about ADE or OpenCode was checked."
+              exit 1
+            }
+            echo "$3  $2" | sha256sum --check --strict
+          }
+          get "https://github.com/ggml-org/llama.cpp/releases/download/$MODEL_SERVER/llama-$MODEL_SERVER-bin-ubuntu-vulkan-x64.tar.gz" \
+            "$RUNNER_TEMP/server.tar.gz" "$MODEL_SERVER_SHA256"
+          # Qwen3.5-0.8B, Apache 2.0, converted by the llama.cpp project.
+          get https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q8_0.gguf \
+            "$RUNNER_TEMP/model.gguf" 49738991d8d1441056f9048043a518bf61ff8c83bb51eed9b621358f7797da30
+          mkdir -p "$RUNNER_TEMP/server"
+          tar -xzf "$RUNNER_TEMP/server.tar.gz" -C "$RUNNER_TEMP/server" --strip-components=1
+
+      # The server alone, before anything of ADE is built. `ignore_eos` keeps the model from ending
+      # by itself, so only a limit can end the answer.
+      - name: Check the server's own limit without ADE
+        run: |
+          log=$RUNNER_TEMP/alone.log
+          read -ra flags <<< "$MODEL_SERVER_FLAGS"
+          "$RUNNER_TEMP/server/llama-server" "${flags[@]}" --host 127.0.0.1 --port 18080 \
+            --model "$RUNNER_TEMP/model.gguf" > "$log" 2>&1 &
+          server=$!
+          trap 'kill "$server"; grep -E "print_timing.* eval time|n_slots" "$log" || tail -40 "$log"' EXIT
+          curl --silent --fail --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:18080/health
+          ends_at() {
+            local answer written finish
+            answer=$(curl --silent --fail --max-time 150 http://127.0.0.1:18080/v1/chat/completions \
+              --header 'content-type: application/json' --data "$2") || {
+              echo "::error title=No limit::$1: no end after 150 s, or an error of the server"
+              exit 1
+            }
+            written=$(jq .usage.completion_tokens <<< "$answer")
+            finish=$(jq -r '.choices[0].finish_reason' <<< "$answer")
+            echo "$1: $written tokens written, finish $finish"
+            [[ $written == "$3" && $finish == length ]] || {
+              echo "::error title=No limit::$1: $written tokens and finish $finish, not $3 and length"
+              exit 1
+            }
+          }
+          talk='"messages": [{"role": "user", "content": "Count from one in words."}], "ignore_eos": true'
+          ends_at 'a request without a limit, as for a title' "{$talk}" 1024
+          ends_at 'a request with its own limit, as for a turn' "{$talk, \"max_completion_tokens\": 64}" 64
+          grep -E '\| +eval time = .*/ +1024 tokens' "$log"
+
+      - *setup-node
+      - *packages
+      - *restore-packages
+      - *install-tools
+      - *install
+      - *build-web
+      - *switch-on
+      - *build-cases
+
+      - name: Let the real model answer one turn without a network
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
+          cat > "$RUNNER_TEMP/cases.sh" <<'EOF'
+          set -euo pipefail
+          if curl --silent --max-time 5 https://github.com > /dev/null; then
+            echo '::error title=Wrong setup::the case can reach the network'
+            exit 1
+          fi
+          have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_OPENCODE" --version)
+          echo "the build says: $have"
+          [[ $have == "opencode v$ADE_OPENCODE_VERSION" ]] || { echo '::error title=Wrong answer::--version does not say what ADE reads'; exit 1; }
+          cd crates/ade-core
+          turn=a_real_model_answers_a_turn_that_ends_and_is_counted_once
+          "$CASES" --ignored --list | grep -x "$turn: test"
+          "$CASES" --ignored --nocapture --exact "$turn"
+          EOF
+          runtime="/run/user/$(id -u)"
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
+            CI=true HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+            CASES="$CASES" RUST_BACKTRACE=1 \
+            ADE_OPENCODE="$RUNNER_TEMP/opencode/opencode" ADE_OPENCODE_VERSION="$VERSION" \
+            ADE_AIMOCK="$RUNNER_TEMP/aimock/dist/cli.js" \
+            ADE_MODEL_SERVER="$RUNNER_TEMP/server/llama-server" ADE_MODEL_FILE="$RUNNER_TEMP/model.gguf" \
+            ADE_MODEL_SERVER_FLAGS="$MODEL_SERVER_FLAGS" \
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$RUNNER_TEMP/cases.sh"

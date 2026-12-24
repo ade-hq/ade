@@ -163,7 +163,7 @@
 /* The box holds the padding, so a clamped text shows no part of a fifth line. */
 .approval-text-box {
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.5rem;
   background: var(--surface);
 }
@@ -450,7 +450,7 @@
 }
 
 .control-item + .control-item {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .control-item-text {
@@ -526,12 +526,7 @@
 }
 
 /* Unavailable: muted, but still a field that opens and offers «Выключено». */
-:is(
-    .worktree-sandbox-field,
-    .answer-language-field,
-    .role-permission-field
-  )[data-unavailable]
-  .dropdown-button {
+.worktree-sandbox-field[data-unavailable] .dropdown-button {
   background: transparent;
   color: var(--text-muted);
 }
@@ -567,9 +562,30 @@
   grid-column: 1 / -1;
 }
 
+/* The account that starts is read whole, as in the replacement: a value longer than its field wraps
+   inside it. */
+.start-account .dropdown-value {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* ADE-620: too long for one field's column, so it runs under the first row, where the client is.
+   In a single column that is right under the client. */
+.single-agent-fields > .client-stays {
+  grid-row: 2;
+  grid-column: 1 / -1;
+}
+
 /* On its own in the options the field stands outside a form. */
 .role-options-popover
-  > :is(.worktree-sandbox-field, .answer-language-field, .role-permission-field)
+  > :is(
+    .worktree-sandbox-field,
+    .answer-language-field,
+    .role-permission-field,
+    .role-client-field
+  )
   > label {
   font-weight: 600;
 }

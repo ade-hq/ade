@@ -1465,32 +1465,26 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
         return;
     };
     for episode in pending {
-        let (project, title) = {
+        let names = {
             let guard = store.lock().expect("store poisoned");
             let project = guard
                 .project(&episode.project_id)
                 .ok()
                 .flatten()
-                .map_or_else(|| "ADE".to_owned(), |project| project.name);
-            let title = guard
+                .map(|project| project.name);
+            let role = guard
                 .role_record(&episode.role_id, true)
                 .ok()
                 .flatten()
-                .map_or_else(|| "A role".to_owned(), |role| role.title);
-            (project, title)
+                .map(|role| role.title);
+            (project, role)
         };
         let link = service
             .remote
             .terminal_link(&episode.terminal_id, &episode.project_id);
-        service.notifications.recovery_failed(
-            service,
-            &format!("{project} · {title}"),
-            &format!(
-                "Not recovered: {}. Resume it when ready.",
-                episode.reason.as_deref().unwrap_or("unknown")
-            ),
-            link,
-        );
+        service
+            .notifications
+            .recovery_failed(service, names, episode.reason.as_deref(), link);
         let marked = store
             .lock()
             .expect("store poisoned")
@@ -1542,6 +1536,16 @@ pub(crate) fn supersede(
     let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Cancelled, at);
     row.reason = Some("superseded".into());
     Ok(Some((episode, row)))
+}
+
+/// The role's waiting episode, due now: its person let it run on every client of the plan.
+pub(crate) fn look_again(store: &Store, role: &str, at: i64) -> Result<Option<Episode>> {
+    let episode = store.open_episode(role)?;
+    let waiting = episode.filter(|episode| episode.state == EpisodeState::Waiting);
+    Ok(waiting.map(|episode| Episode {
+        due_at: Some(at),
+        ..episode
+    }))
 }
 
 /// An explicit stop, removal or reap cancels the role's pending recovery

@@ -23,9 +23,13 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   project run show | clear | set --label TEXT --command COMMAND [--cwd main|worktree]
   role list | show ROLE
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
-    --client CLIENT [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
+    [--client CLIENT] [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
     [--dialogue] [--brief FILE]
     [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    The project's account plan gives the client, the account and the model. Add --client in a
+    project without a plan, when a person named the client, and always beside --account or --model:
+    the role then starts on it or is refused. Without --client an agent's start stays on the client
+    that a person chose for the role.
     --model and --effort count in a project with an account plan too: the plan picks the account
     for them, or the start is refused with the reason.
     --dialogue opens the role in Write in Dialogue: a team message wakes it while it runs and
@@ -78,8 +82,8 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   task close [KEY] --as OUTCOME [--by KEY] [--note TEXT] [--withdraw]
     [--gate RESULT] [--first-gate RESULT] [--reviews N] [--verdict VERDICT]
     [--serious N] [--dropped N] [--rollback N] [--commit ID]...
-  mail send [--to ROLE|session:NAME|owner] [--task KEY] [--question] [--reply ID]
-    [--wait SECONDS] --text-file FILE
+  mail send [--to ROLE|session:NAME|owner] [--task KEY] [--question]
+    [--reply ID [--no-answer]] [--wait SECONDS] --text-file FILE
   mail inbox | ack ID...
   event wait [--task KEY]... [--ci COMMIT [--handin] [--newer-than RECEIPT]
     [--attempt RUN/N]] [--no-mail] [--timeout SECONDS]

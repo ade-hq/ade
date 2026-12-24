@@ -138,6 +138,7 @@ fn a_caller_who_names_the_model_gets_it_and_an_override_does_not() {
         let mut setup = setup(vec![block(CLAUDE, SONNET, None, MINUTE)]);
         setup.request.intent = Intent::Named(Named {
             client: CLAUDE,
+            client_chosen: false,
             model: model.map(str::to_owned),
             effort: Some(Effort::High),
             unbound_worker: true,

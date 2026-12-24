@@ -18,6 +18,7 @@ use crate::{
         claude::LaunchPlan,
         continuation::{self, Choice},
         managed::{GoOn, Permission, Queue, conflict, queue_path},
+        opencode::monitor::Monitor,
         waits::{Asked, Reset},
     },
     ipc::{error, internal},
@@ -239,7 +240,7 @@ impl Manager {
         }
     }
 
-    /// The permission request that is open in this generation (docs/contracts/waiting.md).
+    /// The request or question that is open in this generation (docs/contracts/waiting.md).
     pub(crate) fn asked(&self, terminal: &str, generation: u64) -> Asked {
         let Some(process) = self
             .get(terminal)
@@ -273,6 +274,12 @@ impl Manager {
                 asked.question = question;
             }
         }
+        let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+        if let Some(open) = monitor.as_ref().and_then(Monitor::unanswered) {
+            asked.request = open.id;
+            asked.question = open.question;
+        }
+        drop(monitor);
         asked.reset = self.limit_reset(terminal, &process).map(|reset| Reset {
             written: reset.written || in_dialogue && asked.addressed,
             ..reset

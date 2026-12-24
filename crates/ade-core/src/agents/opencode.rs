@@ -134,6 +134,23 @@ pub(crate) fn isolated_environment(mut env: Environment, home: &Path) -> Environ
     env
 }
 
+/// The environment of a command about the account's sign-in. Such a command starts a server of its
+/// own, and OpenCode's scheduler runs what is due in any project on whatever server the account has.
+/// So what ADE switches off in a role's server is off in this one too. No text goes to a model
+/// here, so settings that ADE cannot read are left out and do not stop the sign-in.
+pub(crate) fn sign_in_environment(env: Environment, home: &Path) -> Environment {
+    let content = env
+        .get(OsStr::new(CONTENT))
+        .and_then(OsStr::to_str)
+        .and_then(|own| Switches::WITHOUT_MODEL.write(own))
+        .or_else(|| Switches::WITHOUT_MODEL.write("{}"));
+    let mut env = isolated_environment(env, home);
+    if let Some(content) = content {
+        env.set(CONTENT, content);
+    }
+    env
+}
+
 pub(crate) fn valid_id(id: &str) -> bool {
     id.len() <= 200
         && id.strip_prefix("ses_").is_some_and(|suffix| {
@@ -477,6 +494,42 @@ mod tests {
             );
             assert_eq!(plan.generation.session_model, None);
         }
+    }
+
+    /// The sign-in's own server gets what a role's server gets, and the account's folders.
+    #[test]
+    fn the_sign_in_runs_with_what_is_off_in_a_role() {
+        let root = tempfile::tempdir().unwrap();
+        let off = |env: &Environment| {
+            let content = env.get(OsStr::new(CONTENT)).unwrap().to_str().unwrap();
+            let content: Value = serde_json::from_str(content).unwrap();
+            assert_eq!(content["automations"], false, "{content}");
+            assert_eq!(content["experimental"]["image_generate"], false);
+            assert_eq!(content["experimental"]["video_generate"], false);
+            assert!(content.get("model").is_none(), "{content}");
+            content
+        };
+        for own in [None, Some(""), Some("no settings")] {
+            let mut env = Environment::new();
+            if let Some(own) = own {
+                env.set(CONTENT, own);
+            }
+            env.set("XDG_DATA_HOME", "/the/persons/own");
+            let env = sign_in_environment(env, root.path());
+            off(&env);
+            for name in OPENCODE_ROOTS {
+                let folder = root.path().join(name.account_child);
+                let set = env.get(OsStr::new(name.variable));
+                assert_eq!(set, Some(folder.as_os_str()));
+            }
+        }
+        let mut env = Environment::new();
+        env.set(
+            CONTENT,
+            r#"{"automations": true, "providers": {"own": {}}}"#,
+        );
+        let content = off(&sign_in_environment(env, root.path()));
+        assert_eq!(content["providers"], json!({"own": {}}));
     }
 
     /// In ADE's own file the project's would turn automations on again.

@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { reasonText } from "./errors";
 import { heldText } from "./holds";
 import { blockedByHold, moveBlockedText, standingSkips } from "./moves";
 
@@ -60,4 +61,42 @@ test("a stopped agent says until when, then that the first hold has ended", () =
   expect(blockedByHold(ended)).toBeUndefined();
   expect(moveBlockedText(ended)).toBe(role.moveHoldEnded("Worker"));
   expect(standingSkips(ended).map((skip) => skip.until)).toEqual([late]);
+});
+
+// ADE-620 (pick.md, "A start on a chosen client"): the refusal names the client that the person
+// picked and never another one, with the time where the core knows it.
+test("a refused start on a chosen client names that client", () => {
+  const { chosenClient } = strings.core.launchAccount;
+  const refused = (
+    reason: string,
+    candidates: object[],
+    client = "claude_code",
+  ) => reasonText("no_account", { client, reason, candidates, retry_at: late });
+  const row = (reasons: string[], until?: string) => ({
+    client: "claude_code",
+    model: "claude-opus-5-5",
+    reasons,
+    ...(until ? { until } : {}),
+  });
+  const full = row(["vendor_limit_reached"]);
+  const none = "no_eligible_option";
+  expect(refused(none, [full])).toBe(chosenClient.noRoom("Claude Code", late));
+  expect(refused(none, [full, row(["account_held"], early)])).toBe(
+    chosenClient.held("Claude Code", early),
+  );
+  // An overloaded model is named itself, and its name says the client.
+  expect(refused(none, [full, row(["capacity_block"], early)])).toBe(
+    strings.core.overloaded.noneFree("Claude Opus 5.5", early),
+  );
+  expect(refused("no_account_in_plan", [row(["no_account_in_plan"])])).toBe(
+    chosenClient.noAccount("Claude Code"),
+  );
+  expect(
+    refused("client_not_in_table", [row(["client_not_in_table"])], "qwen_code"),
+  ).toBe(chosenClient.noModel("Qwen Code"));
+  // Nobody chose a client, or the project has no plan: the lines stay as they were.
+  expect(
+    reasonText("no_account", { reason: none, candidates: [full] }),
+  ).toBeUndefined();
+  expect(reasonText("no_account", { client: "codex" })).toBeUndefined();
 });

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{Notifications, Reason};
+use super::Notifications;
 use crate::{
     remote,
     supervisor::Service,
@@ -21,6 +21,8 @@ pub(crate) enum Asks {
     StartUnconfirmed,
     ResumedIdle,
     LimitReset,
+    /// A role or a session does not read what happened to its tasks (tasks.md 3.6).
+    Unread,
     /// Asks nothing: the turn the person's message started is over.
     TurnEnded,
 }
@@ -41,7 +43,7 @@ impl From<WaitReason> for Asks {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Language {
+pub enum Language {
     English,
     Russian,
 }
@@ -124,6 +126,14 @@ impl Asks {
                 "Лимит сброшен, но агент не продолжил: напишите ему",
                 "Открыть в «Обзоре»",
             ),
+            (Self::Unread, Language::English) => (
+                "Does not read messages about its tasks: see what holds it",
+                "Open in Overview",
+            ),
+            (Self::Unread, Language::Russian) => (
+                "Не читает сообщения о задачах: посмотрите, что с этой ролью",
+                "Открыть в «Обзоре»",
+            ),
             (Self::TurnEnded, Language::English) => {
                 ("Turn finished: look at the answer", "Open terminal")
             }
@@ -144,6 +154,7 @@ impl Asks {
             Self::StartUnconfirmed => "notifications.owner_start_unconfirmed",
             Self::ResumedIdle => "notifications.owner_resumed_idle",
             Self::LimitReset => "notifications.owner_limit_reset",
+            Self::Unread => "notifications.owner_unread",
             Self::TurnEnded => "notifications.turn_ended",
         }
     }
@@ -201,7 +212,6 @@ impl Notifications {
         let (text, label) = asks.words(Language::chosen(service));
         self.deliver_labelled(
             service,
-            Reason::Input,
             (format!("{project} · {agent}"), text.into()),
             link,
             label,

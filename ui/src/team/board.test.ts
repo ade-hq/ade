@@ -147,6 +147,21 @@ test("the journal names why the agent stopped, as it was at that time (ADE-522)"
   expect(row()).toBe("Agent stopped working");
 });
 
+test("the journal says who was told that nobody answered (ADE-523)", () => {
+  const row = (raised_to: "pm" | "owner") =>
+    boardActivityText({
+      n: 1,
+      task_id: "task",
+      project_id: "project",
+      at: "2026-12-15T10:00:00Z",
+      by: { kind: "core" },
+      kind: "raised",
+      data: { message_id: "question", raised_to },
+    });
+  expect(row("pm")).toBe("No response: PM told");
+  expect(row("owner")).toBe("No response: you were told");
+});
+
 test("pull request links use HTTPS without credentials and have concise labels", () => {
   for (const link of [
     "http://example.com/pull/18",

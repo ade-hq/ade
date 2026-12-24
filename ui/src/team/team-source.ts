@@ -14,6 +14,7 @@ import type {
   Common_TaskCiStanding,
   Common_TaskEvent,
   Common_TaskDetail,
+  Common_TaskMail,
   Common_task_create_args,
   Common_task_events_result,
   Common_task_update_args,
@@ -128,6 +129,8 @@ export interface TaskMessage {
   delivery?: Delivery;
   /** A question to the owner that has its answer. */
   answered?: boolean;
+  /** Nobody answered in time, so it went up to the owner (tasks.md 3.6). */
+  raisedToOwner?: boolean;
 }
 
 /** What a person asked for, as said, and the brief (tasks.md 1.2). */
@@ -427,6 +430,12 @@ export interface Task {
   ciStanding?: Common_TaskCiStanding | null;
 }
 
+/**
+ * What became of the owner's answer (tasks.md 3.6): `sent` to the one who
+ * asked, or `noted` on the task, since the question was no longer open.
+ */
+export type AnswerKept = "sent" | "noted";
+
 /** A question an agent put to the owner that has no answer yet. */
 export interface OwnerQuestion {
   id: string;
@@ -435,7 +444,10 @@ export interface OwnerQuestion {
   from: Party;
   text: string;
   at: string;
+  /** Since it was put to the owner, or went up to them. */
   minutes: number;
+  /** Who left it unanswered until it went up to the owner (tasks.md 3.6). */
+  unansweredBy?: { asked: Party; pm?: Party; sentAt: string };
 }
 
 /** Who reviews: another maker, another role, or nobody required. */
@@ -663,7 +675,9 @@ export interface TeamLink {
   answer(
     question: Pick<OwnerQuestion, "id" | "from" | "taskId">,
     text: string,
-  ): Promise<void>;
+  ): Promise<AnswerKept>;
+  /** A question the window has read, as the core gave it, closed or not. */
+  question(questionId: string): Common_TaskMail | undefined;
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   close(

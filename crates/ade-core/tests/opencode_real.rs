@@ -5,8 +5,8 @@
 //! through its IPC: the client is started, stopped, killed and resumed by ADE's own adapter, in a
 //! real PTY. OpenCode is the vendor's release, unchanged. Only its provider is a stand-in: aimock,
 //! which speaks the OpenAI Chat Completions protocol on loopback, plays the scripted answers below
-//! and keeps every request, so a case can say what the client really sent. There is no account, no
-//! sign-in and no key.
+//! and keeps every request, so a case can say what the client really sent. There is no account of
+//! anyone, and the one key is made up.
 //!
 //! `.github/workflows/opencode-real.yml` downloads both programs, checks their hashes and runs
 //! these cases without a network, on Linux. They are ignored in every other run. The first case
@@ -14,11 +14,15 @@
 //! core against the core. The second needs neither program too and runs before the others: a
 //! session goes on only when the end of its last process is proved, and the core can prove an end
 //! only inside a delegated unit of the user's systemd.
+//!
+//! One case has a real model instead of the script: a small one of an open licence, in the server
+//! ADE pins for local models, on the same loopback. It runs in a job of its own.
 #![cfg(feature = "test-loopback")]
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs::{self, File},
+    io::{self, Write},
     net::{TcpListener, TcpStream},
     num::NonZero,
     path::{Path, PathBuf},
@@ -50,9 +54,21 @@ const OWNER_EMAIL: &str = "owner@example.invalid";
 const MANAGED_CONFIG: &str = "/etc/opencode/opencode.json";
 /// The core's own trace of its terminals, in the scratch home.
 const TRACE: &str = "trace.jsonl";
+/// What the core writes to its log, in the scratch home.
+const LOG: &str = "core.log";
+/// What the person types where a provider's key belongs. No provider made it.
+const TYPED: &str = "made-up-words-of-no-provider";
+/// How the account's settings name the real model.
+const REAL_MODEL: &str = "local/small";
+/// A hosted runner's processor reads 9000 tokens, about what the client sends, in 100 s. A title and
+/// four steps of 1024 tokens each, the most that one answer may have, take it up to six more minutes.
+const REAL_TURN: Duration = Duration::from_secs(8 * 60);
+/// The server takes one request at a time, and the client asks for the conversation's title beside
+/// the turn. By now the turn has had to begin.
+const TURN_BEGINS: Duration = Duration::from_secs(2 * 60);
 /// What this file asks the core for. `control` is not among it: the core grants it only inside a
 /// delegated unit, and the first case also runs outside of one.
-const FEATURES: [&str; 2] = ["agents", "accounts"];
+const FEATURES: [&str; 3] = ["agents", "accounts", "usage"];
 
 /// The core's own reading of requests.
 static DECODER: LazyLock<RequestDecoder> = LazyLock::new(|| RequestDecoder::new().unwrap());
@@ -81,6 +97,14 @@ fn says(prompt: &str, text: &str, tokens: Tokens) -> Value {
     json!({
         "match": {"userMessage": prompt},
         "response": {"content": text, "reasoning": "thinking", "usage": provider_usage(tokens)},
+    })
+}
+
+/// The name that the conversation with this message gets.
+fn names(prompt: &str, title: &str) -> Value {
+    json!({
+        "match": {"systemMessage": "You name conversations", "userMessage": prompt},
+        "response": {"content": title},
     })
 }
 
@@ -193,7 +217,7 @@ impl Link {
             self.has("agents"),
             self.has("accounts"),
             false,
-            false,
+            self.has("usage"),
             (false, false),
         );
         if let Err(error) = read {
@@ -279,6 +303,18 @@ fn account_args() -> Value {
     json!({"client": "open_code2", "label": "Stand-in", "kind": "subscription"})
 }
 
+/// An account that pays by a provider's key.
+fn key_account_args() -> Value {
+    with(
+        account_args(),
+        json!({"label": "By use", "kind": "api_key"}),
+    )
+}
+
+fn sign_in_args(account: &Value) -> Value {
+    json!({"account_id": account})
+}
+
 fn limits_args(account: &Value) -> Value {
     json!({"account_id": account})
 }
@@ -301,6 +337,15 @@ fn resume_args(role: &Value, generation: &Value, prompt: &str, more: Value) -> V
         "session": "resume", "prompt": prompt,
     });
     with(args, more)
+}
+
+/// Sets the permission of new roles and puts it on the roles that exist, as the window does.
+/// Returns how many roles it changed, left alone and passed over.
+fn give_every_role(link: &mut Link, permission: &str) -> Value {
+    let setting = json!({"id": "new_roles_permission", "value": permission});
+    link.call("settings.set", setting, None);
+    let applied = json!({"permission": permission});
+    link.call("role.apply_permission_default", applied, None)
 }
 
 fn stop_args(role: &Value, generation: &Value) -> Value {
@@ -374,6 +419,45 @@ fn screen(platform: &Platform, tab: &Value) -> Vec<String> {
     screen.rows(0, cols.get()).collect()
 }
 
+/// What the core keeps of a tab's output: every byte since its start, also what the program has
+/// drawn over since. It is what a window gets that has seen nothing yet (core-ipc 5.2).
+fn kept_output(platform: &Platform, tab: &Value) -> String {
+    let mut link = Link::open(platform).unwrap();
+    let args = json!({
+        "terminal_id": tab["id"], "mode": "view",
+        "resume": {"epoch": tab["output_epoch"], "seq": 0},
+    });
+    let request = link.request("terminal.attach", args, None);
+    let stream = &mut link.stream;
+    let bytes = link.runtime.block_on(async {
+        timeout(IPC_BOUND, async {
+            send_frame(stream, &request).await;
+            let mut head: Option<usize> = None;
+            let mut bytes: Vec<u8> = Vec::new();
+            while head.is_none_or(|head| bytes.len() < head) {
+                let (kind, body) = next_frame(stream).await;
+                // Behind 16 bytes of header (core-ipc 2.5): 1 is output.
+                if kind != 0 {
+                    assert_eq!(body[0], 1, "the output itself and no snapshot");
+                    bytes.extend_from_slice(&body[16..]);
+                    continue;
+                }
+                let frame: Value = serde_json::from_slice(&body).unwrap();
+                assert_ne!(frame["ok"], false, "terminal.attach: {frame}");
+                if frame["t"] == "res" {
+                    assert_eq!(frame["result"]["mode_used"], "replay", "{frame}");
+                    let end = frame["result"]["seq_head"].as_u64().unwrap();
+                    head = Some(usize::try_from(end).unwrap());
+                }
+            }
+            bytes
+        })
+        .await
+        .expect("bounded local IPC")
+    });
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// How often the screen of the project's tab has `text`.
 fn shown(platform: &Platform, link: &mut Link, project: &Project, text: &str) -> usize {
     let tab = project.tab(link);
@@ -418,6 +502,7 @@ fn scratch_home(root: &Path) -> (Platform, String) {
 struct Core {
     child: Child,
     platform: Platform,
+    log: PathBuf,
 }
 
 impl Core {
@@ -434,6 +519,7 @@ impl Core {
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
+        let log = root.join(LOG);
         let child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
             .args(["--service", "--test-loopback"])
             .arg(root.join("port.json"))
@@ -450,9 +536,14 @@ impl Core {
             // each tab in a unit of its own.
             .env("ADE_PLATFORM_TRACE", root.join(TRACE))
             .stdin(Stdio::null())
+            .stderr(File::create(&log).unwrap())
             .spawn()
             .unwrap();
-        let core = Self { child, platform };
+        let core = Self {
+            child,
+            platform,
+            log,
+        };
         let link = Link::open(&core.platform)
             .unwrap_or_else(|error| panic!("the core did not bind its socket: {error}"));
         (core, link)
@@ -466,6 +557,10 @@ impl Drop for Core {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+        if thread::panicking() {
+            let log = fs::read_to_string(&self.log).unwrap_or_default();
+            print_end("core log", &log.lines().collect::<Vec<_>>());
+        }
     }
 }
 
@@ -894,6 +989,22 @@ impl Bench {
             .unwrap_or_else(|| panic!("a loopback server in {line:?}"))
     }
 
+    /// The command line of the tab's client.
+    fn arguments(&mut self, project: &Project) -> Vec<String> {
+        let pid = self.tab(project)["process"]["pid"].as_u64().unwrap();
+        let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+        String::from_utf8(line)
+            .unwrap()
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The settings file ADE wrote for the tab's client, as its text.
+    fn settings_file(&mut self, project: &Project) -> String {
+        fs::read_to_string(self.environment(project, "OPENCODE_CONFIG")).unwrap()
+    }
+
     /// What the tab's client has in its environment under this name.
     fn environment(&mut self, project: &Project, name: &str) -> String {
         let pid = self.tab(project)["process"]["pid"].as_u64().unwrap();
@@ -909,6 +1020,26 @@ impl Bench {
     /// The settings ADE passes to the tab's client in its environment.
     fn content(&mut self, project: &Project) -> Value {
         serde_json::from_str(&self.environment(project, "OPENCODE_CONFIG_CONTENT")).unwrap()
+    }
+
+    /// The model's messages in the tab's session, as the client's own server keeps them.
+    fn model_messages(&mut self, project: &Project) -> Vec<Value> {
+        let session = self.session(project);
+        let password = self.environment(project, "OPENCODE_PASSWORD");
+        let port = self.port(project);
+        let output = Command::new("curl")
+            .args(["--silent", "--fail", "--max-time", "10"])
+            .args(["--user", &format!("opencode:{password}")])
+            .arg(format!(
+                "http://127.0.0.1:{port}/api/session/{session}/message?limit=200&order=asc"
+            ))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "the session's messages");
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut messages = answer["data"].as_array().unwrap().clone();
+        messages.retain(|message| message["type"] == "assistant");
+        messages
     }
 
     /// Gives the tab's session another model, by the request the client itself sends for it.
@@ -934,6 +1065,58 @@ impl Bench {
         });
     }
 
+    /// Goes to a session by the client's own list, and the tab comes along.
+    fn goes_to(&mut self, project: &Project, title: &str, session: &str) {
+        // The list has no heading. Its search field stands in that place.
+        self.presses(project, "\x18l", "Search sessions");
+        // The rows follow the typed words after a request of the client, and until then Enter takes
+        // the newest session. A field without the focus loses the words, so they can come again.
+        let found = (0..3).any(|_| {
+            self.types(project, title);
+            let deadline = Instant::now() + SETTLED;
+            while Instant::now() < deadline {
+                if self.chosen(project, title) {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            false
+        });
+        assert!(found, "{title} is not the chosen row: {}", self.picture());
+        self.types(project, "\r");
+        self.until("the tab is on the session chosen in the list", |bench| {
+            bench.tab(project)["agent"]["session"]["id"] == session
+        });
+    }
+
+    /// Whether the row with this title is the chosen one of the client's list. The client draws a
+    /// bar at the edge of that row, four cells before its title.
+    fn chosen(&mut self, project: &Project, title: &str) -> bool {
+        let tab = self.tab(project);
+        screen(&self.core.platform, &tab).iter().any(|row| {
+            row.split_once(title)
+                .is_some_and(|(before, _)| before.chars().rev().nth(3) == Some('┃'))
+        })
+    }
+
+    /// A tab by its id. The one of a sign-in belongs to no project.
+    fn terminal(&mut self, id: &Value) -> Value {
+        let tabs = self.link.read("terminal.list", json!({}));
+        let mut tabs = tabs["terminals"].as_array().unwrap().iter();
+        tabs.find(|tab| tab["id"] == *id).unwrap().clone()
+    }
+
+    /// Waits until the tab's screen has `text`, and types `keys` there.
+    fn answers(&mut self, id: &Value, text: &str, keys: &str) {
+        self.until(&format!("the sign-in shows {text}"), |bench| {
+            let tab = bench.terminal(id);
+            let screen = screen(&bench.core.platform, &tab);
+            screen.iter().any(|row| row.contains(text))
+        });
+        let tab = self.terminal(id);
+        type_into(&self.core.platform, &tab, keys);
+    }
+
     fn nothing_left(&mut self, path: &Path, port: u16) {
         self.until("the client's processes are gone", |bench| {
             bench.processes(path).is_empty()
@@ -956,11 +1139,66 @@ impl Bench {
         }
     }
 
-    /// What a timeout is read by.
+    /// What a timeout is read by: the tabs, the requests and what the person sees in each tab.
     fn picture(&mut self) -> String {
         let tabs = self.link.read("terminal.list", json!({}));
-        format!("{tabs:#}\nprovider requests: {}", self.requests("").len())
+        let mut picture = vec![
+            format!("{tabs:#}"),
+            format!("provider requests: {}", self.requests("").len()),
+        ];
+        for tab in tabs["terminals"].as_array().unwrap() {
+            if tab["state"] == "running" || tab["state"] == "exited" {
+                picture.push(format!("screen of {}:", tab["id"]));
+                picture.extend(screen(&self.core.platform, tab));
+            }
+        }
+        hidden(&picture.join("\n"))
     }
+}
+
+/// The typed key as it is, and as a request to the core carries it.
+fn typed_forms() -> [String; 2] {
+    let carried = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TYPED);
+    [TYPED.to_owned(), carried]
+}
+
+fn has_the_key(text: &str) -> bool {
+    typed_forms()
+        .iter()
+        .any(|form| text.contains(form.as_str()))
+}
+
+/// What a failure prints never has the typed key.
+fn hidden(text: &str) -> String {
+    let [typed, carried] = typed_forms();
+    text.replace(&typed, "(the typed key)")
+        .replace(&carried, "(the typed key)")
+}
+
+/// The last lines of what a failed case leaves.
+fn print_end(name: &str, lines: &[&str]) {
+    tell(&format!("{name}:"));
+    for line in &lines[lines.len().saturating_sub(80)..] {
+        let line: String = hidden(line).chars().take(400).collect();
+        tell(&format!("  {line}"));
+    }
+}
+
+/// The files below `dir` that hold the typed key, without those in the folders of `past`.
+fn files_with_the_key(dir: &Path, past: &[&Path]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, kind) = (entry.path(), entry.file_type().unwrap());
+        if kind.is_dir() && !past.contains(&path.as_path()) {
+            found.extend(files_with_the_key(&path, past));
+        } else if kind.is_file() {
+            let bytes = fs::read(&path).unwrap_or_default();
+            if has_the_key(&String::from_utf8_lossy(&bytes)) {
+                found.push(path);
+            }
+        }
+    }
+    found
 }
 
 /// What a failed case leaves to be read by. All of it is made up, and nothing here may panic.
@@ -972,10 +1210,7 @@ fn left_behind(root: &Path, account_home: &Path, provider_url: &str) {
         tabs.entry(event["tag"].to_string()).or_default().push(line);
     }
     for (tag, lines) in tabs {
-        eprintln!("core trace of {tag}:");
-        for line in &lines[lines.len().saturating_sub(80)..] {
-            eprintln!("  {}", line.chars().take(400).collect::<String>());
-        }
+        print_end(&format!("core trace of {tag}"), &lines);
     }
     let journal = Command::new("curl")
         .args(["--silent", "--max-time", "10"])
@@ -996,10 +1231,10 @@ fn left_behind(root: &Path, account_home: &Path, provider_url: &str) {
             .chars()
             .take(300)
             .collect();
-        eprintln!(
+        tell(&format!(
             "provider: {} {} {} {newest}",
             entry["method"], entry["path"], body["model"]
-        );
+        ));
     }
     let logs = fs::read_dir(account_home.join("data/opencode/log"));
     for file in logs.into_iter().flatten().flatten() {
@@ -1010,10 +1245,7 @@ fn left_behind(root: &Path, account_home: &Path, provider_url: &str) {
             .lines()
             .filter(|line| !line.contains("message=\"watcher "))
             .collect();
-        eprintln!("client log {}:", file.path().display());
-        for line in &lines[lines.len().saturating_sub(60)..] {
-            eprintln!("  {}", line.chars().take(400).collect::<String>());
-        }
+        print_end(&format!("client log {}", file.path().display()), &lines);
     }
 }
 
@@ -1026,10 +1258,14 @@ impl Drop for Bench {
 }
 
 fn start_provider(root: &Path, answers: Vec<Value>) -> (Provider, String) {
-    let mut fixtures = vec![json!({
+    // The first one that matches answers, and a request for a name holds the person's message too.
+    let (mut fixtures, answers): (Vec<_>, Vec<_>) = answers
+        .into_iter()
+        .partition(|answer| answer["match"]["systemMessage"].is_string());
+    fixtures.push(json!({
         "match": {"systemMessage": "You name conversations"},
         "response": {"content": "A made-up title"},
-    })];
+    }));
     fixtures.extend(answers);
     let file = root.join("answers.json");
     fs::write(&file, json!({"fixtures": fixtures}).to_string()).unwrap();
@@ -1057,6 +1293,120 @@ fn start_provider(root: &Path, answers: Vec<Value>) -> (Provider, String) {
         thread::sleep(Duration::from_millis(50));
     }
     (provider, format!("http://127.0.0.1:{port}"))
+}
+
+/// The real model on loopback, without a key, in the server that ADE pins for local models.
+fn start_model() -> (Provider, String) {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    // The flags are those that the workflow has shown to hold on the server alone.
+    let server = Command::new(required("ADE_MODEL_SERVER"))
+        .args(required("ADE_MODEL_SERVER_FLAGS").split_whitespace())
+        .args(["--host", "127.0.0.1", "--port", &port, "--alias", "small"])
+        .arg("--model")
+        .arg(required("ADE_MODEL_FILE"))
+        // `/slots` then has the text of a request, by which the case names it.
+        .env("LLAMA_SERVER_SLOTS_DEBUG", "1")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut server = Provider(server);
+    let url = format!("http://127.0.0.1:{port}");
+    let deadline = Instant::now() + 5 * BOUND;
+    while fetched(&format!("{url}/health")).is_none() {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            panic!("the model's server did not start: {status}");
+        }
+        assert!(Instant::now() < deadline, "the model is not loaded");
+        thread::sleep(Duration::from_millis(200));
+    }
+    (server, url)
+}
+
+/// What a server on loopback answers, once it answers without an error. The model's server first
+/// ends the part of a prompt that it is reading, which takes it 20 s.
+fn fetched(url: &str) -> Option<String> {
+    let output = Command::new("curl")
+        .args(["--silent", "--fail", "--max-time", "30", url])
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap())
+}
+
+/// The requests that the model's server has worked on, by its own numbers for them, and the most
+/// tokens seen of each: the server forgets the count when a request ends.
+#[derive(Default)]
+struct Served(BTreeMap<u64, (String, u64)>);
+
+impl Served {
+    /// Looks at the server's one slot, which keeps its last request until the next one begins.
+    fn look(&mut self, url: &str) {
+        let slots = fetched(&format!("{url}/slots")).unwrap_or_default();
+        let slots: Value = serde_json::from_str(&slots).unwrap_or_default();
+        for slot in slots.as_array().into_iter().flatten() {
+            let Some(id) = slot["id_task"].as_u64() else {
+                continue;
+            };
+            let prompt = slot["prompt"].as_str().unwrap_or_default();
+            let name = if prompt.contains("You name conversations") {
+                "the title"
+            } else {
+                "the turn"
+            };
+            // For a request that names no limit the server's own one stands here.
+            let limit = match slot["params"]["n_predict"].as_i64() {
+                Some(limit) if limit >= 0 => format!("at most {limit} tokens"),
+                _ => "no limit".to_owned(),
+            };
+            let written = slot["next_token"][0]["n_decoded"]
+                .as_u64()
+                .unwrap_or_default();
+            if let Some((_, most)) = self.0.get_mut(&id) {
+                *most = written.max(*most);
+            } else {
+                let line = format!("{name}, {limit}");
+                tell(&format!("the server begins request {id}: {line}"));
+                self.0.insert(id, (line, written));
+            }
+        }
+    }
+
+    fn turn_began(&self) -> bool {
+        self.0
+            .values()
+            .any(|(line, _)| line.starts_with("the turn"))
+    }
+
+    fn list(&self) -> String {
+        let line = |(id, (line, most)): (&u64, &(String, u64))| {
+            format!("request {id}: {line}, {most} written when last seen")
+        };
+        self.0.iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Prints a line. `eprintln!` panics when the pipe is full for a moment and does not block, and a
+/// panic of its own hides what the case has to say.
+fn tell(line: &str) {
+    let line = format!("{line}\n");
+    let mut rest = line.as_bytes();
+    let deadline = Instant::now() + SETTLED;
+    while !rest.is_empty() && Instant::now() < deadline {
+        match io::stderr().write(rest) {
+            Ok(count) => rest = &rest[count..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1159,6 +1509,8 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
     link.request("account.read_limits", limits_args(&id), None);
     for (op, args) in [
         ("account.create", account_args()),
+        ("account.create", key_account_args()),
+        ("account.sign_in", sign_in_args(&id)),
         ("agent.start", start_args(&id, &id, "ALPHA", more.clone())),
         (
             "agent.relaunch",
@@ -1171,8 +1523,17 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
 
     let project = Project::make(&mut link, &root, "one");
     link.read("role.list", json!({"project_id": project.id}));
+    for permission in ["full", "default"] {
+        assert_eq!(
+            give_every_role(&mut link, permission),
+            json!({"changed": 0, "unchanged": 0, "unsupported": 0})
+        );
+    }
     link.read("agent.usage", usage_args(&project.id));
-    let shell = json!({"program": "/bin/sh", "args": ["-c", "echo ready to read; exec cat"]});
+    link.read("account.list", json!({}));
+    link.read("usage.limits", json!({}));
+    let script = "printf 'drawn over\\r'; echo ready to read; exec cat";
+    let shell = json!({"program": "/bin/sh", "args": ["-c", script]});
     link.write(
         "terminal.create",
         json!({"cwd": {"kind": "project", "project_id": project.id}, "shell": shell}),
@@ -1185,6 +1546,12 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
     wait("the words that were typed", &mut || {
         shown(&core.platform, &mut link, &project, "typed words") == 2
     });
+    // What is no longer on the screen is still in what the core keeps.
+    let kept = kept_output(&core.platform, &project.tab(&mut link));
+    for words in ["drawn over", "ready to read", "typed words"] {
+        assert!(kept.contains(words), "{words} in {kept:?}");
+    }
+    assert_eq!(shown(&core.platform, &mut link, &project, "drawn over"), 0);
 }
 
 #[test]
@@ -1417,6 +1784,58 @@ fn full_access_answers_on_a_start_and_on_a_resume_and_a_launch_without_it_asks()
     assert!(result.to_string().contains("COLOUR=green"), "{result}");
 }
 
+/// The person puts the permission of new roles on a role that exists. The running client goes on
+/// as it was started, the next one has the permission, and the one after it was taken back asks.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn the_permission_put_on_every_role_counts_from_its_next_start_and_so_does_taking_it_back() {
+    let env = json!({"path": ".env"});
+    let mut bench = Bench::start(vec![
+        says("ALPHA", "the first answer", FEW),
+        calls("BRAVO", "read", env.clone(), FEW),
+        says("BRAVO", "read without a question", FEW),
+        calls("CHARLIE", "read", env, FEW),
+        says("CHARLIE", "read with a yes", FEW),
+    ]);
+    let project = bench.project("one");
+    bench.launch(&project, "ALPHA begin", json!({}));
+    bench.finished(&project, "ALPHA", 1);
+    let answers_itself = |arguments: &[String]| arguments.iter().any(|one| one == "--auto");
+    let first = bench.arguments(&project);
+    assert!(!answers_itself(&first), "{first:?}");
+
+    for (permission, prompt) in [("full", "BRAVO"), ("default", "CHARLIE")] {
+        let running = bench.arguments(&project);
+        assert_eq!(
+            give_every_role(&mut bench.link, permission),
+            json!({"changed": 1, "unchanged": 0, "unsupported": 0})
+        );
+        assert_eq!(bench.arguments(&project), running, "{permission}");
+        bench.stop(&project);
+
+        // The request names no permission: the launch takes the one of the role.
+        bench.resume(&project, &format!("{prompt} read the settings"), json!({}));
+        if permission == "full" {
+            bench.finishes_unasked(&project, prompt);
+        } else {
+            bench.waits_for_the_person(&project, prompt);
+            bench.confirms(&project);
+            bench.finished(&project, prompt, 2);
+        }
+        let started = bench.arguments(&project);
+        assert_eq!(
+            answers_itself(&started),
+            permission == "full",
+            "{started:?}"
+        );
+        // It is an argument of one start and stands in no file that a later one could read.
+        let file = bench.settings_file(&project);
+        assert!(!file.contains("permission"), "{permission}: {file}");
+        let content = bench.content(&project).to_string();
+        assert!(!content.contains("permission"), "{permission}: {content}");
+    }
+}
+
 #[test]
 #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
 fn a_question_of_the_model_waits_for_the_person_with_full_access_too() {
@@ -1632,6 +2051,54 @@ fn another_agent_and_a_new_session_inside_the_client_keep_the_chosen_model() {
     assert_eq!(bench.tab(&project)["agent"]["model"], "standin/chosen");
 }
 
+/// The person begins a session in the client and goes back to the old one. What the tab shows,
+/// what is counted and the next launch go with them.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn the_tab_goes_with_the_person_from_session_to_session() {
+    let mut bench = Bench::start(vec![
+        names("ALPHA", "Paint the door"),
+        names("BRAVO", "Mend the window"),
+        says("ALPHA", "the first answer", FEW),
+        says("BRAVO", "the second answer", FEW),
+        says("CHARLIE", "the third answer", FEW),
+        says("DELTA", "the fourth answer", FEW),
+    ]);
+    let project = bench.project("one");
+    bench.launch(&project, "ALPHA begin", json!({}));
+    bench.finished(&project, "ALPHA", 1);
+    let first = bench.session(&project);
+
+    bench.presses(&project, "\x18n", "Ask anything");
+    bench.sends(&project, "BRAVO start over");
+    bench.until("the tab is on the new session", |bench| {
+        bench.session(&project) != first
+    });
+    bench.finished(&project, "BRAVO", 1);
+    let second = bench.session(&project);
+    bench.changes_model(&project, "chosen");
+    bench.expect_counted(&project, add(FEW, FEW));
+
+    // Both answers were seen, so only the terminal's title tells where the person is.
+    bench.goes_to(&project, "Paint the door", &first);
+    bench.until("the header names the first session's model", |bench| {
+        bench.tab(&project)["agent"]["model"] == "standin/preset"
+    });
+    bench.sends(&project, "CHARLIE go on");
+    bench.finished(&project, "CHARLIE", 1);
+    assert!(bench.newest_request("CHARLIE").contains("ALPHA begin"));
+
+    bench.goes_to(&project, "Mend the window", &second);
+    bench.stop(&project);
+    bench.resume(&project, "DELTA go on", json!({}));
+    bench.finished(&project, "DELTA", 1);
+    assert_eq!(bench.session(&project), second);
+    assert!(bench.newest_request("DELTA").contains("BRAVO start over"));
+    let change = &bench.tab(&project)["agent"]["model_change"];
+    assert_eq!(change["before"], "standin/chosen", "{change}");
+    bench.expect_counted(&project, add(add(FEW, FEW), add(FEW, FEW)));
+}
+
 /// Where a project's file names a model that is gone, OpenCode takes the first one it lists for a
 /// new session.
 #[test]
@@ -1756,4 +2223,210 @@ fn a_restart_goes_back_to_the_named_model_and_says_which_one_ran_before() {
         assert_eq!(agent["model_change"], change, "{prompt}");
         bench.stop(&project);
     }
+}
+
+/// The person sets up an account that pays by a provider's key: they type the key in the sign-in
+/// tab, and the client alone keeps it. The key is made up and names Cerebras only because the client
+/// lists that provider. Nothing is ever sent there: the client keeps a key without asking its
+/// provider, and these cases run without a network.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_key_typed_in_the_sign_in_tab_sets_up_an_account_that_stays_metered() {
+    let mut bench = Bench::start(Vec::new());
+    let created = bench.link.write("account.create", key_account_args());
+    let id = &created["account"]["id"];
+    let home = Path::new(created["account"]["home"]["path"].as_str().unwrap());
+    let home = home.canonicalize().unwrap();
+    // A failure shows the log of this account's client.
+    bench.account_home.clone_from(&home);
+    let opened = bench.link.write("account.sign_in", sign_in_args(id));
+    let tab = &opened["terminal_id"];
+
+    bench.answers(tab, "Select integration", "cerebras");
+    bench.answers(tab, "● Cerebras", "\r");
+    bench.answers(tab, "Enter your Cerebras API key", TYPED);
+    // The client shows one mark for each letter.
+    bench.answers(tab, &"▪".repeat(TYPED.len()), "\r");
+    bench.until("the sign-in tab has ended", |bench| {
+        bench.terminal(tab)["state"] == "exited"
+    });
+    let exit = bench.terminal(tab)["exit"]["status"].clone();
+    let picture = bench.picture();
+    assert_eq!(exit, json!({"kind": "unix_code", "code": 0}), "{picture}");
+
+    let row = |answer: &Value, name: &str| {
+        let mut rows = answer["accounts"].as_array().unwrap().iter();
+        rows.find(|row| row[name] == *id).unwrap().clone()
+    };
+    bench.until("the account's sign-in counts", |bench| {
+        let accounts = bench.link.read("account.list", json!({}));
+        row(&accounts, "id")["sign_in"]["state"] == "configured"
+    });
+    let accounts = bench.link.read("account.list", json!({}));
+    let limits = bench.link.read("usage.limits", json!({}));
+
+    // Who has the key. A failure names the place and never prints the key.
+    let ended = bench.terminal(tab);
+    let kept = kept_output(&bench.core.platform, &ended);
+    for asked in ["Select integration", "Enter your Cerebras API key"] {
+        assert!(kept.contains(asked), "the tab keeps {asked}");
+    }
+    for (place, text) in [
+        ("account.list", accounts.to_string()),
+        ("usage.limits", limits.to_string()),
+        ("terminal.list", ended.to_string()),
+        ("what the tab keeps", kept),
+        (
+            "the screen",
+            screen(&bench.core.platform, &ended).join("\n"),
+        ),
+    ] {
+        assert!(!has_the_key(&text), "{place} has the key");
+    }
+    assert!(
+        !files_with_the_key(&home, &[]).is_empty(),
+        "the client keeps the key in the account's folder"
+    );
+    for name in [LOG, TRACE] {
+        let lines = fs::read_to_string(bench.root.join(name)).unwrap();
+        assert!(!lines.is_empty(), "{name} has lines to look through");
+    }
+    // The client's program lies in the folder of programs, and it is large.
+    let programs = bench.root.join("bin");
+    let elsewhere = files_with_the_key(&bench.root, &[&home, &programs]);
+    assert!(elsewhere.is_empty(), "the key is in {elsewhere:?}");
+
+    let account = row(&accounts, "id");
+    assert_eq!(
+        account["sign_in"]["source"], "credential_present",
+        "{account}"
+    );
+    assert_eq!(account["kind"], "api_key", "{account}");
+    let limits = row(&limits, "account_id");
+    assert_eq!(limits["metered"], true, "{limits}");
+}
+
+/// No script here, so the case judges what ADE makes of the turn and never the model's words: the
+/// turn ends, it has an answer, its tokens are counted once and the tab waits for the next message.
+/// Whether the model used a tool is printed.
+#[test]
+#[ignore = "needs a real model; its own job in opencode-real.yml runs it"]
+fn a_real_model_answers_a_turn_that_ends_and_is_counted_once() {
+    const PROMPT: &str = "Read the file note.txt with the read tool and tell me the word in it.";
+    let (_model, url) = start_model();
+    let mut bench = Bench::start(Vec::new());
+    bench.settings(|settings| {
+        settings["model"] = json!(REAL_MODEL);
+        settings["providers"]["local"] = json!({
+            "name": "Local",
+            "package": "@opencode/ai/providers/openai-compatible",
+            "settings": {"baseURL": format!("{url}/v1")},
+            "models": {"small": {
+                "capabilities": {"tools": true, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 32_768, "output": 1_024},
+            }},
+        });
+        // So small a model can go from tool to tool without an end.
+        settings["agents"] = json!({"build": {"steps": 4}});
+    });
+    let project = bench.project("one");
+    fs::write(project.path.join("note.txt"), "heron\n").unwrap();
+    let started = Instant::now();
+    bench.launch(&project, PROMPT, json!({"model": REAL_MODEL}));
+    bench.until("the model works on the turn", |bench| {
+        bench.state(&project) == "running"
+    });
+    let mut served = Served::default();
+    loop {
+        served.look(&url);
+        let agent = bench.tab(&project)["agent"].clone();
+        if agent["state"] == "waiting_input" && agent["idle_confirmed_at"].is_string() {
+            break;
+        }
+        // Nobody knows what such a model asks for. The person says yes to it.
+        if agent["state"] == "waiting_approval" {
+            tell("the model's turn waits for the person, who says yes");
+            bench.confirms(&project);
+        }
+        assert!(
+            served.turn_began() || started.elapsed() < TURN_BEGINS,
+            "the server has not begun the turn, another request holds it:\n{}\n{}",
+            served.list(),
+            bench.picture()
+        );
+        assert!(
+            started.elapsed() < REAL_TURN,
+            "the turn does not end:\n{}\n{}",
+            served.list(),
+            bench.picture()
+        );
+        thread::sleep(Duration::from_millis(500));
+    }
+    tell(&format!("the turn took {:?}", started.elapsed()));
+    tell(&served.list());
+    tell(&bench.picture());
+
+    let tab = bench.tab(&project);
+    assert_eq!(tab["agent"]["last_error"], Value::Null, "{tab}");
+    assert_eq!(tab["agent"]["model"], REAL_MODEL, "{tab}");
+    let messages = bench.model_messages(&project);
+    let mut answer = String::new();
+    let mut expected = Tokens::default();
+    for message in &messages {
+        // What the turn ends with is the answer, not what the model says on its way to a tool.
+        answer.clear();
+        assert_eq!(message["error"], Value::Null, "{message}");
+        assert_eq!(message["model"]["providerID"], "local", "{message}");
+        let tokens = &message["tokens"];
+        let count = |value: &Value| value.as_u64().unwrap_or_else(|| panic!("{message}"));
+        let reasoning = count(&tokens["reasoning"]);
+        let output = count(&tokens["output"]) + reasoning;
+        let step = [
+            count(&tokens["input"]),
+            count(&tokens["cache"]["read"]),
+            output,
+            reasoning,
+        ];
+        expected = add(expected, step);
+        for part in message["content"].as_array().unwrap() {
+            if part["type"] == "tool" {
+                let (name, state) = (&part["name"], &part["state"]);
+                let (status, input) = (&state["status"], &state["input"]);
+                tell(&format!("tool call: {name} {status} {input}"));
+            } else if part["type"] == "text" {
+                answer += part["text"].as_str().unwrap();
+            }
+        }
+    }
+    tell(&format!("the answer: {answer:?}, tokens {expected:?}"));
+    assert!(!answer.trim().is_empty(), "the turn ends with an answer");
+    // The person sees it in the tab: a word of its last line that they did not write themselves.
+    let line = answer.trim().lines().last().unwrap();
+    let words = line.split(|letter: char| !letter.is_alphanumeric());
+    let own = words.filter(|word| !PROMPT.contains(word));
+    match own.max_by_key(|word| word.len()) {
+        Some(word) => bench.until("the answer is on the screen", |bench| {
+            bench.shown(&project, word) > 0
+        }),
+        None => tell("every word of the last line is the person's: read the screen above"),
+    }
+
+    // The client's own text is long, and the server wrote at least what is counted.
+    let [input, cached, output, _] = expected;
+    assert!(input + cached > 1_000 && output > 0, "{expected:?}");
+    let metrics = fetched(&format!("{url}/metrics")).unwrap();
+    let written = metrics
+        .lines()
+        .find_map(|line| line.strip_prefix("llamacpp:tokens_predicted_total "))
+        .and_then(|count| count.trim().parse::<u64>().ok())
+        .expect("the server's own count");
+    assert!(output <= written, "{output} counted, {written} written");
+    bench.expect_counted(&project, expected);
+
+    assert_eq!(bench.state(&project), "waiting_input");
+    assert_eq!(
+        bench.sent(),
+        Vec::<Value>::new(),
+        "nothing for the stand-in"
+    );
 }

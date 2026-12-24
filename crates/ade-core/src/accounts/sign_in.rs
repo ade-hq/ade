@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ade_platform::{Environment, LaunchSpec};
+use ade_platform::{Environment, ExitStatus, LaunchSpec};
 use chrono::DateTime;
 use serde::Deserialize;
 
@@ -96,6 +96,23 @@ impl Service {
     /// The check after a registration or after the end of a sign-in tab. For Qwen Code it is the
     /// presence check, which may lift the mark of an expired sign-in (accounts.md 1.5).
     pub(crate) fn refresh_sign_in(&self, id: &str) {
+        self.refresh_when(id, reads_sign_in);
+    }
+
+    /// The check after a sign-in tab whose command ended by itself. OpenCode 2's ends with 0 only
+    /// when it stored a sign-in (accounts.md 1.5), and that is all ADE learns of it: to ask OpenCode
+    /// takes one more server on the account. An end without a sign-in changes nothing.
+    pub(crate) fn sign_in_tab_exited(&self, id: &str, status: Option<&ExitStatus>) {
+        let stored = matches!(
+            status,
+            Some(ExitStatus::UnixCode { code: 0 } | ExitStatus::WindowsCode { code: 0 })
+        );
+        self.refresh_when(id, |client| {
+            reads_sign_in(client) || (client == AccountClient::OpenCode2 && stored)
+        });
+    }
+
+    fn refresh_when(&self, id: &str, reads: impl Fn(AccountClient) -> bool) {
         let Some(store) = self.store_handle() else {
             return;
         };
@@ -103,7 +120,7 @@ impl Service {
             Ok(row) => row,
             Err(_) => return,
         };
-        if !reads_sign_in(row.account.client) {
+        if !reads(row.account.client) {
             return;
         }
         if let Err(cause) = self.probe_sign_in(row, None, true)
@@ -249,7 +266,13 @@ impl Service {
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
             AccountClient::Antigravity => Some(agy_probe(self, row, at).0),
-            AccountClient::OpenCode2 => None,
+            // Only `sign_in_tab_exited` comes here with it: its tab stored a sign-in.
+            AccountClient::OpenCode2 => after_tab.then(|| AccountSignIn {
+                state: SignInState::Configured,
+                source: SignInSource::CredentialPresent,
+                checked_at: Some(timestamp(at)),
+                ..AccountSignIn::default()
+            }),
         }
         .unwrap_or_else(|| AccountSignIn {
             checked_at: Some(timestamp(at)),
@@ -330,6 +353,14 @@ impl Service {
             })
     }
 
+    /// The qualified program, with `env` made the account's.
+    fn opencode_sign_in_program(&self, home: &Path, env: &mut Environment) -> Result<PathBuf> {
+        crate::agents::opencode::prepare_home(&self.platform, home).map_err(|_| internal())?;
+        *env = crate::agents::opencode::sign_in_environment(std::mem::take(env), home);
+        crate::claude::LaunchAccount::qualified_opencode(&self.platform, home, env)
+            .map(|(program, _)| program)
+    }
+
     fn claude_status(
         &self,
         row: &AccountRecord,
@@ -395,12 +426,7 @@ impl Service {
         let row = get(store, id)?;
         self.require_account_home(&row)?;
         super::require_launch_available(row.account.client, "account.sign_in")?;
-        if row.account.kind != AccountKind::Subscription
-            || matches!(
-                row.account.sign_in.method.as_deref(),
-                Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
-            )
-        {
+        if !signs_in_by_tab(&row.account) {
             return Err(invalid("/args/account_id", "owner_setup"));
         }
         if login_args(row.account.client).is_none() {
@@ -424,17 +450,24 @@ impl Service {
             let store = self.store_handle().ok_or_else(internal)?;
             let account =
                 self.sign_in_account(&store.lock().expect("store poisoned"), &binding.account_id)?;
-            let home = account.canonical.as_path();
-            crate::agents::opencode::prepare_home(&self.platform, home).map_err(|_| internal())?;
-            *env = crate::agents::opencode::isolated_environment(std::mem::take(env), home);
-            let (program, _) =
-                crate::claude::LaunchAccount::qualified_opencode(&self.platform, home, env)?;
+            let program = self.opencode_sign_in_program(account.canonical.as_path(), env)?;
             return Ok((program, args));
         }
         let program = detection::program(&self.platform, binding.client, env)
             .ok_or_else(|| unusable(&binding.account_id, "client_not_installed"))?;
         Ok((program, args))
     }
+}
+
+/// Whether the client's own sign-in sets this account up. OpenCode's one command takes a provider's
+/// sign-in or its key, so there the kind says only who pays (accounts.md 1.8).
+fn signs_in_by_tab(account: &Account) -> bool {
+    account.client == AccountClient::OpenCode2
+        || (account.kind == AccountKind::Subscription
+            && !matches!(
+                account.sign_in.method.as_deref(),
+                Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
+            ))
 }
 
 fn login_args(client: AccountClient) -> Option<&'static [&'static str]> {
@@ -537,10 +570,11 @@ fn qwen_presence(row: &AccountRecord, at: i64, after_tab: bool) -> AccountSignIn
 pub(crate) const SIGN_IN_MARK: &str = "ADE_ACCOUNT_SIGN_IN";
 
 /// Whether `row` is the sign-in tab of an account of `client`. Qwen Code's tab runs a bare `qwen`,
-/// which a role or the owner's own tab runs too, so only the mark says it (accounts.md 1.8).
-/// Claude Code's and Codex's tabs are told by their command, which no other tab runs.
+/// which a role or the owner's own tab runs too, so only the mark says it (accounts.md 1.8), and
+/// OpenCode 2 has two program names. Claude Code's and Codex's tabs are told by their command,
+/// which no other tab runs.
 pub(crate) fn is_account_login(client: AccountClient, row: &crate::store::TerminalRecord) -> bool {
-    if client == AccountClient::QwenCode {
+    if matches!(client, AccountClient::QwenCode | AccountClient::OpenCode2) {
         return row.env_names.iter().any(|name| name == SIGN_IN_MARK);
     }
     login_args(client).is_some_and(|args| {
@@ -627,6 +661,30 @@ mod tests {
         let file = File::create(row.canonical.as_path().join("oauth_creds.json")).unwrap();
         let written = UNIX_EPOCH + Duration::from_millis((MARKED + offset_ms) as u64);
         file.set_modified(written).unwrap();
+    }
+
+    /// Event: the person saves an OpenCode account as an API key, the choice for a provider's key,
+    /// and presses its sign-in.
+    #[test]
+    fn a_key_or_credit_is_set_up_in_the_tab_of_opencode_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let mut account = qwen_row(&root, AccountSignIn::default()).account;
+        for client in [
+            AccountClient::ClaudeCode,
+            AccountClient::Codex,
+            AccountClient::QwenCode,
+            AccountClient::OpenCode2,
+        ] {
+            account.client = client;
+            for (kind, opens) in [
+                (AccountKind::Subscription, true),
+                (AccountKind::ApiKey, client == AccountClient::OpenCode2),
+                (AccountKind::Prepaid, client == AccountClient::OpenCode2),
+            ] {
+                account.kind = kind;
+                assert_eq!(signs_in_by_tab(&account), opens, "{client:?} {kind:?}");
+            }
+        }
     }
 
     #[test]

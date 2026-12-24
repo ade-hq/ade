@@ -20,8 +20,8 @@ The first that holds is the tab's wait.
 | `reason` | Holds when | `id` changes with |
 | --- | --- | --- |
 | `hooks_question` | Codex runs in `waiting_approval` with a `pending` binding: before the binding it can only ask about ADE's hooks (homes.md 3.3) | the state's start |
-| `permission` | any client runs in `waiting_approval` | the request's id in a managed dialogue (adapters.md 13.6); in a raw terminal the state's start, or the first request after the person typed there |
-| `question` | the same, and the request is Claude Code's question tool (`AskUserQuestion`). It raises `PermissionRequest` at once, in a managed dialogue and in a raw terminal; for the terminal the core remembers the tool of the open request in memory | as for `permission` |
+| `permission` | any client runs in `waiting_approval` | the request's id in a managed dialogue (adapters.md 13.6) and in OpenCode; in another raw terminal the state's start, or the first request after the person typed there |
+| `question` | the same, and the request is Claude Code's question tool (`AskUserQuestion`). It raises `PermissionRequest` at once, in a managed dialogue and in a raw terminal; for the terminal the core remembers the tool of the open request in memory. In OpenCode it is an open form: a question of the model, OpenCode's own before its first web search, or an MCP server's. While a permission request waits for the person too, the wait is `permission` | as for `permission` |
 | `resumed_idle` | ADE brought the role back by itself, it should have gone on, and it stands: the line that tells it to go on had no way in, or did not arrive for certain (recovery.md, going on with the work). It goes when the agent starts a turn or the person sends a message there, but not while an earlier uncertain turn of a dialogue holds that message back | the generation |
 | `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes. For Codex, see below | the state's start |
 | `limit_reset` | the client still runs in `at_limit`, the limit is proved to have reset, and the core does not make the agent go on: a terminal that it could not restart by itself, a role without the recovery switch, or a line that was held back or did not arrive (recovery.md, a role that stands at its limit). It goes when a turn starts or the person writes | the state's start |
@@ -71,7 +71,7 @@ Below 2.1.335, and where the version is not known, ADE leaves the hook out: an o
 
 One for each `id`, for every client, in the language of the interface, over the channels of core-ipc.md 4.9. The core looks at a running tab once a second and remembers what it has told for the life of the generation: a wait that goes and comes back, as a Claude Code limit does when its tab is read, is told once. A press opens the row: `?section=overview&waiting=<terminal>&wait=<id>`.
 
-These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Waiting for your approval", the limit and five minutes without output.
+These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Needs your permission", the limit and five minutes without output.
 
 **A finished turn** has a notice of its own, «Ход закончен: посмотрите ответ». A press opens the tab: `?project=<project>&tab=worktree&terminal=<terminal>`. Only the single agent of a project and the PM of a team have it, and only for a turn that the person's own message started; where that cannot be known, the single agent still has it and the PM does not (below). A turn from the launch prompt, from mail, a task or a timer is silent, and so is one that ended with an error or that the person interrupted.
 
@@ -91,7 +91,7 @@ The notice comes also while the tab is open in the focused window: the core does
 
 ## 5. The same wait, told to the lead
 
-Contract of ADE-492. The two rows at the end are not built yet (ADE-523). When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
+Contract of ADE-492. When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
 
 | `reason` here | Reason for the lead | The lead hears |
 | --- | --- | --- |

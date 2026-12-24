@@ -43,6 +43,7 @@ use crate::{
     claude::LaunchPlan,
     clients::start,
     ipc::{Receipt, error, internal, not_found, object, operation_view},
+    notifications::Language,
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
         OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
@@ -1535,14 +1536,7 @@ impl Manager {
                 .as_ref()
             {
                 Some(monitor) if adapter.profile.current() => {
-                    monitor.apply(&mut adapter, |records| {
-                        store.write_opencode_usage(
-                            &row.id,
-                            process.generation,
-                            &monitor.session,
-                            records,
-                        )
-                    })
+                    monitor.record(&mut store, &row.id, process.generation, &mut adapter)
                 }
                 _ => store.sync_claude_usage(&row.id, &mut adapter, true),
             };
@@ -2017,27 +2011,30 @@ fn prepare_sandbox(
 pub(crate) fn finish_sandbox(service: &Service, terminal: &str, generation: u64) {
     let paths = service.platform.paths.as_ref();
     let state = sandbox_state(service, terminal, generation);
+    let language = Language::chosen(service);
     let message = match worktree_sandbox::recover(
         paths,
         &crate::agents::folder_trust::CLAUDE_WRITE,
         paths.home(),
         &state,
+        language,
     ) {
         Ok(None) => return,
         Ok(Some(message)) => message,
         Err(_) => {
             service.trace("sandbox.claude_reconciliation_failed");
-            "Could not merge Claude Code settings. ADE retained the private copy.".into()
+            let text = match language {
+                Language::English => {
+                    "Could not merge Claude Code settings. adehq kept the private copy."
+                }
+                Language::Russian => {
+                    "Не удалось объединить настройки Claude Code. adehq сохранил отдельную копию."
+                }
+            };
+            text.into()
         }
     };
-    std::thread::spawn(move || {
-        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            runtime.block_on(ade_platform::desktop_notification("adehq", &message, None));
-        }
-    });
+    service.notifications.settings_unmerged(message);
 }
 
 fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {
@@ -2116,6 +2113,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         screen.codex_hook_review(),
                     )
                 };
+                crate::agents::opencode::monitor::titled(&process.opencode, title.as_deref());
                 if title != published_title && time >= next_title {
                     let store = store.lock().expect("store poisoned");
                     if let Ok(row) = terminal(&store, &session.id) {
@@ -2183,6 +2181,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 {
                     let status = exit.map(|(_, status)| status);
                     let sign_in_account = process.sign_in_account.clone();
+                    let sign_in_status = status.clone();
                     let finalized = service
                         .pty
                         .finalize(
@@ -2198,7 +2197,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     if !finalized {
                         service.trace("terminal.finalize_failed");
                     } else if let Some(id) = sign_in_account {
-                        service.refresh_sign_in(&id);
+                        service.sign_in_tab_exited(&id, sign_in_status.as_ref());
                     }
                     return None;
                 }
@@ -2280,14 +2279,7 @@ fn update_adapter(
             .as_ref()
     {
         monitor
-            .apply(&mut adapter, |records| {
-                store.write_opencode_usage(
-                    &session.id,
-                    process.generation,
-                    &monitor.session,
-                    records,
-                )
-            })
+            .record(&mut store, &session.id, process.generation, &mut adapter)
             .map_err(store_failure)?;
     } else {
         store

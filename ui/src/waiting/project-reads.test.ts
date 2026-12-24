@@ -3,7 +3,7 @@
 // would tell the owner that nothing waits.
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
-import type { CoreClient } from "../ipc/client";
+import { CoreError, type CoreClient } from "../ipc/client";
 import { ciAwaitsOwner, openProjectReads } from "./project-reads";
 import { createQueue } from "./reader";
 
@@ -94,6 +94,102 @@ test("a refused list says so, keeps its rows and reads again", async () => {
     .poll(() => reads.questions?.latest().state, { interval: 1 })
     .toBe("ready");
   reads.close();
+});
+
+/** A hand-in of `taskId` that its lead has not read, once it went up. */
+const unreadEvent = (id: string) => ({
+  id,
+  project_id: projectId,
+  task_id: taskId,
+  kind: "notice",
+  from: { kind: "core" },
+  to: { kind: "role", role_id: "lead" },
+  raised: { to: "owner", at: "2026-12-23T06:00:00.000Z" },
+});
+
+test("what went up to the owner comes and goes with its own message and its task", async () => {
+  const lists: { questions: object[]; unread: object[] } = {
+    questions: [],
+    unread: [],
+  };
+  const core = fakeCore({
+    "mail.list": (args) => ({
+      messages: args.unread_raised ? lists.unread : lists.questions,
+      next: null,
+    }),
+    "task.list": () => ({ tasks: [], next: null }),
+  });
+  const reads = openProjectReads(
+    core.client,
+    projectId,
+    { proposals: false, tasks: true },
+    queues(),
+  );
+  const ids = (list: "questions" | "unread") => () => {
+    const { state, rows } = reads[list]!.latest();
+    return [state, ...rows.map((row) => row.id)];
+  };
+  await expect.poll(ids("unread")).toEqual(["ready"]);
+
+  const asked = {
+    ...question("q1"),
+    task_id: taskId,
+    to: { kind: "role", role_id: "lead" },
+    raised: { to: "owner", at: "2026-12-23T06:00:00.000Z" },
+  };
+  lists.questions = [asked];
+  core.publish("mail.updated", { message: asked });
+  await expect.poll(ids("questions")).toEqual(["ready", "q1"]);
+  lists.unread = [unreadEvent("n1")];
+  core.publish("mail.updated", { message: unreadEvent("n1") });
+  await expect.poll(ids("unread")).toEqual(["ready", "n1"]);
+
+  // The lead read it: the core publishes the notice, still with its step.
+  lists.unread = [];
+  core.publish("mail.updated", { message: unreadEvent("n1") });
+  await expect.poll(ids("unread")).toEqual(["ready"]);
+  // The work ended with the question open, and no message says so.
+  lists.questions = [];
+  const task = { id: taskId, project_id: projectId, state: "closed" };
+  core.publish("task.updated", { task, event: null });
+  await expect.poll(ids("questions")).toEqual(["ready"]);
+  reads.close();
+});
+
+test("a core without the list of unread events names nobody, any other refusal is said", async () => {
+  const refusal = (code: string) =>
+    new CoreError({
+      code,
+      message: "refused",
+      retryable: false,
+      admitted: false,
+      details: {},
+    });
+  for (const [code, state] of [
+    ["invalid_argument", "ready"],
+    ["store_unavailable", "failed"],
+  ] as const) {
+    const core = fakeCore({
+      "mail.list": (args) => {
+        if (args.unread_raised) throw refusal(code);
+        return { messages: [question("q1")], next: null };
+      },
+      "task.list": () => ({ tasks: [], next: null }),
+    });
+    const reads = openProjectReads(
+      core.client,
+      projectId,
+      { proposals: false, tasks: true },
+      queues(),
+    );
+    await expect
+      .poll(() => reads.unread?.latest())
+      .toEqual({ state, rows: [] });
+    await expect
+      .poll(() => reads.questions?.latest())
+      .toMatchObject({ state: "ready", rows: [{ id: "q1" }] });
+    reads.close();
+  }
 });
 
 test("a change during a read is read after it", async () => {

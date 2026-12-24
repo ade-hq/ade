@@ -390,6 +390,11 @@ impl Snapshot {
                 resume.reasons.push(Reason::ClientNotYet);
                 return Ok(());
             }
+            AccountClient::OpenCode2 => {
+                // Its sessions are in the database of the account's own home.
+                resume.reasons.push(Reason::PlainHome);
+                return Ok(());
+            }
             _ => {}
         }
         if accounts::plain_home(&target.account)
@@ -508,6 +513,8 @@ impl Snapshot {
             return;
         };
         if self.from.client != self.to.client
+            // Its sessions live in the account's server, which the resume asks.
+            || self.from.client == AccountClient::OpenCode2
             || generation.binding.session.verification != AdapterVerification::Verified
         {
             return;

@@ -15,6 +15,8 @@ pub(crate) mod install;
 mod launch;
 pub(crate) mod model_catalog;
 mod models;
+#[cfg(test)]
+mod own_home_tests;
 mod own_skills;
 mod plan_editor;
 mod profile_recovery;
@@ -455,6 +457,9 @@ impl Service {
                 false,
                 json!({"state": "profile_retired"}),
             ));
+        }
+        if own_home(args.client, home.location) {
+            return Err(invalid("/args/path", "own_home"));
         }
         if args.client == AccountClient::Antigravity {
             if let Some(row) = client_default(&live, args.client)
@@ -1216,8 +1221,16 @@ fn get(store: &Store, id: &str) -> Result<AccountRecord> {
         .ok_or_else(|| not_found("account", id))
 }
 
+/// The person's own home of a client that ADE starts only in a separate one (accounts.md 2.3).
+fn own_home(client: AccountClient, location: HomeLocation) -> bool {
+    location == HomeLocation::ClientDefault && !client.definition().home_layout.shares_owner_home()
+}
+
 /// Why no launch can use the account as it was last checked.
 pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
+    if own_home(account.client, account.home.location) {
+        return Some("own_home");
+    }
     match (account.home.state, account.sign_in.state) {
         (HomeState::Missing | HomeState::NotADirectory, _) => Some("home_missing"),
         (_, SignInState::SignedOut) => Some("signed_out"),

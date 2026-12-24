@@ -114,7 +114,7 @@
 .dropdown-option + .dropdown-group {
   margin-block-start: var(--space-1);
   padding-block-start: var(--space-1);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .dropdown-group-label {

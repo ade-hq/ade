@@ -347,6 +347,7 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
+            Change::PutAnswered(answered) => super::tasks::put_answered(connection, answered)?,
             Change::OwnerRound(proposal) => super::owner_pages::insert_round(connection, proposal)?,
             Change::OwnerVerdict(id, round, verdict, mail) => {
                 super::owner_pages::insert_verdict(connection, id, *round, verdict, *mail)?
@@ -523,6 +524,15 @@ pub(super) fn apply_changes(
                     params![id, at],
                 )?;
             }
+            Change::SetChosenClient(terminal, client) => {
+                connection.execute(
+                    "UPDATE generations SET launch = json_set(launch, '$.chosen_client', ?2)
+                     WHERE terminal_id = ?1
+                       AND n = (SELECT max(n) FROM generations
+                                WHERE terminal_id = ?1 AND launch IS NOT NULL)",
+                    params![terminal, client.map(enum_text).transpose()?],
+                )?;
+            }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
             Change::PutHandover(record) => {
                 super::handovers::put_handover(connection, record)?;
@@ -625,6 +635,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
             restart_path: row.get("restart_path")?,
             corrections_path: row.get("corrections_path")?,
             compaction: None,
+            chosen_client: None,
         }),
         recovery: None,
         unread_mail: false,

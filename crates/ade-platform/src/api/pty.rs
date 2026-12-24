@@ -20,7 +20,8 @@ pub const INPUT_CLOSE_BOUND: Duration = Duration::from_millis(100);
 pub const HELD_OUTPUT_LIMIT: usize = 64 * 1024;
 
 pub trait PtySystem: Send + Sync {
-    /// Whether this backend starts every PTY in a cgroup that can identify local peers.
+    /// Whether this backend starts every PTY in a unit that can identify local peers: a cgroup on
+    /// Linux, a session whose peers the audit token names on macOS (control 3.3).
     fn has_cgroup_containment(&self) -> bool {
         false
     }

@@ -24,12 +24,15 @@ fn worktree_sandbox_refuses_on_other_platforms() {
     );
 }
 
-use ade_core::{git, wire};
+use ade_core::{Language, git, wire};
 #[path = "../src/pty/lifecycle/worktree_sandbox.rs"]
 mod sandbox;
 
 mod linux {
-    use super::sandbox::{self, Bindings, Checkout};
+    use super::{
+        Language,
+        sandbox::{self, Bindings, Checkout},
+    };
     use ade_core::{
         git::{GitRunner, refresh_git},
         store::UnitKind,
@@ -284,6 +287,7 @@ mod linux {
                 &Mutex::new(()),
                 &self.home,
                 &self.state,
+                Language::English,
             )
             .unwrap()
         }
@@ -467,7 +471,9 @@ mod linux {
             f.reconcile().is_none(),
             "recovery must not replay a conflict"
         );
-        assert!(notice.contains("Claude Code settings changed in both sessions"));
+        assert!(
+            notice.contains("Claude Code settings changed both inside and outside the sandbox")
+        );
         assert!(!notice.contains("private-value") && !notice.contains("host-value"));
         let index: Value =
             serde_json::from_slice(&fs::read(f.state.join("conflicts.json")).unwrap()).unwrap();

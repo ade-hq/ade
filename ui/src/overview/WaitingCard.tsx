@@ -1,9 +1,10 @@
 // «Ждёт вас»: what the project's agents wait with, the oldest first
 // (docs/contracts/waiting.md), the approvals agents need (control.md section
-// 10), the questions agents put to the owner (tasks.md 9.2), then the team's tasks
-// waiting for the owner's decision, each newest first. The card previews
-// three of each. A question opens in place with its answer field; the arrow
-// opens «Задачи».
+// 10), the questions agents put to the owner and those nobody else answered
+// (tasks.md 9.2), who does not read what happened to its tasks, then the
+// team's tasks waiting for the owner's decision, each newest first. The card
+// previews three of each. A question opens in place with its answer field;
+// the arrow opens «Задачи».
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
@@ -25,8 +26,12 @@ import { strings } from "../strings";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { TeamSession } from "../team/session";
 import { AnswerForm } from "../team/TaskParts";
+import { questionOf } from "../team/task-wire";
 import { moveBlockedText } from "../core/moves";
 import { agentWait, waitTitle } from "../waiting/agent-wait";
+import { noAnswer } from "../waiting/raised";
+import { keepFocus, unreadAction } from "../waiting/WaitingRows";
+import { useWaiting } from "../waiting/waiting";
 import type { OwnerQuestion } from "../team/team-source";
 import type { WaitingItem, WaitingKind } from "./overview-source";
 import { Card, ListPreview, NoData, PlaceLink } from "./parts";
@@ -76,28 +81,51 @@ function QuestionRow(props: {
   session: TeamSession;
   question: OwnerQuestion;
   project: string;
+  open: boolean;
+  onToggle: () => void;
   onOpen: (taskId: string) => void;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const waiting = useWaiting();
+  const open = () => props.open;
   const panelId = createUniqueId();
   const asker = () => props.session.partyName(props.question.from);
+  const silent = () => {
+    if (waiting?.closedQuestion(props.question.id))
+      return strings.team.task.answer.closed;
+    const by = props.question.unansweredBy;
+    if (!by) return undefined;
+    const pm = by.pm && props.session.partyName(by.pm);
+    return noAnswer(props.session.partyName(by.asked), pm, by.sentAt);
+  };
   const where = () =>
     [props.project, props.question.taskId, asker()]
       .filter((part): part is string => Boolean(part))
       .join(" · ");
   return (
-    <li class="ov-question" data-question={props.question.id}>
+    <li
+      class="ov-question"
+      data-question={props.question.id}
+      data-waiting={props.question.id}
+    >
       <button
         type="button"
         class="ov-row ov-waiting-row"
         aria-expanded={open() ? "true" : "false"}
         aria-controls={panelId}
         title={text.question(asker(), props.question.text)}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => props.onToggle()}
       >
         <QuestionIcon />
         <span class="ov-row-main">
           {text.question(asker(), props.question.text)}
+          <Show when={silent()}>
+            {(words) => (
+              <>
+                {" "}
+                <span class="ov-question-silent">{words()}</span>
+              </>
+            )}
+          </Show>
         </span>
         <span class="ov-row-meta">
           {strings.overview.ago(props.question.minutes)}
@@ -154,6 +182,56 @@ export function WaitingCard(props: {
       })
       .sort((a, b) => a.wait.since.localeCompare(b.wait.since));
   const questions = () => props.session?.team.questions ?? [];
+  const waiting = useWaiting();
+  // With those that left the list with a draft, newest first as the others.
+  const questionRows = createMemo(() => {
+    const rows = [...questions()];
+    for (const mail of waiting?.answers.mails() ?? []) {
+      if (mail.project_id !== props.projectId) continue;
+      if (rows.some(({ id }) => id === mail.id)) continue;
+      const key = (id: string | null) =>
+        waiting?.taskKey(props.projectId, id) ?? null;
+      const older = rows.findIndex(({ id }) => id < mail.id);
+      rows.splice(
+        older < 0 ? rows.length : older,
+        0,
+        questionOf(mail, { key }),
+      );
+    }
+    return rows;
+  });
+  const [opened, setOpened] = createSignal<ReadonlySet<string>>(new Set());
+  const toggle = (id: string) =>
+    setOpened((known) => {
+      const next = new Set(known);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  /**
+   * The newest open questions, and beside them what is being answered: a newer
+   * question never pushes that out, and it takes no open question's place.
+   */
+  const previewed = (limit: number) => {
+    const newest = new Set(
+      questions()
+        .slice(0, limit)
+        .map(({ id }) => id),
+    );
+    return questionRows().filter(
+      ({ id }) =>
+        newest.has(id) || opened().has(id) || waiting?.answers.has(id),
+    );
+  };
+  const unread = () =>
+    waiting?.unread().rows.filter((row) => row.projectId === props.projectId) ??
+    [];
+  let questionList: HTMLUListElement | undefined;
+  let card: Element | null | undefined;
+  const noteFocus = keepFocus(
+    () => (questionList?.isConnected ? questionList : undefined),
+    () => questionRows().map(({ id }) => id),
+    () => card?.querySelector("h3"),
+  );
   const blocked = () =>
     props.terminals?.filter((terminal) => terminal.account_move_blocked) ?? [];
   // A task with an open question shows as that question.
@@ -177,6 +255,7 @@ export function WaitingCard(props: {
     items().length +
     approvals().length +
     questions().length +
+    unread().length +
     blocked().length +
     waits().length;
   const hasConsents = () => keptConsents(props.projectId).length > 0;
@@ -207,7 +286,7 @@ export function WaitingCard(props: {
         }
       >
         <Show
-          when={count() > 0 || hasConsents()}
+          when={count() > 0 || questionRows().length > 0 || hasConsents()}
           fallback={<NoData title={text.empty} text={text.emptyText} />}
         >
           <Show when={blocked().length}>
@@ -266,17 +345,33 @@ export function WaitingCard(props: {
               </Show>
             )}
           </Show>
-          <Show when={questions().length > 0 ? props.session : null}>
+          <Show when={questionRows().length > 0 ? props.session : null}>
             {(session) => (
               <ListPreview count={questions().length} initial={waitingShown}>
                 {(limit, id) => (
-                  <ul class="ov-rows" id={id} aria-label={text.questions}>
-                    <For each={questions().slice(0, limit())}>
+                  <ul
+                    class="ov-rows"
+                    id={id}
+                    aria-label={text.questions}
+                    ref={(element) => (questionList = element)}
+                    onFocusIn={(event) => {
+                      card = event.currentTarget.closest(".ov-card");
+                      noteFocus(event);
+                    }}
+                  >
+                    {/* By id: an open one keeps what is typed while the list
+                        is read again. */}
+                    <For
+                      each={previewed(limit())}
+                      keyed={(question) => question.id}
+                    >
                       {(question) => (
                         <QuestionRow
                           session={session()}
-                          question={question}
+                          question={question()}
                           project={props.projectName ?? ""}
+                          open={opened().has(question().id)}
+                          onToggle={() => toggle(question().id)}
                           onOpen={props.onOpen}
                         />
                       )}
@@ -285,6 +380,44 @@ export function WaitingCard(props: {
                 )}
               </ListPreview>
             )}
+          </Show>
+          <Show when={unread().length > 0}>
+            <ul class="ov-rows" aria-label={strings.waiting.kinds.unread}>
+              <For each={unread()} keyed={(row) => row.id}>
+                {(row) => {
+                  const tab = () => waiting?.readerTab(row());
+                  return (
+                    <li>
+                      <button
+                        type="button"
+                        class="ov-row ov-waiting-row ov-agent-wait"
+                        data-unread={row().id}
+                        onClick={() => {
+                          const terminal = tab();
+                          if (terminal) {
+                            props.onTerminal?.(terminal.id);
+                            return;
+                          }
+                          const { projectId, taskId } = row();
+                          const key = waiting?.taskKey(projectId, taskId);
+                          if (key) props.onOpen(key);
+                          else props.onAll();
+                        }}
+                      >
+                        <InboxIcon />
+                        <span class="ov-row-main">
+                          {strings.waiting.doesNotRead(
+                            waiting?.reader(row()) ?? "",
+                            row().count,
+                          )}
+                        </span>
+                        <span class="ov-row-meta">{unreadAction(tab())}</span>
+                      </button>
+                    </li>
+                  );
+                }}
+              </For>
+            </ul>
           </Show>
           <Show when={items().length > 0}>
             <ListPreview count={items().length} initial={waitingShown}>

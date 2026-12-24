@@ -2,6 +2,8 @@ use super::*;
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, net::TcpListener, sync::Notify};
 
+mod language;
+
 #[test]
 fn waiting_and_limit_notify_each_channel_once_per_episode() {
     let channels = Channels {
@@ -144,6 +146,26 @@ fn a_reset_the_agent_did_not_use_has_words_of_its_own() {
         asks.words(Russian),
         (
             "Лимит сброшен, но агент не продолжил: напишите ему",
+            "Открыть в «Обзоре»"
+        )
+    );
+}
+
+/// The role may stand, so another message would not help: the words send the person to look.
+#[test]
+fn a_role_that_does_not_read_has_words_of_its_own() {
+    use waiting::Language::{English, Russian};
+    assert_eq!(
+        Asks::Unread.words(English),
+        (
+            "Does not read messages about its tasks: see what holds it",
+            "Open in Overview"
+        )
+    );
+    assert_eq!(
+        Asks::Unread.words(Russian),
+        (
+            "Не читает сообщения о задачах: посмотрите, что с этой ролью",
             "Открыть в «Обзоре»"
         )
     );
@@ -359,6 +381,7 @@ async fn pairing_confirms_the_chat_and_dispatch_redacts_a_failed_send() {
     service.notifications.telegram_origin =
         Some(format!("http://{}", listener.local_addr().unwrap()));
     let service = Arc::new(service);
+    language::save(&service, "en");
     let notices = &service.notifications;
     notices
         .configure(

@@ -18,9 +18,12 @@ import type {
   Common_TaskPurpose,
   Common_TaskSubject,
   Common_TaskSummary,
+  Common_mail_result,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { raisedToOwner, waitsForOwnerSince } from "../waiting/raised";
 import type {
+  AnswerKept,
   CheckAttempt,
   CheckItem,
   CheckStatus,
@@ -63,6 +66,11 @@ export function partyOf(
     case "core":
       return "core";
   }
+}
+
+/** The core stores an answer that comes too late as a note (tasks.md 3.6). */
+export function answerKept({ message }: Common_mail_result): AnswerKept {
+  return message.kind === "note" && message.task_id ? "noted" : "sent";
 }
 
 export function shortCommit(commit: string): string {
@@ -279,6 +287,7 @@ export function handoffsOf(
 /** A message with its delivery state; a question knows whether it has its answer. */
 export function messageOf(
   mail: Common_TaskMail,
+  /** The questions that have an answer; a note to one leaves it open. */
   replies: ReadonlySet<string>,
 ): TaskMessage {
   return {
@@ -294,13 +303,16 @@ export function messageOf(
       failed: mail.delivery.failed,
     },
     answered: mail.kind === "question" ? replies.has(mail.id) : undefined,
+    ...(raisedToOwner(mail) ? { raisedToOwner: true } : {}),
   };
 }
 
 /** The thread of a task, oldest first, from `mail.list` (newest first). */
 export function threadOf(mail: readonly Common_TaskMail[]): TaskMessage[] {
   const replies = new Set(
-    mail.flatMap((item) => (item.reply_to ? [item.reply_to] : [])),
+    mail.flatMap((item) =>
+      item.reply_to && item.kind === "answer" ? [item.reply_to] : [],
+    ),
   );
   return [...mail]
     .sort((a, b) => a.sent_at.localeCompare(b.sent_at))
@@ -319,7 +331,16 @@ export function questionOf(
     from: partyOf(mail.from),
     text: mail.text,
     at: at(mail.sent_at),
-    minutes: minutesSince(mail.sent_at, now),
+    minutes: minutesSince(waitsForOwnerSince(mail), now),
+    ...(raisedToOwner(mail)
+      ? {
+          unansweredBy: {
+            asked: partyOf(mail.to),
+            sentAt: mail.sent_at,
+            ...(mail.raised?.pm ? { pm: mail.raised.pm } : {}),
+          },
+        }
+      : {}),
   };
 }
 

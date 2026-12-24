@@ -11,6 +11,7 @@ export const accountClients = [
   "codex",
   "qwen_code",
   "antigravity",
+  "open_code2",
 ] as const satisfies readonly Common_AccountClient[];
 
 /**
@@ -76,8 +77,9 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
       { name: "XDG_CACHE_HOME", path: "cache" },
       { name: "XDG_STATE_HOME", path: "state" },
     ],
+    // One command for both: the person chooses the provider in it.
     signIn: "opencode --standalone auth login",
-    keyCommand: null,
+    keyCommand: "opencode --standalone auth login",
     install: "https://opencode.ai/docs/",
     auth: "https://opencode.ai/docs/console/",
   },

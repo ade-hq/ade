@@ -57,6 +57,7 @@ impl Pairs {
         account_id: &str,
         pairs: Vec<Tuple>,
         table: bool,
+        client: Option<AccountClient>,
     ) -> Request {
         let resumable = (role.session.as_ref()).is_some_and(|session| session.resumable);
         Request {
@@ -77,9 +78,10 @@ impl Pairs {
                 own: self.own,
                 pairs,
                 table,
+                client,
                 fresh: BTreeSet::new(),
             }),
-            ..by_table(role, kind)
+            ..by_table(role, kind, None)
         }
     }
 }
@@ -112,10 +114,22 @@ fn before(store: &Store, role: &AdapterRole, row: &TerminalRecord) -> Result<Opt
 }
 
 /// The same work by the kind's table alone, for a role that has no pair of its own.
-fn by_table(role: &AdapterRole, kind: Kind) -> Request {
+fn by_table(role: &AdapterRole, kind: Kind, client: Option<AccountClient>) -> Request {
     Request {
         purpose: Purpose::Move,
-        ..new_start(&role.project_id, kind, false)
+        ..named_start(&role.project_id, kind, false, Asks::within(client))
+    }
+}
+
+/// The client that a person chose for the role, whatever client it runs on now (pick.md, "The
+/// client a person chose").
+pub(in crate::pty::lifecycle) fn chosen_client(
+    store: &Store,
+    role: &AdapterRole,
+) -> Result<Option<AccountClient>> {
+    match &role.terminal_id {
+        Some(terminal) => store.chosen_client(terminal).map_err(store_failure),
+        None => Ok(None),
     }
 }
 
@@ -127,17 +141,19 @@ pub(in crate::pty::lifecycle) fn successor(
     kind: Kind,
     account_id: &str,
 ) -> Result<Request> {
+    let client = chosen_client(store, role)?;
     Ok(match Pairs::of(store, role)? {
         Some(pairs) => {
             let order = pairs.in_order();
-            pairs.request(role, kind, account_id, order, true)
+            pairs.request(role, kind, account_id, order, true, client)
         }
-        None => by_table(role, kind),
+        None => by_table(role, kind, client),
     })
 }
 
 /// Back to the account the agent left with this generation, and the accounts of the plan that this
-/// leaves out. `None` when no pair of the agent belongs there.
+/// leaves out. `None` when no pair of the agent belongs there, or a person has chosen another client
+/// since.
 pub(in crate::pty::lifecycle) fn failback(
     store: &Store,
     plan: &EffectiveAccountPlan,
@@ -151,8 +167,12 @@ pub(in crate::pty::lifecycle) fn failback(
         .account(left)
         .map_err(store_failure)?
         .map(|row| row.account.client);
+    let client = chosen_client(store, role)?;
+    if client.is_some() && client != left_client {
+        return Ok(None);
+    }
     let Some(pairs) = Pairs::of(store, role)? else {
-        return Ok(Some((by_table(role, kind), everywhere)));
+        return Ok(Some((by_table(role, kind, client), everywhere)));
     };
     let fits = |pair: &&Tuple| Some(pair.client) == left_client;
     let moved = pairs.moved();
@@ -163,9 +183,9 @@ pub(in crate::pty::lifecycle) fn failback(
             .claude_generation(&row.id, generation)
             .map_err(store_failure)?
             .is_some_and(|adapter| adapter.binding.model.is_none());
-        return Ok(unnamed.then(|| (by_table(role, kind), everywhere)));
+        return Ok(unnamed.then(|| (by_table(role, kind, client), everywhere)));
     };
-    let request = pairs.request(role, kind, account_id, vec![pair], false);
+    let request = pairs.request(role, kind, account_id, vec![pair], false, client);
     let excluded = if moved {
         // The plan's order says nothing about an agent that is on another model for now.
         others(plan, left)

@@ -246,9 +246,6 @@ export const ru: typeof en = {
     asClient: "Как у клиента",
     names: { ru: "Русский", en: "Английский" },
     nextStart: "Применится при следующем запуске",
-    unavailable: "Для OpenCode пока недоступно",
-    openCode:
-      "В OpenCode язык ответов пока не применяется. OpenCode работает со своими настройками.",
     notApplied:
       "При этом запуске язык ответов не задан. Агент отвечает так, как настроен его клиент.",
     willBe: (language: string) => `Язык ответов: ${language}`,
@@ -258,7 +255,6 @@ export const ru: typeof en = {
     asClient: "Как у клиента",
     full: "Полный доступ",
     nextStart: "Применится при следующем запуске",
-    unavailable: "Для OpenCode пока недоступно",
     clientDoesNotAsk:
       "Клиент не будет спрашивать разрешений: так заданы его собственные настройки.",
     clientReviews:
@@ -270,10 +266,6 @@ export const ru: typeof en = {
       "Полный доступ в Codex отключает и его собственную песочницу: команды выполняются без ограничений и без запросов.",
     qwenTrust:
       "Qwen Code будет спрашивать разрешение, пока не доверяет этой папке.",
-    openCode:
-      "В OpenCode полный доступ пока не применяется. OpenCode работает со своими настройками.",
-    openCodeBoth:
-      "В OpenCode язык ответов и полный доступ пока не применяются. OpenCode работает со своими настройками.",
     blocked:
       "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у клиента».",
     launcher:
@@ -290,8 +282,6 @@ export const ru: typeof en = {
       changed: (roles: number) =>
         `Права изменены у ${counted(roles, { one: "роли", few: "ролей", many: "ролей", other: "роли" })}.`,
       none: "Ролей, которым нужно изменить права, нет.",
-      skipped: (roles: number) =>
-        `Роли на OpenCode остались как были: ${numbers.format(roles)}.`,
     },
   },
   worktreeSandbox: {
@@ -832,6 +822,8 @@ export const ru: typeof en = {
     unusable: {
       home_missing:
         "Папки аккаунта нет: её удалили, переместили или это не папка",
+      own_home:
+        "adehq не запускает роли в вашей собственной папке OpenCode. Добавьте для них отдельный аккаунт OpenCode: «Настройки» → «Аккаунты».",
       client_not_installed: "Клиент этого аккаунта не установлен на компьютере",
       signed_out: "В аккаунте не выполнен вход",
       expired: "Вход в аккаунт истёк",
@@ -855,6 +847,11 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      /** ADE-620: the person picked the client, and the plan cannot start it. */
+      byPlanNoAccountOf: (client: string) =>
+        `По плану проекта: нет аккаунта ${client}`,
+      byPlanNoModelFor: (client: string) =>
+        `По плану проекта: нет модели для ${client}`,
       byPlanOverloaded:
         "По плану проекта: модель сейчас перегружена у поставщика",
       byPlanOverloadedLine: (until?: string) =>
@@ -904,6 +901,20 @@ export const ru: typeof en = {
       planNoRoom: "По плану сейчас тоже нет аккаунта с запасом.",
       planOverloaded: (until?: string) =>
         `По плану сейчас тоже не запустить: модель перегружена у поставщика.${again(until)}`,
+      /** ADE-620: a start on the chosen client that the plan refuses. */
+      chosenClient: {
+        noRoom: (client: string, until?: string) =>
+          `В плане проекта сейчас нет аккаунта ${client} с запасом.${again(until)}`,
+        held: (client: string, until: string) =>
+          `В плане проекта нет свободного аккаунта ${client}: подходящий на паузе до ${moment(until)}.`,
+        noAccount: (client: string) =>
+          `В плане проекта нет аккаунта ${client}. Выберите аккаунт или другого клиента.`,
+        noModel: (client: string) =>
+          `В плане проекта нет модели для ${client}. Выберите модель или аккаунт.`,
+        /** Where the plan sets the model and the form locks it. */
+        noModelLocked: (client: string) =>
+          `В плане проекта нет модели для ${client}. Выберите аккаунт.`,
+      },
       chooseAnother: "Выбрать другой аккаунт",
       changed: (from: string, to: string) =>
         `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
@@ -1501,6 +1512,8 @@ export const ru: typeof en = {
       newSession: "Перезапустить с новой сессией",
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
+      /** ADE-620: beside the one above, opens the setting of the client. */
+      changeClient: "Сменить клиента",
       limitLine: (account: string | null, reset: string | null) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
@@ -1747,6 +1760,14 @@ export const ru: typeof en = {
       account: "Аккаунт",
       model: "Модель",
       modelDefault: "Модель по умолчанию",
+      /** ADE-620: nobody picked the client, so the project's plan gives it. */
+      clientByPlan: "По плану",
+      clientFromPlan:
+        "Клиента выбирает план проекта: при лимите агент может перейти и на аккаунт другого клиента.",
+      clientStays: (client: string) =>
+        `Агент останется на ${client}: при лимите он перейдёт на другой аккаунт этого клиента или дождётся сброса. Чтобы он мог сменить клиента, выберите «По плану».`,
+      clientWaits: (client: string) =>
+        `Агент останется на ${client}. При лимите он дождётся сброса: автопереключение аккаунтов в плане выключено.`,
       noAdapter: (client: string) => `${client}: пока не поддерживается`,
       launchOrder: "По порядку запуска",
       launchOrderAccount: (label: string) => `По порядку запуска: «${label}»`,
@@ -2195,6 +2216,7 @@ export const ru: typeof en = {
     kinds: {
       proposals: "Предложения",
       questions: "Вопросы",
+      unread: "Не читают сообщения",
       permissions: "Агенты ждут вас",
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
@@ -2207,12 +2229,22 @@ export const ru: typeof en = {
         `Не удалось прочитать предложения проекта «${project}».`,
       questions: (project: string) =>
         `Не удалось прочитать вопросы проекта «${project}».`,
+      unread: (project: string) =>
+        `Не удалось проверить, кто не читает сообщения в проекте «${project}».`,
       permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
       approvals: () => "Не удалось прочитать запросы на разрешение.",
       moves: () => "Не удалось прочитать остановленные переносы.",
       merges: (project: string) =>
         `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
     },
+    /** On a question that went up to the owner. A role's name is not declined. */
+    noAnswer: (role: string, minutes: number) =>
+      minutes < 60
+        ? `${role}: нет ответа уже ${numbers.format(minutes)}\u00a0мин`
+        : `${role}: нет ответа уже ${numbers.format(Math.floor(minutes / 60))}\u00a0ч`,
+    noAnswerOfBoth: (role: string, pm: string) => `${role} и ${pm}: нет ответа`,
+    doesNotRead: (role: string, count: number) =>
+      `${role} не читает сообщения о своих задачах: ${numbers.format(count)}`,
     /** On the row a pressed notification opened. */
     fromNotice: "Из уведомления",
     retry: "Повторить",
@@ -2851,6 +2883,7 @@ export const ru: typeof en = {
         session_changed: "Смена сессии",
         reassigned: "Переназначение работы",
         worker_ended: "Агент остановился",
+        raised: "Без ответа: сообщено ПМ",
         head_changed: "Обновление коммита",
         dispatch_queued: "Назначение в очереди",
         dispatch_settled: "Результат назначения",
@@ -2866,6 +2899,7 @@ export const ru: typeof en = {
         reopened: "Повторное открытие",
         regression: "Повторное открытие из-за ошибки",
       },
+      raisedToOwner: "Без ответа: сообщено вам",
       system: appName,
       taskArchived: "Задача в архиве",
       taskMoved: "Перемещение задачи",
@@ -3013,6 +3047,11 @@ export const ru: typeof en = {
         label: (asker: string) => `Ваш ответ для ${asker}`,
         send: "Ответить",
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
+        // While the text is still being written, and once it was sent
+        // (tasks.md 3.6).
+        closed: "Вопрос уже закрыт. Ваш текст ещё не отправлен.",
+        keep: "Сохранить как заметку",
+        noted: "Вопрос уже закрыт. Ваш текст сохранён в задаче как заметка.",
       },
       write: {
         // A role's name cannot be declined after a verb, so it is addressed.
@@ -6164,7 +6203,15 @@ export const ru: typeof en = {
       "Текущая версия OpenCode, для новых настроек и плагинов OpenCode 2.",
     openCode2Off:
       "Создание картинок и видео, автоматизации OpenCode и публикация файлов в OpenCode Console в adehq выключены.",
+    openCode2Search:
+      "При первом поиске в интернете OpenCode сам спросит в своей вкладке: разрешить поиск, выбрать сервис или выключить его. Если не ответить за минуту, этот поиск отменится. Слова разрешённого поиска уходят в сторонний сервис: его выберет OpenCode, если вы не выбрали сами.",
     openCode2Pending: "Настройка аккаунтов станет доступна после проверки.",
+    openCode2SignIn:
+      "Остался один шаг, вход: откроется терминал, в нём вы выберете поставщика моделей и войдёте. Для модели на этом компьютере вход не нужен.",
+    openCode2KeySignIn:
+      "Остался один шаг, вход: откроется терминал, в нём вы выберете поставщика моделей и введёте ключ.",
+    openCode2FinishSignIn:
+      "Выберите поставщика в терминале, затем войдите в браузере или введите его ключ. Терминал завершится сам.",
     clients: {
       open_code2: "OpenCode 2",
       claude_code: "Claude Code",
@@ -6304,6 +6351,8 @@ export const ru: typeof en = {
         "Проверьте это в настройках аккаунта у поставщика. Между аккаунтами adehq сессии пока не переносит. Когда перенос появится, он будет брать только аккаунты с ответом «Проверено», пока у проекта нет лимита расходов.",
       keyNote:
         "adehq не хранит ключи. После добавления настройте ключ в папке аккаунта по шагам поставщика, они будут в карточке аккаунта.",
+      openCodeKeyNote:
+        "adehq не хранит ключи. После добавления нажмите «Войти» и введите ключ в терминале: его сохранит сам OpenCode.",
       pickTitle: "Папка клиента",
       alreadySignedIn:
         "В этой папке вход уже выполнен: входить заново не нужно.",
@@ -6486,6 +6535,7 @@ export const ru: typeof en = {
       },
       reasons: {
         home_missing: "папки аккаунта нет",
+        own_home: "это ваша собственная папка OpenCode",
         signed_out: "вход не выполнен",
         expired: "вход истёк",
         client_not_installed: "клиент не установлен",

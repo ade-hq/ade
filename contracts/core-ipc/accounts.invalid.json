@@ -2194,6 +2194,22 @@
         }
       },
       "why": "the preview of a press reads the saved plan"
+    },
+    {
+      "name": "the preview of a new agent names no model",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 804,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "target": "new_agent",
+          "client": "claude_code",
+          "model": "claude-opus-5-6"
+        }
+      },
+      "why": "the plan gives the model of a new agent"
     }
   ]
 }

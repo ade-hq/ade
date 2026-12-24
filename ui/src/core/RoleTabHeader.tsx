@@ -102,6 +102,7 @@ import { StartError } from "./StartError";
 import {
   AnswerLanguageField,
   PermissionField,
+  RoleClientField,
   RoleProfileFields,
   WorktreeSandboxField,
 } from "./RoleControl";
@@ -109,11 +110,9 @@ import {
   languageName,
   savedLanguageNote,
   shownLanguage,
-  takesLanguage,
   type RoleLanguage,
 } from "./answer-language";
 import {
-  openCodeNote,
   permissionName,
   profilePatch,
   savedPermissionNote,
@@ -360,6 +359,7 @@ export function RoleTabHeader(props: {
     | "sandbox"
     | "language"
     | "permission"
+    | "client"
   >();
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
@@ -376,6 +376,8 @@ export function RoleTabHeader(props: {
         return strings.answerLanguage.label;
       case "permission":
         return strings.rolePermission.label;
+      case "client":
+        return strings.terminal.single.client;
       case "compaction":
         return strings.control.role.compactionSettings;
       default:
@@ -885,6 +887,14 @@ export function RoleTabHeader(props: {
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
+  /**
+   * ADE-620: the client that the person chose, while the plan of the project would choose one. It
+   * holds on a core without role control too, so it is read of the role itself.
+   */
+  const chosenClient = () =>
+    !props.sandbox && accountPlan.enabled()
+      ? props.controls.savedClient(agent().role_id)
+      : undefined;
   // ADE-183: the account at its limit in plain words and the reset time, a
   // fact that also describes «Запустить». The core schedules no wait for a
   // start. With a ceiling or a project share that holds new starts (the gate
@@ -1149,7 +1159,7 @@ export function RoleTabHeader(props: {
       props.controls.clearHandoverError(agent().role_id);
       focusOptions(field);
     }
-    if (kind === "language" || kind === "permission")
+    if (kind === "language" || kind === "permission" || kind === "client")
       onSettled(() =>
         focusQuietly(
           optionsPanel?.querySelector<HTMLElement>('[role="combobox"]'),
@@ -1193,13 +1203,6 @@ export function RoleTabHeader(props: {
     ]
       .filter(Boolean)
       .join(". ");
-  /** OpenCode leaves both out: the permission's row names them in one note. */
-  const languageHint = () =>
-    saved().language &&
-    saved().permission === "full" &&
-    !takesLanguage(agent().client)
-      ? undefined
-      : languageNote();
   const [replacementLanguage, setReplacementLanguage] =
     createSignal<RoleLanguage>();
   const [replacementPermission, setReplacementPermission] =
@@ -1557,6 +1560,10 @@ export function RoleTabHeader(props: {
           class="core-confirm"
           role="group"
           aria-label={text.confirmRunning}
+          // ADE-621: its answer takes the focus while the key that asked can still be down.
+          ref={(element) =>
+            element.addEventListener("keydown", dropRepeatedEnter, true)
+          }
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
             if (panel()) closeOptions();
@@ -2011,6 +2018,16 @@ export function RoleTabHeader(props: {
                     })}
                   />
                 </Show>
+                <Show when={chosenClient()}>
+                  {(client) => (
+                    <RoleAction
+                      label={strings.terminal.single.client}
+                      icon={<GearIcon />}
+                      hint={strings.accounts.clients[client()]}
+                      run={closeThen(() => toggleOptions("client"))}
+                    />
+                  )}
+                </Show>
                 <Show when={canSetSandbox()}>
                   <RoleAction
                     label={strings.worktreeSandbox.label}
@@ -2022,7 +2039,7 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={strings.answerLanguage.label}
                     icon={<ChatIcon />}
-                    hint={[languageName(saved().language), languageHint()]
+                    hint={[languageName(saved().language), languageNote()]
                       .filter(Boolean)
                       .join(". ")}
                     run={closeThen(() => toggleOptions("language"))}
@@ -2135,6 +2152,17 @@ export function RoleTabHeader(props: {
                 />
               </Show>
             </Show>
+            <Show when={chosenClient()}>
+              <RoleAction
+                label={text.changeClient}
+                run={(event) => {
+                  closeMenu();
+                  toggleOptions("client", undefined, event.currentTarget);
+                }}
+                expanded={panel() === "client"}
+                compact
+              />
+            </Show>
           </div>
         )}
       </Show>
@@ -2190,11 +2218,9 @@ export function RoleTabHeader(props: {
             <Match when={panel() === "language"}>
               <AnswerLanguageField
                 anchored
-                client={agent().client}
                 value={saved().language}
                 busy={props.controls.busy()}
                 note={languageNote()}
-                openCodeNote={openCodeNote(saved())}
                 change={(language) =>
                   props.controls.setProfile(agent().role_id, {
                     answer_language: language,
@@ -2213,6 +2239,19 @@ export function RoleTabHeader(props: {
                 clientPrompts={clientPrompts()}
                 change={(permission) =>
                   props.controls.setProfile(agent().role_id, { permission })
+                }
+              />
+            </Match>
+            <Match when={panel() === "client"}>
+              <RoleClientField
+                chosen={props.controls.savedClient(agent().role_id)}
+                present={agent().client}
+                planAtLimit={accountPlan.atLimit()}
+                busy={props.controls.busy()}
+                change={(chosen) =>
+                  props.controls.setProfile(agent().role_id, {
+                    client_chosen: chosen,
+                  })
                 }
               />
             </Match>

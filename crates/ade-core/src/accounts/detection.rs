@@ -91,14 +91,18 @@ pub(super) fn detect(
                 };
             }
             let canonical = platform.paths.canonicalize(&default).ok();
-            candidates.push(candidate(
-                platform,
-                accounts,
-                client,
-                &default,
-                FoundBy::ClientDefault,
-            ));
-            for path in owner_paths {
+            // A home that `account.register` refuses is not offered (accounts.md 2.2).
+            let offered = definition.home_layout.shares_owner_home();
+            if offered {
+                candidates.push(candidate(
+                    platform,
+                    accounts,
+                    client,
+                    &default,
+                    FoundBy::ClientDefault,
+                ));
+            }
+            for path in owner_paths.filter(|_| offered) {
                 // An override is a single absolute directory. A duplicate alias of the
                 // default is already represented by the first candidate.
                 if path.is_absolute()

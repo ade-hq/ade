@@ -12,7 +12,7 @@ use std::{
 use ade_platform::{HostOs, LaunchSpec, hook_entry, host_os};
 use serde_json::json;
 
-use super::{Episode, Language, Message, Reason, Signal, Stopped, Typed, turns::Turns};
+use super::{Episode, Message, Signal, Stopped, Typed, turns::Turns};
 use crate::{
     agents::{
         client_began,
@@ -36,7 +36,7 @@ const QUIET_AFTER: Duration = Duration::from_secs(300);
 /// How often a role's tab is asked what it waits for.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-pub(super) fn client_name(client: AccountClient) -> &'static str {
+pub(crate) fn client_name(client: AccountClient) -> &'static str {
     match client {
         AccountClient::ClaudeCode => "Claude Code",
         AccountClient::Codex => "Codex",
@@ -209,19 +209,17 @@ impl Agent {
         why: &Stopped<'_>,
         after: &AfterStop,
     ) {
-        let text = why.text(after, &chrono::Local::now(), Language::chosen(service));
         service.platform.trace.emit(
             &self.terminal,
             None,
             ade_platform::Stage::Core("notifications.gate_stop"),
         );
-        service.notifications.deliver(
+        service.notifications.agent_stopped(
             service,
-            Reason::Stopped,
-            (format!("{} · {}", self.project_name, self.name), text),
-            service
-                .remote
-                .terminal_link(&self.terminal, &self.project_id),
+            (&self.project_name, &self.name),
+            (&self.terminal, &self.project_id),
+            why,
+            after,
         );
     }
 

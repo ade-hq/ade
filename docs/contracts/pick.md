@@ -246,7 +246,9 @@ runs on another model.
   Claude models does not limit it.
 - What is not named goes by the kind table. A model without an effort runs at the effort saved with
   the role for the same client, then at the table's effort for that model, then at the one that step 2
-  pins. An effort without a model applies to the table's options, and an option that cannot run at it
+  pins. When no table has the model and the model does not offer the pinned effort, it runs at the
+  nearest one it has: the next lower, else the lowest above, never above the owner's ceiling. An
+  effort without a model applies to the table's options, and an option that cannot run at it
   is passed over.
 - An effort above the order of efforts (`ultracode`, `ultra`) counts as `max`. One that ADE does not
   know is refused with `invalid_argument`.
@@ -262,6 +264,58 @@ its reasons, or one row with `no_account_in_plan` when the plan has no account o
 `retry_at` is there when the time is known.
 
 A relaunch with a new session and its preview follow the same rules.
+
+### A start on a chosen client
+
+A start that names a client and no model does not say whether somebody chose that client or the
+caller only filled the field. `client_chosen: true` says that it was chosen. Event: a person picks
+Claude Code in the form, leaves the account to the plan, and the agent runs on Codex.
+
+- The plan weighs only the options and accounts of the chosen client. The kind table gives the model
+  and the effort within it, and the account follows the usual order.
+- A client without an account that can start is a refusal. Another client never takes its place, also
+  not when the same start is sent again.
+- Without `client_chosen` the plan can take another client, as it does for a role that the team form
+  or a project's wizard made. A named model belongs to its client in both cases.
+- `client` may be absent in a project with a plan. The plan gives the client then, or the account the
+  person saved for the role. A model or an account needs its client named. Without a plan the client
+  is required. Both are refused with `invalid_argument`, `details.reason: "client_required"`.
+- The person's saved account of another client does not apply to a chosen client. It stays saved.
+- A relaunch that names a client counts as a choice.
+- A client that a person chose stays with the role after the start (below).
+- `account.plan.preview` with `target: "new_agent"` takes the chosen client as `client` and answers
+  for the same start.
+
+The refusal is `no_account`, with `details.client`: the chosen client. Its message names the client,
+and its `candidates` name that client only. When no model was weighed there is one row, with
+`account_id`, `model` and `effort` null and one reason, which is also `details.reason`:
+
+- `no_account_in_plan`: the plan has no account of the client.
+- `client_not_in_table`: neither the kind's table nor the fallback kind has a model of the client.
+  A start that names a model or an account can run on it.
+
+### The client a person chose
+
+A client that a person chose holds for the role until they give it back to the plan. A client that an
+agent named holds for its start. Event: a person picks Claude Code for an agent, its accounts are
+used up at night, and the agent goes on in Codex.
+
+- The core knows a person by the caller, the owner or their phone, and not by a field of the request.
+- A person chooses with a start that has `client_chosen: true`, and in a project with a plan with a
+  relaunch or a replacement that names another client than the role has. The form of a replacement
+  always sends a client, so the same one says nothing.
+- A move at a limit, a failback, a recovery and a new session that names no client and no model weigh
+  the options, the agent's own pairs and the accounts of the chosen client only. Without an account
+  that can take the work the agent waits for its client, with the time of its reset.
+- A start by an agent that names nothing stays on the chosen client. One that names another client
+  gets it for that session, and the choice stays.
+- `role.set_profile` with `client_chosen: false` gives the client back to the plan. Nothing is
+  restarted. An agent that stands at its limit looks at the whole plan at once, and so does a recovery
+  that waits. A person's start without `client_chosen` does the same.
+- `AdapterRole.control.chosen_client` names the client. It is absent when the plan chooses, and for
+  every role whose last start is older than this rule.
+
+The choice is kept with the launch of the role's newest generation, and every launch takes it over.
 
 ### An overloaded model
 

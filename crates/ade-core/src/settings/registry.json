@@ -180,8 +180,8 @@
       "ru": "Права новых ролей"
     },
     "description": {
-      "en": "The permissions adehq gives a new role. Roles on OpenCode always have the client's own.",
-      "ru": "С какими правами adehq создаёт новые роли. У ролей на OpenCode права всегда как у клиента."
+      "en": "The permissions adehq gives a new role.",
+      "ru": "С какими правами adehq создаёт новые роли."
     },
     "effect": {
       "en": "Applies to roles created after the change. Existing roles keep their permissions.",

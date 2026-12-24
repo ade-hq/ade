@@ -20,6 +20,8 @@ use crate::{
     },
 };
 
+mod raised;
+
 const SECOND: Duration = Duration::from_secs(1);
 const LEASE: Millis = 600_000;
 

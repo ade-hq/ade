@@ -24,9 +24,16 @@ pub const WINDOWS_HANGUP_GRACE: Duration = Duration::from_secs(3);
 pub trait ProcessTree: Send + Sync {
     fn identity(&self) -> &ProcessIdentity;
     fn containment(&self) -> &Containment;
-    /// Membership in this cgroup. An unavailable observation returns `None`.
+    /// Membership in this unit: the cgroup on Linux, the session and its descendants on macOS
+    /// (control 3.3). An unavailable observation returns `None`.
     fn contains(&self, _pid: u32) -> Option<bool> {
         None
+    }
+    /// `contains`, where on macOS a process on the line that was started with every one of
+    /// `variables` is inside too (control 3.3). The variables only find a member, never prove
+    /// that the unit is empty. Systems that do not read them answer `contains`.
+    fn contains_started_with(&self, pid: u32, _variables: &[(&str, &str)]) -> Option<bool> {
+        self.contains(pid)
     }
     /// Blocking, bounded by 1 s. Live members, the root included while it lives. Past the bound:
     /// what was found so far, with `complete: false`.

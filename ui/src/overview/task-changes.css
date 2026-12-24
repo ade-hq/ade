@@ -10,7 +10,7 @@
 
 .tc {
   padding-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   overflow-wrap: normal;
 }
 
@@ -94,7 +94,7 @@
 .tc .tc-file,
 .tc .tc-comment {
   min-inline-size: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.75rem;
   background: var(--surface-raised);
 }
@@ -126,7 +126,7 @@
 .tc .tc-lines {
   display: grid;
   grid-template-columns: max-content max-content minmax(max-content, 1fr);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   background: var(--surface);
   max-block-size: min(55vh, 38rem);
   border-radius: 0 0 0.75rem 0.75rem;
@@ -142,7 +142,7 @@
 .tc .tc-row > :is(span, button) {
   padding: var(--space-1) var(--space-2);
   border: 0;
-  border-inline-end: 1px solid var(--border);
+  border-inline-end: 1px solid var(--glass-edge);
   border-radius: 0;
   color: var(--text-muted);
   background: transparent;
