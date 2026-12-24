@@ -21,7 +21,7 @@ import type {
 } from "../ipc/wire.generated";
 import { PlayIcon, TerminalIcon } from "../shell/icons";
 import { language, strings } from "../strings";
-import { ErrorMessage, createAction } from "./parts";
+import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import "./project-run.css";
 
 const text = strings.projectRun;
@@ -660,6 +660,8 @@ export function ProjectRunButton(props: {
 }
 
 export function ProjectRunSettings(props: { run: Controller }) {
+  // The run's own buttons share the action, so the form marks its presses.
+  const answer = createAnswerView(() => props.run.action.error());
   const binding = () => props.run.state()?.binding;
   const [label, setLabel] = createSignal("");
   const [command, setCommand] = createSignal("");
@@ -691,6 +693,7 @@ export function ProjectRunSettings(props: { run: Controller }) {
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          answer.pressed();
           void props.run.save(label(), command(), checkout());
         }}
       >
@@ -736,7 +739,10 @@ export function ProjectRunSettings(props: { run: Controller }) {
               type="button"
               class="ov-button quiet"
               disabled={props.run.action.running()}
-              onClick={() => void props.run.clear()}
+              onClick={() => {
+                answer.pressed();
+                void props.run.clear();
+              }}
             >
               {text.clear}
             </button>
@@ -750,7 +756,9 @@ export function ProjectRunSettings(props: { run: Controller }) {
           </button>
         </div>
         <Show when={props.run.action.error()}>
-          {(error) => <ErrorMessage error={error()} lineOnly />}
+          {(error) => (
+            <ErrorMessage error={error()} lineOnly place={answer.place} />
+          )}
         </Show>
       </form>
     </section>

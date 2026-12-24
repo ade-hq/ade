@@ -27,6 +27,7 @@ import {
 } from "./board";
 import { AgentsIcon } from "./icons";
 import { Badge, holderProblem, stepPosition, taskTone } from "./parts";
+import { createAnswerView } from "../core/parts";
 import { createStopClock } from "./stop";
 import type { TeamSession } from "./session";
 import {
@@ -431,6 +432,7 @@ export function TaskBoard(props: {
   const [drop, setDrop] = createSignal<BoardStatus | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const answer = createAnswerView(error, busy);
   const [notice, setNotice] = createSignal("");
   const [mode, setMode] = createSignal<"create" | "edit" | "complete">();
   const [starting, setStarting] = createSignal(false);
@@ -1014,7 +1016,11 @@ export function TaskBoard(props: {
               <div class="sprint-work-board">
                 <Show when={error()}>
                   {(message) => (
-                    <p class="role-error" role="alert">
+                    <p
+                      class="role-error press-answer"
+                      role="alert"
+                      ref={answer.place}
+                    >
                       {message()}
                     </p>
                   )}

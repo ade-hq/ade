@@ -44,7 +44,7 @@ import {
   minutesSince,
   overageConsent,
 } from "./approvals";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
 const text = strings.control.waiting;
@@ -472,6 +472,7 @@ function ApprovalRow(props: {
     );
   };
 
+  const answer = createAnswerView(error, busy);
   async function settle(work: () => Promise<string>) {
     setBusy(true);
     setError(null);
@@ -651,12 +652,17 @@ function ApprovalRow(props: {
           {(failure) => {
             const shown = failure();
             return typeof shown === "string" ? (
-              <div class="core-error" role="alert">
+              <div
+                class="core-error press-answer"
+                role="alert"
+                ref={answer.place}
+              >
                 <p>{shown}</p>
               </div>
             ) : (
               <ErrorMessage
                 error={shown.cause}
+                place={answer.place}
                 // control.md 6.2: `conflict` is an approval no longer pending.
                 texts={(code) => (code === "conflict" ? text.gone : undefined)}
               />

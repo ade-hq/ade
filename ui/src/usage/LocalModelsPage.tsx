@@ -10,7 +10,7 @@ import {
   untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { ErrorMessage, useCore } from "../core/parts";
+import { ErrorMessage, createAnswerView, useCore } from "../core/parts";
 import type { Args, Result } from "../ipc/wire";
 import type {
   Local_models_fit_profile as FitProfile,
@@ -400,6 +400,11 @@ export function LocalModelsPage(props: { title: string }) {
   const [view, setView] = createSignal<View>();
   const [pending, setPending] = createSignal(false);
   const [actionFailure, setActionFailure] = createSignal<{ cause: unknown }>();
+  // Nobody pressed for the first reading, before which there is no view.
+  const answer = createAnswerView(
+    actionFailure,
+    () => pending() && view() !== undefined,
+  );
   const [pollFailure, setPollFailure] = createSignal<{ cause: unknown }>();
   const [store, setStore] = createSignal("");
   const [selected, select] = createSignal<string>();
@@ -697,7 +702,9 @@ export function LocalModelsPage(props: { title: string }) {
         </h2>
       </div>
       <Show when={actionFailure() ?? pollFailure()}>
-        {(problem) => <ErrorMessage error={problem().cause} />}
+        {(problem) => (
+          <ErrorMessage error={problem().cause} place={answer.place} />
+        )}
       </Show>
       <Show
         when={

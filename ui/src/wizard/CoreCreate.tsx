@@ -24,7 +24,7 @@ import { createClientChoice, type ClientChoice } from "../clients/ClientChoice";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { modelIdAttributes, modelName } from "../clients/model-name";
-import { ErrorMessage } from "../core/parts";
+import { ErrorMessage, createAnswerView } from "../core/parts";
 import type {
   AccountActions,
   CreationActions,
@@ -898,6 +898,7 @@ export function CorePlanStep(props: {
   const planError = props.hold(planFailure);
   const changes = props.hold(difference);
   const sendError = props.hold(sendFailure);
+  const answer = createAnswerView(sendError, () => sending() || cancelling());
   const accounts = () => props.accounts?.list() ?? [];
   const bound = () => draft().creation;
   const current = props.hold(() => {
@@ -1187,6 +1188,7 @@ export function CorePlanStep(props: {
       try {
         await props.creation.dismiss(id);
       } catch (error) {
+        answer.pressed();
         setSendError(error);
         return;
       }
@@ -1203,6 +1205,7 @@ export function CorePlanStep(props: {
         await props.creation.cancel(id);
         await props.creation.dismiss(id);
       } catch (error) {
+        answer.pressed();
         setSendError(error);
         return;
       }
@@ -1496,7 +1499,7 @@ export function CorePlanStep(props: {
       </Show>
 
       <Show when={sendError()}>
-        {(error) => <ErrorMessage error={error()} />}
+        {(error) => <ErrorMessage error={error()} place={answer.place} />}
       </Show>
 
       <div class="wizard-actions">

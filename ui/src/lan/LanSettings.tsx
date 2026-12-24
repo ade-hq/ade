@@ -10,7 +10,7 @@ import {
   onSettled,
   type Accessor,
 } from "solid-js";
-import { ErrorMessage, useCore } from "../core/parts";
+import { ErrorMessage, createAnswerView, useCore } from "../core/parts";
 import type { CoreClient } from "../ipc/client";
 import type { Lan_Device, Lan_status_result } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -62,6 +62,7 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
     null,
   );
   const [busy, setBusy] = createSignal(false);
+  const answer = createAnswerView(error, busy);
   const [draft, setDraft] = createSignal<string | null>(null);
   const [confirmation, setConfirmation] = createSignal<number>();
   const titleId = createUniqueId();
@@ -273,7 +274,9 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
       </Show>
 
       <Show when={error()}>
-        {(failed) => <ErrorMessage error={failed().cause} />}
+        {(failed) => (
+          <ErrorMessage error={failed().cause} place={answer.place} />
+        )}
       </Show>
       <Show when={!error() && pollError()}>
         {(failed) => <ErrorMessage error={failed().cause} />}

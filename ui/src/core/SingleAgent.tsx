@@ -104,6 +104,7 @@ import { StartError } from "./StartError";
 import {
   createAction,
   ActionError,
+  createAnswerView,
   PressNote,
   Progress,
   useAway,
@@ -140,6 +141,7 @@ export function SingleAgent(props: {
 }) {
   const heading = createUniqueId();
   const { action, client } = props.controls;
+  const answer = createAnswerView(action.error, action.running);
   const roleTab = () => (props.terminal?.agent ? props.terminal : undefined);
   /** «Диалог» and «Ждёт вас»: the agent's own tab on «Терминалы», dialogue in view. */
   const toDialog = () => {
@@ -260,7 +262,7 @@ export function SingleAgent(props: {
               </Show>
             </Show>
           </Show>
-          <ManagedLaunchNotice controls={props.controls} />
+          <ManagedLaunchNotice controls={props.controls} answer={answer} />
           <Show when={!props.controls.managedPreparing()}>
             <Progress
               action={action}
@@ -269,11 +271,13 @@ export function SingleAgent(props: {
           </Show>
           <Show when={props.controls.operationError()}>
             {(error) => (
-              <StartError
-                controls={props.controls}
-                error={error()}
-                texts={() => adoptionReason(error())}
-              />
+              <div class="press-answer" ref={answer.place}>
+                <StartError
+                  controls={props.controls}
+                  error={error()}
+                  texts={() => adoptionReason(error())}
+                />
+              </div>
             )}
           </Show>
           <div class="role-tab-mode">

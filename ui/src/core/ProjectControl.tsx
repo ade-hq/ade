@@ -26,7 +26,7 @@ import { ChevronDown } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
-import { createAction, ErrorMessage } from "./parts";
+import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import "./control.css";
 
 const text = strings.control;
@@ -84,6 +84,11 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
   const [saved, setSaved] = createSignal<CompactionValues>();
   const [draft, setDraft] = createSignal<CompactionValues>();
   const changed = (id: CompactionSettingId) => draft()?.[id] !== saved()?.[id];
+  // Nobody pressed for the first reading, before which nothing is saved here.
+  const answer = createAnswerView(
+    action.error,
+    () => action.running() && saved() !== undefined,
+  );
 
   function client() {
     const connection = props.core.terminalClient();
@@ -237,7 +242,7 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
         </fieldset>
       </Show>
       <Show when={action.error()}>
-        {(failure) => <ErrorMessage error={failure()} />}
+        {(failure) => <ErrorMessage error={failure()} place={answer.place} />}
       </Show>
     </form>
   );
@@ -253,6 +258,7 @@ export function ProjectMode(props: {
   const hintId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   const mode = (): Common_AdapterAgentMode =>
     props.project.agent_mode ?? "single";
   const change = async (next: Common_AdapterAgentMode) => {
@@ -302,6 +308,7 @@ export function ProjectMode(props: {
         {(failure) => (
           <ErrorMessage
             error={failure().cause}
+            place={answer.place}
             // control.md 6.2: `single` with more than one live role.
             texts={(code, details) =>
               code === "conflict" && details.state === "several_roles"
@@ -390,6 +397,7 @@ export function ProjectConsents(props: {
   const [retry, setRetry] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   let title: HTMLHeadingElement | undefined;
   let list: HTMLUListElement | undefined;
 
@@ -496,7 +504,9 @@ export function ProjectConsents(props: {
         )}
       </Show>
       <Show when={error()}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
+        {(failure) => (
+          <ErrorMessage error={failure().cause} place={answer.place} />
+        )}
       </Show>
     </section>
   );

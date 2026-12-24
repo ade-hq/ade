@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import { createAnswerView } from "../core/parts";
 import { newOpId, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type { Meetings_meeting as Meeting } from "../ipc/wire.generated";
@@ -41,6 +42,7 @@ export function MeetingImport(props: {
   const [busy, setBusy] = createSignal(false);
   const [choosing, setChoosing] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
+  const answer = createAnswerView(error, () => busy() || choosing());
   const id = createUniqueId();
   const meetingId = newOpId();
   let dialog: HTMLDialogElement | undefined;
@@ -277,7 +279,11 @@ export function MeetingImport(props: {
           <p role="status">{text.refusal.busy}</p>
         </Show>
         <Show when={error()}>
-          {(cause) => <p role="alert">{meetingError(cause())}</p>}
+          {(cause) => (
+            <p class="press-answer" role="alert" ref={answer.place}>
+              {meetingError(cause())}
+            </p>
+          )}
         </Show>
         <footer>
           <button

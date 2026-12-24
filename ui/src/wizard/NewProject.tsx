@@ -21,7 +21,13 @@ import {
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes } from "../clients/model-name";
-import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
+import {
+  ErrorMessage,
+  Progress,
+  createAction,
+  createAnswerView,
+  useCore,
+} from "../core/parts";
 import { teamClientIcon } from "../clients/marks";
 import type { Project } from "../data/projects-source";
 import { PlusIcon } from "../shell/icons";
@@ -139,6 +145,7 @@ export function NewProject(props: {
   const press = createPress();
   // The core's refusal stands over the button.
   const joinError = press.hold(join.error);
+  const answer = createAnswerView(joinError, join.running);
 
   const change = (patch: Partial<Draft>) => changeDraft(patch);
 
@@ -610,7 +617,7 @@ export function NewProject(props: {
         <Show when={props.step === "agents" && joining()}>
           <Progress action={join} what={strings.core.newProject.adding} />
           <Show when={joinError()}>
-            {(error) => <ErrorMessage error={error()} />}
+            {(error) => <ErrorMessage error={error()} place={answer.place} />}
           </Show>
         </Show>
         <Show

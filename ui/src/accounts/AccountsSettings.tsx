@@ -22,7 +22,13 @@ import type {
   Common_AccountClientInfo,
   Common_AccountHomeCandidate,
 } from "../ipc/wire.generated";
-import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
+import {
+  ErrorMessage,
+  Progress,
+  createAction,
+  createAnswerView,
+  useCore,
+} from "../core/parts";
 import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
@@ -348,6 +354,7 @@ function AccountItem(props: {
 }) {
   const account = props.account;
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   const [confirming, setConfirming] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
@@ -717,7 +724,11 @@ function AccountItem(props: {
       <Show when={action.error()}>
         {(error) => (
           <>
-            <ErrorMessage error={error()} texts={accountErrorText} />
+            <ErrorMessage
+              error={error()}
+              texts={accountErrorText}
+              place={answer.place}
+            />
             <Show when={installFix(error(), account().client)}>
               {(fix) => (
                 <a

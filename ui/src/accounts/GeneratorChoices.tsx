@@ -1,5 +1,5 @@
 import { For, Show, createSignal, createUniqueId } from "solid-js";
-import { ErrorMessage, createAction } from "../core/parts";
+import { ActionError, createAction } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
@@ -145,11 +145,7 @@ export function GeneratorChoices(props: {
             {text.working}
           </p>
         </Show>
-        <Show when={action.error()}>
-          {(problem) => (
-            <ErrorMessage error={problem()} texts={accountErrorText} />
-          )}
-        </Show>
+        <ActionError action={action} texts={accountErrorText} />
         <Show when={saved()}>
           <p role="status">{text.saved}</p>
         </Show>

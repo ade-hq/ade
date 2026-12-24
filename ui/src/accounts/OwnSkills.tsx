@@ -13,7 +13,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { describeError, type ErrorTexts } from "../core/errors";
-import { ErrorMessage, createAction } from "../core/parts";
+import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -96,6 +96,7 @@ export function OwnSkills(props: {
 }) {
   const heading = createUniqueId();
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   let section: HTMLElement | undefined;
   const [state, setState] = createSignal<State | null>(null);
   const [failure, setFailure] = createSignal<{ cause: unknown } | null>(null);
@@ -339,11 +340,16 @@ export function OwnSkills(props: {
                         error={problem()}
                         texts={accountErrorText}
                         lineOnly
+                        place={answer.place}
                       />
                     }
                   >
                     {(why) => (
-                      <div class="core-error" role="alert">
+                      <div
+                        class="core-error press-answer"
+                        role="alert"
+                        ref={answer.place}
+                      >
                         <p>
                           {text.refusedFolder} <Name text={tried()} />{" "}
                           {text.refusedWhy} {text.refused[why()]}
@@ -734,6 +740,7 @@ function AccountState(props: {
   onRestored: () => Promise<void>;
 }) {
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   // The pause the person was asked about. Another one means the files changed
   // again since, and the question names the files as they are now.
   const [asked, setAsked] = createSignal<string | null>(null);
@@ -902,7 +909,12 @@ function AccountState(props: {
       </Show>
       <Show when={action.error()}>
         {(problem) => (
-          <ErrorMessage error={problem()} texts={restoreErrorText} lineOnly />
+          <ErrorMessage
+            error={problem()}
+            texts={restoreErrorText}
+            lineOnly
+            place={answer.place}
+          />
         )}
       </Show>
       <Show when={props.account.state === "failed"}>

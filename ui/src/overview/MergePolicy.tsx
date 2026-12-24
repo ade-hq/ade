@@ -9,7 +9,7 @@ import {
   createUniqueId,
   useContext,
 } from "solid-js";
-import { ErrorMessage } from "../core/parts";
+import { ErrorMessage, createAnswerView } from "../core/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -63,6 +63,7 @@ export function MergePolicySettings(props: {
   );
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
 
   createEffect(
     () => (props.open ? props.projectId : null),
@@ -250,7 +251,9 @@ export function MergePolicySettings(props: {
           )}
         </Show>
         <Show when={error()}>
-          {(failure) => <ErrorMessage error={failure().cause} />}
+          {(failure) => (
+            <ErrorMessage error={failure().cause} place={answer.place} />
+          )}
         </Show>
       </section>
     </Show>

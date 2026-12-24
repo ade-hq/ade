@@ -1,5 +1,6 @@
 import { For, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { pickFolder, pickOwnerPagesFile } from "../accounts/folderPicker";
+import { createAnswerView } from "../core/parts";
 import { CoreError, prepareOperation, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { strings } from "../strings";
@@ -22,6 +23,8 @@ export function OwnerPagesImport(props: {
   const [summary, setSummary] = createSignal<Receipt>();
   const [busy, setBusy] = createSignal(false);
   const [problem, setProblem] = createSignal("");
+  const answer = createAnswerView(problem, busy);
+  const issues = createAnswerView(() => preview()?.issues.length, busy);
   const [pending, setPending] =
     createSignal<
       ReturnType<typeof prepareOperation<"owner_pages.import_confirm">>
@@ -72,7 +75,9 @@ export function OwnerPagesImport(props: {
       }
       setProblem("");
     } catch {
-      if (active) setProblem(text.pickFailed);
+      if (!active) return;
+      answer.pressed();
+      setProblem(text.pickFailed);
     }
   }
 
@@ -298,7 +303,11 @@ export function OwnerPagesImport(props: {
                     </For>
                   </ul>
                   <Show when={data().issues.length > 0}>
-                    <div role="alert" class="owner-pages-stack">
+                    <div
+                      role="alert"
+                      class="owner-pages-stack press-answer"
+                      ref={issues.place}
+                    >
                       <p>{text.importIssues}</p>
                       <ul class="owner-pages-import-list">
                         <For each={data().issues}>
@@ -335,7 +344,9 @@ export function OwnerPagesImport(props: {
               )}
             </Show>
             <Show when={problem()}>
-              <p role="alert">{problem()}</p>
+              <p class="press-answer" role="alert" ref={answer.place}>
+                {problem()}
+              </p>
             </Show>
             <div class="owner-pages-row">
               <button

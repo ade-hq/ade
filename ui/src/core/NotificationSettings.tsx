@@ -4,7 +4,7 @@ import type { CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
-import { ErrorMessage, useCore } from "./parts";
+import { ErrorMessage, createAnswerView, useCore } from "./parts";
 
 const text = strings.notifications;
 type Status = Result<"notifications.status">;
@@ -27,6 +27,11 @@ function OwnerNotifications(props: { client: CoreClient }) {
   const [status, setStatus] = createSignal<Status>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown }>();
+  // Nobody pressed for the first reading, before which there is no status.
+  const answer = createAnswerView(
+    error,
+    () => busy() && status() !== undefined,
+  );
   const waiting = () => {
     const pairing = status()?.pairing;
     return pairing?.state === "waiting" ? pairing : undefined;
@@ -170,7 +175,9 @@ function OwnerNotifications(props: { client: CoreClient }) {
         </div>
       </Show>
       <Show when={error()}>
-        {(problem) => <ErrorMessage error={problem().cause} />}
+        {(problem) => (
+          <ErrorMessage error={problem().cause} place={answer.place} />
+        )}
       </Show>
     </section>
   );
