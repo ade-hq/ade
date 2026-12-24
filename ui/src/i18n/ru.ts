@@ -2195,6 +2195,7 @@ export const ru: typeof en = {
     kinds: {
       proposals: "Предложения",
       questions: "Вопросы",
+      unread: "Не читают сообщения",
       permissions: "Агенты ждут вас",
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
@@ -2207,12 +2208,22 @@ export const ru: typeof en = {
         `Не удалось прочитать предложения проекта «${project}».`,
       questions: (project: string) =>
         `Не удалось прочитать вопросы проекта «${project}».`,
+      unread: (project: string) =>
+        `Не удалось проверить, кто не читает сообщения в проекте «${project}».`,
       permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
       approvals: () => "Не удалось прочитать запросы на разрешение.",
       moves: () => "Не удалось прочитать остановленные переносы.",
       merges: (project: string) =>
         `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
     },
+    /** On a question that went up to the owner. A role's name is not declined. */
+    noAnswer: (role: string, minutes: number) =>
+      minutes < 60
+        ? `${role}: нет ответа уже ${numbers.format(minutes)}\u00a0мин`
+        : `${role}: нет ответа уже ${numbers.format(Math.floor(minutes / 60))}\u00a0ч`,
+    noAnswerOfBoth: (role: string, pm: string) => `${role} и ${pm}: нет ответа`,
+    doesNotRead: (role: string, count: number) =>
+      `${role} не читает сообщения о своих задачах: ${numbers.format(count)}`,
     /** On the row a pressed notification opened. */
     fromNotice: "Из уведомления",
     retry: "Повторить",
@@ -2851,6 +2862,7 @@ export const ru: typeof en = {
         session_changed: "Смена сессии",
         reassigned: "Переназначение работы",
         worker_ended: "Агент остановился",
+        raised: "Без ответа: сообщено ПМ",
         head_changed: "Обновление коммита",
         dispatch_queued: "Назначение в очереди",
         dispatch_settled: "Результат назначения",
@@ -2866,6 +2878,7 @@ export const ru: typeof en = {
         reopened: "Повторное открытие",
         regression: "Повторное открытие из-за ошибки",
       },
+      raisedToOwner: "Без ответа: сообщено вам",
       system: appName,
       taskArchived: "Задача в архиве",
       taskMoved: "Перемещение задачи",
@@ -3013,6 +3026,11 @@ export const ru: typeof en = {
         label: (asker: string) => `Ваш ответ для ${asker}`,
         send: "Ответить",
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
+        // While the text is still being written, and once it was sent
+        // (tasks.md 3.6).
+        closed: "Вопрос уже закрыт. Ваш текст ещё не отправлен.",
+        keep: "Сохранить как заметку",
+        noted: "Вопрос уже закрыт. Ваш текст сохранён в задаче как заметка.",
       },
       write: {
         // A role's name cannot be declined after a verb, so it is addressed.

@@ -3485,6 +3485,7 @@ export type Common_mail_list_args = {
   holder?: Common_TaskHolder;
   to_owner?: boolean;
   unanswered?: boolean;
+  unread_raised?: boolean;
   before?: Common_Uuid7;
   limit?: number;
 };
@@ -5816,6 +5817,7 @@ export type Common_TaskEvent = {
     | "session_changed"
     | "reassigned"
     | "worker_ended"
+    | "raised"
     | "head_changed"
     | "review_submitted"
     | "finding_resolved"
@@ -5851,6 +5853,8 @@ export type Common_TaskEvent = {
     to?: Common_TaskHolder;
     note?: Common_TaskText;
     worker_ended?: Common_TaskWorkerEnded;
+    message_id?: Common_Uuid7;
+    raised_to?: "pm" | "owner";
   };
 };
 
@@ -6015,6 +6019,11 @@ export type Common_TaskMail = {
   reply_to: Common_Uuid7 | null;
   sent_at: Common_Timestamp;
   delivery: Common_TaskMailDelivery;
+  raised?: {
+    to: "pm" | "owner";
+    at: Common_Timestamp;
+    pm?: Common_Uuid7;
+  };
 };
 
 export type Common_TaskWaitFor =
@@ -8003,6 +8012,9 @@ export type Common_TaskNotice = {
     | "verdict"
     | "withdrawn"
     | "worker_stopped"
+    | "unanswered"
+    | "unread"
+    | "answered"
     | "ci_final"
     | "ci_stalled"
     | "reassigned"
@@ -8010,6 +8022,7 @@ export type Common_TaskNotice = {
     | "mail_failed"
     | "recovered"
     | "recovery_failed";
+  message_id?: Common_Uuid7;
   n: number | null;
   assignment_id: Common_Uuid7 | null;
   receipt_id: Common_Uuid7 | null;

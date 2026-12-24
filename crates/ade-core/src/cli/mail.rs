@@ -37,7 +37,7 @@ impl Command {
                 let options = Options::parse(
                     words,
                     &["--to", "--task", "--reply", "--wait", "--text-file"],
-                    &["--question"],
+                    &["--question", "--no-answer"],
                 )?;
                 if !options.names.is_empty() {
                     return Err(Failure::usage("Mail send takes no positional arguments"));
@@ -61,9 +61,15 @@ impl Command {
                     .map(|id| tasks::id(id, "--reply"))
                     .transpose()?;
                 let mut input = json!({"to":to,"text":tasks::read_file(options.require("--text-file")?, "message", 16 * 1024)?});
+                let no_answer = options.has("--no-answer");
+                if no_answer && reply.is_none() {
+                    return Err(Failure::usage("--no-answer needs --reply"));
+                }
                 if let Some(reply) = reply {
                     input["reply_to"] = reply.into();
-                    input["kind"] = "answer".into();
+                    if !no_answer {
+                        input["kind"] = "answer".into();
+                    }
                 }
                 if options.has("--question") {
                     input["kind"] = "question".into();
@@ -179,5 +185,39 @@ pub(super) fn print_owner_context(message: &Value) {
             println!("{PHONE_GUIDANCE}");
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    const ID: &str = "01a254bc-f780-7001-8001-5eed00000001";
+
+    #[test]
+    fn a_reply_answers_unless_it_says_that_it_does_not() {
+        let mut file = tempfile::NamedTempFile::new().expect("a file for the text");
+        file.write_all(b"The second one").expect("its content");
+        let file = file.path().to_str().expect("a UTF-8 path");
+        let sent = |words: &[&str]| {
+            let words = [words, &["--text-file", file]].concat();
+            match Command::parse("send", &words) {
+                Ok(Command::Send { input, .. }) => Ok(input),
+                Ok(_) => panic!("not a message"),
+                Err(failure) => Err(failure.error.message),
+            }
+        };
+        let answer = sent(&["--to", "builder", "--reply", ID]).unwrap();
+        assert_eq!(answer["kind"], "answer");
+        assert_eq!(answer["reply_to"], ID);
+        let note = sent(&["--to", "builder", "--reply", ID, "--no-answer"]).unwrap();
+        assert!(note.get("kind").is_none(), "{note}");
+        assert_eq!(note["reply_to"], ID);
+        assert_eq!(
+            sent(&["--no-answer"]).unwrap_err(),
+            "--no-answer needs --reply"
+        );
     }
 }

@@ -625,6 +625,7 @@ wire_enum!(TaskEventKind {
     SessionChanged,
     Reassigned,
     WorkerEnded,
+    Raised,
     HeadChanged,
     ReviewSubmitted,
     FindingResolved,
@@ -638,6 +639,8 @@ wire_enum!(TaskEventKind {
     Reopened,
     Regression
 });
+
+wire_enum!(TaskRaisedTo { Pm, Owner });
 
 wire_enum!(TaskEventDataCause {
     Restart,
@@ -678,6 +681,11 @@ pub struct TaskEventData {
     /// `worker_ended`: a copy of the record as it was written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_ended: Option<TaskWorkerEnded>,
+    /// `raised`: the question or the unread notice. `to` is then the PM that was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised_to: Option<TaskRaisedTo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -710,6 +718,9 @@ wire_enum!(TaskNoticeEvent {
     Verdict,
     Withdrawn,
     WorkerStopped,
+    Unanswered,
+    Unread,
+    Answered,
     CiFinal,
     CiStalled,
     Reassigned,
@@ -733,6 +744,9 @@ pub struct TaskNotice {
     pub error: Option<super::common::Error<super::common::ErrorCode>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<TaskSubjectRef>,
+    /// `unanswered` and `answered`: the question. `unread`: the oldest unread notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid7>,
     pub event: TaskNoticeEvent,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub n: Option<u64>,
@@ -824,6 +838,16 @@ pub struct ProposalVerdictMail {
     pub option_id: String,
 }
 
+/// The last step a question or an unread event went up (tasks.md 3.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskMailRaised {
+    pub to: TaskRaisedTo,
+    pub at: Timestamp,
+    /// The role that was asked at the step to the PM, when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pm: Option<Uuid7>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMail {
     pub id: Uuid7,
@@ -844,6 +868,8 @@ pub struct TaskMail {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub reply_to: Option<Uuid7>,
     pub sent_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised: Option<TaskMailRaised>,
     pub delivery: TaskMailDelivery,
 }
 
@@ -1738,6 +1764,8 @@ pub struct MailListArgs {
     pub to_owner: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unanswered: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_raised: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]

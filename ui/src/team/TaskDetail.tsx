@@ -312,7 +312,7 @@ function partLines(session: TeamSession, task: Task) {
       ? detail.pathLine(session.partyName(task.holder), text.steps[task.step])
       : text.steps[task.step],
     request: task.request?.words[0]?.text ?? task.request?.body ?? "",
-    messages: asksOwner(task)
+    messages: asksOwner(session, task)
       ? detail.askedYou
       : lastMessage
         ? detail.messagesLine(
@@ -389,7 +389,7 @@ type PartName =
 function firstAttention(session: TeamSession, task: Task): PartName {
   if (task.close) return "close";
   if (holderProblem(session, task, Date.now())) return "path";
-  if (asksOwner(task)) return "messages";
+  if (asksOwner(session, task)) return "messages";
   const log = task.reviewLog ?? legacyLog(task) ?? undefined;
   if (lastVerdict(task.reviewLog) === "changes" || openBlocking(log) > 0)
     return "review";
@@ -521,7 +521,7 @@ function TaskParts(props: {
           title={detail.messages}
           summary={lines().messages}
           badge={
-            asksOwner(props.task)
+            asksOwner(props.session, props.task)
               ? { tone: "warn", label: detail.askedYou }
               : null
           }

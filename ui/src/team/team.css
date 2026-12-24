@@ -967,6 +967,15 @@
   inline-size: 0;
 }
 
+/* The longer button of a closed question goes under a field it would squeeze. */
+.answer-form[data-closed] .composer-row {
+  flex-wrap: wrap;
+}
+
+.answer-form[data-closed] textarea {
+  flex-basis: 14rem;
+}
+
 /* A link among the facts starts where its column starts, inside the head. */
 .team-facts .team-link {
   margin-inline-start: 0;

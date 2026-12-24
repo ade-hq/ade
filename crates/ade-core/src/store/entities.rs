@@ -347,6 +347,7 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
+            Change::PutAnswered(answered) => super::tasks::put_answered(connection, answered)?,
             Change::OwnerRound(proposal) => super::owner_pages::insert_round(connection, proposal)?,
             Change::OwnerVerdict(id, round, verdict, mail) => {
                 super::owner_pages::insert_verdict(connection, id, *round, verdict, *mail)?

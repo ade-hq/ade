@@ -238,6 +238,7 @@ impl Store {
                     queued_dispatch_id: None,
                     error: None,
                     subject: Some(TaskSubjectRef::Commit { head: head.into() }),
+                    message_id: None,
                     event: TaskNoticeEvent::CiStalled,
                     n: None,
                     assignment_id: recipient.assignment_id.clone(),
@@ -560,6 +561,7 @@ fn final_notices(
             subject: Some(TaskSubjectRef::Commit {
                 head: receipt.head.clone(),
             }),
+            message_id: None,
             event: TaskNoticeEvent::CiFinal,
             n: Some(super::unsigned(n)?),
             assignment_id: recipient.assignment_id.clone(),
@@ -631,6 +633,7 @@ fn put_notice(
         text: text.into(),
         reply_to: None,
         sent_at: timestamp(at),
+        raised: None,
         delivery: TaskMailDelivery {
             state: TaskMailDeliveryState::Queued,
             reach,

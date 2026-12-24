@@ -91,7 +91,7 @@ The notice comes also while the tab is open in the focused window: the core does
 
 ## 5. The same wait, told to the lead
 
-Contract of ADE-492. The two rows at the end are not built yet (ADE-523). When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
+Contract of ADE-492. When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
 
 | `reason` here | Reason for the lead | The lead hears |
 | --- | --- | --- |

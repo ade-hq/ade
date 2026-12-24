@@ -32,6 +32,7 @@ import "../team/owner-pages.css";
 import { blockedByOverload, moveBlockedText } from "../core/moves";
 import { restartObstacle, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
+import type { UnreadCase } from "./raised";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
 import "./waiting.css";
 
@@ -216,7 +217,14 @@ export function QuestionRow(props: {
       waiting={props.waiting}
       icon={<QuestionIcon />}
       title={props.mail.text}
-      where={[props.project, asker(), taskKey()]}
+      where={[
+        props.project,
+        asker(),
+        // Whole sentences go last, after the names.
+        ...(props.waiting.closedQuestion(props.mail.id)
+          ? [taskKey(), strings.team.task.answer.closed]
+          : [props.waiting.noAnswer(props.mail), taskKey()]),
+      ]}
       at={waitsSince.questions(props.mail)}
     >
       <div class="ov-question-body">
@@ -224,10 +232,10 @@ export function QuestionRow(props: {
         <AnswerForm
           session={{
             answer: (_id, body) => props.waiting.answer(props.mail, body),
+            questionMail: () => props.mail,
           }}
           questionId={props.mail.id}
           asker={asker()}
-          drafts={props.waiting.answers}
         />
         <Show when={taskKey()}>
           {(key) => (
@@ -245,6 +253,49 @@ export function QuestionRow(props: {
         </Show>
       </div>
     </PanelRow>
+  );
+}
+
+/** What a press on the row of a role that does not read opens. */
+export function unreadAction(tab: Common_Terminal | undefined): string {
+  if (!tab) return text.openTask;
+  return answeredInDialogue(tab)
+    ? text.openDialogue
+    : strings.overview.waiting.openTerminal;
+}
+
+/**
+ * A role that does not read what happened to its tasks: its tab shows what
+ * holds it. A session from outside has none, so its oldest event's task opens.
+ */
+export function UnreadRow(props: {
+  row: UnreadCase;
+  waiting: Waiting;
+  project?: string;
+  open: WaitingOpeners;
+}) {
+  const tab = () => props.waiting.readerTab(props.row);
+  const taskKey = () =>
+    props.waiting.taskKey(props.row.projectId, props.row.taskId);
+  return (
+    <LinkRow
+      id={props.row.id}
+      icon={<InboxIcon />}
+      title={text.doesNotRead(props.waiting.reader(props.row), props.row.count)}
+      // The count is its last word.
+      whole
+      where={[props.project, !tab() && taskKey()]}
+      at={waitsSince.unread(props.row)}
+      action={unreadAction(tab())}
+      marked={props.waiting.isMarked(props.row.id)}
+      onOpen={() => {
+        const { projectId } = props.row;
+        const [terminal, key] = [tab(), taskKey()];
+        if (terminal) props.open.terminal(projectId, terminal.id);
+        else if (key) props.open.task(projectId, key);
+        else props.open.project(projectId);
+      }}
+    />
   );
 }
 

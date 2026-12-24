@@ -143,7 +143,9 @@ export function boardActivityText(event: Common_TaskEvent): string {
           // As it was then: the minutes of a silent agent stay.
           stopWords(event.data.worker_ended, Date.parse(event.at)),
         )
-      : text.events[event.kind];
+      : event.data.raised_to === "owner"
+        ? text.raisedToOwner
+        : text.events[event.kind];
   if (event.kind === "updated") {
     if (fields?.includes("board.archived_at")) label = text.taskArchived;
     else if (fields?.includes("board.status")) label = text.taskMoved;

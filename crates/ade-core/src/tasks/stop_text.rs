@@ -170,7 +170,7 @@ pub(crate) fn subject_ref(subject: &TaskSubject) -> TaskSubjectRef {
 }
 
 /// The time of this machine, with the day when it is another one than the notice's.
-fn clock(at: Millis, today: Millis) -> String {
+pub(super) fn clock(at: Millis, today: Millis) -> String {
     let local = |at| -> Option<DateTime<Local>> { Local.timestamp_millis_opt(at).single() };
     match (local(at), local(today)) {
         (Some(at), Some(today)) if at.date_naive() == today.date_naive() => {

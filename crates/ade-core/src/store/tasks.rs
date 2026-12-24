@@ -3,6 +3,7 @@
 mod ci;
 mod mail;
 pub(super) mod merge;
+mod raised;
 mod reviews;
 pub(crate) use reviews::Reviews;
 
@@ -27,15 +28,16 @@ use crate::{
 
 pub(crate) mod dispatch_queue;
 mod journal;
-pub use journal::TaskMutation;
+pub use journal::{AnsweredNotice, TaskMutation};
 pub(crate) use journal::{Notice, TaskWrite, millis};
 pub(super) use journal::{
     apply as apply_mutation, end_generation, move_mail, observe_head, observe_vendor,
-    observe_worktree, remove_holders, stays_stopped, waits_no_more,
+    observe_worktree, put_answered, remove_holders, stays_stopped, waits_no_more,
 };
 pub(crate) use mail::Inbox;
 pub use mail::NewMail;
 pub(super) use mail::{WATCH as MAIL_WATCH, fail_removed_mail, insert_mail, repeat_notices};
+pub(crate) use raised::Stuck;
 
 const PAGE_LIMIT: u64 = 100;
 
@@ -50,20 +52,24 @@ const HOLDER_JOIN: &str = "
         ORDER BY candidate.id DESC LIMIT 1
     )";
 
-const HOLDER_COLUMNS: &str =
+const HOLDER_COLUMNS: &str = concat!(
     "a.id AS assignment_id, a.role_id AS holder_role, a.session AS holder_session, a.purpose, a.attempt,
      EXISTS(SELECT 1 FROM terminals tm JOIN roles r ON r.id = tm.role_id
          WHERE tm.role_id = a.role_id
          AND (tm.state = 'starting' OR (tm.state = 'running' AND r.state IN ('starting','running')))) AS holder_working,
-     EXISTS(SELECT 1 FROM messages m WHERE m.task_id = t.id AND m.kind = 'question'
-         AND m.to_role_id IS NULL AND m.to_session IS NULL AND m.answered_at IS NULL) AS owner_waiting,
+     EXISTS(SELECT 1 FROM messages m WHERE m.task_id = t.id AND ",
+    raised::open_question!(),
+    "    AND ((m.to_role_id IS NULL AND m.to_session IS NULL) OR ",
+    raised::raised_to_owner!(),
+    ")) AS owner_waiting,
      (SELECT r.verdict = 'approve' AND (
           json_extract(r.subject, '$.head') = t.head OR
           json_extract(r.subject, '$.sha256') = (SELECT sha256 FROM task_reports WHERE id = t.report_id)
       ) FROM review_receipts r WHERE r.task_id = t.id AND r.at >= t.opened_at
       ORDER BY r.round DESC LIMIT 1) AS approved,
      (SELECT count(*) FROM task_events e WHERE e.task_id = t.id AND e.kind = 'updated'
-         AND json_type(e.data, '$.comment') = 'text') AS comment_count";
+         AND json_type(e.data, '$.comment') = 'text') AS comment_count"
+);
 
 #[derive(Debug, Clone)]
 pub struct TaskRecord {
@@ -159,8 +165,11 @@ impl Store {
     pub(crate) fn task_notices(&self, task_id: &str, n: u64) -> Result<Vec<TaskMail>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT * FROM messages_with_verdict WHERE task_id = ?1 AND kind = 'notice'
-                 AND json_extract(notice, '$.n') = ?2 ORDER BY id",
+            &format!(
+                "{} WHERE task_id = ?1 AND kind = 'notice'
+                     AND json_extract(notice, '$.n') = ?2 ORDER BY id",
+                mail::MAIL
+            ),
             params![task_id, integer(n)?],
             mail::row,
         )
@@ -547,6 +556,7 @@ pub(super) fn insert(
             queued_dispatch_id: None,
             error: None,
             subject: None,
+            message_id: None,
             event: TaskNoticeEvent::Dispatched,
             n: Some(n),
             assignment_id: Some(assignment.assignment_id.clone()),

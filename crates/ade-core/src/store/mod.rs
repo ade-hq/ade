@@ -517,6 +517,7 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    PutAnswered(&'a tasks::AnsweredNotice),
     OwnerRound(&'a serde_json::Value),
     OwnerVerdict(
         &'a str,

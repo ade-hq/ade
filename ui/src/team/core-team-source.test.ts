@@ -684,6 +684,72 @@ describe("the core-backed team source", () => {
     ]);
   });
 
+  test("a question that went up comes and goes with its own message and with its task (ADE-523)", async () => {
+    const core = new FakeCore();
+    const task = summary("t1", "ALPHA-1");
+    core.tasks = [task];
+    const { changes } = await follow(core);
+    const asked = mail("q1", "t1", {
+      from: { kind: "cli", session: "night" },
+      to: { kind: "role", role_id: "lead" },
+    });
+    const raised: Common_TaskMail = {
+      ...asked,
+      raised: { to: "owner", at: "2026-12-13T00:30:00.000Z", pm: "pm" },
+    };
+    const shown = () =>
+      lastOf(changes, "questions")?.questions.map((item) => item.id);
+
+    // Between two roles it is none of the owner's.
+    const reads = core.sent("mail.list").length;
+    core.mailUpdated(asked);
+    await tick();
+    expect(core.sent("mail.list")).toHaveLength(reads);
+
+    core.questions = [raised];
+    core.mailUpdated(raised);
+    await expect.poll(shown).toEqual(["q1"]);
+    expect(lastOf(changes, "questions")?.questions[0]).toMatchObject({
+      taskId: "ALPHA-1",
+      from: "cli:night",
+      unansweredBy: { asked: "lead", pm: "pm", sentAt: asked.sent_at },
+    });
+
+    // The work ends: no message says that the question is over.
+    core.questions = [];
+    core.updated(task);
+    await expect.poll(shown).toEqual([]);
+  });
+
+  test("a question is there as the core gave it, from the list and from a thread, also once it closed (ADE-523)", async () => {
+    const core = new FakeCore();
+    const task = summary("t1", "ALPHA-1");
+    core.tasks = [task];
+    core.details.set("t1", detail(task));
+    core.questions = [mail("q1", "t1")];
+    core.thread = [mail("q2", "t1")];
+    const { link, changes } = await follow(core);
+    await expect.poll(() => link.question("q1")).toEqual(mail("q1", "t1"));
+    expect(link.question("q2")).toBeUndefined();
+
+    link.open("ALPHA-1");
+    await expect.poll(() => link.question("q2")).toEqual(mail("q2", "t1"));
+
+    core.questions = [];
+    core.mailUpdated(
+      mail("a1", "t1", {
+        from: { kind: "owner" },
+        to: { kind: "role", role_id: "pm" },
+        kind: "answer",
+        reply_to: "q1",
+      }),
+    );
+    await expect
+      .poll(() => lastOf(changes, "questions")?.questions)
+      .toEqual([]);
+    expect(link.question("q1")).toEqual(mail("q1", "t1"));
+  });
+
   test("a thread reaches a found message past mail.list's page (review B6)", async () => {
     const core = new FakeCore();
     const task = summary("t1", "ALPHA-1");
