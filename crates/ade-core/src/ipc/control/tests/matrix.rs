@@ -851,3 +851,119 @@ async fn overlapping_duty_requests_start_one_resume_and_cancel_nothing() {
     assert!(!kinds.contains(&json!("cancelled")), "{kinds:?}");
     drop(peer);
 }
+
+/// Asks as `ade context` does. The answer: each operation and whether it must be asked for.
+async fn told(core: &Core, pid: u32, auth: Option<Value>, features: &[&str]) -> Told {
+    let (mut client, _) = core.hello(pid, auth, features).await;
+    let answer = client.req("control.context", json!({})).await;
+    ok(&answer)["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| (one["op"].as_str().unwrap().into(), one["ask"] == true))
+        .collect()
+}
+
+type Told = BTreeMap<String, bool>;
+
+/// The features of a client that uses every operation of the table.
+fn every_feature() -> Vec<&'static str> {
+    let more = [
+        "project_run",
+        "task_diff",
+        "not_done",
+        "worktree_cleanup",
+        "worktree_changes",
+        "worktree_commits",
+    ];
+    [FEATURES, &more].concat()
+}
+
+/// Event: an agent asked `ade context` what it may do. Its mail, its waits, its return and its
+/// review were not named, though it may use them all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_names_every_operation_that_the_contracts_give_the_caller() {
+    use sha2::{Digest, Sha256};
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let mut rows = grants::tests::contract_rows();
+    // Its row is the scope of `agent.start` for a task. It is no operation of its own.
+    rows.remove("agent.start with task").unwrap();
+    let column = |column: usize| -> Told {
+        rows.iter()
+            .filter(|(_, cells)| cells[column] != b'-')
+            .map(|(op, cells)| (op.clone(), cells[column] == b'?'))
+            .collect()
+    };
+    let features = every_feature();
+    let sets = ["pm", "lead", "duty", "worker", "reviewer", "agent"];
+    for (at, set) in sets.into_iter().enumerate() {
+        let (_, launch) = core.launch(&mut owner, &project, &account, set, set).await;
+        let proof = json!({"scheme": "role-capability", "proof": read_proof(&launch)});
+        let told = told(&core, launch.pid, Some(proof), &features).await;
+        assert_eq!(told, column(at), "{set}");
+    }
+
+    let proof = "c2Vzc2lvbg==";
+    core.db()
+        .execute(
+            "INSERT INTO control_sessions VALUES ('desk', ?1, 'lead', ?2, ?3, ?4)",
+            params![
+                project,
+                Sha256::digest(proof).as_slice(),
+                now(),
+                now() + 60_000
+            ],
+        )
+        .unwrap();
+    let session = json!({"scheme": "cli-approval", "proof": proof});
+    let mut lead = column(1);
+    // The row says O, and a session holds no work and no review (tasks.md 7.3).
+    lead.remove("review.submit").unwrap();
+    let pid = core.owner_pid;
+    assert_eq!(told(&core, pid, Some(session), &features).await, lead);
+
+    let outside = json!({"scheme": "cli-approval"});
+    let answer = told(&core, pid, Some(outside), &features).await;
+    assert_eq!(answer, column(6));
+
+    // Everything but a mailbox (tasks.md 7.3), and nobody has to allow it.
+    let mut all: Told = rows.keys().map(|op| (op.clone(), false)).collect();
+    all.remove("mail.inbox").unwrap();
+    assert_eq!(told(&core, pid, None, &features).await, all);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_leaves_out_what_the_connection_has_no_feature_for() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (_, launch) = core
+        .launch(&mut owner, &project, &account, "worker", "worker")
+        .await;
+    let proof = json!({"scheme": "role-capability", "proof": read_proof(&launch)});
+    let told_with = async |features: &[&str]| {
+        let told = told(&core, launch.pid, Some(proof.clone()), features).await;
+        told.into_keys().collect::<Vec<_>>()
+    };
+    let whole = told_with(&every_feature()).await;
+    let mut fewer = told_with(FEATURES).await;
+    fewer.extend(
+        [
+            "project.run.clear",
+            "project.run.set",
+            "project.run.show",
+            "task.diff",
+            "worktree.changes",
+            "worktree.cleanup.log",
+            "worktree.cleanup.plan",
+            "worktree.commits",
+        ]
+        .map(String::from),
+    );
+    fewer.sort();
+    assert_eq!(fewer, whole);
+}

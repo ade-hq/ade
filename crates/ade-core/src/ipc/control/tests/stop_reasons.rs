@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod compaction;
+mod listening;
 mod raised;
 mod warnings;
 
@@ -109,7 +110,7 @@ impl Work {
     }
 
     /// The same of the warnings.
-    fn warnings(&self, core: &Core) -> Vec<Value> {
+    pub(super) fn warnings(&self, core: &Core) -> Vec<Value> {
         self.copies(core, "worker_warned", "worker_warning")
     }
 
@@ -288,6 +289,7 @@ impl Mortal {
         let (send, launches) = mpsc::channel();
         core.launches = launches;
         let double = mortal.clone();
+        let registrations = claude_answers::Registrations::default();
         core.machine.register_program(
             core.root.path().canonicalize().unwrap().join("bin/claude"),
             Arc::new(move |ctx: ProcCtx, args| {
@@ -298,10 +300,15 @@ impl Mortal {
                         return;
                     }
                     ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                        registrations.status(&ctx);
                         let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                         let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
                                             "configDirectory": home.map(PathBuf::from)});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
+                        return;
+                    }
+                    ["--safe-mode", ..] if registrations.open(&ctx) => {
+                        claude_answers::answer(&ctx);
                         return;
                     }
                     ["--safe-mode", ..] => {
@@ -524,6 +531,25 @@ impl Agent {
         let service = core.service();
         let terminal = self.terminal();
         service.pty.test_observe_task_turn(&service, terminal, at)
+    }
+
+    /// `ade event wait` with these conditions from this process of its tab, open once this returns.
+    async fn hears(&self, core: &Core, pid: u32, conditions: &Value) -> Client {
+        let proof = json!({"scheme": "role-capability", "proof": read_proof(&self.launch)});
+        let (mut wait, _) = core.hello(pid, Some(proof), FEATURES).await;
+        let args = |ms: u64| json!({"for": conditions, "wait_ms": ms});
+        // What lies in its mailbox, such as the notice of the task itself, ends the first one.
+        ok(&wait.req("event.wait", args(0)).await);
+        let args = args(60_000);
+        wait.send(&json!({"t": "req", "id": 100, "op": "event.wait", "args": args}))
+            .await;
+        let service = core.service();
+        let waits = &service.mail.waits;
+        until("the open wait", || {
+            !waits.calls(self.terminal(), self.generation()).is_empty()
+        })
+        .await;
+        wait
     }
 
     /// The owner stops the agent and starts it again.

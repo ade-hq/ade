@@ -136,6 +136,14 @@ describe("the row of the account", () => {
     });
   });
 
+  it("leads to the files again when their Rulesync changed since the review", () => {
+    expect(said(state("failed", "source_changed"))).toEqual({
+      line: text.state.failed.source_changed,
+      fix: "review",
+      paths: [],
+    });
+  });
+
   it("names the files that something else changed", () => {
     expect(said(state("paused", "foreign_write", [rules]))).toEqual({
       line: text.state.changed,

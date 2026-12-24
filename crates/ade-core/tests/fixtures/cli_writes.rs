@@ -18,7 +18,8 @@ pub(super) fn start_core<'a>(root: &'a Root, fault: Option<&str>) -> Core<'a> {
         ade_platform::fixture_fs::write_script(
             &client,
             &format!(
-                "#!/bin/sh\nexport ADE_CT5_VENDOR={vendor}\nexec {:?} {:?} \"$@\"\n",
+                "#!/bin/sh\n{}export ADE_CT5_VENDOR={vendor}\nexec {:?} {:?} \"$@\"\n",
+                claude_answers::script(),
                 node.trim(),
                 script
             ),
@@ -475,7 +476,7 @@ fn lead_tab_writes_worker_tab_refuses_and_named_reap_leaves_other_roles() {
     assert_eq!(launched["terminal"]["cwd"], path);
     assert_eq!(
         fs::read_to_string(root.temp.path().join("worker.brief")).unwrap(),
-        "fixture brief\n"
+        format!("fixture brief\n{}", super::task_commands::OPEN_WAIT)
     );
 
     for args in [

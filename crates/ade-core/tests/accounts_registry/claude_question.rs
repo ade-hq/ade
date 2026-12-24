@@ -4,6 +4,7 @@
 use std::thread;
 
 use super::*;
+use crate::claude_answers;
 
 /// What the core waits for a client here.
 const WAIT: Duration = Duration::from_millis(1_500);
@@ -126,7 +127,9 @@ impl Claude {
         ] {
             assert_eq!(env.get(OsStr::new(switch)), Some(OsStr::new("1")));
         }
-        let request = codex_line(ctx, &mut Vec::new());
+        let Some(request) = claude_answers::request(ctx) else {
+            return false;
+        };
         assert_eq!(
             request["request"],
             json!({"subtype": "get_usage", "skip_behaviors": true})
@@ -135,39 +138,31 @@ impl Claude {
             return false;
         }
         let mut script = self.script.lock().unwrap();
-        let limits = |used: u64| {
-            json!({
-                "five_hour": {"utilization": used, "resets_at": "2030-01-01T00:00:00Z"},
-                "seven_day": {"utilization": 20, "resets_at": "2030-01-05T00:00:00Z"},
-            })
+        let given = chrono::Utc::now().timestamp_millis() - script.age_ms;
+        let recorded = claude_answers::Limits::recorded(given);
+        let limits = |used| claude_answers::Limits {
+            five_hour: (used, recorded.five_hour.1),
+            ..recorded
         };
         let used = script.used.filter(|_| script.plan.is_some());
+        let (mut answer, _) = limits(used.unwrap_or_default()).told();
+        let told = &mut answer["response"]["response"];
         if let Some(used) = used {
-            let given = chrono::Utc::now().timestamp_millis() - script.age_ms;
             *self.given.lock().unwrap() = given;
-            let mut kept = json!({"utilization": limits(script.kept.unwrap_or(used))});
-            kept[script.time_field] = json!(given);
-            let config = Path::new(env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
-            fs::write(
-                config.join(".claude.json"),
-                json!({"numStartups": 3, "cachedUsageUtilization": kept}).to_string(),
-            )
-            .unwrap();
+            let (_, mut kept) = limits(script.kept.unwrap_or(used)).told();
+            let time = kept.as_object_mut().unwrap().remove("fetchedAtMs");
+            kept[script.time_field] = time.unwrap();
+            claude_answers::keep(ctx, kept);
+        } else {
+            told["rate_limits"] = Value::Null;
         }
         // A refused sign-in is emptied by the client that meets the refusal.
         let first_refusal = script.plan.is_none() && script.signed_in;
         script.signed_in &= script.plan.is_some();
-        let answer = json!({"type": "control_response", "response": {
-            "subtype": "success", "request_id": request["request_id"], "response": {
-                "session": {"total_cost_usd": 0, "total_api_duration_ms": 0, "model_usage": {}},
-                "subscription_type": script.plan,
-                "rate_limits_available": script.plan.is_some() || first_refusal,
-                "rate_limits": used.map(limits),
-                "behaviors": null,
-            },
-        }});
+        told["subscription_type"] = json!(script.plan);
+        told["rate_limits_available"] = json!(script.plan.is_some() || first_refusal);
         drop(script);
-        ctx.write_out(format!("{answer}\n").as_bytes()).is_ok()
+        claude_answers::reply(ctx, &request, answer)
     }
 }
 
@@ -445,7 +440,7 @@ fn an_orderly_stop_waits_until_the_client_has_ended() {
 }
 
 #[test]
-fn a_plan_of_an_organisation_is_asked_no_more_once_it_is_known() {
+fn an_unknown_plan_is_asked_once_by_each_build() {
     let Some((mut fx, claude, id)) = account(Some("team")) else {
         return;
     };
@@ -462,4 +457,16 @@ fn a_plan_of_an_organisation_is_asked_no_more_once_it_is_known() {
     // A person's press still has an answer.
     assert_eq!(check(&mut fx, &id), "signed_in");
     assert_eq!((claude.count("question"), claude.count("status")), (2, 1));
+
+    // Another build of adehq can know the plan, so it asks once more.
+    let changed = fx.db().execute(
+        "UPDATE account_readings SET reading = json_set(reading, '$.build', 'another')
+         WHERE account_id = ?1",
+        [&id],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    claude.change(|script| script.plan = Some("max"));
+    let reading = limits(&mut fx, &id);
+    assert_eq!(reading["windows"][0]["used_percent"], 25, "{reading}");
+    assert_eq!(claude.count("question"), 3);
 }

@@ -187,6 +187,13 @@ impl Default for ProjectionState {
 }
 
 impl ProjectionState {
+    /// The first write of a handover was refused because the owner's Rulesync is not the one they
+    /// reviewed (1.5). Nothing is written, and only a new review goes on.
+    pub fn needs_new_review(&self) -> bool {
+        self.state == StateName::Failed
+            && self.reason.as_deref() == Some(Reason::SourceChanged.name())
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "state": self.state.name(),
@@ -970,7 +977,8 @@ impl Projector<'_> {
                 return self.pause(targets, state.pinned, revision.as_deref());
             }
         }
-        if state.state == StateName::Paused {
+        // A new review takes the files as they are then, so what changed in them is no news.
+        if state.state == StateName::Paused || state.needs_new_review() {
             return Ok(state);
         }
         let Some(active) = active else {

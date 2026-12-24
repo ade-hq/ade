@@ -40,6 +40,7 @@ import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { HandoverState } from "./HandoverState";
+import { handoverTrouble } from "./handover-state";
 import { createInstallClient } from "./InstallClient";
 import { OwnSkills } from "./OwnSkills";
 import {
@@ -389,6 +390,8 @@ function AccountItem(props: {
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
   const [details, setDetails] = createSignal(false);
+  /** The presses for a new review of the files since the details were opened. */
+  const [reviews, setReviews] = createSignal(0);
   const [openedFromLink, setOpenedFromLink] = createSignal(false);
   const detailsId = createUniqueId();
   const [activity, setActivity] = createSignal<
@@ -511,7 +514,10 @@ function AccountItem(props: {
       details() &&
       account().home.origin === "adopted" &&
       !refused() &&
-      (shown || account().projection === "external" || generator() !== null),
+      (shown ||
+        account().projection === "external" ||
+        generator() !== null ||
+        handoverTrouble(account())?.fix === "review"),
   );
 
   async function makeDefault() {
@@ -658,7 +664,10 @@ function AccountItem(props: {
           aria-label={text.details(account().label)}
           aria-expanded={details() ? "true" : "false"}
           aria-controls={detailsId}
-          onClick={() => setDetails(!details())}
+          onClick={() => {
+            setReviews(0);
+            setDetails(!details());
+          }}
         >
           <ChevronRight />
           <span class="account-label">{account().label}</span>
@@ -795,6 +804,10 @@ function AccountItem(props: {
         core={props.core}
         actions={props.actions}
         account={account()}
+        onReview={() => {
+          setDetails(true);
+          setReviews((presses) => presses + 1);
+        }}
         row={() => accountRow}
       />
       <Show when={signInLeft()}>
@@ -881,6 +894,7 @@ function AccountItem(props: {
             core={props.core}
             actions={props.actions}
             account={account()}
+            reviews={reviews()}
             onHandedOver={() => {
               flush();
               accountRow

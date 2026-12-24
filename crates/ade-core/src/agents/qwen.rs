@@ -805,6 +805,7 @@ fn named_work(body: &JsonObject, at: i64) -> Named {
                 id: row["id"].as_str().map(str::to_owned),
                 kind: TaskKind::Subagent,
                 since: at,
+                listens: false,
             })
             .collect(),
         wake_ups: list("crons")

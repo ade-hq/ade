@@ -57,6 +57,10 @@ impl Agent {
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }
+                if claude_answers::asked(&args) {
+                    claude_answers::answer(&ctx);
+                    return;
+                }
                 loop {
                     match ctx.next_event(true, BOUND) {
                         Ok(Event::Input(bytes)) => {

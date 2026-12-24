@@ -394,7 +394,13 @@ export function RoleTabHeader(props: {
     | "permission"
     | "client"
     | undefined
-  >(untrack(() => replaceDraft.isOpen(replaceForm())) ? "replace" : undefined);
+  >(
+    untrack(() =>
+      replaceDraft.isOpen(replaceForm(), props.terminal.agent!.session.id),
+    )
+      ? "replace"
+      : undefined,
+  );
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
   const moving = () => panel() === "move";
@@ -2800,7 +2806,7 @@ export function RoleTabHeader(props: {
   );
 }
 
-/** «не слышит сообщения»: a lead or PM that stands without its open wait. */
+/** «не слышит сообщения»: a team's role that stands without its open wait. */
 export function DeafMark(props: { shown?: boolean }) {
   return (
     <Show when={props.shown}>

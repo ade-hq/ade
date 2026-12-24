@@ -1090,6 +1090,8 @@ fn schema_valid_request_rejected_by_rust_returns_internal() {
 mod accounts_registry;
 #[path = "fixtures/agents.rs"]
 mod agents_integration;
+#[path = "fixtures/claude/question.rs"]
+mod claude_answers;
 mod service_helpers;
 
 #[test]

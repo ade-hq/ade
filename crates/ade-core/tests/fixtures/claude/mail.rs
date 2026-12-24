@@ -93,6 +93,8 @@ impl Tab {
                 } else if args == ["auth", "status"] {
                     let status = json!({"configDirectory":home,"authMethod":"claude.ai"});
                     process.write_out(status.to_string().as_bytes()).unwrap();
+                } else if crate::claude_answers::asked(&args) {
+                    crate::claude_answers::answer(&process);
                 } else {
                     // It prints nothing, so an attached stream stays empty.
                     let end = Instant::now() + Duration::from_secs(90);

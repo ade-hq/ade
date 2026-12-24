@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use uuid::Uuid;
 
+#[path = "fixtures/claude/question.rs"]
+mod claude_answers;
 mod service_helpers;
 use service_helpers::{Core, hello};
 
@@ -222,6 +224,8 @@ impl Fixture {
                             .map(Path::new);
                         let status = json!({"authMethod": "claude.ai", "configDirectory": home});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    } else if claude_answers::asked(&args) {
+                        claude_answers::answer(&ctx);
                     } else if args == ["app-server"] {
                         codex_account(&ctx);
                     } else {
@@ -712,6 +716,8 @@ fn waiting_idle_and_cancelling_leave_the_original_preferences() {
     assert!(!fixture.state.join("handovers").join(id).exists());
 }
 
+/// The end of the first message of a team's role in Claude Code's terminal (tasks.md 2.3).
+const OPEN_WAIT: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought and confirm each letter with \"ade mail ack <id>\" or a reply.\nStart it again before you end your turn.";
 const EXCERPT: &str = "Continue from the fixture transcript.";
 /// What Claude Code begins a turn with when a background command of the agent has ended.
 const NOTICE: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
@@ -1137,7 +1143,7 @@ fn task_bound_start_restores_the_dispatcher_after_a_spawn_failure() {
             arg.contains(&format!(
                 "Read it first: ade task show {}",
                 task["key"].as_str().unwrap()
-            )) && arg.ends_with("Continue with the sample.")
+            )) && arg.ends_with(&format!("Continue with the sample.\n{OPEN_WAIT}"))
         }),
         "task starter was not supplied to the fake client"
     );

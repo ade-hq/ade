@@ -38,6 +38,7 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
     let (send, launches) = mpsc::channel();
     core.launches = launches;
     let double = vendor.clone();
+    let registrations = claude_answers::Registrations::default();
     core.machine.register_program(
         core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
@@ -45,11 +46,13 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.318 (Claude Code)\n").unwrap(),
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                    registrations.status(&ctx);
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["--safe-mode", ..] if registrations.open(&ctx) => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] => {
                     let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
                     assert_eq!(request["request"]["subtype"], "get_usage");
@@ -58,17 +61,12 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         ctx.write_out(b"unreadable\n").unwrap();
                         return;
                     };
-                    let answer = json!({"type": "control_response", "response": {
-                        "subtype": "success", "request_id": request["request_id"], "response": {
-                            "session": {"total_cost_usd": 0, "total_api_duration_ms": 0,
-                                        "model_usage": {}},
-                            "subscription_type": "pro", "rate_limits_available": true,
-                            "rate_limits": {"five_hour": {
-                                "utilization": used, "resets_at": timestamp(reset),
-                            }},
-                        },
-                    }});
-                    ctx.write_out(format!("{answer}\n").as_bytes()).unwrap();
+                    let limits = claude_answers::Limits {
+                        given: now(),
+                        five_hour: (used.into(), reset),
+                        seven_day: None,
+                    };
+                    claude_answers::answer_to(&ctx, &request, limits);
                 }
                 _ => {
                     let session = args

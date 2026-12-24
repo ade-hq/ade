@@ -1,4 +1,4 @@
-//! The wait that a lead or PM in Claude Code's terminal keeps open, so that it hears its messages
+//! The wait that a team's role in Claude Code's terminal keeps open, so that it hears its messages
 //! (docs/contracts/tasks.md 2.3 and 3.3).
 
 use serde_json::Value;
@@ -14,14 +14,32 @@ use crate::{
 };
 
 /// The end of such a role's first message.
-const LINES: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought.\nStart it again before you end your turn.";
+const LINES: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought and confirm each letter with \"ade mail ack <id>\" or a reply.\nStart it again before you end your turn.";
 
-/// What the hook answers at a `Stop` without an open wait.
+/// What the hook answers at a `Stop` without an open wait and without mail.
 pub(crate) const REQUEST: &str = "You have no open wait, so you will not hear your messages. Start it now in the background: ade event wait";
 
-/// The sets whose roles others write to at any time.
-pub(crate) fn standing_set(set: ControlSet) -> bool {
-    matches!(set, ControlSet::Pm | ControlSet::Lead)
+/// The same with this many unread messages.
+pub(crate) fn request(unread: u64) -> String {
+    let read = match unread {
+        0 => return REQUEST.into(),
+        1 => "You have 1 unread message. Read it: ade mail inbox. Confirm it".into(),
+        _ => format!("You have {unread} unread messages. Read them: ade mail inbox. Confirm each"),
+    };
+    format!("{read}: ade mail ack <id>. Then start your wait in the background: ade event wait")
+}
+
+/// The sets whose roles others in the team write to. The set `agent` is the single agent of a
+/// project, which has no team.
+pub(crate) fn hears_mail(set: ControlSet) -> bool {
+    matches!(
+        set,
+        ControlSet::Pm
+            | ControlSet::Lead
+            | ControlSet::Worker
+            | ControlSet::Reviewer
+            | ControlSet::Duty
+    )
 }
 
 /// Whether the role keeps a wait open. A dialogue is woken by the core instead (tasks.md 3.3).
@@ -31,7 +49,7 @@ pub(crate) fn keeps(role: &AdapterRole, managed: bool) -> bool {
         && role
             .control
             .as_ref()
-            .is_some_and(|control| standing_set(control.set))
+            .is_some_and(|control| hears_mail(control.set))
 }
 
 /// The first message of such a role, with the lines at its end.
@@ -66,9 +84,17 @@ pub(crate) fn named(stop: &JsonObject) -> bool {
         .into_iter()
         .flatten()
         .filter_map(own_wait)
-        .any(|command| {
-            !command
-                .split_ascii_whitespace()
-                .any(|word| matches!(word, "--task" | "--no-mail"))
-        })
+        .any(|command| !has_word(command, &["--task", "--no-mail"]))
+}
+
+/// Whether ADE's own wait in this command is for the role's mail alone. The agent then only
+/// listens; a wait for a task or for checks is work of its own (tasks.md 2.4).
+pub(super) fn listens(command: &str) -> bool {
+    !has_word(command, &["--task", "--no-mail", "--ci"])
+}
+
+fn has_word(command: &str, words: &[&str]) -> bool {
+    command
+        .split_ascii_whitespace()
+        .any(|word| words.contains(&word))
 }

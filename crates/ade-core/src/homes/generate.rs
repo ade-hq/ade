@@ -80,8 +80,16 @@ impl Generate for AdoptionGenerator<'_> {
             approvals: &adoption.approvals(&baseline),
             ..self.generator
         };
-        let generated = generator.generate(revision, n, active, inputs)?;
-        if active.is_some_and(|active| active.n == baseline.n) {
+        let first_write = active.is_some_and(|active| active.n == baseline.n);
+        let generated = generator
+            .generate(revision, n, active, inputs)
+            .map_err(|mut error| {
+                if first_write && error.item.as_deref() == Some(TREE_CHANGED) {
+                    error.reason = Reason::SourceChanged;
+                }
+                error
+            })?;
+        if first_write {
             adoption.verify_projection(&baseline, &generated.0)?;
         }
         Ok(generated)
@@ -160,10 +168,7 @@ impl EngineGenerator<'_> {
             return Err(ProjectionError::new(Reason::Source, NO_SNAPSHOT));
         }
         if !trees.is_empty() && trees != generated.snapshot_hashes {
-            return Err(ProjectionError::new(
-                Reason::Source,
-                "the owner's tree changed since this revision",
-            ));
+            return Err(ProjectionError::new(Reason::Source, TREE_CHANGED));
         }
         let inputs = match inputs {
             Some(inputs) => inputs.clone(),
@@ -237,6 +242,9 @@ impl EngineGenerator<'_> {
 
 /// The refusal of a recorded revision that read no owner's tree, now that one is configured.
 pub const NO_SNAPSHOT: &str = "the revision recorded no owner's tree";
+
+/// The item of `projection_failed` for a revision whose owner's tree is another one now.
+const TREE_CHANGED: &str = "the owner's tree changed since this revision";
 
 /// «Взять изменения в источник» can take this paused target: a skill folder of the home. Any
 /// other target offers «Вернуть версию adehq» only.

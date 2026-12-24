@@ -20,6 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use uuid::Uuid;
 
 use crate::{
+    claude_answers,
     homes::codex_process::Procs,
     ipc::{self, Authentication, Local},
     store::{Change, ProjectRecord},
@@ -35,6 +36,7 @@ use crate::{
 
 mod account_plan;
 mod cleanup_settings;
+mod failed_read;
 mod introduction;
 mod matrix;
 mod open_wait;
@@ -169,6 +171,8 @@ impl Core {
             fs::create_dir_all(config).unwrap();
             fs::write(config.join("config.toml"), contents).unwrap();
         }
+        // The core asks a client for its version in the person's home.
+        fs::create_dir_all(platform.paths.home()).unwrap();
         let bin = path.join("bin");
         fs::create_dir(&bin).unwrap();
         let git = bin.join("git");
@@ -207,6 +211,10 @@ impl Core {
                         .map(PathBuf::from);
                     let status = json!({"authMethod": "claude.ai", "configDirectory": home});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    return;
+                }
+                if claude_answers::asked(&args) {
+                    claude_answers::answer(&ctx);
                     return;
                 }
                 let session = args

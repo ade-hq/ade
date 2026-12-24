@@ -61,8 +61,21 @@ struct StoredLimits {
     reading: AccountLimitReading,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure: Option<UsageNoneWhy>,
+    /// The build of adehq that stored the failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build: Option<String>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     history: Vec<AccountLimitReading>,
+}
+
+impl StoredLimits {
+    /// A plan that one build does not know can be known to the next, which asks again.
+    fn reason(&self) -> Option<UsageNoneWhy> {
+        self.failure.filter(|why| {
+            *why != UsageNoneWhy::ClaudePlanUnsupported
+                || self.build.as_deref() == Some(ade_platform::build_id())
+        })
+    }
 }
 
 fn limit_history(
@@ -230,10 +243,17 @@ impl Store {
         if let Some(reading) = stored {
             let mut history = limit_history(&tx, id)?;
             forecast::sample(&mut history, row.account.limits.as_ref(), &reading);
+            let build = failure.map(|_| ade_platform::build_id().to_owned());
+            let stored = StoredLimits {
+                reading,
+                failure,
+                build,
+                history,
+            };
             tx.execute(
                 "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT (account_id) DO UPDATE SET reading = excluded.reading, read_at = excluded.read_at",
-                params![id, to_json(&StoredLimits { reading, failure, history })?, at],
+                params![id, to_json(&stored)?, at],
             )?;
         } else {
             tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;
@@ -705,7 +725,7 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
     let created_at = row.get("created_at")?;
     let updated_at = row.get("updated_at")?;
     let stored: Option<StoredLimits> = optional_json(row, "reading")?;
-    let limit_failure = match stored.as_ref().and_then(|stored| stored.failure) {
+    let limit_failure = match stored.as_ref().and_then(StoredLimits::reason) {
         Some(why) => Some((why, row.get("read_at")?)),
         None => None,
     };

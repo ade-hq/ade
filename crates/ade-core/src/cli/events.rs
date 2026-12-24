@@ -10,7 +10,7 @@ use super::{
     tasks, terminals,
 };
 use crate::{
-    agents::open_wait::standing_set,
+    agents::open_wait::hears_mail,
     wire::{common::PrincipalKind, control::ControlSet},
 };
 
@@ -25,11 +25,11 @@ pub(super) struct Wait {
 const TIMEOUT: Duration = Duration::from_secs(3_300);
 
 impl Wait {
-    /// How long the caller waits, `None` until an event. Each empty end costs a standing role a
-    /// turn, so its wait for mail has no end of its own (tasks.md 4.2).
+    /// How long the caller waits, `None` until an event. Each empty end costs a role that keeps a
+    /// wait open a turn, so its wait for mail has no end of its own (tasks.md 4.2).
     fn lasts(&self, kind: PrincipalKind, set: Option<ControlSet>) -> Option<Duration> {
-        let standing = self.mail && kind == PrincipalKind::Role && set.is_some_and(standing_set);
-        self.timeout.or((!standing).then_some(TIMEOUT))
+        let keeps = self.mail && kind == PrincipalKind::Role && set.is_some_and(hears_mail);
+        self.timeout.or((!keeps).then_some(TIMEOUT))
     }
 
     pub(super) fn parse(words: &[&str], timeout: Option<String>) -> Result<Self, Failure> {
@@ -232,8 +232,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_lead_or_pm_that_waits_for_its_mail_has_no_deadline() {
-        for set in [ControlSet::Pm, ControlSet::Lead] {
+    fn only_a_role_of_a_team_that_waits_for_its_mail_has_no_deadline() {
+        for set in [
+            ControlSet::Pm,
+            ControlSet::Lead,
+            ControlSet::Worker,
+            ControlSet::Reviewer,
+            ControlSet::Duty,
+        ] {
             assert_eq!(lasts(set, &[], None), None);
             assert_eq!(lasts(set, &["--ci", "abc123"], None), None);
             // Its own `--timeout` counts, and a wait beside the main one ends as before.
@@ -242,7 +248,7 @@ mod tests {
             let side = ["--no-mail", "--ci", "abc123"];
             assert_eq!(lasts(set, &side, None), Some(3_300));
         }
-        assert_eq!(lasts(ControlSet::Worker, &[], None), Some(3_300));
+        assert_eq!(lasts(ControlSet::Agent, &[], None), Some(3_300));
         let session = Wait::parse(&[], None).unwrap_or_else(|_| panic!("no words are a wait"));
         // A session from outside ends its wait too: nobody knows who reads it.
         assert_eq!(
