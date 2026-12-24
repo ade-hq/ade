@@ -3297,13 +3297,6 @@ fn plan_start(
         forwarder: &forwarder,
         generation_dir: &generation_directory(service, &row),
     };
-    if options.resume.is_some()
-        && scenario.is_none()
-        && role.client == AccountClient::Antigravity
-        && !antigravity::supported(account.client_version.as_deref())
-    {
-        return Err(client_too_old(role.client));
-    }
     let mut plan = match &scenario {
         Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
         None => client.adapter.launch(request, env, row.updated_at),

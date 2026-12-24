@@ -114,7 +114,6 @@ export function reasonText(
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??
-    tooOldToResumeText(details) ??
     (details.what === "permission_profile_blocked"
       ? strings.rolePermission.blocked
       : details.what === "permission_profile_launcher"
