@@ -21,12 +21,21 @@ pub(crate) const REQUEST: &str = "You have no open wait, so you will not hear yo
 
 /// The same with this many unread messages.
 pub(crate) fn request(unread: u64) -> String {
+    if unread == 0 {
+        return REQUEST.into();
+    }
+    let read = read_mail(unread);
+    format!("{read} Then start your wait in the background: ade event wait")
+}
+
+/// What an agent with this many unread messages is told: that they are there and how to read them,
+/// and nothing of what they say.
+pub(crate) fn read_mail(unread: u64) -> String {
     let read = match unread {
-        0 => return REQUEST.into(),
         1 => "You have 1 unread message. Read it: ade mail inbox. Confirm it".into(),
         _ => format!("You have {unread} unread messages. Read them: ade mail inbox. Confirm each"),
     };
-    format!("{read}: ade mail ack <id>. Then start your wait in the background: ade event wait")
+    format!("{read}: ade mail ack <id>.")
 }
 
 /// The sets whose roles others in the team write to. The set `agent` is the single agent of a

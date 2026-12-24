@@ -10,6 +10,7 @@ mod launch_state;
 pub(crate) mod lifecycle;
 mod line;
 mod links;
+mod mail_wake;
 
 pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
@@ -155,6 +156,7 @@ struct Running {
     return_stop: Mutex<return_stop::Evidence>,
     turn_processes: turn_processes::TurnProcesses,
     open_wait: Mutex<open_wait::OpenWait>,
+    mail_wake: mail_wake::MailWake,
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
 }

@@ -290,7 +290,7 @@ Then `turn_ended` is recorded 60 s after the end where the client itself says 1 
 | Codex 0.180.0 | `task_complete` in the verified session's record, else its `notify` report | not said: `Stop` [has no such field](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/hooks/src/schema.rs#L618-L637), and the record [does not keep](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rollout/src/policy.rs) the start of a command. Processes decide | five minutes |
 | Qwen Code 0.31.0 | `Stop` | jobs and subagents are [documented](https://github.com/QwenLM/qwen-code/blob/v0.31.0/docs/users/features/hooks.md#stop), shell commands are not. The list [keeps subagents that have finished](https://github.com/QwenLM/qwen-code/blob/v0.31.0/packages/core/src/hooks/hookEventHandler.ts), so their `status` counts. Without a running one the processes decide | five minutes |
 | Antigravity CLI | `Stop` with `fullyIdle: true`, or the status line `idle` | `fullyIdle: false` is [documented](https://antigravity.google/docs/hooks) and was never recorded. Processes decide too | five minutes |
-| OpenCode | the end of its execution (`agents/opencode/monitor.rs`) | not known. ADE starts no OpenCode role | five minutes |
+| OpenCode | the end of its execution (`agents/opencode/monitor.rs`) | not said. Processes decide | five minutes |
 
 A turn that ended without a `Stop`, by Escape or an error, has no lists (recorded for `StopFailure` with 2.1.357); there the processes decide for every client. Without proof nothing is recorded as an end. The tab then gets the warning `silent` at its time, so the case is told later and in other words, and is not lost. That is the price for a helper that a client starts after its first turn began and keeps: it counts as work until the warning.
 
@@ -554,7 +554,7 @@ The task brief tells the agent to put each suggested command in a shell-labelled
 
 The mark is `unread_mail: true` on the terminal, or on the role while it has never started. `unread_mail_count` beside it says how many messages the mark stands for, counted from the same list: on a terminal, the queued messages that no open wait is about to take; on a role that never started, all its queued messages. It is an integer from 1, present exactly when `unread_mail` is true. A core older than the field sends the mark alone, and the interface then says that there is unread mail without a number; an older client ignores the field (core-ipc 2.6).
 
-Until a qualified wake is available, an idle running role keeps mail `queued` with `reach: on_read` until it chooses to read or wait (4.2). This includes hand-ins and verdicts addressed to a lead or PM inside ADE. An already open authorized wait can take the mail. Viewing the unread mark leaves the message unread. Ordinary mail never stops, relaunches or refocuses a role or starts a synthetic prompt. Dispatch to a returned worker or reviewer uses the separate launch path of 2.2 after the generation ends.
+Without a wake of its client, an idle running role keeps mail `queued` with `reach: on_read` until it chooses to read or wait (4.2). This includes hand-ins and verdicts addressed to a lead or PM inside ADE. An already open authorized wait can take the mail. Viewing the unread mark leaves the message unread. Ordinary mail never stops, relaunches or refocuses a role. It starts a turn only where the core wakes an idle agent: in a dialogue and on OpenCode (both below). Dispatch to a returned worker or reviewer uses the separate launch path of 2.2 after the generation ends.
 
 Event: an idle standing role has queued mail and the owner needs to know why it has yet to respond.
 
@@ -567,13 +567,14 @@ What this means for a lead, when a worker finishes, asks or stops (2.4):
 | has an `event.wait` open, idle or in a turn | the wait takes the notice at once, and the agent goes on with it when its client wakes it (below) |
 | works, without a wait | the notice is stored; the lead gets it with its next inbox read or wait. In a dialogue the core starts a turn for it when the running one is over. While the turn runs nobody else is told of an unread result or stop, for an hour at most; a question goes up by the clock all the same (3.6) |
 | stands idle in a dialogue | the core starts one turn that says there is mail, at once. An unsent text in the composer stays as it is |
-| stands idle in a terminal, without a wait | the notice is stored and the tab has its unread mark. Nothing is typed there, whether or not a draft stands in the line. 3.6 tells the PM and then the person |
+| stands idle on OpenCode, without a wait | the core gives the tab's own server one line that says there is mail, once the person has done nothing there for ten seconds (below). An unsent text stays as it is |
+| stands idle in a terminal of another client, without a wait | the notice is stored and the tab has its unread mark. Nothing is typed there, whether or not a draft stands in the line. 3.6 tells the PM and then the person |
 | stands at a limit or waits for the person | the same. When its tab already shows this to the person, an unread result adds its row and no second notification (3.6) |
 | is stopped, or starts again | the notice is stored under the role and not under the session. The next generation reads it |
 | was replaced: `task.reassign` | it goes over with the tasks, and so do open questions it has read (2.2) |
 | was removed | its workers' assignments were withdrawn with it, and each holder was told (2.2) |
 
-A notice is one stored row, and an answer that is being written holds it, so two waits never get it twice (3.2). So the lead hears at once in a dialogue, or with an open wait. For the other clients in a terminal nothing is known about a wake; there 3.6 notices what stays unread.
+A notice is one stored row, and an answer that is being written holds it, so two waits never get it twice (3.2). So the lead hears at once in a dialogue or with an open wait, and on OpenCode after a short pause. For the other clients in a terminal nothing is known about a wake; there 3.6 notices what stays unread.
 
 **The open wait of a role in Claude Code's terminal.** It is for the sets `pm`, `lead`, `worker`, `reviewer` and `duty`: others in the team write to them at any time. The single agent of a project (set `agent`) has no team and keeps none, and neither does a dialogue, which the core wakes itself. Recorded with 2.1.357: an idle session begins a turn by itself within two seconds after its background `ade event wait` ends, and an unsent text in the line stays there, unsent and unchanged. The turn's prompt only says that the command has finished, not what it brought, and the wait is over then. So such a role is told three things (2.3): keep one wait open, when it ends read what it brought and confirm it, start it again before the turn ends. It is exactly this command, so that ADE knows its own wait among the client's background work.
 
@@ -594,6 +595,20 @@ The wait of such a role has no deadline (4.2).
 This wait is no work of the agent: it holds back neither the notice of an ended turn nor a warning (2.4), nor the reaping of a finished role (control 8). One with `--task` or `--ci` does.
 
 Events: a lead reads a hand-in, answers its worker and ends its turn. Nobody can wake it any more, and the next hand-in waits for the PM. A worker asks its lead in plain text and ends its turn. The answer lies in its mailbox, and the work stands until a person writes in the tab.
+
+**The wake of an idle agent on OpenCode.** It is for the same sets. The tab has a server of its own (adapters 6.8), and the core gives it one line: "adehq: You have 2 unread messages. Read them: ade mail inbox. Confirm each: ade mail ack <id>." It says that there is mail and how to read it, and nothing of a letter, its sender or its task. The person sees "adehq: unread mail" in the client. Nothing is typed into the terminal.
+
+The line goes out when all of this holds, looked at four times a second:
+
+1. The agent stands: no turn runs, no permission or question is open, and its last turn ended by itself. After an error the core sends nothing until a later turn has ended well, since OpenCode does not say whether the error was the account's limit. An agent that was started with a first message has ended that turn. One that was taken up again without a message, as after a restart of adehq, may be woken at once.
+2. The person did not stop it. After Escape in a running turn nothing goes out until a later turn has ended well. A "no" to a request is no stop: it answers that one request. The core tells the two apart by what the tab did last, wait for the person or work; a "no" to a request that the core had not seen yet counts as a stop, and Escape within the four seconds after a "yes", until the core's next look, counts as a "no".
+3. The person has done nothing for this agent for ten seconds: no key in its tab, from whatever window or phone, and no answer to one of its requests, wherever they gave it. After a "no" they often type at once what to do instead, and that goes first, also when the letter came before the "no". An unsent line holds nothing back.
+4. Nothing else brings the letter or ends the agent: no open wait that takes its mail, no move, handover, pending stop or accepted return, no reached ceiling, no stop of the core, and no line of the recovery that still has to go out (recovery.md).
+5. The server says the same when it is asked right before, and no `/undo` is staged there. Otherwise the core looks again after five seconds.
+
+One line covers all letters that are queued then, and none of them is announced again in this generation, whether the agent reads them or not. When the call fails or gets no answer, it is made once more after a minute with the same message id, which OpenCode takes only once. After that the letters wait as for any other client: `queued`, with the unread mark, and 3.6 tells the PM and then the person. `reach` stays `on_read` and `nudge` stays null.
+
+Event: a lead on OpenCode has ended its turn, its worker hands in, and the work stands until a person types in the lead's tab.
 
 The persisted message id, stable role and project scope govern delivery. A wake attempt belongs to the verified live generation. One notice may cover the queued messages. Coalesce attempts within the existing one-minute cooldown and stop when a qualified path disappears, a wait takes the mail or the recipient changes generation. A vendor receipt can settle the notice attempt. Only the completed authorized inbox or wait response advances mail to `delivered`; the recipient's ack or reply advances it to `acked`. A send to the transport, a prompt hook report or a turn completion is insufficient for either state. The delivery lease of 3.2 starts on delivery.
 

@@ -644,6 +644,7 @@ mod tests {
             last_task_report: Default::default(),
             turn_processes: Default::default(),
             open_wait: Mutex::default(),
+            mail_wake: Default::default(),
             gate_pending: false.into(),
             return_stop: Mutex::default(),
         });
