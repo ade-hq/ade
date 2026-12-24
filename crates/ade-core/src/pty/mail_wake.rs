@@ -12,11 +12,10 @@ use std::{
 
 use uuid::Uuid;
 
-use super::{Running, Session};
+use super::{Running, Session, open_wait::still_hears};
 use crate::{
     agents::{
-        continuation::Choice,
-        open_wait::read_mail,
+        open_wait::{hears_mail, read_mail},
         opencode::{
             monitor::Monitor,
             server::{Notice, runtime},
@@ -184,8 +183,11 @@ fn letters(
             .mail
             .waits
             .takes_mail_now(role, &session.id, process.generation)
-        || adapter.continuation == Some(Choice::AfterProof)
-            && service.recovery.holds_mail(store, role, process.generation)
+        || !still_hears(store, adapter, &session.id, |role| {
+            role.control
+                .as_ref()
+                .is_some_and(|control| hears_mail(control.set))
+        })
     {
         return Ok(Vec::new());
     }
