@@ -514,7 +514,7 @@ for (const width of [390, 1024, 1200, 1440]) {
       account: false,
     });
     await crop(page, info, "1-problem");
-    await box.locator(".wizard-actions").screenshot({
+    await shot(box.locator(".wizard-actions"), {
       path: info.outputPath(`wizard-account-1-switched-off-${width}.png`),
     });
     await box.getByRole("button", { name: "Добавить аккаунт" }).click();
@@ -532,7 +532,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await act(page, "signedIn");
     await expect(box.getByText("Готово, план проверен заново.")).toBeVisible();
     await crop(page, info, "4-done");
-    await box.locator(".wizard-actions").screenshot({
+    await shot(box.locator(".wizard-actions"), {
       path: info.outputPath(`wizard-account-4-switched-on-${width}.png`),
     });
   });
