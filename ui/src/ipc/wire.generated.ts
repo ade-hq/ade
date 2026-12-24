@@ -3972,6 +3972,7 @@ export type Events_subscription_event =
   | Events_project_ci_updated
   | Events_worktree_upserted
   | Events_worktree_removed
+  | Events_worktree_cleanup_passed
   | Events_terminal_upserted
   | Events_terminal_exited
   | Events_terminal_dialogue_updated
@@ -4435,7 +4436,8 @@ export type Worktrees_FolderDetails = {
   untracked?: number;
   recorded?: {
     task_id: Common_Uuid7;
-    head: Common_CommitId;
+    branch?: Common_BranchName | null;
+    head: Common_CommitId | null;
   };
   merge_recorded?: boolean;
   groups?: {
@@ -4445,6 +4447,7 @@ export type Worktrees_FolderDetails = {
   count?: number;
   code?: string;
   until?: Common_Timestamp;
+  closed_at?: Common_Timestamp | null;
   what?: Worktrees_FolderReason;
 };
 
@@ -6500,6 +6503,14 @@ export type Events_worktree_removed = Envelope_sub_event_base & {
   data?: {
     worktree_id: Common_Uuid7;
     project_id: Common_Uuid7;
+  };
+};
+
+export type Events_worktree_cleanup_passed = Envelope_sub_event_base & {
+  name?: "worktree.cleanup.passed";
+  data?: {
+    project_id: Common_Uuid7;
+    last_pass: Worktrees_CleanupPass;
   };
 };
 

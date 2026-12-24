@@ -5,13 +5,21 @@ export const settingsRegistry = registry;
 export const pickPolicySetting = "pick_policy";
 
 /**
- * The cleanup mode that this build cannot do yet, with the words for it. The
- * core refuses the mode by the same entry of the registry (core-ipc 4.4.9).
- * Once the entry is gone, the mode can be chosen and the days are shown.
+ * What stands under the automatic cleanup where the core does not take it: it
+ * needs to know which programs work in a folder (core-ipc 4.4.9).
  */
-export const cleanupNotYet = registry.find(
+export const cleanupElsewhere = registry.find(
   (entry) => entry.id === "worktree_cleanup",
-)?.not_yet;
+)?.not_yet?.reason;
+
+/**
+ * Whether this core takes the automatic cleanup, by its answer for the
+ * computer's mode. One without the setting's own description offers nothing.
+ */
+export function takesAutomaticCleanup(answer: { setting?: unknown }): boolean {
+  const { allowed } = (answer.setting ?? {}) as { allowed?: unknown };
+  return Array.isArray(allowed) && allowed.includes("automatic");
+}
 
 export function settingText(
   id: string,

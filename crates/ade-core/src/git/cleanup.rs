@@ -1,27 +1,30 @@
 //! Which task folders may go, what keeps the others, and the person's pin (§4.4.9).
 
+mod pass;
+
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ade_platform::{CanonicalPath, HostOs, host_os, processes_in};
+use ade_platform::{CanonicalPath, HostOs, host_os};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::store::{
-    Change, Completion, FolderTasks, OperationRecord, OperationRequest, ProjectRecord, Store,
-    WorktreeRecord,
+    Change, CloseRecord, Completion, DAY, FolderTasks, OperationRecord, OperationRequest,
+    ProjectRecord, Store, WorktreeRecord,
 };
+use crate::supervisor::settings::CleanupSettings;
 use crate::wire::JsonObject;
 use crate::wire::common::{Principal, PrincipalKind};
 use crate::wire::control::ControlIgnored;
 use crate::wire::terminals::Survivors;
 use crate::wire::worktrees::{
-    CleanupFolder, CleanupLogArgs, CleanupLogEntry, CleanupLogResult, CleanupMode, CleanupPlanArgs,
-    CleanupPlanResult, CleanupProjectMode, Evidence, EvidenceKind, FolderHold, FolderReason,
-    Holder, ListedFolder, Location, Origin, PinArgs, PinResult, RemovalOutcome, RemovedBy, State,
+    CleanupFolder, CleanupLogArgs, CleanupLogEntry, CleanupLogResult, CleanupPlanArgs,
+    CleanupPlanResult, Evidence, EvidenceKind, FolderHold, FolderReason, Holder, ListedFolder,
+    Location, Origin, PinArgs, PinResult, RemovalOutcome, RemovedBy, State,
 };
 
 use super::create::resolve_ref;
@@ -41,6 +44,9 @@ use super::{
     Error, GitContext, RepositoryTurn, error, internal, now, platform_error, project_holders,
     read_git_worktrees, store_error, timestamp,
 };
+
+pub(super) use pass::check_pass;
+pub(crate) use pass::{Watch, cleanup_pass};
 
 const PAGE: usize = 20;
 const PAGE_TIME: Duration = Duration::from_secs(10);
@@ -95,11 +101,71 @@ pub fn pin_worktree(context: &GitContext<'_>, args: &PinArgs) -> Result<PinResul
     })
 }
 
-/// Handle worktree.cleanup.plan: judge a page of folders, each in a repository turn of its own,
-/// and write nothing.
+/// Write down the folder as it is at the close of a task in it (§4.4.9), after the task's roles
+/// were put away. The automatic pass compares the folder with it and counts the days from it.
+pub(crate) fn record_close(context: &GitContext<'_>, worktree_id: &str) -> Result<(), Error> {
+    let project = project(context, &worktree(context, worktree_id)?.project_id)?;
+    let _turn = context.queue.enter(&project.common_dir)?;
+    let row = worktree(context, worktree_id)?;
+    write_close_record(context, &project, &row).map(|_| ())
+}
+
+/// The caller holds the repository's turn. The answer is whether it wrote one now. A folder that Git
+/// does not list gets its record from a later pass.
+fn write_close_record(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+) -> Result<bool, Error> {
+    let tasks = context
+        .store()?
+        .folder_tasks(&row.id)
+        .map_err(store_error)?;
+    let Some(last) = &tasks.last_closed else {
+        return Ok(false);
+    };
+    if row.location == Location::Main || tasks.record().is_some() {
+        return Ok(false);
+    }
+    let listed = read_git_worktrees(context.runner, project.canonical_path.as_path())?;
+    let Some(item) = find_listed(context, row, &listed)? else {
+        return Ok(false);
+    };
+    let record = CloseRecord {
+        task_id: last.id.clone(),
+        branch: item.branch.clone(),
+        // A commit made between the merge and this moment still shows as a change.
+        head: tasks
+            .last_merge()
+            .map(|merge| merge.head.clone())
+            .or_else(|| item.head.clone()),
+        // The clock can have been set back since the close.
+        at: now().max(last.at.unwrap_or_default()),
+    };
+    context
+        .store()?
+        .apply(&[Change::SetCloseRecord {
+            worktree: &row.id,
+            record: &record,
+        }])
+        .map_err(store_error)?;
+    Ok(true)
+}
+
+/// The plan by the settings' defaults.
 pub fn cleanup_plan(
     context: &GitContext<'_>,
     args: &CleanupPlanArgs,
+) -> Result<CleanupPlanResult, Error> {
+    cleanup_plan_with(context, args, CleanupSettings::default())
+}
+
+/// Handle worktree.cleanup.plan: judge a page of folders, each in a repository turn of its own,
+/// and write nothing.
+pub(crate) fn cleanup_plan_with(
+    context: &GitContext<'_>,
+    args: &CleanupPlanArgs,
+    settings: CleanupSettings,
 ) -> Result<CleanupPlanResult, Error> {
     let mut project = project(context, &args.project_id)?;
     let mut rows = context
@@ -126,7 +192,8 @@ pub fn cleanup_plan(
     }
 
     let started = Instant::now();
-    let automatic_available = processes_in(&project.canonical_path).is_some();
+    let processes = &context.runner.platform.processes;
+    let automatic_available = processes.processes_in(&project.canonical_path).is_some();
     let mut folders = Vec::new();
     let mut next = None;
     for (index, row) in rows.iter().enumerate() {
@@ -141,7 +208,7 @@ pub fn cleanup_plan(
         let row = context.store()?.worktree(&row.id).map_err(store_error)?;
         // It went while this page waited for its turn.
         if let Some(row) = row {
-            folders.push(judge(context, &project, &row));
+            folders.push(judge(context, &project, &row, settings.days));
         }
     }
     let last_pass = context
@@ -149,10 +216,9 @@ pub fn cleanup_plan(
         .cleanup_pass(&project.id)
         .map_err(store_error)?;
     Ok(CleanupPlanResult {
-        // The defaults of the three settings. The dispatcher, which reads them, puts in the saved ones.
-        mode: CleanupMode::Suggest,
-        project_mode: CleanupProjectMode::Inherit,
-        days: 3,
+        mode: settings.mode,
+        project_mode: settings.project_mode,
+        days: settings.days,
         automatic_available,
         default_branch: project.default_branch,
         folders,
@@ -275,6 +341,11 @@ fn unread(row: FolderReason) -> Kept {
     keeps_all(FolderReason::NotChecked, json!({"what": row}))
 }
 
+/// The same from row 18 on, where a fact that is unknown stops only the pass.
+fn unread_by_pass(row: FolderReason) -> Kept {
+    keeps_from_pass(FolderReason::NotChecked, json!({"what": row}))
+}
+
 /// What the removal that was cut off had recorded before Git started.
 pub(super) struct CutOff {
     branch: Option<String>,
@@ -287,6 +358,11 @@ pub(super) struct CutOff {
 }
 
 impl CutOff {
+    /// Whether the folder still is what that removal had decided on.
+    fn was_of(&self, branch: &Option<String>, head: &Option<String>) -> bool {
+        (&self.branch, &self.head) == (branch, head)
+    }
+
     /// Git may delete `.gitignore` first. What the last check had let go then shows as untracked,
     /// and is no more new than it was.
     fn let_go(&self, path: &[u8]) -> bool {
@@ -519,6 +595,7 @@ fn walk(
     project: &ProjectRecord,
     row: &WorktreeRecord,
     listed: Option<&ListedFolder>,
+    rules: Rules,
 ) -> Judged {
     let tasks = context
         .store()
@@ -535,6 +612,7 @@ fn walk(
         tasks: tasks.as_ref().ok(),
         cut_off: cut_off.as_ref(),
         listed,
+        rules,
         branch: row.branch.clone(),
         head: row.head.clone(),
         evidence: None,
@@ -552,8 +630,13 @@ fn walk(
     }
 }
 
-fn judge(context: &GitContext<'_>, project: &ProjectRecord, row: &WorktreeRecord) -> CleanupFolder {
-    let judged = walk(context, project, row, None);
+fn judge(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+    days: u32,
+) -> CleanupFolder {
+    let judged = walk(context, project, row, None, Rules::of_the_list(days));
     let kept = judged.kept;
     CleanupFolder {
         worktree_id: row.id.clone(),
@@ -569,16 +652,23 @@ fn judge(context: &GitContext<'_>, project: &ProjectRecord, row: &WorktreeRecord
 }
 
 /// The judgement of a removal by the list, in place of the checks of §4.4.5 after the identity.
-/// A reason that stops only the pass lets the caller go on.
+/// A reason that stops only the pass lets everybody else go on.
 pub(super) fn judge_removal(
     context: &GitContext<'_>,
     project: &ProjectRecord,
     row: &WorktreeRecord,
     listed: &ListedFolder,
+    pass: Option<&Watch<'_>>,
 ) -> Result<Evidence, Error> {
-    let judged = walk(context, project, row, Some(listed));
+    let rules = match pass {
+        Some(watch) => Rules::of_the_pass(watch.days_while_automatic()?),
+        None => Rules::of_the_list(0),
+    };
+    let judged = walk(context, project, row, Some(listed), rules);
     match judged.kept {
-        Some(kept) if kept.holds == FolderHold::All => Err(refusal(kept.reason, kept.details)),
+        Some(kept) if pass.is_some() || kept.holds == FolderHold::All => {
+            Err(refusal(kept.reason, kept.details))
+        }
         _ => judged.evidence.ok_or_else(internal),
     }
 }
@@ -598,6 +688,45 @@ pub(super) fn check_again(
             going_unasked(read, &index, &status, cut_off)
         })
         .map_err(|kept| refusal(kept.reason, kept.details))
+}
+
+/// Row 8. No holder is left at this point, so nothing explains a process that is found: a dev server
+/// from the person's own terminal, or an agent that changed into another task's folder. The answer is
+/// whether this system cannot tell.
+fn outside_program(context: &GitContext<'_>, row: &WorktreeRecord) -> Result<bool, Kept> {
+    // A path the core cannot act on has no processes to ask about, and no Git to ask later.
+    let path = row
+        .canonical_path
+        .as_ref()
+        .filter(|_| row.path_issue.is_none())
+        .ok_or_else(|| unread(FolderReason::OutsideProgram))?;
+    let Some(found) = context.runner.platform.processes.processes_in(path) else {
+        return Ok(true);
+    };
+    if found.is_empty() {
+        return Ok(false);
+    }
+    let names: BTreeSet<_> = found.into_iter().map(|process| process.name).collect();
+    let programs: Vec<_> = names.into_iter().take(PROGRAMS).collect();
+    Err(keeps_all(
+        FolderReason::OutsideProgram,
+        json!({"programs": programs}),
+    ))
+}
+
+/// Row 8 once more, right before Git starts: measuring the folder and Git's own look at it take
+/// time, and somebody can have started a program there meanwhile.
+pub(super) fn check_programs(
+    context: &GitContext<'_>,
+    row: &WorktreeRecord,
+    by_pass: bool,
+) -> Result<(), Error> {
+    match outside_program(context, row) {
+        Ok(true) if by_pass => Err(unread_by_pass(FolderReason::OutsideProgram)),
+        Ok(_) => Ok(()),
+        Err(kept) => Err(kept),
+    }
+    .map_err(|kept| refusal(kept.reason, kept.details))
 }
 
 fn changed_since_plan() -> Kept {
@@ -801,6 +930,39 @@ pub(super) fn unlink_junctions(folder: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Row 23: the details, while the days since the close are not over.
+fn waiting(tasks: &FolderTasks, days: u32) -> Option<Value> {
+    let until = tasks.record()?.at + i64::from(days) * DAY;
+    let closed_at = tasks.last_closed.as_ref().and_then(|last| last.at);
+    (now() < until)
+        .then(|| json!({"until": timestamp(until), "closed_at": closed_at.map(timestamp)}))
+}
+
+/// For whom the rows from 18 on are read.
+#[derive(Clone, Copy)]
+struct Rules {
+    /// The waiting time of row 23.
+    days: u32,
+    /// The pass has to know how the folder was at the close. The list only says what it knows.
+    needs_record: bool,
+}
+
+impl Rules {
+    fn of_the_list(days: u32) -> Self {
+        Self {
+            days,
+            needs_record: false,
+        }
+    }
+
+    fn of_the_pass(days: u32) -> Self {
+        Self {
+            days,
+            needs_record: true,
+        }
+    }
+}
+
 struct Walk<'a> {
     context: &'a GitContext<'a>,
     project: &'a ProjectRecord,
@@ -809,6 +971,7 @@ struct Walk<'a> {
     cut_off: Option<&'a CutOff>,
     /// What a removal says the list showed. A plan compares Git with the row instead.
     listed: Option<&'a ListedFolder>,
+    rules: Rules,
     /// As the row has them, and as Git has them once it was asked.
     branch: Option<String>,
     head: Option<String>,
@@ -822,7 +985,7 @@ impl<'a> Walk<'a> {
     /// The rows of the table from the top. The first that applies is the error.
     fn go(&mut self) -> Result<(), Kept> {
         self.registry_rows()?;
-        let programs_unknown = self.outside_program()?;
+        let programs_unknown = outside_program(self.context, self.row)?;
         let tasks = self.busy_later()?;
         let (checkout, record) = self.checkout()?;
         let read = CheckoutRead {
@@ -860,15 +1023,12 @@ impl<'a> Walk<'a> {
         }
 
         if programs_unknown {
-            return Err(keeps_from_pass(
-                FolderReason::NotChecked,
-                json!({"what": FolderReason::OutsideProgram}),
-            ));
+            return Err(unread_by_pass(FolderReason::OutsideProgram));
         }
         // The removal was already decided, for this very branch and commit.
         if self
             .cut_off
-            .is_some_and(|cut_off| cut_off.branch == self.branch && cut_off.head == self.head)
+            .is_some_and(|cut_off| cut_off.was_of(&self.branch, &self.head))
         {
             return Ok(());
         }
@@ -878,11 +1038,15 @@ impl<'a> Walk<'a> {
         if tasks.named.is_empty() {
             return Err(keeps_from_pass(FolderReason::NoClosedTask, json!({})));
         }
-        if let Some(recorded) = &published.recorded {
+        let recorded = published.recorded.clone();
+        if let Some(recorded) = recorded.or_else(|| self.changed_since_record(tasks)) {
             return Err(keeps_from_pass(
                 FolderReason::ChangedSinceClose,
                 json!({"recorded": recorded}),
             ));
+        }
+        if self.rules.needs_record && tasks.record().is_none() {
+            return Err(unread_by_pass(FolderReason::ChangedSinceClose));
         }
         if !published.merged() {
             return Err(keeps_from_pass(
@@ -890,7 +1054,36 @@ impl<'a> Walk<'a> {
                 json!({"merge_recorded": published.merge_recorded}),
             ));
         }
-        Ok(())
+        let failed = self
+            .context
+            .store()
+            .and_then(|store| {
+                store
+                    .removal_failure(&self.row.id, now())
+                    .map_err(store_error)
+            })
+            .map_err(|_| unread_by_pass(FolderReason::RemovalFailed))?;
+        if let Some(code) = failed {
+            return Err(keeps_from_pass(
+                FolderReason::RemovalFailed,
+                json!({"code": code}),
+            ));
+        }
+        match waiting(tasks, self.rules.days) {
+            Some(details) => Err(keeps_from_pass(FolderReason::Waiting, details)),
+            None => Ok(()),
+        }
+    }
+
+    /// Row 20: somebody went on in the folder after the close. Without a record nothing is known of
+    /// that.
+    fn changed_since_record(&self, tasks: &FolderTasks) -> Option<Value> {
+        tasks
+            .record()
+            .filter(|record| (&record.branch, &record.head) != (&self.branch, &self.head))
+            .map(|record| {
+                json!({"task_id": record.task_id, "branch": record.branch, "head": record.head})
+            })
     }
 
     /// Rows 1 to 7: the registry alone answers them.
@@ -940,31 +1133,6 @@ impl<'a> Walk<'a> {
             return Err(keeps_all(FolderReason::MayBeInUse, json!({})));
         }
         Ok(())
-    }
-
-    /// Row 8. No holder is left at this point, so nothing explains a process that is found: a dev
-    /// server from the person's own terminal, or an agent that changed into another task's folder.
-    /// The answer is whether this system cannot tell.
-    fn outside_program(&self) -> Result<bool, Kept> {
-        // A path the core cannot act on has no processes to ask about, and no Git to ask later.
-        let path = self
-            .row
-            .canonical_path
-            .as_ref()
-            .filter(|_| self.row.path_issue.is_none())
-            .ok_or_else(|| unread(FolderReason::OutsideProgram))?;
-        let Some(found) = processes_in(path) else {
-            return Ok(true);
-        };
-        if found.is_empty() {
-            return Ok(false);
-        }
-        let names: BTreeSet<_> = found.into_iter().map(|process| process.name).collect();
-        let programs: Vec<_> = names.into_iter().take(PROGRAMS).collect();
-        Err(keeps_all(
-            FolderReason::OutsideProgram,
-            json!({"programs": programs}),
-        ))
     }
 
     /// Rows 9 to 11: somebody comes back to the folder.
@@ -1089,9 +1257,7 @@ impl<'a> Walk<'a> {
             evidence,
             merge_recorded: false,
             recorded: tasks
-                .last_closed
-                .as_ref()
-                .and_then(|last| tasks.merges.iter().find(|merge| merge.task_id == *last))
+                .last_merge()
                 .filter(|merge| Some(&merge.head) != self.head.as_ref())
                 .map(|merge| json!({"task_id": merge.task_id, "head": merge.head})),
         };

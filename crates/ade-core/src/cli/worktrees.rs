@@ -755,8 +755,11 @@ fn ignored_names(details: &Value) -> String {
     }
 }
 
-/// The waiting time ends `days` after the close, and the plan names its end.
+/// The core names the close. Where it cannot, the waiting time ends `days` after it.
 fn closed_at(details: &Value, plan: &Value) -> String {
+    if let Some(closed) = details["closed_at"].as_str() {
+        return closed.to_owned();
+    }
     let until = field(details, "until");
     chrono::DateTime::parse_from_rfc3339(until)
         .ok()

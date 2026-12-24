@@ -589,7 +589,8 @@ export const ru: typeof en = {
       inherit: (mode: string) => `Как на компьютере: ${mode}`,
       suggestHint: "Список будет на вкладке «Worktree» проекта.",
       automaticHint:
-        "adehq сам удаляет такие папки, когда пройдёт указанный срок. Проверяет после закрытия задачи и раз в сутки.",
+        "adehq сам удаляет такие папки, когда пройдёт указанный срок. Проверяет после закрытия задачи и раз в сутки. Папки с несохранённой работой, открытым терминалом или запущенной программой и закреплённые остаются.",
+      daysPlace: "Срок задаётся в «Настройках» → «Папка проектов».",
       onComputer: (value: string) => `${value}. Меняется на компьютере.`,
       inheritOnComputer: (mode: string) =>
         `Как на компьютере: ${mode}. Меняется там же.`,
@@ -647,6 +648,7 @@ export const ru: typeof en = {
         summary: (ready: number, stay: number) =>
           `Можно убрать: ${numbers.format(ready)}. Останутся: ${numbers.format(stay)}.`,
         nothing: "Убирать пока нечего",
+        lastCheck: (iso: string) => `Последняя проверка: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Проверяем папки: ${numbers.format(done)} из ${numbers.format(total)}`,
         ready: "Можно убрать",

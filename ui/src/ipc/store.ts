@@ -133,6 +133,10 @@ export function createCoreStore(
   const [dialogueUpdates, setDialogueUpdates] = createSignal<
     ReadonlyMap<string, EventData<"terminal.dialogue_updated">>
   >(new Map());
+  // ADE-547: the last automatic pass over a project's folders, as its event told.
+  const [cleanupPasses, setCleanupPasses] = createSignal<
+    ReadonlyMap<string, EventData<"worktree.cleanup.passed">["last_pass"]>
+  >(new Map());
   // ADE-83: counts the times the subscription was taken up again after the first
   // (a lag, a reconnect, an expired journal): an event may have been lost with the
   // gap, and what the client reads from files is not in a snapshot.
@@ -221,6 +225,11 @@ export function createCoreStore(
       case "worktree.removed":
         setWorktrees((items) =>
           items.filter(({ id }) => id !== event.data.worktree_id),
+        );
+        break;
+      case "worktree.cleanup.passed":
+        setCleanupPasses((passes) =>
+          new Map(passes).set(event.data.project_id, event.data.last_pass),
         );
         break;
       case "terminal.added":
@@ -564,6 +573,7 @@ export function createCoreStore(
     },
     projectCiUpdates,
     dialogueUpdates,
+    cleanupPasses,
     dialogueResync,
     dialogueSnapshots,
     projectAccountChanges,

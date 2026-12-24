@@ -236,6 +236,7 @@ fn committed_subscription_examples_use_the_journal_encoder() {
     let (connection, _) = hub.attach();
     // The creation events reach only a connection that negotiated `create_project`.
     hub.enable_create_project(connection);
+    hub.enable_worktree_cleanup(connection);
     hub.subscribe(
         connection,
         1,

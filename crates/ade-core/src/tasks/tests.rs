@@ -31,6 +31,7 @@ use crate::{
 };
 
 mod board;
+mod cleanup;
 mod mail;
 mod sprints;
 

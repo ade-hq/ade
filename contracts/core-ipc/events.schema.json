@@ -144,6 +144,21 @@
         }
       }
     },
+    "worktree_cleanup_passed": {
+      "description": "Feature worktree_cleanup (section 4.4.9): an automatic pass over the project's folders ended.",
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "worktree.cleanup.passed" },
+        "data": {
+          "type": "object",
+          "required": ["project_id", "last_pass"],
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "last_pass": { "$ref": "worktrees.schema.json#/$defs/CleanupPass" }
+          }
+        }
+      }
+    },
     "terminal_upserted": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
@@ -362,6 +377,7 @@
         { "$ref": "#/$defs/project_ci_updated" },
         { "$ref": "#/$defs/worktree_upserted" },
         { "$ref": "#/$defs/worktree_removed" },
+        { "$ref": "#/$defs/worktree_cleanup_passed" },
         { "$ref": "#/$defs/terminal_upserted" },
         { "$ref": "#/$defs/terminal_exited" },
         { "$ref": "#/$defs/terminal_dialogue_updated" },

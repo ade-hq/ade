@@ -186,7 +186,7 @@ function createCleanup(props: CleanupProps) {
           ),
         );
       }
-      setPlan({ mode: found.mode, days: found.days, folders: all });
+      setPlan({ ...found, folders: all });
       setFailure(null);
     } finally {
       if (!ids) setChecked(null);
@@ -247,6 +247,14 @@ function createCleanup(props: CleanupProps) {
       if (!before || props.listed === 0) return;
       const changed = [...now].filter(([id, was]) => before.get(id) !== was);
       if (changed.length > 0) ask(changed.map(([id]) => id));
+    },
+  );
+
+  // The core looked at the folders by itself.
+  createEffect(
+    () => props.core.cleanupPass(props.projectId),
+    (pass) => {
+      if (pass && props.listed > 0) ask("all");
     },
   );
 
@@ -493,7 +501,7 @@ function History(props: {
   core: CoreActions;
   projectId: string;
   names: CleanupNames;
-  /** Changes when a folder may have gone. */
+  /** Changes when there may be a new removal. */
   version: string;
 }) {
   const [open, setOpen] = createSignal(false);
@@ -607,6 +615,8 @@ function CleanupBlock(props: CleanupProps) {
     [
       props.listed,
       cleanup.runs(),
+      // A folder that it could not remove stays in the list below.
+      props.core.cleanupPass(props.projectId)?.at,
       ...(props.core.worktrees(props.projectId) ?? []).map((item) => item.id),
     ].join();
   return (
@@ -643,6 +653,9 @@ function CleanupBlock(props: CleanupProps) {
               ? text.summary(removable(), cleanup.rows().length - removable())
               : text.nothing}
           </p>
+          <Show when={cleanup.plan()?.lastCheck}>
+            {(time) => <p class="muted">{text.lastCheck(time())}</p>}
+          </Show>
           <Show when={cleanup.outcome()}>
             {(outcome) => (
               <div

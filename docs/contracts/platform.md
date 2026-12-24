@@ -520,6 +520,8 @@ pub trait ProcessSupervisor: Send + Sync {
     fn boot_id(&self) -> BootId;
     /// The OS user this process runs as; equal to `PeerIdentity::user` of a same-user peer (2.2).
     fn current_user(&self) -> UserId;
+    /// The free function of the same name (1.5.4), which it calls unless a fake answers "cannot tell".
+    fn processes_in(&self, dir: &CanonicalPath) -> Option<Vec<ProcessIn>>;
 }
 
 /// false: the stream goes to the null device.

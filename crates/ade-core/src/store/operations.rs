@@ -16,7 +16,7 @@ use super::{
     OperationRequest, OperationTarget, Retention, Store, StoreError, Uuid,
 };
 
-const DAY: Millis = 86_400_000;
+pub(crate) const DAY: Millis = 86_400_000;
 pub(super) const RECEIPT_LIFETIME: Millis = 30 * DAY;
 pub(crate) const TERMINAL_LIFETIME: Millis = 90 * DAY;
 /// A finished account move is kept this long (accounts.md 7).

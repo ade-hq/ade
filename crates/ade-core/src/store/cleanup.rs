@@ -3,10 +3,14 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
-use super::entities::{read_many, read_one};
-use super::operations::{RECEIPT_LIFETIME, operation};
+use super::entities::{optional_json, read_many, read_one, to_json};
+use super::operations::{DAY, RECEIPT_LIFETIME, operation};
 use super::{Millis, OperationRecord, Store, StoreError};
+
+/// The errors of a last check: it deleted nothing, so it was no removal.
+const REFUSED_LAST: &str = "('worktree_dirty', 'worktree_has_ignored', 'worktree_kept')";
 
 /// A merge that happened, as its receipt names one task of the folder (tasks.md 5.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,15 +22,49 @@ pub(crate) struct FolderMerge {
     pub squash: bool,
 }
 
+/// The folder as it was when a task in it closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseRecord {
+    pub task_id: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    /// The waiting time of the automatic pass counts from here.
+    pub at: Millis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClosedTask {
+    pub id: String,
+    pub at: Option<Millis>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FolderTasks {
     /// Every task that names the folder, oldest first.
     pub named: Vec<String>,
     /// The open ones among them, and those a role of the folder still works on.
     pub open: Vec<String>,
-    pub last_closed: Option<String>,
+    pub last_closed: Option<ClosedTask>,
     /// Newest first.
     pub merges: Vec<FolderMerge>,
+    record: Option<CloseRecord>,
+}
+
+impl FolderTasks {
+    /// The merge of the last closed task.
+    pub fn last_merge(&self) -> Option<&FolderMerge> {
+        let last = self.last_closed.as_ref()?;
+        self.merges.iter().find(|merge| merge.task_id == last.id)
+    }
+
+    /// The record made at the last close. The core can end between a close and its record, so one of
+    /// an earlier close, also of the same task before it was reopened, says nothing any more.
+    pub fn record(&self) -> Option<&CloseRecord> {
+        let last = self.last_closed.as_ref()?;
+        self.record
+            .as_ref()
+            .filter(|record| record.task_id == last.id && Some(record.at) >= last.at)
+    }
 }
 
 impl Store {
@@ -86,17 +124,40 @@ impl Store {
     ) -> Result<Vec<OperationRecord>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT * FROM operations
-             WHERE op = 'worktree.remove' AND finished_at > ?1
-               AND json_extract(scope, '$.project_id') = ?2
-               AND (state = 'succeeded' OR json_extract(error, '$.code')
-                    NOT IN ('worktree_dirty', 'worktree_has_ignored', 'worktree_kept'))
-               AND (?3 IS NULL OR (finished_at, op_id) <
-                    (SELECT finished_at, op_id FROM operations WHERE op_id = ?3))
-             ORDER BY finished_at DESC, op_id DESC LIMIT ?4",
+            &format!(
+                "SELECT * FROM operations
+                 WHERE op = 'worktree.remove' AND finished_at > ?1
+                   AND json_extract(scope, '$.project_id') = ?2
+                   AND (state = 'succeeded'
+                        OR json_extract(error, '$.code') NOT IN {REFUSED_LAST})
+                   AND (?3 IS NULL OR (finished_at, op_id) <
+                        (SELECT finished_at, op_id FROM operations WHERE op_id = ?3))
+                 ORDER BY finished_at DESC, op_id DESC LIMIT ?4"
+            ),
             params![now.saturating_sub(RECEIPT_LIFETIME), project, before, limit],
             operation,
         )
+    }
+
+    /// The error of the folder's last removal, when it failed less than a day ago.
+    pub(crate) fn removal_failure(
+        &self,
+        worktree: &str,
+        now: Millis,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            &format!(
+                "SELECT json_extract(error, '$.code') FROM operations
+                 WHERE op = 'worktree.remove' AND finished_at > ?1 AND target_id = ?2
+                   AND (state = 'succeeded'
+                        OR json_extract(error, '$.code') NOT IN {REFUSED_LAST})
+                 ORDER BY finished_at DESC, op_id DESC LIMIT 1"
+            ),
+            params![now.saturating_sub(DAY), worktree],
+            |row| Ok(row.get::<_, Option<String>>(0)?),
+        )?
+        .flatten())
     }
 
     pub(crate) fn folder_tasks(&self, worktree: &str) -> Result<FolderTasks, StoreError> {
@@ -115,10 +176,15 @@ impl Store {
             )?,
             last_closed: read_one(
                 &self.connection,
-                "SELECT id FROM tasks WHERE worktree_id = ?1 AND state = 'closed'
+                "SELECT id, closed_at FROM tasks WHERE worktree_id = ?1 AND state = 'closed'
                  ORDER BY closed_at DESC, id DESC LIMIT 1",
                 [worktree],
-                |row| Ok(row.get(0)?),
+                |row| {
+                    Ok(ClosedTask {
+                        id: row.get(0)?,
+                        at: row.get(1)?,
+                    })
+                },
             )?,
             // A reopened task starts over, so a merge of its earlier round says nothing any more.
             merges: read_many(
@@ -142,6 +208,13 @@ impl Store {
                     })
                 },
             )?,
+            record: read_one(
+                &self.connection,
+                "SELECT finished FROM worktrees WHERE id = ?1",
+                [worktree],
+                |row| optional_json(row, "finished"),
+            )?
+            .flatten(),
         })
     }
 
@@ -183,6 +256,18 @@ pub(super) fn set_pin(
     connection.execute(
         "UPDATE worktrees SET pinned_at = ?2 WHERE id = ?1",
         params![id, pinned_at],
+    )?;
+    Ok(())
+}
+
+pub(super) fn set_close_record(
+    connection: &Connection,
+    id: &str,
+    record: &CloseRecord,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE worktrees SET finished = ?2 WHERE id = ?1",
+        params![id, to_json(record)?],
     )?;
     Ok(())
 }

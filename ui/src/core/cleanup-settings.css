@@ -3,6 +3,13 @@
   flex-basis: 23rem;
 }
 
+/* The chosen mode shows whole: a long one wraps between its words, so it is
+   neither cut nor wider than a phone. */
+.cleanup-settings .dropdown-value {
+  overflow: visible;
+  white-space: normal;
+}
+
 .cleanup-settings .settings-row > output {
   overflow-wrap: break-word;
 }

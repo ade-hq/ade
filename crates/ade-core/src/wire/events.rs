@@ -15,7 +15,7 @@ use super::{
     telemetry::{MachineLoad, ProjectCi},
     terminals::Terminal,
     usage::UsageChangedData,
-    worktrees::Worktree,
+    worktrees::{CleanupPass, Worktree},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +71,12 @@ pub enum SubscriptionData {
     WorktreeRemoved {
         worktree_id: Uuid7,
         project_id: Uuid7,
+    },
+    /// Feature `worktree_cleanup`: an automatic pass over the project's folders ended.
+    #[serde(rename = "worktree.cleanup.passed")]
+    WorktreeCleanupPassed {
+        project_id: Uuid7,
+        last_pass: CleanupPass,
     },
     #[serde(rename = "terminal.added")]
     TerminalAdded { terminal: Terminal },

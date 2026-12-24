@@ -496,6 +496,15 @@ pub(super) fn apply_changes(
                 worktree,
                 pinned_at,
             } => super::cleanup::set_pin(connection, worktree, *pinned_at)?,
+            Change::SetCloseRecord { worktree, record } => {
+                super::cleanup::set_close_record(connection, worktree, record)?;
+            }
+            Change::SetCleanupPass { project, pass } => {
+                connection.execute(
+                    "UPDATE projects SET cleanup_pass = ?2 WHERE id = ?1",
+                    params![project, to_json(pass)?],
+                )?;
+            }
             Change::SetRoleSandbox(id, sandbox, at) => {
                 connection.execute(
                     "UPDATE roles SET sandbox = ?2, sandbox_by = ?3, updated_at = ?4 WHERE id = ?1",

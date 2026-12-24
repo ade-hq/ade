@@ -29,6 +29,8 @@ export interface CleanupPlan {
   mode: Worktrees_CleanupMode;
   days: number;
   folders: ReadonlyMap<string, CleanupFolder>;
+  /** When the core last looked at the folders by itself. */
+  lastCheck: string | null;
 }
 
 /** Nothing keeps it, only the automatic pass leaves it, or it stays. */
@@ -66,7 +68,11 @@ export async function readPlan(
   judged: (count: number) => void = () => undefined,
 ): Promise<CleanupPlan> {
   const folders = new Map<string, CleanupFolder>();
-  let answer: Pick<CleanupPlan, "mode" | "days"> = { mode: "suggest", days: 0 };
+  let answer: Omit<CleanupPlan, "folders"> = {
+    mode: "suggest",
+    days: 0,
+    lastCheck: null,
+  };
   const parts: (string[] | undefined)[] = ids ? [] : [undefined];
   for (let at = 0; ids && at < ids.length; at += FOLDERS_ASKED)
     parts.push(ids.slice(at, at + FOLDERS_ASKED));
@@ -78,12 +84,17 @@ export async function readPlan(
         days: number;
         folders: Worktrees_CleanupFolder[];
         next: string | null;
+        last_pass: { at: string } | null;
       } = await client.request("worktree.cleanup.plan", {
         project_id: projectId,
         ...(part ? { worktree_ids: part } : {}),
         ...(after ? { after } : {}),
       });
-      answer = { mode: page.mode, days: page.days };
+      answer = {
+        mode: page.mode,
+        days: page.days,
+        lastCheck: page.last_pass?.at ?? null,
+      };
       for (const folder of page.folders)
         if (folder.reason !== "main_folder")
           folders.set(folder.worktree_id, folder);
@@ -148,7 +159,7 @@ export function ignoredNames(details: Worktrees_FolderDetails): string {
   return text.files(names, whole ? groups.length - named.length : 0, all);
 }
 
-/** The waiting time ends `days` after the task closed. */
+/** Where the core does not name the close: the waiting time ends `days` after it. */
 export const closedAt = (until: string, days: number) =>
   new Date(Date.parse(until) - days * DAY).toISOString();
 
@@ -188,7 +199,7 @@ function reasonLine(
       if (!details.until) return "";
       return plan.mode === "automatic"
         ? say.waiting(details.until)
-        : text.closed(closedAt(details.until, plan.days));
+        : text.closed(details.closed_at ?? closedAt(details.until, plan.days));
     case "not_checked":
       return say.not_checked(folder.holds === "automatic");
     default:

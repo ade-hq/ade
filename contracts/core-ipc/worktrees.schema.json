@@ -234,12 +234,13 @@
         "modified": { "type": "integer", "minimum": 0 },
         "untracked": { "type": "integer", "minimum": 0 },
         "recorded": {
-          "description": "The head that the merge receipt of the folder's last closed task names.",
+          "description": "The head that the merge receipt of the folder's last closed task names, or the branch and head of the record made at the close.",
           "type": "object",
           "required": ["task_id", "head"],
           "properties": {
             "task_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
-            "head": { "$ref": "common.schema.json#/$defs/CommitId" }
+            "branch": { "oneOf": [{ "$ref": "common.schema.json#/$defs/BranchName" }, { "type": "null" }] },
+            "head": { "oneOf": [{ "$ref": "common.schema.json#/$defs/CommitId" }, { "type": "null" }] }
           }
         },
         "merge_recorded": { "type": "boolean" },
@@ -259,6 +260,10 @@
         "count": { "type": "integer", "minimum": 1 },
         "code": { "description": "The error code of the last removal.", "type": "string" },
         "until": { "$ref": "common.schema.json#/$defs/Timestamp" },
+        "closed_at": {
+          "description": "With waiting: when the folder's last task closed; null when that is not known.",
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/Timestamp" }, { "type": "null" }]
+        },
         "what": { "$ref": "#/$defs/FolderReason" }
       }
     },

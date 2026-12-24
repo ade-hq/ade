@@ -34,9 +34,9 @@ import { editorSupported } from "../../core/Editor";
 import { compactionEditable, roleSetsOf } from "../../core/RoleControl";
 import { roleStateLabel } from "../../core/RoleTabHeader";
 import {
-  cleanupNotYet,
   settingText,
   settingsRegistry,
+  takesAutomaticCleanup,
 } from "../../core/settings-registry";
 import {
   singleAgentMode,
@@ -255,6 +255,20 @@ export function createPaletteContext(deps: {
     );
   };
   onSettled(() => refresh());
+
+  // The core tells which cleanup it takes, not this browser: a phone or
+  // another computer can show it. Asked at each opening of the palette; until
+  // the answer, and without one, what the core said before holds.
+  const [automaticCleanup, setAutomaticCleanup] = createSignal(false);
+  const readCleanup = () => {
+    core
+      ?.terminalClient()
+      ?.request("settings.get", { id: "worktree_cleanup" })
+      .then(
+        (answer) => setAutomaticCleanup(takesAutomaticCleanup(answer)),
+        () => undefined,
+      );
+  };
 
   const remote = createRemoteSearch(() => core);
   /** A message outside a task, shown on its own (review B6). */
@@ -542,8 +556,9 @@ export function createPaletteContext(deps: {
           (!deps.developer.tools || deps.developer.shown)
         )
           return [];
-        // «Настройки» has no row for the days before the automatic cleanup.
-        if (setting.id === "worktree_cleanup_days" && cleanupNotYet) return [];
+        // As in «Настройки», which has the days beside the automatic mode.
+        if (setting.id === "worktree_cleanup_days" && !automaticCleanup())
+          return [];
         // Mac-2: as in «Настройки», macOS only (platform.md 8).
         if (setting.id === "terminal_option_as_meta" && !isMacOS(navigator))
           return [];
@@ -837,7 +852,10 @@ export function createPaletteContext(deps: {
     ctx,
     record,
     recordVisit,
-    refresh,
+    show() {
+      refresh();
+      readCleanup();
+    },
     query: remote.ask,
     mail: { shown: shownMail, close: () => setShownMail(null) },
   };
