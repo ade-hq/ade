@@ -282,6 +282,18 @@ impl Fixture {
         ok(&registered)["account"]["id"].clone()
     }
 
+    /// Where Codex's own installer puts it. `account.resolve` looks there too (accounts.md 2.7), and
+    /// a start does not: the folder is not on PATH.
+    fn vendors_codex(&self) -> PathBuf {
+        let home = self.root.ancestors().nth(2).unwrap();
+        home.join(".local/bin/codex")
+    }
+
+    fn handovers(&self) -> i64 {
+        let count = "SELECT count(*) FROM role_handovers";
+        self.db.query_row(count, [], |row| row.get(0)).unwrap()
+    }
+
     /// What keeps an account from starting. The check of its sign-in that its registration asked for
     /// has ended first, or its answer would come over this one.
     fn cannot_start(&mut self, account: &Value, cause: &str) {
@@ -299,7 +311,14 @@ impl Fixture {
             "home_missing" => {
                 fs::remove_dir_all(self._temp.path().join("codex-home")).unwrap();
             }
-            "client_not_installed" => fs::remove_file(self.bin.join("codex")).unwrap(),
+            "client_not_installed" => {
+                let away = self._temp.path().join("removed/codex");
+                self.machine.move_program(self.bin.join("codex"), away);
+            }
+            "off_path" => {
+                let away = self.vendors_codex();
+                self.machine.move_program(self.bin.join("codex"), away);
+            }
             "ceiling_reached" => {
                 let now = chrono::Utc::now();
                 let reading = json!({
@@ -1434,6 +1453,7 @@ fn a_handover_to_a_named_account_that_cannot_start_stops_nothing() {
         "signed_out",
         "home_missing",
         "client_not_installed",
+        "off_path",
         "ceiling_reached",
     ] {
         let mut fixture = Fixture::new();
@@ -1449,14 +1469,15 @@ fn a_handover_to_a_named_account_that_cannot_start_stops_nothing() {
         press["handover"] = json!({"confirm": true, "note": "skip"});
         let handover = fixture.write("agent.relaunch", press);
         let error = &handover["error"];
-        if cause == "client_not_installed" {
-            assert_eq!(error["code"], cause, "{handover}");
+        if ["client_not_installed", "off_path"].contains(&cause) {
+            assert_eq!(error["code"], "client_not_installed", "{handover}");
         } else {
             assert_eq!(error["code"], "account_unusable", "{handover}");
             assert_eq!(error["details"]["reason"], cause, "{handover}");
         }
         assert_eq!(error, &restart["error"], "{cause}");
         assert_eq!(error["admitted"], false, "{handover}");
+        assert_eq!(fixture.handovers(), 0, "{cause}");
 
         let role = fixture.role();
         assert_eq!(role["client"], "claude_code", "{role}");
@@ -2523,4 +2544,30 @@ fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
     assert_eq!(error.code, "interrupted");
     assert_eq!(error.details["move_id"], moving.move_id);
     assert!(error.details.get("outcome").is_none());
+}
+
+/// Event: Codex dropped off PATH, the person's replacement was refused, and they repaired PATH.
+#[test]
+fn a_refused_handover_leaves_nothing_in_the_way_of_the_next_one() {
+    let mut fixture = Fixture::new();
+    let (source, _launch, _) = outgoing_fixture(&mut fixture);
+    let codex = fixture.account("codex");
+    fixture.cannot_start(&codex, "off_path");
+    let press = json!({
+        "role_id": source["role"]["id"], "expect_generation": 1, "session": "new",
+        "client": "codex", "account_id": codex, "handover": {"confirm": true, "note": "skip"}
+    });
+    let refused = fixture.write("agent.relaunch", press);
+    let code = &refused["error"]["code"];
+    assert_eq!(code, "client_not_installed", "{refused}");
+
+    let repaired = fixture.bin.join("codex");
+    fixture
+        .machine
+        .move_program(fixture.vendors_codex(), repaired);
+    let pending = fixture.start_confirmation(&source, "codex", &codex);
+    let started = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));
+    assert_eq!(ok(&started)["role"]["client"], "codex", "{started}");
+    let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
+    assert_eq!((incoming.client, incoming.generation), ("codex", 2));
 }

@@ -20,7 +20,7 @@ use crate::{
     ipc::{error, internal},
     supervisor::{Service, timestamp},
     wire::{
-        accounts::{AccountKind, HomeLocation, ResolveArgs, ResolveResult, ResolvedBy},
+        accounts::{AccountKind, HomeLocation, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterBinding, AdapterNote, AdapterSession, AdapterSessionMode,
             AdapterState, AdapterVerification,
@@ -70,27 +70,6 @@ pub(crate) fn launch_home(
 }
 
 impl LaunchAccount {
-    /// The account of a launch, or why it cannot start: its folder, its sign-in, the client's
-    /// program and the gates. It starts nothing, so a replacement asks it before the agent stops.
-    pub(crate) fn check(
-        service: &Service,
-        args: &ResolveArgs,
-        gated: bool,
-        managed: bool,
-    ) -> Result<ResolveResult, Error<ErrorCode>> {
-        service
-            .resolve_account_gated(args, gated, managed)
-            .map_err(|failure| {
-                if failure.code == ErrorCode::AccountUnusable
-                    && failure.details.get("reason").and_then(Value::as_str)
-                        == Some("client_not_installed")
-                {
-                    return client_not_installed(args.client);
-                }
-                failure
-            })
-    }
-
     pub(crate) fn resolve(
         service: &Service,
         args: &ResolveArgs,
@@ -100,7 +79,17 @@ impl LaunchAccount {
         managed: bool,
     ) -> Result<Self, Error<ErrorCode>> {
         let client = args.client.definition();
-        let resolution = Self::check(service, args, gated, managed)?;
+        let resolution = service
+            .resolve_account_gated(args, gated, managed)
+            .map_err(|failure| {
+                if failure.code == ErrorCode::AccountUnusable
+                    && failure.details.get("reason").and_then(Value::as_str)
+                        == Some("client_not_installed")
+                {
+                    return client_not_installed(args.client);
+                }
+                failure
+            })?;
         let account = resolution.account;
         let home = launch_home(&account)?;
         let platform = &service.platform;

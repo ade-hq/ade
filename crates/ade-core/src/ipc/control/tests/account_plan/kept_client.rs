@@ -413,3 +413,57 @@ async fn an_agent_that_names_an_account_that_cannot_start_stops_nobody() {
     assert_eq!(session, &json!(agent.launch.session), "{working}");
     assert!(terminal_generation(&core, &terminal, 1).is_some());
 }
+
+/// Event: the person hands a working agent over to Codex on the account that the project's plan
+/// gives. Codex is only where its vendor's installer put it, which is not on PATH: the plan counts
+/// it as installed (accounts.md 2.7), and a start does not find it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plans_pick_that_cannot_start_stops_nobody_and_can_be_pressed_again() {
+    // On Windows a start takes the vendor's program too.
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let agent = Agent::start(&core, &mut owner, true).await;
+    let codex = &agent.mixed.codex;
+    let on_path = core.root.path().join("bin/codex");
+    let home = core.service().platform.paths.home().to_owned();
+    let vendors = home.join(".local/bin/codex");
+    core.machine.move_program(&on_path, &vendors);
+    let count = |table: &str| -> i64 {
+        let count = format!("SELECT count(*) FROM {table}");
+        core.db().query_row(&count, [], |row| row.get(0)).unwrap()
+    };
+    let picks = count("pick_history");
+
+    let press = relaunch_args(
+        &agent.started,
+        1,
+        json!({"client":"codex", "expect_account_id":codex.id,
+            "handover":{"note":"skip", "confirm":true}}),
+    );
+    let refused = owner
+        .mutation("agent.relaunch", press.clone(), Uuid::now_v7())
+        .await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "client_not_installed", "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+    agent.mixed.assert_nothing_started(&core);
+    let terminal = agent.terminal(1);
+    assert!(terminal_generation(&core, &terminal, 1).is_some());
+    let working = adapter(&core, &terminal).unwrap();
+    let session = &working["binding"]["session"]["id"];
+    assert_eq!(session, &json!(agent.launch.session), "{working}");
+    assert_eq!(count("role_handovers"), 0);
+    assert_eq!(count("pick_history"), picks);
+
+    // Codex is back on PATH, and the same press goes through.
+    core.machine.move_program(&vendors, &on_path);
+    let response = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    let handover = &ok(&response)["handover"];
+    assert_eq!(handover["phase"], "confirming", "{response}");
+    assert_eq!(handover["to"]["account_id"], codex.id, "{response}");
+}
