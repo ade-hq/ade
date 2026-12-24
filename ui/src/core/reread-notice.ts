@@ -10,7 +10,7 @@ const text = strings.control.role;
 export function rereadNotice(
   control: Common_ControlRole | undefined,
 ): string | undefined {
-  const { observed_at: at, reread } = control?.compaction ?? {};
+  const { observed_at: at, reread }: Common_ControlRole["compaction"] & {} = {};
   if (!control?.idle_compaction || !at) return undefined;
   switch (reread) {
     case "missed":

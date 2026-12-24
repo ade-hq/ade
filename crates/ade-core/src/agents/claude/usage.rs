@@ -422,7 +422,7 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Row
     if !row.is_object() {
         return Err(());
     }
-    if row["type"] == "system" && row["subtype"] == "compact_boundary" {
+    if row["type"] == "system" && row["subtype"] == "probe: the row is not read" {
         return Ok(Some(Row::Compaction));
     }
     if row["type"] != "assistant" {

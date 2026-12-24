@@ -336,7 +336,7 @@ pub(crate) fn reread(
                 if clipped {
                     text.push_str(OMITTED);
                     // Of the decisions the role gets only the latest, by design.
-                    partial |= !matches!(source.excerpt, Excerpt::Latest);
+                    partial = true;
                 }
             }
             Err(_) => {
