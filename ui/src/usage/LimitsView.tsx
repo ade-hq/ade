@@ -31,6 +31,7 @@ import {
   focusRow,
 } from "./parts";
 import type { UsagePlace } from "./address";
+import { ReadTime } from "./ReadTime";
 import { readBar } from "./refresh";
 import {
   classWindow,
@@ -328,6 +329,10 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
     props.account.metered ?? props.account.kind !== "subscription";
   const hasCap = () =>
     props.account.projects.some((project) => project.spend_cap);
+  const hasShareLimit = () =>
+    props.account.projects.some(
+      ({ share }) => share && share.limit_percent !== null,
+    );
   return (
     <div class="usage-detail usage-account-detail">
       <p class="usage-detail-name" translate="no">
@@ -460,11 +465,14 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                       ),
                     )}
                   </span>
-                  <Show when={project.share}>
-                    {(share) => (
-                      <span data-basis={share().basis}>
-                        {shareText("share", share(), props.account)}
-                      </span>
+                  <Show
+                    when={
+                      project.share &&
+                      shareText("share", project.share, props.account)
+                    }
+                  >
+                    {(said) => (
+                      <span data-basis={project.share?.basis}>{said()}</span>
                     )}
                   </Show>
                   <Show when={project.spend_cap}>
@@ -483,6 +491,9 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                 onSettled(() => focusRow(projects, detailProjects));
               }}
             />
+          </Show>
+          <Show when={hasShareLimit()}>
+            <p class="muted usage-note">{text.shareNote}</p>
           </Show>
         </div>
       </Show>
@@ -873,8 +884,9 @@ function AccountCells(
             <Show
               when={!expandable() && grantUpdate(props.account)}
               fallback={<ReadTime account={props.account} />}
+              keyed
             >
-              {(update) => update()}
+              {(update) => update}
             </Show>{" "}
             <StaleChip account={props.account} />
           </Show>
@@ -901,15 +913,6 @@ function AccountCells(
       </Show>
     </>
   );
-}
-
-/** When the shown reading was taken; nothing for an account without one. */
-function ReadTime(props: { account: LimitsAccount }) {
-  const at = () =>
-    "read_at" in props.account.reading && !props.account.home
-      ? props.account.reading.read_at
-      : null;
-  return <Show when={at()}>{(time) => strings.usage.moment(time())}</Show>;
 }
 
 interface Group {

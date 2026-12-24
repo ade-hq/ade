@@ -122,14 +122,14 @@ Each account carries `projects`: every live project with at least one relation t
 - `ceiling`: on a subscription whose `limit_ceiling_percent` is set, that percent and its gate, the same as `Account.ceiling` (accounts 3.4, 4.4; `accounts/gate.rs` `ceiling`). Omitted otherwise.
 - For a legacy project, `share` is its `limit_share_percent` and the gate returned by `account.project.get` in `shares`. With a null limit that gate has state `none` and carries the estimate when available. For a managed project, `plan_limits` matches the row of the same name in `account.project.get` for live accounts. The `share` field carries the managed primary entry's weekly share. The five-hour share and the overflow maximum are in `plan_limits`. Only subscription accounts have share estimates.
 
-A gate's percent is not always an observed use. Each `ceiling` and `share` carries `basis`, derived from its gate and the reading, first match in the table's order, so that «сейчас {M}%» appears only for an observed value:
+A gate's percent is not always an observed use. Each `ceiling` and `share` carries `basis`, derived from its gate and the reading, first match in the table's order, so that «сейчас {M}%» and «засчитано {M}%» appear only for an observed value. A share without a limit shows no text at all: nothing acts on its estimate, and where adehq recorded no use on the account in the window the estimate is the whole account's use (accounts 4.4).
 
 | `basis` | When | Text |
 | --- | --- | --- |
-| `zero_limit` | The limit is 0: the gate is `at` with a null percent (`gate.rs` returns it before looking at the reading). | «Потолок adehq 0%: роли на этом аккаунте не запускаются», «Доля проекта 0%: роли проекта на этом аккаунте не запускаются» |
-| `reached` | The gate names a `window` that is `reached`. The gates count a reached window as 100% whatever its stored percent (`gate.rs` `percent`), so the 100 is theirs, not the reading's. | «Потолок adehq {N}%: окно исчерпано», «Доля проекта {N}%: окно исчерпано, на проект пришлось {M}%» |
-| `observed` | The gate names a `window` that is not reached: its percent comes from that current window's stored percent, for a share the project's part of it (accounts 4.4). | «Потолок adehq {N}%: сейчас {M}%», «Доля проекта {N}%: сейчас {M}%», or «Доля проекта: {M}%, предел не задан» |
-| `no_current_window` | The gate has a percent and no `window`: every window of the reading has reset or ended (2.3), and the gate counts that as 0%. | «окна сброшены, новых данных нет», never «0%» |
+| `zero_limit` | The limit is 0: the gate is `at` with a null percent (`gate.rs` returns it before looking at the reading). | «Потолок adehq 0%: роли на этом аккаунте не запускаются», «Предел проекта 0%: роли проекта на этом аккаунте не запускаются» |
+| `reached` | The gate names a `window` that is `reached`. The gates count a reached window as 100% whatever its stored percent (`gate.rs` `percent`), so the 100 is theirs, not the reading's. | «Потолок adehq {N}%: окно исчерпано»; for a share the text of `observed`, since the project can be under its limit in a spent window |
+| `observed` | The gate names a `window` that is not reached: its percent comes from that current window's stored percent, for a share the project's part of it (accounts 4.4). | «Потолок adehq {N}%: сейчас {M}%», «Предел проекта {N}%: засчитано {M}%», and «Предел проекта {N}% исчерпан: засчитано {M}%» once the gate is `at` |
+| `no_current_window` | The gate has a percent and no `window`: every window of the reading has reset or ended (2.3), and the gate counts that as 0%. | «окна сброшены, новых данных нет», for a share «лимит сброшен, новых данных нет», never «0%» |
 | `unknown` | Anything else: the gate is `unknown`, or `none` without a percent. | «нет данных» |
 
 An `at` gate shows when it lifts only when its `resets_at` is not null: «до HH:MM» for a vendor's reset. `inferred_end` is true exactly when the gate is `at`, its `resets_at` is not null, and its named window has no `resets_at` but a known length (`ends_by: length`, 2.3); the gate's `resets_at` is then `read_at` plus that length (`gate.rs` `windows`), and the text says «сброс не позже HH:MM». A window with neither, Qwen's quota, gives an `at` gate with `resets_at` null and `inferred_end` false, and the text names no time.
@@ -140,7 +140,7 @@ Qwen Code's quota window (2.3) is its own case, since it has no reset, no length
 - share: the share needs a window's start (`gate.rs` `share`), so with a positive limit the gate is `unknown`, and with a null limit `none` without a percent; basis `unknown` in both, with the text «доля не считается: у квоты Qwen Code нет начала окна»;
 - without a stored quota error there is no reading, and both gates are as for any account without one: `unknown` (or `none` without a percent for a share without a limit), basis `unknown`, «нет данных».
 
-Under the windows the detail says that a vendor's limit counts everything the account spent, including use outside adehq (accounts 4.4).
+Under the windows the detail says that a vendor's limit counts everything the account spent, including use outside adehq (accounts 4.4). Under the projects, when at least one of them has a limit, one line says how the counted percent comes about: «Расход аккаунта делится между проектами по записям adehq. Если за этот срок записей нет, каждому проекту засчитан весь расход.»
 
 ### 2.6 Reading on open
 
@@ -1182,16 +1182,18 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | reading in progress | «читаю…» |
 | limits note | «Лимит считает всё, что потратил аккаунт, в том числе вне adehq.» |
 | ceiling, `observed` | «Потолок adehq {N}%: сейчас {M}%» |
-| share, `observed` | «Доля проекта {N}%: сейчас {M}%»; without a limit «Доля проекта: {M}%, предел не задан» |
-| `reached` | «Потолок adehq {N}%: окно исчерпано»; «Доля проекта {N}%: окно исчерпано, на проект пришлось {M}%» |
-| `no_current_window` | «окна сброшены, новых данных нет» |
-| `zero_limit` | «Потолок adehq 0%: роли на этом аккаунте не запускаются»; «Доля проекта 0%: роли проекта на этом аккаунте не запускаются» |
+| share, `observed` or `reached` | «Предел проекта {N}%: засчитано {M}%», with the gate `at` «Предел проекта {N}% исчерпан: засчитано {M}%»; without a limit no text |
+| shares, one line when a project has a limit | «Расход аккаунта делится между проектами по записям adehq. Если за этот срок записей нет, каждому проекту засчитан весь расход.» |
+| ceiling, `reached` | «Потолок adehq {N}%: окно исчерпано» |
+| `no_current_window` | ceiling «окна сброшены, новых данных нет»; share «лимит сброшен, новых данных нет» |
+| `zero_limit` | «Потолок adehq 0%: роли на этом аккаунте не запускаются»; «Предел проекта 0%: роли проекта на этом аккаунте не запускаются» |
 | gate `at` with a reset | «до {время}»; with `inferred_end` «сброс не позже {время}»; with `resets_at` null no time |
 | Qwen Code quota | ceiling «Потолок adehq {N}%: квота исчерпана, время сброса неизвестно»; share «доля не считается: у квоты Qwen Code нет начала окна» |
 | gate `unknown` | «нет данных» |
 | relations | `allowed` «в списке проекта», `bound` «работает сейчас», `saved` «сохранён у роли», `used` «расход за 30 д» |
 | folded accounts | «Ещё {N} аккаунтов», «Ещё {N} аккаунтов проекта», «Другие аккаунты · {N}» |
-| window classes | «5 ч», «Неделя»; `quota` «Квота», `spend_limit` «Лимит расходов», other names as the client gives them |
+| window classes | «5 ч», «Неделя»; `quota` «Квота», `spend_limit` «Лимит расходов», `month` «Месяц»; any other known length in words («30 дней»), OpenCode's names as the core writes them, else «Другое окно» |
+| windows of one length | the model or the model group in brackets; else «(общий лимит)» for the client's main limit and «(отдельный лимит)» for another, numbered when there are several. The client's inner name of a window (`seven_day`) is never shown |
 | sources | «строка состояния Claude Code», «команда /usage Claude Code», «Codex», «agy usage», «ошибка квоты Qwen Code» |
 | counted tokens | «{N} токенов» and, in the detail, «Без чтения кэша: это повторное чтение уже отправленного контекста.» |
 | sessions | «{N} сессий» in a row, «Сессий с расходом: {N}» in a detail |

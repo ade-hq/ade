@@ -5343,7 +5343,16 @@ export const ru: typeof en = {
         "Gemini Models": "Gemini",
         "Claude and GPT models": "Claude и GPT",
       } as Partial<Record<string, string>>,
-      names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
+      names: {
+        quota: "Квота",
+        spend_limit: "Лимит расходов",
+        month: "Месяц",
+        other: "Другое окно",
+      },
+      /** Beside the length, where another window is as long. */
+      mainLimit: "общий лимит",
+      separateLimit: (place: number | null) =>
+        place === null ? "отдельный лимит" : `отдельный лимит ${place}`,
       resets: (time: string) => `сброс ${moment(time)}`,
       notLater: (time: string) => `сброс не позже ${moment(time)}`,
       wasReset: (time: string) => `окно сброшено ${at(time)}, новых данных нет`,
@@ -5365,19 +5374,18 @@ export const ru: typeof en = {
       ceiling: (limit: string, state: string) =>
         `Потолок adehq ${limit}: ${state}`,
       ceilingZero: `Потолок adehq ${percentOf(0)}: роли на этом аккаунте не запускаются`,
-      share: (limit: string | null, state: string) =>
-        limit === null
-          ? `Доля проекта: ${state}`
-          : `Доля проекта ${limit}: ${state}`,
-      /** The limit alone, where nothing was observed against it. */
-      shareLimit: (limit: string, state: string) =>
-        `Доля проекта, заданный предел ${limit}: ${state}`,
-      shareZero: `Доля проекта ${percentOf(0)}: роли проекта на этом аккаунте не запускаются`,
+      share: (limit: string, state: string) =>
+        `Предел проекта ${limit}: ${state}`,
+      shareReached: (limit: string, state: string) =>
+        `Предел проекта ${limit} исчерпан: ${state}`,
+      shareReset: "лимит сброшен, новых данных нет",
+      shareZero: `Предел проекта ${percentOf(0)}: роли проекта на этом аккаунте не запускаются`,
+      /** Under the projects, where one of them has a limit. */
+      shareNote:
+        "Расход аккаунта делится между проектами по записям adehq. Если за этот срок записей нет, каждому проекту засчитан весь расход.",
       now: (value: string) => `сейчас ${value}`,
-      noLimit: (value: string) => `${value}, предел не задан`,
+      counted: (value: string) => `засчитано ${value}`,
       windowReached: "окно исчерпано",
-      windowReachedShare: (value: string) =>
-        `окно исчерпано, на проект пришлось ${value}`,
       quotaReachedCeiling: "квота исчерпана, время сброса неизвестно",
       noCurrentWindow: "окна сброшены, новых данных нет",
       unknown: "нет данных",

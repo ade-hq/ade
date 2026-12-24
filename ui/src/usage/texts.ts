@@ -88,28 +88,54 @@ export function windowView(window: LimitWindow): WindowView {
 export const windowGroup = (name: string): string | undefined =>
   limits.groups[name.split(".")[0] ?? ""];
 
-/** «5 ч», «Неделя», «Квота», else the client's own name of the window. */
+/** «30 дней», «12 часов»: a length without a word of its own. */
+function windowLength(minutes: number): string {
+  const [value, unit] =
+    minutes % 1_440 === 0
+      ? [minutes / 1_440, "day"]
+      : minutes % 60 === 0
+        ? [minutes / 60, "hour"]
+        : [minutes, "minute"];
+  return new Intl.NumberFormat(strings.locale, {
+    style: "unit",
+    unit,
+    unitDisplay: "long",
+  }).format(value);
+}
+
+/** How long a window is, in words: «5 ч», «Неделя», «30 дней»; «Квота» and
+ * the like where the client gives no length. */
+function windowPeriod(window: LimitWindow): string {
+  if (window.class !== "other") return limits.classes[window.class];
+  const { name, window_minutes: minutes } = window;
+  if (name === "quota" || name === "spend_limit" || name === "month")
+    return limits.names[name];
+  if (minutes) return windowLength(minutes);
+  // The core names OpenCode's windows in words; any other name is an id.
+  return name.startsWith("OpenCode ") ? name : limits.names.other;
+}
+
+/** The client's limit on all it runs, not one kept beside it. */
+const isMain = (name: string): boolean =>
+  /^(five_hour|seven_day|(codex\.)?(primary|secondary))$/.test(name);
+
+/** The window by its length, and by its models or its limit where another one
+ * is as long. The client's own name of it is an id and is never shown. */
 export function windowName(
   window: LimitWindow,
   among: readonly LimitWindow[] = [],
 ): string {
-  if (window.class !== "other") {
-    const name = limits.classes[window.class];
-    if (window.model) return `${name} (${window.model})`;
-    const group = windowGroup(window.name);
-    if (group) return `${name} (${group})`;
-    // Two weeks of one account, as a model's own: the client's name tells them.
-    return among.filter((other) => other.class === window.class).length > 1
-      ? `${name} (${window.name})`
-      : name;
-  }
-  if (
-    window.name === "quota" ||
-    window.name === "spend_limit" ||
-    window.name === "month"
-  )
-    return limits.names[window.name];
-  return window.name;
+  const period = windowPeriod(window);
+  const models = window.model ?? windowGroup(window.name);
+  if (models) return `${period} (${models})`;
+  const alike = among.filter((other) => windowPeriod(other) === period);
+  if (alike.length < 2) return period;
+  if (isMain(window.name)) return `${period} (${limits.mainLimit})`;
+  const separate = alike.filter(
+    ({ name, model }) => !model && !windowGroup(name) && !isMain(name),
+  );
+  const place = separate.findIndex(({ name }) => name === window.name) + 1;
+  return `${period} (${limits.separateLimit(separate.length > 1 ? place : null)})`;
 }
 
 /** The order of the core's headline: spent, then by percent, as listed. */
@@ -212,7 +238,7 @@ export function paceText(
 ): string | null {
   const { pace } = limits;
   const shown = windows.find((window) => window.name === reason.window);
-  const name = shown ? windowName(shown, windows) : reason.window;
+  const name = shown ? windowName(shown, windows) : limits.names.other;
   const used = strings.percentOf(reason.used_percent);
   const until = pace.until(reason.until);
   switch (reason.reason) {
@@ -232,13 +258,16 @@ export function paceText(
   }
 }
 
-/** The subscription's ceiling, or a project's share, with when it lifts. */
+/** The subscription's ceiling, or a project's limit of it, with when it lifts.
+ * Null without a limit: nothing acts on the number then, and where adehq has
+ * recorded no use it is the whole account's (docs/contracts/accounts.md 4.4). */
 export function shareText(
   kind: "ceiling" | "share",
   share: Common_UsageLimitShare,
   account: LimitsAccount,
-): string {
+): string | null {
   const { gate, limit_percent: limit } = share;
+  if (limit === null) return null;
   if (share.basis === "zero_limit")
     return kind === "ceiling" ? limits.ceilingZero : limits.shareZero;
   const qwenQuota =
@@ -252,14 +281,15 @@ export function shareText(
           return qwenQuota && gate.resets_at === null
             ? limits.quotaReachedCeiling
             : limits.windowReached;
-        return percent === null
-          ? limits.windowReached
-          : limits.windowReachedShare(percent);
+      // The account's window is spent, the project's part of it is what counts.
+      // falls through
       case "observed":
         if (percent === null) return limits.unknown;
-        return limit === null ? limits.noLimit(percent) : limits.now(percent);
+        return kind === "ceiling"
+          ? limits.now(percent)
+          : limits.counted(percent);
       case "no_current_window":
-        return limits.noCurrentWindow;
+        return kind === "ceiling" ? limits.noCurrentWindow : limits.shareReset;
       default:
         return kind === "share" && qwenQuota
           ? limits.qwenShare
@@ -273,12 +303,11 @@ export function shareText(
         : limits.until(gate.resets_at)
       : null;
   const said = until === null ? state() : strings.usage.list([state(), until]);
-  const of = limit === null ? null : strings.percentOf(limit);
-  return kind === "ceiling"
-    ? limits.ceiling(of ?? limits.unknown, said)
-    : of !== null && share.basis !== "observed" && share.basis !== "reached"
-      ? limits.shareLimit(of, said)
-      : limits.share(of, said);
+  const of = strings.percentOf(limit);
+  if (kind === "ceiling") return limits.ceiling(of, said);
+  return gate.state === "at"
+    ? limits.shareReached(of, said)
+    : limits.share(of, said);
 }
 
 // ------------------------------------------------------ «Расход», «Модели»
