@@ -153,7 +153,7 @@ struct Look<'a> {
     /// When this generation got the assignment.
     started: Millis,
     state_since: Millis,
-    /// The end of the last `event.wait` of this generation.
+    /// The end of the last wait of this generation that was more than one for its mail.
     last_wait_end: Option<Millis>,
     /// The last output, input, report, change of state or end of a wait.
     last: Millis,
@@ -450,8 +450,9 @@ pub(crate) fn observe(
             .and_then(|g| millis(&g.started_at).ok())
             .unwrap_or(at);
         let state_since = millis(&adapter.binding.state_since).unwrap_or(started);
-        // Only this generation's waits interrupt its quiet interval.
-        let (waiting, last_wait_end) = service.mail.waits.quiet_activity(
+        // Only this generation's waits interrupt its quiet interval, and its wait for mail does
+        // not: it stands open all the time.
+        let (work_waits, _) = service.mail.waits.quiet_activity(
             &adapter.binding.role_id,
             terminal,
             adapter.generation,
@@ -480,7 +481,7 @@ pub(crate) fn observe(
             terminal,
             adapter,
             activity: Activity {
-                waiting: activity.waiting || waiting,
+                waiting: activity.waiting || work_waits.open != 0,
                 ..*activity
             },
             project: &task.summary.project_id,
@@ -489,13 +490,13 @@ pub(crate) fn observe(
             wait,
             started,
             state_since,
-            last_wait_end,
+            last_wait_end: work_waits.last_end,
             last: activity
                 .latest
                 .unwrap_or(started)
                 .max(started)
                 .max(state_since)
-                .max(last_wait_end.unwrap_or(started)),
+                .max(work_waits.last_end.unwrap_or(started)),
             quiet_ms: service.worker_ended_quiet_ms,
             life,
             left,

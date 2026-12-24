@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod compaction;
+mod listening;
 mod raised;
 mod warnings;
 
@@ -524,6 +525,25 @@ impl Agent {
         let service = core.service();
         let terminal = self.terminal();
         service.pty.test_observe_task_turn(&service, terminal, at)
+    }
+
+    /// `ade event wait` with these conditions from this process of its tab, open once this returns.
+    async fn hears(&self, core: &Core, pid: u32, conditions: &Value) -> Client {
+        let proof = json!({"scheme": "role-capability", "proof": read_proof(&self.launch)});
+        let (mut wait, _) = core.hello(pid, Some(proof), FEATURES).await;
+        let args = |ms: u64| json!({"for": conditions, "wait_ms": ms});
+        // What lies in its mailbox, such as the notice of the task itself, ends the first one.
+        ok(&wait.req("event.wait", args(0)).await);
+        let args = args(60_000);
+        wait.send(&json!({"t": "req", "id": 100, "op": "event.wait", "args": args}))
+            .await;
+        let service = core.service();
+        let waits = &service.mail.waits;
+        until("the open wait", || {
+            !waits.calls(self.terminal(), self.generation()).is_empty()
+        })
+        .await;
+        wait
     }
 
     /// The owner stops the agent and starts it again.

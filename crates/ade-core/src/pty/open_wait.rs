@@ -1,4 +1,4 @@
-//! Whether a lead or PM in Claude Code's terminal has its wait open (docs/contracts/tasks.md 3.3):
+//! Whether a team's role in Claude Code's terminal has its wait open (docs/contracts/tasks.md 3.3):
 //! what its `Stop` is answered without one, and the mark of a role that stands without one.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -79,7 +79,7 @@ impl Manager {
         &self,
         service: &Service,
         args: &PromptContextArgs,
-    ) -> Option<&'static str> {
+    ) -> Option<String> {
         // Before any lock: a hook that waited too long for them has reported its `Stop` since.
         self.stop_request_of(service, args, now())
     }
@@ -89,7 +89,7 @@ impl Manager {
         service: &Service,
         args: &PromptContextArgs,
         received: i64,
-    ) -> Option<&'static str> {
+    ) -> Option<String> {
         let session = self.get(&args.terminal_id)?;
         let _lifecycle = session.lifecycle.lock().ok()?;
         let process = session
@@ -115,7 +115,6 @@ impl Manager {
             || !adapter.profile.current()
             || adapter.last_stop.is_some_and(|stop| stop >= received)
             || !self.keeps_wait(&store, &adapter, &row.id)
-            || store.return_stop(&row.id, row.generation).ok()?.is_some()
             || store
                 .unfinished_handover(&adapter.binding.role_id)
                 .ok()?
@@ -142,9 +141,11 @@ impl Manager {
             process.adapter_dirty.store(true, Ordering::Release);
         }
         process.last_task_report.store(now(), Ordering::Release);
-        Some(open_wait::REQUEST)
+        let unread = crate::tasks::mail::role_unread(service, &store, &adapter.binding.role_id);
+        Some(open_wait::request(unread.unwrap_or_default()))
     }
 
+    /// One that the core stops after its accepted return has nothing left to hear.
     fn keeps_wait(&self, store: &Store, adapter: &Generation, terminal: &str) -> bool {
         let managed = adapter
             .binding
@@ -159,6 +160,9 @@ impl Manager {
                     && role.terminal_id.as_deref() == Some(terminal)
                     && open_wait::keeps(&role, managed)
             })
+            && store
+                .return_stop(terminal, adapter.generation)
+                .is_ok_and(|stop| stop.is_none())
     }
 
     /// Looks whether the role stands without its wait, and says whether that has changed. The

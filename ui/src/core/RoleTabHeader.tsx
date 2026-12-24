@@ -2800,7 +2800,7 @@ export function RoleTabHeader(props: {
   );
 }
 
-/** «не слышит сообщения»: a lead or PM that stands without its open wait. */
+/** «не слышит сообщения»: a team's role that stands without its open wait. */
 export function DeafMark(props: { shown?: boolean }) {
   return (
     <Show when={props.shown}>

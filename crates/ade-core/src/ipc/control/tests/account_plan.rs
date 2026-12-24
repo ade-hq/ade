@@ -1245,7 +1245,7 @@ async fn a_reboot_successor_tells_the_same_session_to_go_on_once() {
     core.restart();
     let successor = last_launch(&core);
     assert_resume(&successor, &pair.second, &source);
-    let line = restart_line(&core);
+    let line = format!("{} {}", restart_line(&core), open_wait::addition(&core));
     assert_eq!(first_message(&successor), Some(line.as_str()));
 
     // Claude Code writes the message into the session, and the history says that it arrived.

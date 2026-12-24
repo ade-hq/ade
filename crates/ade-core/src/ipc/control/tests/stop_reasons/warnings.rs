@@ -207,7 +207,8 @@ async fn nothing_is_told_while_the_tab_waits_stands_at_a_limit_or_has_a_question
             }
             _ => {
                 let (mut wait, _) = core.capability(&worker.launch).await;
-                let args = |ms: u64| json!({"for": [{"kind": "mail"}], "wait_ms": ms});
+                let on_the_task = json!([{"kind": "task", "task_id": work.task}]);
+                let args = |ms: u64| json!({"for": on_the_task, "wait_ms": ms});
                 // The notice of the task itself lies there and ends the first wait.
                 let first = wait.req("event.wait", args(1_000)).await;
                 let brought = ok(&first)["messages"].as_array().unwrap();
@@ -254,6 +255,60 @@ async fn nothing_is_told_while_the_tab_waits_stands_at_a_limit_or_has_a_question
         let told = work.warnings(&core);
         let kinds: Vec<_> = told.iter().map(|warning| &warning["kind"]).collect();
         assert_eq!(kinds, held, "{key}");
+    }
+}
+
+/// A role keeps this one open whether it works or not, so nobody would ever hear of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_for_mail_alone_holds_no_warning_back() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let mut lead = team.lead(&core).await;
+    let (worker, work) = at_work(&core, &mut team, &mut lead, "worker").await;
+    let (mut client, _) = core.capability(&worker.launch).await;
+    let mail = json!([{"kind": "mail"}]);
+    let _wait = worker.hears(&core, worker.launch.pid, &mail).await;
+    for _ in 0..REFUSED_IN_A_ROW {
+        worker.is_refused(&mut client).await;
+    }
+    worker.looks(&core, now());
+    worker.repeats(&core, "plan.md", REPEATED).await;
+    worker.looks(&core, now());
+    worker.looks(&core, now() + 60 * MINUTE);
+    let told = work.warnings(&core);
+    let kinds: Vec<_> = told.iter().map(|warning| &warning["kind"]).collect();
+    assert_eq!(kinds, ["refusals", "repeating", "silent"]);
+}
+
+/// `ade event wait` asks again every minute, also beside an agent that hangs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_for_mail_that_is_renewed_is_no_sign_of_life_and_every_other_request_is() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let mut lead = team.lead(&core).await;
+    let (worker, work) = at_work(&core, &mut team, &mut lead, "worker").await;
+    let last = worker.works(&core);
+    let (mut client, _) = core.capability(&worker.launch).await;
+    for _ in 0..2 {
+        passed(now()).await;
+        let mail = json!({"for": [{"kind": "mail"}], "wait_ms": 0});
+        ok(&client.req("event.wait", mail).await);
+    }
+    worker.looks(&core, last + SILENT);
+    assert_eq!(work.warnings(&core), [silent(last)]);
+
+    let tab = (worker.terminal(), worker.generation());
+    let on_the_task = json!([{"kind": "task", "task_id": work.task}]);
+    let mut before = Some(last);
+    for (op, args) in [
+        ("mail.inbox", json!({})),
+        ("event.wait", json!({"for": on_the_task, "wait_ms": 0})),
+    ] {
+        passed(now()).await;
+        ok(&client.req(op, args).await);
+        let sign = core.service().warnings.seen(tab).0;
+        assert!(sign > before, "{op}");
+        before = sign;
     }
 }
 

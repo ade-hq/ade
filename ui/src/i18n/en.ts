@@ -1658,7 +1658,7 @@ export const en = {
       stopNow: "Stop now",
       returnStopPending: "Stop pending",
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
-      /** A lead or PM without an open wait (docs/contracts/tasks.md 9.2). */
+      /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */
       deaf: "does not hear messages",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,

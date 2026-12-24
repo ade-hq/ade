@@ -436,15 +436,14 @@ impl Service {
                     let text = binding
                         .admits_generation(&args.terminal_id, args.generation)
                         .then(|| self.pty.stop_request(self, args))
-                        .flatten()
-                        .map(str::to_owned);
+                        .flatten();
                     Ok(object(crate::wire::agents::StopContextResult { text }))
                 }
                 Ok(Request::CoreStatus(_)) => Err(refusal),
                 decoded => {
                     if let (Ok(_), Some((terminal, generation))) = (decoded, &binding.generation) {
                         let reason = Err(refusal_reason(&refusal));
-                        self.note_request((terminal, *generation), &call.trace, reason);
+                        self.note_request((terminal, *generation), &call, reason);
                     }
                     self.trace_control_refusal(principal, &call.trace.op, Err(refusal))
                 }
@@ -541,7 +540,7 @@ impl Service {
         } = &caller
         {
             let answer = executed.as_ref().map(|_| ()).map_err(refusal_reason);
-            self.note_request((terminal_id, *generation), &call.trace, answer);
+            self.note_request((terminal_id, *generation), &call, answer);
         }
         let result = match executed {
             Ok(Execution::Input(completion)) => {
@@ -1539,9 +1538,15 @@ impl Service {
     }
 
     /// A role asked ADE for something (tasks.md 2.4, the warnings).
-    fn note_request(&self, tab: (&str, u64), trace: &CallTrace, answer: Result<(), Option<&str>>) {
-        let order = trace.op_id.is_some();
-        self.warnings.request(tab, &trace.op, order, answer, now());
+    fn note_request(&self, tab: (&str, u64), call: &Call, answer: Result<(), Option<&str>>) {
+        let (op, order) = (&call.trace.op, call.trace.op_id.is_some());
+        if matches!(&call.decoded, Ok(Request::EventWait(wait))
+            if crate::tasks::wait::listens(&wait.args))
+        {
+            self.warnings.answered(tab, op, order, answer, now());
+        } else {
+            self.warnings.request(tab, op, order, answer, now());
+        }
     }
 
     fn trace_control_refusal<T>(

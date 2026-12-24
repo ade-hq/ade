@@ -1154,7 +1154,8 @@ fn a_generation_with_an_open_wait_has_not_ended_and_its_quiet_time_starts_after_
                 .unwrap()
                 .worker_ended
         };
-        let open = begin(&core, &worker, json!([{"kind":"mail"}]), 60_000).unwrap();
+        let on_the_task = json!([{"kind":"task","task_id":task}]);
+        let open = begin(&core, &worker, on_the_task, 60_000).unwrap();
         assert!(ended(clock + 300_000).is_none(), "it waits on purpose");
         tokio::time::sleep(Duration::from_millis(200)).await;
         drop(open);
@@ -1451,8 +1452,8 @@ fn successor_waits_set_the_quiet_boundary_even_with_a_predecessor_wait_open() {
         let quiet = core.service.worker_ended_quiet_ms;
         let started = case.started;
         assert!(case.observe(&core, started, started + quiet).is_none());
-        let (mut current_event, _) =
-            begin(&core, &case.worker, json!([{"kind":"mail"}]), 60_000).unwrap();
+        let on_the_task = json!([{"kind":"task","task_id":case.task}]);
+        let (mut current_event, _) = begin(&core, &case.worker, on_the_task, 60_000).unwrap();
         drop(current_terminal);
         assert!(case.observe(&core, started, started + quiet).is_none());
         let last_drop = started + quiet + 1;
@@ -1496,6 +1497,35 @@ fn successor_waits_set_the_quiet_boundary_even_with_a_predecessor_wait_open() {
             .collect();
         assert_eq!(notices, [(&notice_id, TaskNoticeEvent::WorkerWarning)]);
         drop(foreign_terminal);
+    });
+}
+
+/// A role keeps that one open whether it works or not, and `ade` renews it every minute.
+#[test]
+fn a_wait_for_mail_alone_neither_holds_a_silence_back_nor_starts_it_over() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let mut case = WorkerRelaunch::with_open_wait(&core);
+        let started = case.started;
+        let due = started + crate::tasks::warnings::SILENT;
+        let mail = || json!([{"kind":"mail"}]);
+        let (mut renewed, _) = begin(&core, &case.worker, mail(), 60_000).unwrap();
+        renewed.leave(|| due - 1);
+        let _open = begin(&core, &case.worker, mail(), 60_000).unwrap();
+        assert!(case.observe(&core, started, due - 1).is_none());
+        assert_eq!(case.warned(&core), None);
+        assert!(case.observe(&core, started, due).is_none());
+        let warning = case.warned(&core).expect("the wait is no sign of work");
+        assert_eq!(warning.since, crate::supervisor::timestamp(started));
+        case.assert_one_warning(&core);
+
+        // Only the predecessor's wait for a delivery kept the role from being reaped.
+        let waits = &core.service.mail.waits;
+        assert!(waits.open_for_role(role_id(&case.worker)));
+        case.predecessor.leave(|| due);
+        assert!(!waits.open_for_role(role_id(&case.worker)));
     });
 }
 

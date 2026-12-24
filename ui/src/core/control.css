@@ -603,7 +603,7 @@
 }
 
 /* ADE-413: a role whose work ADE cannot see, beside its name in a roster.
-   ADE-530: a lead or PM that does not hear its messages, also in its header. */
+   ADE-530: a role that does not hear its messages, also in its header. */
 :is(.hook-status-chip, .deaf-mark) {
   padding: 0.125rem 0.5rem;
   border-radius: 0.625rem;

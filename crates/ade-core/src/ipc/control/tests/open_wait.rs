@@ -1,4 +1,4 @@
-//! The open wait of a lead or PM in Claude Code's terminal (docs/contracts/tasks.md 3.3): what its
+//! The open wait of a team's role in Claude Code's terminal (docs/contracts/tasks.md 3.3): what its
 //! `Stop` is answered without one, and the mark of a role that stands without one.
 use super::*;
 use crate::{
@@ -13,6 +13,9 @@ use crate::{
         tasks::{TaskActor, TaskMailKind, TaskMailbox},
     },
 };
+
+const ONE_LETTER: &str = "You have 1 unread message. Read it: ade mail inbox. Confirm it: ade mail ack <id>. Then start your wait in the background: ade event wait";
+const TWO_LETTERS: &str = "You have 2 unread messages. Read them: ade mail inbox. Confirm each: ade mail ack <id>. Then start your wait in the background: ade event wait";
 
 const TURN_ENDED: &str = "notifications.turn_ended";
 /// What Claude Code begins a turn with when a background command of the agent has ended.
@@ -304,7 +307,7 @@ async fn a_wait_that_takes_the_mail_is_seen_in_the_list_or_in_the_clients_work()
     let _side = lead.waits(&core, side).await;
     let work = named("ade event wait --no-mail --ci abc123");
     let text = lead.reports(&core, "Stop", work).await;
-    assert_eq!(text.as_deref(), Some(REQUEST));
+    assert_eq!(text.as_deref(), Some(ONE_LETTER));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -365,18 +368,59 @@ async fn a_request_that_the_core_comes_to_too_late_leaves_the_turn_ended() {
     let later = service
         .pty
         .stop_request_of(&service, &lead.args(), now() + 1);
-    assert_eq!(later, Some(REQUEST));
+    assert_eq!(later.as_deref(), Some(REQUEST));
 }
 
+/// Event: a worker has ended its turn with a question, and the answer lies in its mailbox.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_worker_a_dialogue_and_another_client_are_neither_asked_nor_deaf() {
+async fn a_worker_a_reviewer_and_a_duty_are_asked_too_and_told_of_their_unread_mail() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (mut owner, team) = team(&core).await;
+    for key in ["worker", "reviewer", "duty"] {
+        let mut agent = Agent::start(&core, &mut owner, &team, key).await;
+        for (letters, words) in [REQUEST, ONE_LETTER, TWO_LETTERS].into_iter().enumerate() {
+            if letters > 0 {
+                agent.mail(&core, &team.project);
+            }
+            // Each turn begins at a time of its own.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            agent.begins(&core, "Fix the build").await;
+            let text = agent.stops(&core).await;
+            assert_eq!(text.as_deref(), Some(words), "{key}");
+            assert_eq!(agent.state(&core), AdapterState::Running);
+            assert_eq!(agent.stops(&core).await, None, "{key}: once in a turn");
+            assert_eq!(agent.state(&core), AdapterState::WaitingInput);
+        }
+        assert_eq!(agent.deaf(&core, &mut owner).await, true, "{key}");
+    }
+}
+
+/// The core stops it after its return, so it has nothing left to hear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_with_a_pending_return_stop_is_neither_asked_nor_deaf() {
     let core = Core::start(FakeContainment::Cgroup);
     let (mut owner, team) = team(&core).await;
     let mut worker = Agent::start(&core, &mut owner, &team, "worker").await;
-    worker.begins(&core, "Fix the build").await;
+    assert_eq!(worker.deaf(&core, &mut owner).await, true);
+    let stop = "INSERT INTO task_return_stops (terminal_id, generation, owner_input, observation)
+                VALUES (?1, 1, 0, 0)";
+    core.db().execute(stop, [&worker.terminal]).unwrap();
+    assert_eq!(worker.deaf(&core, &mut owner).await, Value::Null);
+    worker.begins(&core, "Hand it in").await;
     assert_eq!(worker.stops(&core).await, None);
     assert_eq!(worker.state(&core), AdapterState::WaitingInput);
     assert_eq!(worker.deaf(&core, &mut owner).await, Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_set_agent_a_dialogue_and_another_client_are_neither_asked_nor_deaf() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (mut owner, team) = team(&core).await;
+    let mut single = Agent::start(&core, &mut owner, &team, "agent").await;
+    single.begins(&core, "Fix the build").await;
+    assert_eq!(single.stops(&core).await, None);
+    assert_eq!(single.state(&core), AdapterState::WaitingInput);
+    assert_eq!(single.deaf(&core, &mut owner).await, Value::Null);
 
     let mut lead = Agent::start(&core, &mut owner, &team, "lead").await;
     lead.begins(&core, "Fix the build").await;

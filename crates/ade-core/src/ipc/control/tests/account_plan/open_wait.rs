@@ -1,9 +1,9 @@
-//! What a lead or PM in Claude Code's terminal is told about its open wait at a launch
+//! What a team's role in Claude Code's terminal is told about its open wait at a launch
 //! (docs/contracts/tasks.md 2.3, handover.md 2.2, recovery.md, going on with the work).
 use super::*;
 use crate::{agents::continuation, notifications::Language, wire::agents::RecoveryCause};
 
-const LINES: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought.\nStart it again before you end your turn.";
+const LINES: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought and confirm each letter with \"ade mail ack <id>\" or a reply.\nStart it again before you end your turn.";
 const RUSSIAN: &str = "В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.";
 const ENGLISH: &str = "In any case keep one wait open: run ade event wait in the background, exactly this command. When it ends, read what it brought, and start it again before you end your turn.";
 
@@ -25,7 +25,7 @@ async fn start_role(
     (ok(&response).clone(), last_launch(core))
 }
 
-fn addition(core: &Core) -> &'static str {
+pub(super) fn addition(core: &Core) -> &'static str {
     match Language::chosen(&core.service()) {
         Language::Russian => RUSSIAN,
         Language::English => ENGLISH,
@@ -33,7 +33,7 @@ fn addition(core: &Core) -> &'static str {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_a_lead_or_pm_in_claudes_terminal_gets_the_lines_with_its_first_message() {
+async fn only_a_role_of_a_team_in_claudes_terminal_gets_the_lines_with_its_first_message() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let codex = fake_codex(&core);
     let mut owner = core.owner().await;
@@ -41,8 +41,10 @@ async fn only_a_lead_or_pm_in_claudes_terminal_gets_the_lines_with_its_first_mes
     for (set, told) in [
         ("pm", true),
         ("lead", true),
-        ("worker", false),
-        ("reviewer", false),
+        ("worker", true),
+        ("reviewer", true),
+        ("duty", true),
+        ("agent", false),
     ] {
         let prompt = "Read your rules.\n";
         let (_, launch) = start_role(&core, &mut owner, &pair, set, Some(prompt)).await;
@@ -285,7 +287,7 @@ async fn a_lead_with_recovery_off_gets_no_line_after_a_restart_and_is_deaf() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_ended_turn_without_a_wait_or_of_a_worker_gets_no_line_after_a_restart() {
+async fn an_ended_turn_without_a_wait_gets_no_line_after_a_restart_and_a_workers_wait_gets_it() {
     for (set, command) in [("lead", None), ("worker", Some(WAIT))] {
         let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let mut owner = core.owner().await;
@@ -296,8 +298,10 @@ async fn an_ended_turn_without_a_wait_or_of_a_worker_gets_no_line_after_a_restar
         reboot_policy(&mut owner, &started).await;
         turn(&mut peer, &terminal, &launch, command).await;
         ended(&core, &terminal, 1).await;
+        let line = format!("{} {}", restart_line(&core), addition(&core));
+        let expected = command.map(|_| line);
         let (_, message) = brought_back(&mut core, peer).await;
-        assert_eq!(message, None, "{set}");
+        assert_eq!(message, expected, "{set}");
     }
 }
 

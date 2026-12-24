@@ -57,14 +57,15 @@ struct State {
     main: HashMap<String, Main>,
     /// By mailbox: the waits beside it.
     side: HashMap<String, usize>,
-    /// By role id, including predecessor waits that have yet to finish.
+    /// By role id: the waits that are work of the agent, including predecessor waits that have yet
+    /// to finish.
     open: HashMap<String, usize>,
     /// By role id, with at most one generation's quiet clock per role.
     quiet: HashMap<String, GenerationWaits>,
     /// Waits whose answer was not sent yet, by ticket.
     owed: HashMap<u64, Answer>,
-    /// The open `event.wait` calls of the roles' tabs, with the connection of each.
-    calls: Vec<(GenerationKey, ConnectionId)>,
+    /// The open `event.wait` calls of the roles' tabs.
+    calls: Vec<OpenCall>,
 }
 
 struct Main {
@@ -82,17 +83,40 @@ struct GenerationKey {
     generation: u64,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct OpenCall {
+    key: GenerationKey,
+    connection: ConnectionId,
+    listens: bool,
+}
+
 struct GenerationWaits {
     key: GenerationKey,
-    open: usize,
+    work: WorkWaits,
+    /// The end of the last wait of any kind.
     last_end: Option<Millis>,
+}
+
+/// The waits of a generation that are work of the agent: all but those for its mail alone.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WorkWaits {
+    pub(crate) open: usize,
+    pub(crate) last_end: Option<Millis>,
+}
+
+/// Whether a wait is for the caller's mail alone. A role keeps such a wait open at all times
+/// (tasks.md 3.3), so it says nothing about the agent: neither that it works nor that it lives.
+pub(crate) fn listens(args: &EventWaitArgs) -> bool {
+    args.r#for
+        .iter()
+        .all(|target| matches!(target, TaskWaitFor::Mail))
 }
 
 impl GenerationWaits {
     fn new(key: &GenerationKey) -> Self {
         Self {
             key: key.clone(),
-            open: 0,
+            work: WorkWaits::default(),
             last_end: None,
         }
     }
@@ -101,10 +125,12 @@ impl GenerationWaits {
 struct TrackedRole {
     id: String,
     generation: Option<GenerationKey>,
+    /// It waits for its mail alone.
+    listens: bool,
 }
 
 impl TrackedRole {
-    fn of(store: &Store, caller: &Caller) -> Result<Option<Self>, TaskFault> {
+    fn of(store: &Store, caller: &Caller, listens: bool) -> Result<Option<Self>, TaskFault> {
         let Caller::Role {
             role_id,
             terminal_id,
@@ -126,6 +152,7 @@ impl TrackedRole {
                 terminal,
                 generation,
             }),
+            listens,
         }))
     }
 }
@@ -168,30 +195,49 @@ impl Registry {
         })
     }
 
-    /// Reaping protects the whole role while any of its waits is open.
+    /// Reaping protects the whole role while any of its waits is open that is work of the agent.
     pub(crate) fn open_for_role(&self, role: &str) -> bool {
         self.state().open.contains_key(role)
     }
 
     /// The connections on which this tab has an open `event.wait`.
     pub(crate) fn calls(&self, terminal: &str, generation: u64) -> Vec<ConnectionId> {
-        let state = self.state();
-        let own = |key: &GenerationKey| key.terminal == terminal && key.generation == generation;
-        let calls = state.calls.iter().filter(|(key, _)| own(key));
-        calls.map(|(_, connection)| *connection).collect()
+        self.calls_of(terminal, generation, |_| true)
     }
 
+    /// Those of them that are for the role's mail alone.
+    pub(crate) fn listening_calls(&self, terminal: &str, generation: u64) -> Vec<ConnectionId> {
+        self.calls_of(terminal, generation, |call| call.listens)
+    }
+
+    fn calls_of(
+        &self,
+        terminal: &str,
+        generation: u64,
+        which: impl Fn(&OpenCall) -> bool,
+    ) -> Vec<ConnectionId> {
+        let state = self.state();
+        let own = |key: &GenerationKey| key.terminal == terminal && key.generation == generation;
+        let calls = state.calls.iter();
+        calls
+            .filter(|call| own(&call.key) && which(call))
+            .map(|call| call.connection)
+            .collect()
+    }
+
+    /// The waits of this generation that are work, and the end of its last wait of any kind.
     pub(crate) fn quiet_activity(
         &self,
         role: &str,
         terminal: &str,
         generation: u64,
-    ) -> (bool, Option<Millis>) {
+    ) -> (WorkWaits, Option<Millis>) {
         self.state()
             .quiet
             .get(role)
             .filter(|waits| waits.key.terminal == terminal && waits.key.generation == generation)
-            .map_or((false, None), |waits| (waits.open != 0, waits.last_end))
+            .map(|waits| (waits.work, waits.last_end))
+            .unwrap_or_default()
     }
 
     /// An ordered stop answers every waiting call at once, from here: it
@@ -323,7 +369,9 @@ impl Registry {
 
 impl State {
     fn start_role_wait(&mut self, role: &TrackedRole) {
-        *self.open.entry(role.id.clone()).or_default() += 1;
+        if !role.listens {
+            *self.open.entry(role.id.clone()).or_default() += 1;
+        }
         if let Some(key) = &role.generation {
             let waits = self
                 .quiet
@@ -332,12 +380,14 @@ impl State {
             if waits.key != *key {
                 *waits = GenerationWaits::new(key);
             }
-            waits.open += 1;
+            waits.work.open += usize::from(!role.listens);
         }
     }
 
     fn end_role_wait(&mut self, role: &TrackedRole, clock: impl FnOnce() -> Millis) {
-        if let Some(open) = self.open.get_mut(&role.id) {
+        if !role.listens
+            && let Some(open) = self.open.get_mut(&role.id)
+        {
             *open -= 1;
             if *open == 0 {
                 self.open.remove(&role.id);
@@ -346,13 +396,16 @@ impl State {
         if let Some(waits) = self.quiet.get_mut(&role.id)
             && role.generation.as_ref() == Some(&waits.key)
         {
-            waits.open -= 1;
             waits.last_end = Some(clock());
+            if !role.listens {
+                waits.work.open -= 1;
+                waits.work.last_end = waits.last_end;
+            }
         }
     }
 }
 
-/// Terminal and approval waits share the role's open-wait count with event waits.
+/// Terminal and approval waits are work of the agent, and share the role's count with event waits.
 pub(crate) struct RoleWait {
     service: Arc<Service>,
     role: TrackedRole,
@@ -365,7 +418,7 @@ impl RoleWait {
         store: &Store,
         caller: &Caller,
     ) -> Result<Option<Self>, TaskFault> {
-        let Some(role) = TrackedRole::of(store, caller)? else {
+        let Some(role) = TrackedRole::of(store, caller, false)? else {
             return Ok(None);
         };
         service.mail.waits.state().start_role_wait(&role);
@@ -389,13 +442,17 @@ impl Drop for RoleWait {
 /// An `event.wait` of a role's tab, kept while it is open.
 struct Call<'a> {
     waits: &'a Registry,
-    call: (GenerationKey, ConnectionId),
+    call: OpenCall,
 }
 
 impl<'a> Call<'a> {
     fn open(waits: &'a Registry, place: Option<&Place>, connection: ConnectionId) -> Option<Self> {
-        let key = place?.role.as_ref()?.generation.clone()?;
-        let call = (key, connection);
+        let role = place?.role.as_ref()?;
+        let call = OpenCall {
+            key: role.generation.clone()?,
+            connection,
+            listens: role.listens,
+        };
         waits.state().calls.push(call.clone());
         Some(Self { waits, call })
     }
@@ -509,7 +566,7 @@ pub(crate) fn prepare(
         conditions.push((index as u64, condition));
     }
     let slot = service.pty.wait_slot()?;
-    let role = TrackedRole::of(&store, caller)?;
+    let role = TrackedRole::of(&store, caller, listens(args))?;
     let place = service.mail.waits.register(
         reader
             .as_ref()

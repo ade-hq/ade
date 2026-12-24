@@ -1652,7 +1652,7 @@ export const ru: typeof en = {
       returnStopPending: "Ожидает остановки",
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
-      /** A lead or PM without an open wait (docs/contracts/tasks.md 9.2). */
+      /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */
       deaf: "не слышит сообщения",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа ${appName} напомнит ей слушать.`,
