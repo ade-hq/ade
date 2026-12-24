@@ -199,7 +199,8 @@ wire_enum!(MoveSignal {
     CodexUsageLimitLine,
     QwenQuotaExhausted,
     AccountHeld,
-    ModelOverloaded
+    ModelOverloaded,
+    Slowed
 });
 wire_enum!(MoveTrigger {
     Manual,
@@ -588,10 +589,24 @@ pub struct AccountMoveSkip {
     pub account_id: Uuid7,
     pub reason: MoveSkipReason,
     /// The end of the hold, for `account_held`. Absent once that hold is over. For `slowed`, when
-    /// a start is possible there again, if that is known. For `model_overloaded`, when the core
-    /// tries the move again; absent once it has.
+    /// the account stops keeping its reserve and the core tries the move again; absent once it has,
+    /// while no reset is known, and where the project would not move the agent there. For
+    /// `model_overloaded`, when the core tries the move again; absent once it has. For
+    /// `reading_unknown`, the same where the reserve of that account has ended and only its
+    /// reading is still to come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
+}
+
+impl AccountMoveSkip {
+    /// The account keeps its reserve, or has only no reading since that ended (accounts.md 5.3).
+    /// With `until` the core tries the move again then.
+    pub(crate) const fn keeps_reserve(&self) -> bool {
+        matches!(
+            self.reason,
+            MoveSkipReason::Slowed | MoveSkipReason::ReadingUnknown
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

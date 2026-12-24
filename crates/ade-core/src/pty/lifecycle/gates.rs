@@ -305,6 +305,9 @@ impl Manager {
         let Some(store) = service.store_handle() else {
             return;
         };
+        if let GateScope::Project(project) = &scope {
+            super::managed_plan::follow_plan(service, &store, project);
+        }
         let (scope, origin) = match scope {
             GateScope::Turn(terminal, generation, binding) => {
                 let origin = TurnOrigin {
@@ -598,9 +601,7 @@ impl Manager {
                         store,
                         &session.id,
                         target.generation,
-                        super::moves::ManagedBoundary::Gate {
-                            excluded: Default::default(),
-                        },
+                        super::moves::ManagedBoundary::Gate(Default::default()),
                     ) {
                         Ok(true) => return Ok(()),
                         Ok(false) => service.trace("account.managed_successor_unavailable"),

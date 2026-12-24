@@ -1040,7 +1040,10 @@ impl Manager {
             let unread = crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
             terminal.unread_mail = unread > 0;
             terminal.unread_mail_count = (unread > 0).then_some(unread);
-            terminal.account_move_blocked = store.active_move_block(&terminal.id)?;
+            terminal.account_move_blocked = store
+                .active_move_block(&terminal.id)?
+                .map(|block| store.shown_move_block(block))
+                .transpose()?;
             terminal.waits = crate::agents::waits::read(
                 store,
                 &crate::agents::waits::Tab {

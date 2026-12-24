@@ -643,7 +643,7 @@ fn tell(
 /// No account can take the agent (waiting.md 1). It is told as the block is written: the core stops
 /// an agent at its limit right after that, and a stopped one is not looked at. The block that a hold
 /// then leaves on the stopped agent is still the same stop. An agent that the plan stopped first has
-/// no block where no account is on hold.
+/// no block where it waits for no account.
 pub(crate) fn no_account(
     service: &Service,
     store: &mut Store,

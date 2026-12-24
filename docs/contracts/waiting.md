@@ -32,7 +32,7 @@ A stopped agent waits behind a hold when its move at a limit or its recovery fou
 
 The block follows the holds in force. Once a second the core compares the standing blocks with them: a skipped account whose hold was lifted or has run out loses its `until`, one with a new or a longer hold gets the new end, and the tab is published with `terminal.updated`. An `account_held` skip without `until` therefore means that this account is free again. As soon as one is, the screens say that the hold has ended and the agent can be started, and no window compares clocks.
 
-A block can also name an account with the reason `slowed`: it has some of its limit left, and adehq keeps that part near the limit (pick.md, "The pace of an account"). `until` is then when a start is possible there again, absent when no reset is known. The reason only explains an account in a block: a stopped agent still gets its block from a hold, as above. Setting `full` pace does not change the block, because a move chooses as if every account were slowed.
+A block can also name an account with the reason `slowed`: it has some of its limit left, and adehq keeps that part near the limit (pick.md, "The pace of an account"). `until` is then when a start is possible there again, absent when no reset is known. Where the project moves its agents, adehq tries the move again by itself then, and for a stopped agent such a skip with a known time alone also makes a block (accounts.md 5.3). A failed try writes the next time into the same block, as for an overload below; while the account has no new reading, its reason is `reading_unknown` with that time. While automatic moves are off, or the plan no longer has the account, the block shows no time. Without a known time the reason only explains an account in a block. Setting `full` pace does not change the block, because a move chooses as if every account were slowed.
 
 A block can name an account with the reason `model_overloaded`. Only the overload of its model keeps the agent from it, and `until` is when adehq tries the move again by itself (pick.md, "An overloaded model"). For a stopped agent such a skip alone also makes a block, because otherwise nothing would show why it stands and when the next try comes. The wait is `move_blocked` as before: until then the person can name another account or model. A failed try writes the new `until` into the same block, so its `id` stays and the person is told once. A successful one ends the wait.
 
@@ -98,7 +98,7 @@ Contract of ADE-492. When the waiting role holds an open `work` or `review` assi
 | `question` | `needs_answer` | 60 s after it began |
 | `permission`, `hooks_question` | `needs_approval` | 60 s after it began |
 | `limit_reset`, `resumed_idle`, `start_unconfirmed` | the same names | when it begins |
-| `move_blocked` | `no_account`, with the end of the hold or of the overload when it is one, and whether adehq tries again by itself (tasks.md 2.4) | when it begins |
+| `move_blocked` | `no_account`, with the end of the hold, the overload or the kept reserve when it is one, and whether adehq tries again by itself (tasks.md 2.4) | when it begins |
 | `limit` | none of its own: the lead heard `at_limit` when the limit came. A short rate limit without a reached window is `turn_failed` | |
 
 The person's row and notice stay as they are, at once and for every role: in a raw terminal and in a dialogue only the person can answer. The lead can do other things about it, such as sending the answer as a message, taking the task back or starting the role afresh.

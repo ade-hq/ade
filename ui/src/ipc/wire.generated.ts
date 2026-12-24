@@ -6845,7 +6845,8 @@ export type Common_AccountMoveEvidence = {
     | "codex_usage_limit_line"
     | "qwen_quota_exhausted"
     | "account_held"
-    | "model_overloaded";
+    | "model_overloaded"
+    | "slowed";
   detail: string;
   reading: Common_AccountLimitReading | null;
 };

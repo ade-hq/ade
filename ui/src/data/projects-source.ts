@@ -9,6 +9,7 @@ import {
   blockedByOverload,
   holdEnded,
   overloadEnded,
+  stoppedByPlan,
 } from "../core/moves";
 import type { StoreStartup } from "../core/store-diagnostics";
 import type { CoreClient } from "../ipc/client";
@@ -64,7 +65,11 @@ export interface ProjectAgent {
   firstMessage?: true;
   /** What it waits for the owner with (docs/contracts/waiting.md). */
   waits?:
-    Common_Waits["reason"] | "account_held" | "model_overloaded" | "hold_ended";
+    | Common_Waits["reason"]
+    | "account_held"
+    | "model_overloaded"
+    | "plan_stop"
+    | "hold_ended";
 }
 
 /**
@@ -152,7 +157,8 @@ export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
   if (reason !== "move_blocked") return reason;
   if (holdEnded(terminal) || overloadEnded(terminal)) return "hold_ended";
   if (blockedByOverload(terminal)) return "model_overloaded";
-  return blockedByHold(terminal) ? "account_held" : reason;
+  if (blockedByHold(terminal)) return "account_held";
+  return stoppedByPlan(terminal) ? "plan_stop" : reason;
 }
 
 /** What the project's card says: a role that waits comes before the leading one. */

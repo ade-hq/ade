@@ -96,10 +96,14 @@ const {
   ago,
   when,
   counted,
+  capitalized,
 } = createFormatters(locale, "just now");
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
+
+/** Behind the reason of a blocked move, or alone where that stands above. */
+const noMoveTarget = "No eligible account for an automatic move.";
 
 /** When a start is worth another try, where that is known. */
 const again = (until?: string) => (until ? ` Try again ${at(until)}.` : "");
@@ -1609,8 +1613,16 @@ export const en = {
       confirmYes: (action: string) => `Yes, ${action.toLocaleLowerCase("en")}`,
       secondRole: "Add an agent",
       moveAction: "Move to another account",
-      moveBlocked: (role: string) =>
-        `${role}: limit reached. No eligible account for an automatic move.`,
+      /** `stop`: the board's reason, where it was no limit; so in the next ones. */
+      moveBlocked: (role: string, stop = "limit reached") =>
+        `${role}: ${stop}. ${noMoveTarget}`,
+      moveNowhere: noMoveTarget,
+      moveTriesAgain: (role: string, until: string, stop = "limit reached") =>
+        `${role}: ${stop}, ${appName} will try again after ${moment(until)}`,
+      /** A reason of the board as a sentence of its own; the limit without one. */
+      sentence: (stop = "limit reached") => `${capitalized(stop)}.`,
+      moveKeepsReserve: (account: string, until: string) =>
+        `Account “${account}” is keeping its reserve; ${appName} will try to move the agent there after ${moment(until)}.`,
       moveHeld: (role: string, until: string) =>
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -4177,6 +4189,7 @@ export const en = {
         move_blocked: "limit reached",
         account_held: "account on hold",
         model_overloaded: "model overloaded",
+        plan_stop: "stopped by the plan",
         hold_ended: "start again",
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",

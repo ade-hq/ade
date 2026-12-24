@@ -2,7 +2,11 @@ import { For, Show, createEffect, createSignal } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { holdsHref } from "../core/holds";
-import { blockedByHold, blockedByOverload } from "../core/moves";
+import {
+  blockedByHold,
+  blockedByOverload,
+  blockedByReserve,
+} from "../core/moves";
 import { ErrorMessage } from "../core/parts";
 import type { AccountActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
@@ -460,6 +464,7 @@ export function useRoleAccountPlan(input: {
         tab?.account_move_blocked?.block_id,
         tab && blockedByHold(tab),
         tab && blockedByOverload(tab),
+        tab && blockedByReserve(tab),
         tab?.accounts?.[0]?.account_id,
       ] as const;
     },

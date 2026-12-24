@@ -96,10 +96,14 @@ const {
   ago,
   when,
   counted,
+  capitalized,
 } = createFormatters(locale, "только что");
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+
+/** Behind the reason of a blocked move, or alone where that stands above. */
+const noMoveTarget = "Нет подходящего аккаунта для автоматического переноса.";
 
 /** When a start is worth another try, where that is known. */
 const again = (until?: string) =>
@@ -1606,8 +1610,16 @@ export const ru: typeof en = {
       confirmYes: (action: string) => `Да, ${action.toLocaleLowerCase("ru")}`,
       secondRole: "Добавить агента",
       moveAction: "Перенести на другой аккаунт",
-      moveBlocked: (role: string) =>
-        `${role}: лимит исчерпан. Нет подходящего аккаунта для автоматического переноса.`,
+      /** `stop`: the board's reason, where it was no limit; so in the next ones. */
+      moveBlocked: (role: string, stop = "лимит исчерпан") =>
+        `${role}: ${stop}. ${noMoveTarget}`,
+      moveNowhere: noMoveTarget,
+      moveTriesAgain: (role: string, until: string, stop = "лимит исчерпан") =>
+        `${role}: ${stop}, ${appName} попробует снова после ${moment(until)}`,
+      /** A reason of the board as a sentence of its own; the limit without one. */
+      sentence: (stop = "лимит исчерпан") => `${capitalized(stop)}.`,
+      moveKeepsReserve: (account: string, until: string) =>
+        `Аккаунт «${account}» бережёт запас, ${appName} попробует перенести на него агента после ${moment(until)}.`,
       moveHeld: (role: string, until: string) =>
         `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -4218,6 +4230,7 @@ export const ru: typeof en = {
         move_blocked: "лимит исчерпан",
         account_held: "аккаунт на паузе",
         model_overloaded: "модель перегружена",
+        plan_stop: "остановлен планом",
         hold_ended: "запустите снова",
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",

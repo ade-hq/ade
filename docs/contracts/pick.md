@@ -421,7 +421,9 @@ blocked one, and `retry_at`.
   the move once more, and once again after each later end. It does so also after a restart, and for
   an agent that ADE has already stopped. This adds one try to the one that each limit prompt has,
   for each block that ends. The tries stop when the agent starts, moves or is closed, when automatic
-  moves are switched off, or when the record no longer names a blocked model.
+  moves are switched off, or when the record no longer names a blocked model. The end of a kept
+  reserve gives a try in the same way ([Accounts §5.3](accounts.md#53-the-admission-rule-and-choosing-the-target)); an
+  account with both is tried after the later of the two.
 - A recovery waits within its episode and the deadlines it has.
 
 **Restart, projects, clock.** A turn that failed just before the core stopped is read at the next
@@ -433,8 +435,8 @@ it. A clock that jumps ahead ends the block early, which costs one failed turn a
 
 **Words.** The core gives the reasons and the times, and the window has the lines (ADE-560); the
 one about a start on another model waits for ADE-490. No line says when the overload will be over,
-because nobody knows; it names the next try. In one blocked move with a hold and an overload the
-title names the one that ends first.
+because nobody knows; it names the next try. In one blocked move with a hold, an overload and a
+kept reserve the title names the one that ends first.
 
 | Place | Russian | English |
 | --- | --- | --- |
@@ -444,11 +446,21 @@ title names the one that ends first.
 | skipped account of a role that waits | «Модель на этом аккаунте сейчас перегружена у поставщика. adehq попробует снова {время}.» | “The provider's model for this account is overloaded right now. adehq will try again {time}.” |
 | title of a blocked move | «{роль} не может продолжить: модель сейчас перегружена у поставщика. adehq попробует снова {время}.» | “{role} cannot continue: the provider's model is overloaded right now. adehq will try again {time}.” |
 | the same after that time, when automatic moves are off | «{роль}: запустите агента снова» | “{role}: start the agent again” |
+| the agent's tab, an account that keeps its reserve | «Лимит исчерпан. Аккаунт «{аккаунт}» бережёт запас, adehq попробует перенести на него агента после {время}.» | “Limit reached. Account “{account}” is keeping its reserve; adehq will try to move the agent there after {time}.” |
+| the same in the title of a blocked move, and in the tab while that account is unread and the tab has no line about a bound | «{роль}: лимит исчерпан, adehq попробует снова после {время}» | “{role}: limit reached, adehq will try again after {time}” |
+| the tab under its line about a bound of the plan, while that account is unread | «Нет свободного аккаунта, adehq попробует снова после {время}.» | “No free account, adehq will try again after {time}.” |
+| the tab under that line, when no next try is known | «Нет подходящего аккаунта для автоматического переноса.» | “No eligible account for an automatic move.” |
 | start by the plan, every model overloaded, before the press | «По плану проекта: модель сейчас перегружена у поставщика» | “By the project plan: the provider's model is overloaded right now” |
 | recovery waits | «пока модель у поставщика освободится», then the existing «следующая проверка {время}» | “for the provider's model to have capacity”, then the existing “next check {time}” |
 | reason of a candidate in the plan | «Модель сейчас перегружена у поставщика» | “The provider's model is overloaded right now” |
 
-Limits shows nothing of it, since the account's limit is not the cause. "Started on another model"
+A sentence about a kept reserve begins with the limit only where a limit stopped the agent. After a
+stop at a bound of the plan or for an account that left it (Accounts §4.4), it has the board's reason
+for that stop instead (tasks.md 9.2). While the tab shows its own line about the bound, the reason
+stands there alone: the sentence below begins with the account, or is one of the two that name no
+reason. That line leaves the tab at the reset of the bound, and the reason is in the sentence again.
+
+Limits shows nothing of an overload, since the account's limit is not the cause. "Started on another model"
 is read from the decision of the agent's current generation: the first considered row before the
 chosen one that only `capacity_block` kept out. It needs no field of its own.
 

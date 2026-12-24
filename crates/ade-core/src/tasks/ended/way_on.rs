@@ -32,6 +32,10 @@ impl WayOn {
         let Some(row) = store.terminal(terminal)? else {
             return Ok(Self::default());
         };
+        let block = block
+            .map(|block| store.shown_move_block(block.clone()))
+            .transpose()?;
+        let block = block.as_ref();
         let Some(adapter) = store.claude_generation(terminal, row.generation)? else {
             return Ok(Self::default());
         };
@@ -60,12 +64,18 @@ impl WayOn {
                 }
             };
         let open = store.open_episode(role)?;
-        // The end of an overload gives one try (pick.md, "An overloaded model"), and an open
-        // recovery looks by itself.
+        // The end of an overload or of a kept reserve gives one try (pick.md, "An overloaded
+        // model"; accounts.md 5.3), and an open recovery looks by itself.
         let tries =
             moves && !ordered && (ended.is_none() || (adapter.stopped_by_plan() && open.is_none()));
         let held = first_end(block, MoveSkipReason::AccountHeld, true);
         let overload = first_end(block, MoveSkipReason::ModelOverloaded, true);
+        // Only a project that moves its agents has a time here.
+        let kept = first([
+            first_end(block, MoveSkipReason::Slowed, true),
+            first_end(block, MoveSkipReason::ReadingUnknown, true),
+        ]);
+        let next = first([overload.clone(), kept.clone()]);
         let (until, goes_on) = if recovers {
             let wait = open
                 .filter(|_| ended.is_some())
@@ -78,9 +88,12 @@ impl WayOn {
             };
             // Another account takes the agent only where the project moves its agents.
             let held = first_end(block, MoveSkipReason::AccountHeld, moves);
-            (first([own, held, overload.filter(|_| moves)]), true)
-        } else if overload.is_some() && tries {
-            (overload, true)
+            (
+                first([own, held, overload.filter(|_| moves), kept.clone()]),
+                true,
+            )
+        } else if next.is_some() && tries {
+            (next, true)
         } else {
             (held, false)
         };
@@ -102,7 +115,9 @@ impl WayOn {
             until,
             goes_on,
             overloaded: names(MoveSkipReason::ModelOverloaded)
-                && !names(MoveSkipReason::AccountHeld),
+                && !names(MoveSkipReason::AccountHeld)
+                && !names(MoveSkipReason::Slowed)
+                && kept.is_none(),
         })
     }
 }
@@ -140,8 +155,8 @@ fn first(times: impl IntoIterator<Item = Option<Timestamp>>) -> Option<Timestamp
     ahead.min_by_key(|(at, _)| *at).map(|(_, time)| time)
 }
 
-/// The hold, the overload or the recovery behind this tab's `no_account` has changed: what stands
-/// on the work follows. Nobody hears of it a second time.
+/// The hold, the overload, the kept reserve or the recovery behind this tab's `no_account` has
+/// changed: what stands on the work follows. Nobody hears of it a second time.
 pub(crate) fn account_follows(service: &Service, store: &mut Store, terminal: &str) {
     if follow_account(service, store, terminal).is_err() {
         service.trace("tasks.account_follow_failed");
