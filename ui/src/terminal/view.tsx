@@ -598,7 +598,7 @@ export function TerminalView(props: {
       ? handleTouch(
           terminal.screenElement,
           mayScroll,
-          (x, y) => takeTap?.(x, y) ?? false,
+          (x, y) => !takeTap && x + y < 0,
         )
       : undefined;
     const resizeObserver = new ResizeObserver(scheduleFit);
