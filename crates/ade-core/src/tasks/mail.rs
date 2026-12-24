@@ -57,7 +57,7 @@ impl Default for Mail {
 }
 
 /// The mail that answers not yet written have selected (tasks.md 3.2): while an
-/// answer holds a row, every wait skips it, and an inbox if the write confirms it.
+/// answer holds a row, every other one skips it.
 #[derive(Default)]
 pub(crate) struct Claims(Mutex<HeldState>);
 
@@ -73,8 +73,6 @@ struct Held {
     holder: TaskHolder,
     /// The queued messages it carries.
     ids: Vec<String>,
-    /// Those of them that are confirmed once it is written.
-    confirmed: Vec<String>,
     /// The CI results it carries in `met`, which stand for their notices.
     receipts: Vec<String>,
 }
@@ -94,25 +92,11 @@ impl Claims {
     /// The messages of this mailbox that are held now, the CI notices of held
     /// results among them.
     pub(crate) fn held(&self, store: &Store, inbox: Inbox<'_>) -> Result<Vec<String>, StoreError> {
-        self.of(store, inbox, |held| &held.ids)
-    }
-
-    /// Those of them that no inbox shows again once the answer is written.
-    fn confirmed(&self, store: &Store, inbox: Inbox<'_>) -> Result<Vec<String>, StoreError> {
-        self.of(store, inbox, |held| &held.confirmed)
-    }
-
-    fn of(
-        &self,
-        store: &Store,
-        inbox: Inbox<'_>,
-        carried: impl Fn(&Held) -> &[String],
-    ) -> Result<Vec<String>, StoreError> {
         let mut ids = Vec::new();
         let mut receipts = Vec::new();
         for held in self.state().held.values() {
             if held.project_id == inbox.project_id && held.holder == *inbox.holder {
-                ids.extend_from_slice(carried(held));
+                ids.extend_from_slice(&held.ids);
                 receipts.extend_from_slice(&held.receipts);
             }
         }
@@ -213,7 +197,6 @@ impl Reader {
         let idle = self.idle(store)?;
         let mut bytes = 0;
         let mut ids = Vec::new();
-        let mut confirmed = Vec::new();
         let messages: Vec<TaskMail> = messages
             .into_iter()
             .take_while(|message| {
@@ -227,7 +210,6 @@ impl Reader {
                     message.delivery.deliveries += 1;
                     message.delivery.delivered_at = Some(timestamp(at));
                     if message.kind == TaskMailKind::Notice && !idle {
-                        confirmed.push(message.id.clone());
                         message.delivery.state = TaskMailDeliveryState::Acked;
                         message.delivery.acked_at = Some(timestamp(at));
                     } else {
@@ -243,7 +225,6 @@ impl Reader {
             project_id: self.project_id.clone(),
             holder: self.holder.clone(),
             ids: ids.clone(),
-            confirmed,
             receipts: receipts.clone(),
         });
         let delivery = Delivery {
@@ -275,6 +256,8 @@ impl Delivery {
         let service = Arc::downgrade(service);
         Box::new(move || {
             if let Some(service) = service.upgrade() {
+                // Probe: the client is ahead of the record by a second.
+                std::thread::sleep(std::time::Duration::from_secs(1));
                 self.commit(&service);
             }
         })
@@ -873,17 +856,16 @@ pub(crate) fn inbox(
         super::project(store, caller, OP, &reader.project_id)?;
     }
     let inbox = reader.inbox(args.task_id.as_deref());
-    // What a wait has just brought is read here, also before its record (tasks.md 3.2).
-    let confirmed = service
+    let held = service
         .mail
         .claims
-        .confirmed(store, reader.inbox(None))
+        .held(store, reader.inbox(None))
         .map_err(|_| internal())?;
     let found = store
-        .mail_open(inbox, false, args.limit.unwrap_or(PAGE), &confirmed)
+        .mail_open(inbox, false, args.limit.unwrap_or(PAGE), &held)
         .map_err(|_| internal())?;
     let total = store
-        .mail_open_count(inbox, &confirmed)
+        .mail_open_count(inbox, &held)
         .map_err(|_| internal())?;
     let (messages, delivery) = reader.answer(service, store, found, Vec::new())?;
     let more = total.saturating_sub(messages.len() as u64);
