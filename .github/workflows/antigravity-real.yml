@@ -136,7 +136,7 @@ jobs:
           cd crates/ade-core
           # A case that is not built or not marked any more must not pass for one that ran.
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 10 ]] || { echo "::error title=Wrong cases::$found cases found, 10 belong here"; exit 1; }
+          [[ $found == 12 ]] || { echo "::error title=Wrong cases::$found cases found, 12 belong here"; exit 1; }
           "$CASES" --ignored --nocapture --test-threads=2
           EOS
           # The key is a word that no service knows, and the address is the stand-in's own.

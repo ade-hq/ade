@@ -575,6 +575,18 @@ fn turn_end_around_input_escape_and_a_stop() {
     turns::input();
 }
 
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn turn_end_at_a_ceiling() {
+    turns::ceiling();
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn turn_end_after_digits_and_a_draft_beside_an_approved_command() {
+    turns::digits();
+}
+
 /// ADE-733, a probe that is never merged: what the client reports around the end of a turn, with
 /// the time of each event. It asserts only that a scene gets to its next step; the timeline that it
 /// prints is the result.
@@ -696,6 +708,18 @@ mod turns {
                 "timeout 180 bash -c 'while [ ! -f \"$1\" ]; do sleep 0.05; done' probe {}",
                 path("command")
             )),
+            ("digits", 0) => json!({"functionCall": {"name": "ask_question", "args": {
+                "questions": [{"question": QUESTION, "options": ["Left", "Right"],
+                    "is_multi_select": false}]}}}),
+            // It stays in the foreground, so that the turn goes on while it runs.
+            ("digits", 1) => json!({"functionCall": {"name": "run_command", "args": {
+                "CommandLine": format!(
+                    "timeout 60 bash -c 'touch \"$1\"; while [ ! -f \"$2\" ]; do sleep 0.05; done' \
+                     probe {} {}",
+                    path("long-began"),
+                    path("long")
+                ),
+                "WaitMsBeforeAsync": 10000, "toolSummary": "Probe a long command"}}}),
             ("subagent", 0) => json!({"functionCall": {"name": "invoke_subagent", "args": {
                 "TypeName": "self", "Role": "Probe Reader",
                 "Prompt": format!("ade-child {id}: answer in one line")}}}),
@@ -880,7 +904,8 @@ mod turns {
             let at = now();
             let agent = &tab["agent"];
             let seen = json!({"state": agent["state"], "since": agent["state_since"],
-                "unsent_line": tab["unsent_line"]});
+                "unsent_line": tab["unsent_line"], "tab": tab["state"],
+                "waits_until": tab["gate_waits_until"]});
             if seen != self.seen {
                 self.notes.at(at, format!("core: {seen}"));
                 self.seen = seen;
@@ -1014,6 +1039,53 @@ mod turns {
             self.wait(&format!("Stop {count}"), |scene, _| scene.stops() >= count);
         }
 
+        /// The account becomes a subscription at its ceiling. It started with a key, since only so the
+        /// client reaches the stand-in, and only a subscription has a ceiling. Nothing tells the core.
+        fn reaches_the_ceiling(&mut self) {
+            let state = self.bench.core.root.join("state/ade.sqlite3");
+            let db = rusqlite::Connection::open(state).unwrap();
+            db.busy_timeout(STEP).unwrap();
+            let at = |later: u64| {
+                let at = SystemTime::now() + Duration::from_secs(later);
+                let at = chrono::DateTime::<chrono::Utc>::from(at);
+                (
+                    at.timestamp_millis(),
+                    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                )
+            };
+            let (read, read_at) = at(0);
+            let (_, resets_at) = at(3600);
+            let reading = json!({"source": "agy_usage", "read_at": read_at, "verdict": "room",
+                "windows": [{"name": "five_hour", "used_percent": 60, "resets_at": resets_at,
+                    "window_minutes": 300, "reached": false}]});
+            let account = self.bench.account.as_str().unwrap();
+            db.execute(
+                "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(account_id) DO UPDATE SET reading = excluded.reading,
+                     read_at = excluded.read_at",
+                rusqlite::params![account, reading.to_string(), read],
+            )
+            .unwrap();
+            let changed = db.execute(
+                "UPDATE accounts SET kind = 'subscription', overage = 'none',
+                     limit_ceiling_percent = 50 WHERE id = ?1",
+                [account],
+            );
+            assert_eq!(changed.unwrap(), 1);
+            self.notes.add("scene: the account is over its ceiling");
+        }
+
+        fn runs(&mut self, why: &str) {
+            assert_eq!(self.look()["state"], "running", "{why}");
+        }
+
+        fn stopped_by_the_core(&mut self) {
+            self.wait("the stop at the ceiling", |_, tab| {
+                tab["state"] != "running"
+            });
+            self.watch("it is stopped", 2);
+        }
+
         fn dialog(&mut self) {
             self.wait("a permission dialog", |_, tab| {
                 tab["agent"]["state"] == "waiting_approval"
@@ -1095,6 +1167,62 @@ mod turns {
         }
         scene.stopped(1);
         scene.watch("the turn is over", 5);
+    }
+
+    pub(super) fn ceiling() {
+        let mut scene = Scene::start("probeceiling", "full", "hold1");
+        scene.asked("hold1", 1);
+        scene.reaches_the_ceiling();
+        scene.watch("a turn over the ceiling", 4);
+        scene.runs("a turn is never cut");
+        scene.releases("hold1");
+        scene.stopped(1);
+        scene.stopped_by_the_core();
+        drop(scene);
+
+        let mut scene = Scene::start("probebeside", "full", "command");
+        scene.asked("command", 1);
+        scene.reaches_the_ceiling();
+        scene.stopped(1);
+        scene.watch("the command holds the stop", 8);
+        scene.runs("a command holds the stop");
+        assert!(
+            !scene.look()["gate_waits_until"].is_null(),
+            "it says until when"
+        );
+        scene.releases("command");
+        scene.stopped(2);
+        scene.stopped_by_the_core();
+    }
+
+    pub(super) fn digits() {
+        let mut scene = Scene::start("probedigits", "default", "digits");
+        scene.wait("the question", |scene, _| scene.screen().contains(QUESTION));
+        scene.watch("the question is open", 2);
+        scene.types("the digit 2 at the question", "2");
+        scene.watch("after the digit", 3);
+        scene.show("after the digit at the question");
+        for _ in 0..4 {
+            if scene.notes.asked("digits") > 1 {
+                break;
+            }
+            scene.types("Enter at the question", "\r");
+            scene.watch("after Enter", 2);
+        }
+        scene.asked("digits", 2);
+        scene.dialog();
+        scene.watch("the dialog is open", 2);
+        scene.types("the digit 1 at the dialog", "1");
+        scene.wait("the approved command", |scene, _| {
+            scene.folder.join("long-began").exists()
+        });
+        scene.watch("the approved command runs", 2);
+        scene.drafts("draft");
+        scene.watch("a draft beside the approved command", 2);
+        scene.releases("long");
+        scene.stopped(1);
+        scene.watch("the turn is over, the draft stands", 4);
+        scene.show("with the draft");
     }
 
     pub(super) fn input() {
