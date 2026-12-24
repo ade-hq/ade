@@ -186,7 +186,7 @@ function createCleanup(props: CleanupProps) {
           ),
         );
       }
-      setPlan({ mode: found.mode, days: found.days, folders: all });
+      setPlan({ ...found, folders: all });
       setFailure(null);
     } finally {
       if (!ids) setChecked(null);
@@ -247,6 +247,14 @@ function createCleanup(props: CleanupProps) {
       if (!before || props.listed === 0) return;
       const changed = [...now].filter(([id, was]) => before.get(id) !== was);
       if (changed.length > 0) ask(changed.map(([id]) => id));
+    },
+  );
+
+  // The core looked at the folders by itself.
+  createEffect(
+    () => props.core.cleanupPass(props.projectId),
+    (pass) => {
+      if (pass && props.listed > 0) ask("all");
     },
   );
 
@@ -643,6 +651,9 @@ function CleanupBlock(props: CleanupProps) {
               ? text.summary(removable(), cleanup.rows().length - removable())
               : text.nothing}
           </p>
+          <Show when={cleanup.plan()?.lastCheck}>
+            {(time) => <p class="muted">{text.lastCheck(time())}</p>}
+          </Show>
           <Show when={cleanup.outcome()}>
             {(outcome) => (
               <div

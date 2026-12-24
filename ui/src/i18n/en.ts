@@ -585,7 +585,8 @@ export const en = {
       inherit: (mode: string) => `Same as on this computer: ${mode}`,
       suggestHint: "The list is on the project's Worktree tab.",
       automaticHint:
-        "adehq removes such folders by itself once the set time has passed. It checks after a task closes and once a day.",
+        "adehq removes such folders by itself once the set time has passed. It checks after a task closes and once a day. Folders with unsaved work, an open terminal or a running program stay, and so do pinned ones.",
+      daysPlace: "The time is set in Settings → Projects folder.",
       onComputer: (value: string) => `${value}. Change it on the computer.`,
       inheritOnComputer: (mode: string) =>
         `Same as on the computer: ${mode}. Change it there.`,
@@ -645,6 +646,7 @@ export const en = {
         summary: (ready: number, stay: number) =>
           `Can be removed: ${numbers.format(ready)}. Will stay: ${numbers.format(stay)}.`,
         nothing: "Nothing to remove yet",
+        lastCheck: (iso: string) => `Last check: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Checking the folders: ${numbers.format(done)} of ${numbers.format(total)}`,
         ready: "Can be removed",

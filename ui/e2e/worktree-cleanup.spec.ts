@@ -11,6 +11,7 @@ import type {
   Worktrees_CleanupFolder,
   Worktrees_CleanupLogEntry,
   Worktrees_CleanupMode,
+  Worktrees_CleanupPass,
 } from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
@@ -262,6 +263,8 @@ function past(
   };
 }
 
+const lastCheck = { ru: "Последняя проверка: ", en: "Last check: " };
+
 type Setup = FixtureBuild & {
   language: Language;
   welcome: typeof fixtureWelcome;
@@ -280,6 +283,8 @@ type Setup = FixtureBuild & {
   /** The second page of the plan waits for ADE_GO. */
   slow: boolean;
   epoch: string;
+  /** The core's last look at the folders by itself; none by default. */
+  lastPass: Worktrees_CleanupPass | null;
 };
 
 function fixture(language: Language) {
@@ -367,6 +372,7 @@ function fixture(language: Language) {
     page: 5,
     slow: false,
     epoch,
+    lastPass: null as Worktrees_CleanupPass | null,
   };
 }
 
@@ -490,7 +496,7 @@ function bridge(setup: Setup) {
           default_branch: "main",
           folders: items,
           next,
-          last_pass: null,
+          last_pass: setup.lastPass,
         };
         if (!setup.slow || !args.after) return reply(plan);
         go = () => reply(plan);
@@ -572,6 +578,17 @@ function bridge(setup: Setup) {
     ADE_CHANGE: (worktreeId: string, change: object) => {
       Object.assign(judged(worktreeId), change);
     },
+    /** A pass ended: it removed these folders by itself. */
+    ADE_PASS: (pass: Worktrees_CleanupPass, removed: string[]) => {
+      setup.lastPass = pass;
+      setup.plan = setup.plan.filter(
+        (item) => !removed.includes(item.worktree_id),
+      );
+      publish("worktree.cleanup.passed", {
+        project_id: setup.project.id,
+        last_pass: pass,
+      });
+    },
     ADE_GO: () => {
       setup.slow = false;
       go();
@@ -640,6 +657,7 @@ async function open(
 interface Bridge {
   ADE_REQUESTS(op: string): Record<string, unknown>[];
   ADE_CHANGE(worktreeId: string, change: object): void;
+  ADE_PASS(pass: Worktrees_CleanupPass, removed: string[]): void;
   ADE_GO(): void;
   ADE_DROP(): void;
   ADE_RETURN(): void;
@@ -995,6 +1013,12 @@ test.describe("The cleanup of task folders", () => {
     await expect(listed(page, "card-form")).toHaveCount(0);
   });
 
+  test("names no check of its own before there was one", async ({ page }) => {
+    await open(page, "en");
+    await expect(block(page)).toContainText(say.summary);
+    await expect(block(page)).not.toContainText(lastCheck.en);
+  });
+
   test("shows only the history and the pin where the cleanup is off", async ({
     page,
   }) => {
@@ -1051,3 +1075,62 @@ test.describe("The cleanup of task folders", () => {
     await onlyRemovableIsOffered(page);
   });
 });
+
+/** Local noon of a day in the past, and how each language writes it. */
+const checkedAt = new Date(2026, 2, 5, 12, 40).toISOString();
+const checkedText = { ru: "5 мар., 12:40", en: "Mar 5, 12:40" };
+
+for (const width of [390, 1024, 1200, 1440])
+  for (const language of ["ru", "en"] as const)
+    test.describe(`After a check at ${String(width)}px in ${language}`, () => {
+      test.use({
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        isMobile: width === 390,
+        hasTouch: width === 390,
+      });
+
+      test("the block names it and reads the folders again when one ends", async ({
+        page,
+      }, info) => {
+        const pass: Worktrees_CleanupPass = {
+          at: checkedAt,
+          mode: "automatic",
+          removed: 0,
+          freed_bytes: 0,
+          removable: 0,
+          kept: { waiting: 1 },
+        };
+        await open(page, language, (setup) => {
+          setup.lastPass = pass;
+          setup.mode = "automatic";
+        });
+        const line = block(page).getByText(lastCheck[language]);
+        await expect(line).toHaveText(
+          `${lastCheck[language]}${checkedText[language]}`,
+        );
+        await block(page).evaluate((node) =>
+          node.scrollIntoView({ block: "start" }),
+        );
+        await insideWindow(page, block(page));
+        await page.evaluate(() => document.fonts.ready);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-547-last-check-${language}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+
+        await expect(listed(page, "card-form")).toBeVisible();
+        await page.evaluate(
+          ([pass, gone]) =>
+            (window as unknown as Bridge).ADE_PASS(
+              { ...pass, at: new Date().toISOString(), removed: 1 },
+              [gone],
+            ),
+          [pass, folderId("card-form")] as const,
+        );
+        await expect(listed(page, "card-form")).toHaveCount(0);
+        await expect(line).not.toContainText(checkedText[language]);
+        await expect(line).toContainText(/\d:\d\d/);
+      });
+    });

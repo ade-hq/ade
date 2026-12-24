@@ -15,7 +15,7 @@ import type { Worktrees_CleanupMode } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
 import { createAction, ErrorMessage } from "./parts";
-import { cleanupNotYet, settingText } from "./settings-registry";
+import { cleanupElsewhere, settingText } from "./settings-registry";
 import "./cleanup-settings.css";
 
 type ProjectMode = Worktrees_CleanupMode | "inherit";
@@ -25,6 +25,8 @@ interface Saved {
   computer?: Worktrees_CleanupMode | undefined;
   project?: ProjectMode | undefined;
   days?: number | undefined;
+  /** Whether this core takes the automatic mode. */
+  automatic: boolean;
 }
 
 const text = strings.core.cleanup;
@@ -36,16 +38,18 @@ const mostDays = 90;
 const modes = ["off", "suggest", "automatic"] as const;
 const asMode = (value: unknown) => modes.find((mode) => mode === value);
 
-function modeOptions(): DropdownOption<Worktrees_CleanupMode>[] {
+function modeOptions(
+  automatic: boolean,
+): DropdownOption<Worktrees_CleanupMode>[] {
   return modes.map((value) => ({
     value,
     label: text.modes[value],
     ...(value === "suggest" ? { hint: text.suggestHint } : {}),
     ...(value !== "automatic"
       ? {}
-      : cleanupNotYet
-        ? { disabled: true, hint: cleanupNotYet.reason[language()] }
-        : { hint: text.automaticHint }),
+      : automatic
+        ? { hint: text.automaticHint }
+        : { disabled: true, hint: cleanupElsewhere?.[language()] ?? "" }),
   }));
 }
 
@@ -53,30 +57,21 @@ async function readSaved(
   client: CoreClient,
   projectId: string | undefined,
 ): Promise<Saved> {
-  const read = async (id: string, project_id?: string) =>
-    (
-      await client.request(
-        "settings.get",
-        project_id ? { id, project_id } : { id },
-      )
-    ).value;
-  if (projectId) {
-    const [computer, project] = await Promise.all([
-      read(computerSetting),
-      read(projectSetting, projectId),
-    ]);
-    return {
-      computer: asMode(computer),
-      project: project === "inherit" ? project : asMode(project),
-    };
-  }
-  const [computer, days] = await Promise.all([
+  const read = (id: string, project_id?: string) =>
+    client.request("settings.get", project_id ? { id, project_id } : { id });
+  const [computer, own] = await Promise.all([
     read(computerSetting),
-    cleanupNotYet ? undefined : read(daysSetting),
+    projectId ? read(projectSetting, projectId) : undefined,
   ]);
+  // An answer without the setting's own description offers nothing.
+  const { allowed } = (computer.setting ?? {}) as { allowed?: unknown };
+  const automatic = Array.isArray(allowed) && allowed.includes("automatic");
+  const days = automatic ? (await read(daysSetting)).value : undefined;
   return {
-    computer: asMode(computer),
+    computer: asMode(computer.value),
+    project: own?.value === "inherit" ? "inherit" : asMode(own?.value),
     days: typeof days === "number" ? days : undefined,
+    automatic,
   };
 }
 
@@ -98,13 +93,14 @@ function createSaved(props: {
 }) {
   const action = createAction(props.core);
   const [saved, setSaved] = createSignal<Saved>(
-    {},
+    { automatic: false },
     // The same values read again must not draw an open list anew.
     {
       equals: (before, after) =>
         before.computer === after.computer &&
         before.project === after.project &&
-        before.days === after.days,
+        before.days === after.days &&
+        before.automatic === after.automatic,
     },
   );
   // A read that began before a change must not bring the old value back.
@@ -141,7 +137,7 @@ function createSaved(props: {
       };
     },
   );
-  const change = (id: string, value: string | number, next: Saved) =>
+  const change = (id: string, value: string | number, next: Partial<Saved>) =>
     void action.run(async () => {
       const client = props.core.terminalClient();
       if (!client) throw new CoreNotReady("disconnected");
@@ -193,7 +189,7 @@ export function CleanupSettings(props: { core: CoreActions }) {
                 value={mode()}
                 disabled={!live()}
                 busy={action.running()}
-                options={modeOptions()}
+                options={modeOptions(saved().automatic)}
                 onChange={(computer) => {
                   if (computer !== mode())
                     change(computerSetting, computer, { computer });
@@ -201,7 +197,7 @@ export function CleanupSettings(props: { core: CoreActions }) {
               />
             </Show>
           </div>
-          {/* None while `cleanupNotYet` stands: only the automatic cleanup waits. */}
+          {/* Only the automatic cleanup waits, so it has them beside it. */}
           <Show when={saved().days !== undefined}>
             <form
               class="settings-row settings-field"
@@ -268,6 +264,7 @@ export function ProjectCleanupSettings(props: {
 }) {
   const { saved, action, change, live, owner } = createSaved(props);
   const titleId = createUniqueId();
+  const daysId = createUniqueId();
   /** On a phone, in place of the list. */
   const read = (mode: {
     project: ProjectMode;
@@ -279,6 +276,12 @@ export function ProjectCleanupSettings(props: {
   const shown = () => {
     const { computer, project } = saved();
     return computer && project ? { computer, project } : undefined;
+  };
+  /** The days, while the mode that holds here is the automatic one. */
+  const days = () => {
+    const { computer, project, days } = saved();
+    const mode = project === "inherit" ? computer : project;
+    return mode === "automatic" ? days : undefined;
   };
   return (
     <Show when={shown()}>
@@ -311,7 +314,7 @@ export function ProjectCleanupSettings(props: {
                       value: "inherit",
                       label: text.inherit(text.modes[mode().computer]),
                     },
-                    ...modeOptions(),
+                    ...modeOptions(saved().automatic),
                   ]}
                   onChange={(project) => {
                     if (project !== mode().project)
@@ -320,6 +323,15 @@ export function ProjectCleanupSettings(props: {
                 />
               </Show>
             </div>
+            <Show when={days() !== undefined}>
+              <div class="settings-row">
+                <span class="settings-row-text">
+                  <span id={daysId}>{settingText(daysSetting, "label")}</span>
+                  <span class="muted">{text.daysPlace}</span>
+                </span>
+                <output aria-labelledby={daysId}>{days()}</output>
+              </div>
+            </Show>
             <Show when={action.error()}>
               {(error) => <ErrorMessage error={error()} plain />}
             </Show>

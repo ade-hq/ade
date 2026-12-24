@@ -99,6 +99,46 @@ it("counts the subscriptions taken up again, since a file's growth is not in the
   core.disconnect();
 });
 
+it("keeps the last cleanup of each project as its event tells it", async () => {
+  const store = createCoreStore({ topics: ["worktrees"] });
+  const core = new CoreHarness();
+  const client = await core.connect();
+  core.onRequest = (request) =>
+    core.reply(
+      request,
+      { sub: 1, cursor: { epoch, ev: 10 }, snapshot: { worktrees: [] } },
+      10,
+    );
+  await store.connect(client);
+  expect(store.cleanupPasses().size).toBe(0);
+
+  const pass = (at: string) => ({
+    at,
+    mode: "suggest" as const,
+    removed: 0,
+    freed_bytes: 0,
+    removable: 1,
+    kept: { waiting: 1 },
+  });
+  const passes = [
+    pass("2026-12-24T01:00:00.000Z"),
+    pass("2026-12-24T02:00:00.000Z"),
+  ];
+  for (const [n, last_pass] of passes.entries())
+    core.frame({
+      t: "evt",
+      sub: 1,
+      name: "worktree.cleanup.passed",
+      ev: 11 + n,
+      data: { project_id: projectId, last_pass },
+    });
+  await vi.waitFor(() =>
+    expect(store.cleanupPasses().get(projectId)).toEqual(passes[1]),
+  );
+  expect(store.cleanupPasses().size).toBe(1);
+  core.disconnect();
+});
+
 it("counts a snapshot installed after a journal expiry, which reads the files again", async () => {
   const store = createCoreStore({ topics: ["terminals"] });
   const core = new CoreHarness();

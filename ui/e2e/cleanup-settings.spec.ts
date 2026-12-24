@@ -54,8 +54,10 @@ function cleanupCore(setup: {
   saved: Saved;
   phone: boolean;
   refusals: Refusal[];
+  /** The modes that the core takes, as its answer describes the setting. */
+  allowed?: string[] | undefined;
 }) {
-  const { saved, phone, refusals } = setup;
+  const { saved, phone, refusals, allowed } = setup;
   const changes: Change[] = [];
   const reads: string[] = [];
   const answers = new Map<number, unknown>();
@@ -120,7 +122,11 @@ function cleanupCore(setup: {
         else if (frame.op === "settings.get" || !phone)
           answers.set(frame.id, {
             ok: true,
-            result: { value: saved[change.id], configured: true },
+            result: {
+              value: saved[change.id],
+              configured: true,
+              ...(allowed ? { setting: { allowed } } : {}),
+            },
           });
       }
     }
@@ -151,6 +157,7 @@ async function open(
   saved?: Saved,
   phone = false,
   refusals: Refusal[] = [],
+  allowed?: string[],
 ) {
   await addControlCore(page, {
     available: true,
@@ -159,7 +166,8 @@ async function open(
     consents: [],
     phone,
   });
-  if (saved) await page.addInitScript(cleanupCore, { saved, phone, refusals });
+  if (saved)
+    await page.addInitScript(cleanupCore, { saved, phone, refusals, allowed });
   await page.goto(url);
 }
 
@@ -361,3 +369,110 @@ test("a core that does not know the setting is asked once", async ({
   expect(await reads(page)).toEqual(["worktree_cleanup"]);
   await expect(page.locator(".cleanup-settings")).toHaveCount(0);
 });
+
+/** What a core on Linux answers: it can tell the programs in a folder. */
+const onLinux = ["off", "suggest", "automatic"];
+
+const automaticWords = {
+  ru: {
+    hint: "adehq сам удаляет такие папки, когда пройдёт указанный срок. Проверяет после закрытия задачи и раз в сутки. Папки с несохранённой работой, открытым терминалом или запущенной программой и закреплённые остаются.",
+    place: "Срок задаётся в «Настройках» → «Папка проектов».",
+    save: "Сохранить",
+  },
+  en: {
+    hint: "adehq removes such folders by itself once the set time has passed. It checks after a task closes and once a day. Folders with unsaved work, an open terminal or a running program stay, and so do pinned ones.",
+    place: "The time is set in Settings → Projects folder.",
+    save: "Save",
+  },
+} as const;
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1024, 1200, 1440])
+    test.describe(`automatic cleanup, ${language} at ${String(width)}px`, () => {
+      const text = labels[language];
+      const say = automaticWords[language];
+      test.use({
+        locale: text.locale,
+        viewport: { width, height: width === 390 ? 844 : 950 },
+      });
+
+      const frame = async (page: Page, info: TestInfo, name: string) => {
+        await page.evaluate(() => document.fonts.ready);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-547-${name}-${language}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+      };
+
+      test("the computer takes it, with its days beside it", async ({
+        page,
+      }, info) => {
+        await open(page, folderPage, { ...first }, false, [], onLinux);
+        const row = page.locator(".cleanup-settings");
+        const mode = row.getByRole("combobox", { name: text.name });
+        await mode.click();
+        const automatic = option(page, text.automatic);
+        await expect(automatic).not.toHaveAttribute("aria-disabled", "true");
+        await expect(automatic).toContainText(say.hint);
+        await expect(automatic).not.toContainText(text.later);
+        await frame(page, info, "computer-list");
+        await automatic.click();
+        await expect(mode).toHaveText(text.automatic);
+
+        const days = row.getByLabel(text.days);
+        await expect(days).toHaveValue("3");
+        await row.scrollIntoViewIfNeeded();
+        await frame(page, info, "computer-automatic");
+        await days.fill("7");
+        await row.getByRole("button", { name: say.save }).click();
+        await expect
+          .poll(() => changes(page))
+          .toEqual([
+            { id: "worktree_cleanup", value: "automatic" },
+            { id: "worktree_cleanup_days", value: 7 },
+          ]);
+      });
+
+      test("a project shows the days while the mode holds there", async ({
+        page,
+      }, info) => {
+        const saved = { ...first, worktree_cleanup: "automatic" };
+        await open(page, projectPage, saved, false, [], onLinux);
+        const section = page.getByRole("region", { name: text.name });
+        const mode = section.getByRole("combobox", { name: text.name });
+        await expect(mode).toHaveText(text.inherit(text.automatic));
+        await expect(section).toContainText(say.place);
+        await expect(section.getByLabel(text.days)).toHaveText("3");
+        await expect(section.locator("input")).toHaveCount(0);
+        await section.scrollIntoViewIfNeeded();
+        await frame(page, info, "project-automatic");
+
+        await mode.click();
+        await option(page, text.suggest).click();
+        await expect(mode).toHaveText(text.suggest);
+        await expect(section).not.toContainText(text.days);
+      });
+
+      // Saved by hand, or by a core on another system. It is shown as it is.
+      test("a saved one is shown where the core does not take it", async ({
+        page,
+      }, info) => {
+        const saved = { ...first, worktree_cleanup: "automatic" };
+        const elsewhere = onLinux.slice(0, 2);
+        await open(page, folderPage, saved, false, [], elsewhere);
+        const row = page.locator(".cleanup-settings");
+        const mode = row.getByRole("combobox", { name: text.name });
+        await expect(mode).toHaveText(text.automatic);
+        await expect(row).not.toContainText(text.days);
+        await mode.click();
+        const automatic = option(page, text.automatic);
+        await expect(automatic).toHaveAttribute("aria-disabled", "true");
+        await expect(automatic).toContainText(text.later);
+        await frame(page, info, "computer-elsewhere");
+      });
+    });

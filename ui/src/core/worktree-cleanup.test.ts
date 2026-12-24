@@ -244,6 +244,21 @@ test("the plan is read page by page, and named folders in parts of twenty", asyn
   });
 });
 
+test("the plan names the core's last check, and none before the first one", async () => {
+  const at = "2026-03-05T12:40:00.000Z";
+  const answers = [null, { at }];
+  const request = () =>
+    Promise.resolve({
+      ...plan,
+      folders: [],
+      next: null,
+      last_pass: answers.shift(),
+    });
+  const client = { request } as unknown as Pick<CoreClient, "request">;
+  expect((await readPlan(client, "p", null)).lastCheck).toBeNull();
+  expect((await readPlan(client, "p", null)).lastCheck).toBe(at);
+});
+
 test("the freed space counts these removals or is not named", () => {
   const entries = [
     { op_id: "a", freed_bytes: 5 },
