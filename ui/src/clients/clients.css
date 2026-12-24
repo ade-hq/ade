@@ -68,3 +68,7 @@ button > .client-mark,
 .client-select > :is(select, .dropdown) {
   flex: 1 1 auto;
 }
+
+button svg.client-mark.neutral {
+  color: inherit;
+}

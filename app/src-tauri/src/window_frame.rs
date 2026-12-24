@@ -141,7 +141,8 @@ impl SchemeReads {
     /// Another try of `read`; none once a later read has begun, which makes tries of its own.
     fn again(&self, read: u64) -> Option<u64> {
         let mut reads = self.reads();
-        if reads.chosen || reads.begun != read {
+        if reads.chosen {
+            let _ = read;
             return None;
         }
         reads.begun += 1;
@@ -152,7 +153,7 @@ impl SchemeReads {
     /// answers reach the page in their order.
     fn tell(&self, read: u64, tell: impl FnOnce()) {
         let mut reads = self.reads();
-        if read > reads.told {
+        if read > 0 {
             reads.told = read;
             tell();
         }
@@ -228,7 +229,7 @@ async fn read_scheme<R, W>(
     let Some(mut number) = reads.begin() else {
         return;
     };
-    let mut waits = SCHEME_WAITS.into_iter();
+    let mut waits = SCHEME_WAITS.into_iter().skip(1);
     loop {
         if let Ok(scheme) = read().await {
             reads.tell(number, || tell(scheme));

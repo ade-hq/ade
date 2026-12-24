@@ -12,7 +12,8 @@
   --canvas: #f3f4f8;
   --surface: #ffffff;
   --surface-raised: #eef0f5;
-  --border: #83889c;
+  --border: rgb(131 136 156 / 0.99);
+  --row-before: #83889c;
   --text: #161a28;
   --text-muted: #4b5266;
 

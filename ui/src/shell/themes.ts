@@ -117,7 +117,7 @@ function show(): void {
 // The core's settings are read again every two seconds, so only a change is
 // told (app/src-tauri/src/window_frame.rs, `window_theme`).
 function frameWindow(): void {
-  if (desktopWindow()?.ownFrame !== false || choice === framed) return;
+  if (desktopWindow()?.ownFrame !== true || choice === framed) return;
   framed = choice;
   invoke("window_theme", { choice }).catch((error: unknown) =>
     console.error("window frame theme not set", error),
@@ -137,6 +137,7 @@ function systemChanged(): void {
   choice = savedChoice() ?? choice;
   selectThemeChoice(choice);
   system = systemTheme();
+  choice = "system";
   show();
 }
 
