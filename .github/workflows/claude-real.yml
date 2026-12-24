@@ -16,7 +16,7 @@ name: real claude
 # A PROBE BRANCH, never merged: which of the older versions keep their limits with a time.
 on:
   push:
-    branches: ["DXVSI/probe-ade-715-stand", "DXVSI/probe-ade-721-main"]
+    branches: ["DXVSI/probe-ade-721-held"]
 
 permissions:
   contents: read
@@ -42,10 +42,6 @@ jobs:
         include:
           - version: "2.1.318"
             sha256: 708c77b204db30086ff6f1ed34577bda03e1be74ced80557cbf7b54249ebf0bd
-          - version: "2.1.341"
-            sha256: 7ed575937424744e244f16560d71438c1f4e77f3d1487b24d153d2750eb4baaa
-          - version: "2.1.357"
-            sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
           - version: "2.1.358"
             sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
     steps:
@@ -178,8 +174,8 @@ jobs:
           cd crates/ade-core
           # A case that is not built or not marked any more must not pass for one that ran.
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 6 ]] || { echo "::error title=Wrong cases::$found cases found, 6 belong here"; exit 1; }
-          "$CASES" --ignored --nocapture --test-threads=1
+          [[ $found == 7 ]] || { echo "::error title=Wrong cases::$found cases found, 7 belong here"; exit 1; }
+          "$CASES" --ignored --nocapture --test-threads=1 --exact an_open_input_shows_what_the_client_saves
           EOS
           runtime="/run/user/$(id -u)"
           # In the namespaces alone: the service's name leads to loopback, and its port is free to use.

@@ -16,8 +16,8 @@ use std::{
     net::{TcpListener, TcpStream},
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    process::Command,
-    sync::{Arc, Mutex, OnceLock},
+    process::{Command, Stdio},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -701,5 +701,204 @@ fn a_reading_shows_what_becomes_of_the_sign_in() {
                 if holds(&home, &word) { "whole" } else { "LOST" },
             );
         }
+    }
+}
+
+/// Claude Code in `home` as the core starts it, without the words that say what it shall do.
+fn client(root: &Path, home: &Path) -> Command {
+    let mut command = Command::new(std::env::var("ADE_CLAUDE").unwrap());
+    command
+        .current_dir(root.join("empty"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", root.join("home"))
+        .env("LANG", "C.UTF-8")
+        .env("CI", "1")
+        .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")
+        .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+        .env("DISABLE_AUTOUPDATER", "1")
+        .env("DISABLE_TELEMETRY", "1")
+        .env("DISABLE_ERROR_REPORTING", "1")
+        .env("CLAUDE_CONFIG_DIR", home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
+fn question(id: &str) -> String {
+    let request = json!({"type": "control_request", "request_id": id,
+        "request": {"subtype": "get_usage", "skip_behaviors": true}});
+    format!("{request}\n")
+}
+
+/// What is done once the client has answered while its input stays open.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    Nothing,
+    /// `claude auth status` in the same folder.
+    Status,
+    /// The same question again, to the same client.
+    Again,
+}
+
+/// Asks the client for the limits, closes its input after `hold` seconds and shows what came when.
+fn look(root: &Path, home: &Path, word: &str, hold: u64, then: Then) {
+    let service = stand_in();
+    let begun = Utc::now().timestamp_millis();
+    let since = Instant::now();
+    let mut child = client(root, home)
+        .args(["--safe-mode", "--setting-sources", "", "--settings"])
+        .args([r#"{"disableAllHooks":true}"#, "--strict-mcp-config"])
+        .args(["--tools", "", "--print", "--output-format", "stream-json"])
+        .args(["--verbose", "--no-session-persistence"])
+        .args(["--input-format", "stream-json"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take();
+    let first = question("one");
+    input.as_mut().unwrap().write_all(first.as_bytes()).unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            let _ = tx.send((since.elapsed(), line));
+        }
+    });
+    let mut status = None;
+    let (mut answered, mut saved_at, mut ended) = (false, None, None);
+    loop {
+        if since.elapsed() >= Duration::from_secs(hold) {
+            drop(input.take());
+        }
+        while let Ok((at, line)) = rx.try_recv() {
+            let event: Value = serde_json::from_str(&line).unwrap_or_default();
+            if event["type"] != "control_response" {
+                println!(
+                    "RESULT {word}: {at:.1?} {} {}",
+                    event["type"], event["subtype"]
+                );
+                continue;
+            }
+            let told = &event["response"]["response"];
+            println!(
+                "RESULT {word}: {at:.1?} answer {}: plan {}, available {}, used {}, its time is \
+                 {} ms after the question",
+                event["response"]["request_id"],
+                told["subscription_type"],
+                told["rate_limits_available"],
+                told["rate_limits"]["five_hour"]["utilization"],
+                given(home) - begun,
+            );
+            if answered {
+                continue;
+            }
+            answered = true;
+            if then == Then::Again
+                && let Some(input) = input.as_mut()
+            {
+                input.write_all(question("two").as_bytes()).unwrap();
+            }
+            if then == Then::Status {
+                let mut command = client(root, home);
+                command.args(["auth", "status"]);
+                status = Some(thread::spawn(move || {
+                    let from = since.elapsed();
+                    (from, command.output().unwrap(), since.elapsed())
+                }));
+            }
+        }
+        if ended.is_some() {
+            break;
+        }
+        // The client can be writing the file.
+        let held = fs::read(home.join(".credentials.json"))
+            .ok()
+            .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+        if saved_at.is_none()
+            && held.is_some_and(|held| {
+                held["claudeAiOauth"]["refreshToken"].as_str() == Some(&renewal(word, 1))
+            })
+        {
+            saved_at = Some(since.elapsed());
+        }
+        if since.elapsed() > Duration::from_secs(80) {
+            println!("RESULT {word}: ended by the case");
+            child.kill().unwrap();
+        }
+        ended = child
+            .try_wait()
+            .unwrap()
+            .map(|code| (code, since.elapsed()));
+        thread::sleep(Duration::from_millis(50));
+    }
+    if let Some(status) = status {
+        let (from, output, to) = status.join().unwrap();
+        let told: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        println!(
+            "RESULT {word}: auth status from {from:.1?} to {to:.1?}, {}: loggedIn {}, {}",
+            output.status, told["loggedIn"], told["authMethod"]
+        );
+    }
+    thread::sleep(Duration::from_secs(1));
+    println!(
+        "RESULT {word}: ended {ended:.1?}, saved {saved_at:.1?}, renewed {}, the sign-in is {}",
+        service.renewed(word),
+        if holds(home, word) { "whole" } else { "LOST" },
+    );
+}
+
+/// The probe: does a client that has answered from its copy save the sign-in that it renews, if
+/// its input stays open?
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn an_open_input_shows_what_the_client_saves() {
+    let service = stand_in();
+    let mut core = core();
+    let root = core.root.clone();
+    fs::create_dir_all(root.join("empty")).unwrap();
+    for scenes in [
+        &[
+            ("closed-1", 1, 0, Then::Nothing),
+            ("closed-4", 4, 0, Then::Nothing),
+        ][..],
+        &[
+            ("open-4", 4, 35, Then::Nothing),
+            ("open-12", 12, 35, Then::Nothing),
+            ("open-25", 25, 35, Then::Nothing),
+            ("open-12-status", 12, 35, Then::Status),
+            ("open-12-again", 12, 35, Then::Again),
+        ][..],
+    ] {
+        let homes: Vec<_> = scenes
+            .iter()
+            .map(|(word, ..)| account(&mut core, word).1)
+            .collect();
+        thread::scope(|scope| {
+            for (home, &(word, seconds, hold, then)) in homes.iter().zip(scenes) {
+                let root = &root;
+                scope.spawn(move || {
+                    let now = Utc::now().timestamp_millis();
+                    change_kept(home, |kept| kept[GIVEN] = json!(now));
+                    runs_out(home, word);
+                    service.treat(word, renews_after(seconds));
+                    look(root, home, word, hold, then);
+                });
+            }
+        });
+    }
+    // Until which age does the client answer from its copy?
+    for age in [30, 55, 65, 80] {
+        let word = format!("age-{age}");
+        let (_, home) = account(&mut core, &word);
+        let told = service.told(&word);
+        let then = Utc::now().timestamp_millis() - age * 1_000;
+        change_kept(&home, |kept| kept[GIVEN] = json!(then));
+        look(&root, &home, &word, 0, Then::Nothing);
+        println!(
+            "RESULT {word}: the service was asked: {}",
+            service.told(&word) != told
+        );
     }
 }
