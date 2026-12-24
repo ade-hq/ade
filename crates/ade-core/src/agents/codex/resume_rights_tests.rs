@@ -57,13 +57,18 @@ fn a_resume_names_what_a_new_session_would_go_by() {
                 SANDBOX,
             ],
         ),
-        // The rule does not know this version, or nothing is reviewed.
+        // The rule does not know this version: the person reviews.
         (
             "",
             "0.179.0",
             json!({}),
-            &["approval_policy=on-request", SANDBOX],
+            &[
+                "approval_policy=on-request",
+                "approvals_reviewer=user",
+                SANDBOX,
+            ],
         ),
+        // Nothing is reviewed.
         (
             "sandbox_mode = 'danger-full-access'",
             CODEX,

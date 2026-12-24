@@ -746,7 +746,7 @@ impl Manager {
                 automatic: None,
                 plan_pick: Some(pick),
                 billing_shown: false,
-                codex_rights: None,
+                codex_rights: CodexRights::default(),
             };
             drop(db);
             drop(_fence);
@@ -1571,7 +1571,7 @@ impl Manager {
             automatic,
             plan_pick,
             billing_shown,
-            codex_rights: None,
+            codex_rights: CodexRights::default(),
         };
         // The generation's watcher is a task of the core's runtime, so the
         // move's thread enters it to start one.
@@ -1692,8 +1692,15 @@ struct Run {
     plan_pick: Option<Arc<managed_plan::Pick>>,
     /// The person was shown that the subscription pays, so the target starts only while it does.
     billing_shown: bool,
-    /// What the target's Codex said before the source was stopped.
-    codex_rights: Option<ResumeRights>,
+    codex_rights: CodexRights,
+}
+
+/// What Codex said before the source was stopped, on the account of each launch that may follow.
+#[derive(Default)]
+struct CodexRights {
+    target: Option<ResumeRights>,
+    /// For the rollback.
+    source: Option<ResumeRights>,
 }
 
 /// What `verifying` checks the resumed generation against (accounts.md 5.4): the carried file of
@@ -2067,8 +2074,8 @@ impl Run {
             .map_err(Exit::Failed)
     }
 
-    /// What a Codex session goes on with on the target.
-    fn read_codex_rights(&self) -> Result<Option<ResumeRights>> {
+    /// What a Codex session goes on with on the target, and on the source if the move fails.
+    fn read_codex_rights(&self) -> Result<CodexRights> {
         let (role, project, location) = {
             let store = self.store.lock().expect("store poisoned");
             let role = live_role(&store, &self.record.role_key)?;
@@ -2077,8 +2084,18 @@ impl Run {
             let location = role_location(&self.service, &store, &self.project, &role_cwd(&row))?;
             (role, project, location)
         };
-        let account = &self.record.to_account_id;
-        codex_rights::read_on_account(&self.service, &role, account, &location, &project)
+        let read = |account: &str| {
+            codex_rights::read_on_account(&self.service, &role, account, &location, &project)
+        };
+        Ok(CodexRights {
+            target: read(&self.record.to_account_id)?,
+            // The plan does not start the source again.
+            source: if self.unattended_pick() {
+                None
+            } else {
+                read(&self.record.from_account_id)?
+            },
+        })
     }
 
     /// Whether the generation ended with no process of it left that could
@@ -2231,7 +2248,11 @@ impl Run {
                     .and_then(|launch| launch.prompt.as_deref()),
                 resume: Some(&binding),
                 gated: !rollback || self.unattended_pick(),
-                codex_rights: self.codex_rights.as_ref().filter(|_| !rollback),
+                codex_rights: if rollback {
+                    self.codex_rights.source.as_ref()
+                } else {
+                    self.codex_rights.target.as_ref()
+                },
             },
         )
         .map_err(Exit::Failed)?;

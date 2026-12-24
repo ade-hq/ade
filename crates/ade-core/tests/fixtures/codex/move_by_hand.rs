@@ -128,6 +128,9 @@ impl MoveFixture {
                     let used = if source { source_used } else { 25 };
                     serve(&ctx, used, method, home.as_deref());
                 } else {
+                    if !source && let Some(home) = &*homes.lock().unwrap() {
+                        let _ = fs::rename(home.join(FALLS_SILENT), home.join(SAYS_NOTHING));
+                    }
                     #[cfg(feature = "test-loopback")]
                     if source || native_target {
                         interactive.lock().unwrap().push(ctx.pid());
@@ -363,6 +366,8 @@ fn approve_launch_hooks(account: &Value, labels: &[&str], enabled: Option<bool>)
 
 /// In the account's folder: this Codex ends before it says anything about its settings.
 const SAYS_NOTHING: &str = "codex-says-nothing";
+/// In the source's folder: its Codex does so from the start of the target on.
+const FALLS_SILENT: &str = "codex-falls-silent";
 
 fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>, home: Option<&Path>) {
     let mut buffer = Vec::new();
@@ -566,8 +571,9 @@ fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     assert_eq!(tab["agent"]["session"]["id"], SESSION_ID);
 }
 
-/// Event: the target's Codex hangs or is being updated when the person moves the agent. The move is
-/// refused while the agent still works, and the next one goes on with the rights the role has now.
+/// Event: the Codex of either account hangs or is being updated when the person moves the agent. The
+/// move is refused while the agent still works, since a move that fails has to go back to the
+/// source, and the next one goes on with the rights the role has now.
 #[test]
 #[cfg(feature = "test-loopback")]
 fn a_codex_move_leaves_the_agent_running_when_codex_says_nothing_about_its_settings() {
@@ -579,22 +585,24 @@ fn a_codex_move_leaves_the_agent_running_when_codex_says_nothing_about_its_setti
         (tab["agent"]["session"]["resumable"] == true).then_some(())
     });
     setup.launches.recv_timeout(BOUND).unwrap();
-    let silent = home(&setup.target).join(SAYS_NOTHING);
-    fs::write(&silent, "").unwrap();
-    let started = ok(setup.request())["move"].clone();
-    let refused = setup.settled(&started);
-    assert_eq!(refused["state"], "failed", "{refused}");
-    assert_eq!(
-        refused["failure"]["details"],
-        json!({"what":"permission_resume_unread","client":"codex"}),
-        "{refused}"
-    );
-    let tab = &setup.fixture.listed()[0];
-    assert_eq!(tab["state"], "running", "{tab}");
-    assert_eq!(tab["generation"], 1, "{tab}");
-    assert!(setup.launches.try_recv().is_err());
+    for account in [home(&setup.target), home(&setup.source)] {
+        let silent = account.join(SAYS_NOTHING);
+        fs::write(&silent, "").unwrap();
+        let started = ok(setup.request())["move"].clone();
+        let refused = setup.settled(&started);
+        assert_eq!(refused["state"], "failed", "{refused}");
+        assert_eq!(
+            refused["failure"]["details"],
+            json!({"what":"permission_resume_unread","client":"codex"}),
+            "{refused}"
+        );
+        let tab = &setup.fixture.listed()[0];
+        assert_eq!(tab["state"], "running", "{tab}");
+        assert_eq!(tab["generation"], 1, "{tab}");
+        assert!(setup.launches.try_recv().is_err());
+        fs::remove_file(silent).unwrap();
+    }
 
-    fs::remove_file(silent).unwrap();
     let started = ok(setup.request())["move"].clone();
     let (_, args) = setup.launches.recv_timeout(BOUND).unwrap();
     for setting in [
@@ -650,6 +658,35 @@ fn a_codex_move_without_a_native_target_restores_the_source_before_its_first_tur
     assert_eq!(tab["accounts"][0]["account_id"], setup.source["id"]);
     assert_eq!(tab["agent"]["session"]["id"], SESSION_ID);
     assert_eq!(tab["agent"]["session"]["verification"], "pending");
+}
+
+/// Event: the target answers and then does not start, and the source's Codex is being updated or
+/// hangs by then. The agent is back on its account all the same.
+#[test]
+#[cfg(feature = "test-loopback")]
+fn a_failed_codex_move_goes_back_to_a_source_whose_codex_says_nothing_any_more() {
+    let mut setup = MoveFixture::with_native_target(100, false, false, false);
+    setup.at_limit();
+    setup.write_hook_approval(None);
+    setup.launches.recv_timeout(BOUND).unwrap();
+    let source = home(&setup.source);
+    fs::write(source.join(FALLS_SILENT), "").unwrap();
+    let started = ok(setup.request())["move"].clone();
+    let done = setup.settled(&started);
+    assert!(source.join(SAYS_NOTHING).exists());
+    assert_eq!(done["outcome"], "rolled_back", "{done}");
+    let tab = &setup.fixture.listed()[0];
+    assert_eq!(tab["state"], "running", "{tab}");
+    assert_eq!(tab["generation"], 3, "{tab}");
+    assert_eq!(tab["accounts"][0]["account_id"], setup.source["id"]);
+    for account in [&setup.target, &setup.source] {
+        let (env, args) = setup.launches.recv_timeout(BOUND).unwrap();
+        let used = env.get(OsStr::new("CODEX_HOME"));
+        assert_eq!(used, Some(home(account).as_os_str()));
+        for pair in [["resume", SESSION_ID], ["-c", "approval_policy=on-request"]] {
+            assert!(args.windows(2).any(|args| args == pair), "{args:?}");
+        }
+    }
 }
 
 #[test]
