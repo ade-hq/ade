@@ -119,6 +119,7 @@ pub(super) fn text(command: &Command, result: &Value, tab: Option<&str>) {
         | Command::Pick(_)
         | Command::OwnerPages(_)
         | Command::Settings(_)
+        | Command::Strictness(_)
         | Command::Merge(_) => {
             unreachable!("handled before the read commands")
         }

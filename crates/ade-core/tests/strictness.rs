@@ -225,13 +225,29 @@ impl Shop {
         }
     }
 
-    fn call(&mut self, op: &str, args: Value) -> Value {
+    /// Goes on over a new connection, and gives the features the core agreed to.
+    fn reconnect(&mut self, features: &[&str]) -> Value {
+        self.stream = self.core.connect();
+        let mut greeting = hello();
+        greeting["features"] = json!(features);
+        self.core.write(&mut *self.stream, &greeting);
+        self.core.read(&mut *self.stream)["features"].clone()
+    }
+
+    fn send(&mut self, op: &str, args: Value) -> Value {
         let mut request = json!({"t":"req","id":7,"op":op,"args":args});
-        if !matches!(op, "merge.check" | "task.get" | "task.list") {
+        if !matches!(
+            op,
+            "merge.check" | "strictness.get" | "task.get" | "task.list"
+        ) {
             request["op_id"] = json!(Uuid::now_v7());
         }
         self.core.write(&mut *self.stream, &request);
-        let response = self.core.read(&mut *self.stream);
+        self.core.read(&mut *self.stream)
+    }
+
+    fn call(&mut self, op: &str, args: Value) -> Value {
+        let response = self.send(op, args);
         assert_eq!(response["ok"], true, "{response}");
         response["result"].clone()
     }
@@ -400,5 +416,35 @@ fn an_assignment_keeps_the_step_it_was_given_out_under() {
             });
             assert_eq!(kept, expected);
         }
+    });
+}
+
+#[test]
+fn a_client_sees_and_sets_the_steps_once_it_names_them() {
+    Shop::run(|shop| {
+        let project = shop.project.clone();
+        let get = json!({"project_id":project});
+        let set = json!({"project_id":project,"branch":"try","step":"fast"});
+        let create = json!({
+            "project_id":project,"title":"Banner","kind":"routine","target":"try"
+        });
+        for (op, args) in [("strictness.get", &get), ("strictness.set", &set)] {
+            let refused = shop.send(op, args.clone());
+            assert_eq!(refused["error"]["code"], "unknown_op", "{refused}");
+        }
+        let refused = shop.send("task.create", create.clone());
+        assert_eq!(refused["error"]["code"], "invalid_argument");
+        assert_eq!(refused["error"]["details"]["pointer"], "/args/target");
+
+        assert_eq!(shop.reconnect(&["agents", "strictness"]), json!(["agents"]));
+        let features = ["agents", "tasks", "strictness"];
+        assert_eq!(shop.reconnect(&features), json!(features));
+        let set = shop.call("strictness.set", set);
+        assert_eq!(set["strictness"]["step"], "fast");
+        let held = shop.call("strictness.get", get);
+        assert_eq!(held["places"][0]["branch"], "try");
+        let task = shop.call("task.create", create)["task"].clone();
+        assert_eq!(task["target"], json!({"branch":"try","remote":null}));
+        assert_eq!(task["strictness"]["step"], "fast");
     });
 }

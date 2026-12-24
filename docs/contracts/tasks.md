@@ -1251,7 +1251,7 @@ The optional `task_diff` feature requires `tasks` and `agents`. Without negotiat
 
 The optional `not_done` feature requires `tasks`. It adds `not_done` to `task.return`, `task.list` and `TaskSummary`, and `task.not_done.seen`. Without it these arguments are refused, the operation is `unknown_op`, and `task.return` passes as before ([strictness.md](strictness.md) 6).
 
-The `strictness` feature requires `tasks` too. It has `strictness.get` and `strictness.set`, which are `unknown_op` without it, and `target` in `task.create` and `task.update`, which is refused without it ([strictness.md](strictness.md) 8). The core does not offer it yet.
+The `strictness` feature requires `tasks` too. It has `strictness.get` and `strictness.set`, which are `unknown_op` without it, and `target` in `task.create` and `task.update`, which is refused without it ([strictness.md](strictness.md) 8). A project that is registered or created over a connection with it starts with the step `usual`.
 
 ### 7.2 Operations
 
@@ -1776,8 +1776,9 @@ Each command is one operation unless the table says otherwise. The program, `--j
 | Command | Operation |
 | --- | --- |
 | `ade task list [--mine] [--closed]`, `ade task show <KEY>` (first what was left out, of the tasks below it too, and last the person's `words`; the step is not built yet, strictness.md 5), `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
-| `ade task create --title --kind [--body <file>] [--words <text> --said-at --source] [--parent <KEY>] [--stacked-on <KEY>] [--key <KEY>]` | `task.create` |
-| `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>` | `task.update` |
+| `ade task create --title --kind [--body <file>] [--words <text> --said-at --source] [--parent <KEY>] [--stacked-on <KEY>] [--key <KEY>] [--target <branch>]` | `task.create` |
+| `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>`, `--target <branch>\|none` | `task.update` |
+| `ade strictness get`, `ade strictness set <step>\|none --branch <branch> --why "<the person's words>"` | `strictness.get`, `strictness.set` ([strictness.md](strictness.md) 4). `set` is a PM's proposal and waits for the person's answer. Their yes sets the step (the approval is `used` then), and the same request, sent once more, reads it. |
 | `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. Shows the queued dispatch id and blocking reason if the return stop or an approval is pending (2.2). `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
 | `ade role start ... --task <KEY> --for work\|review [--continues <role> --cause ...] [--same-maker <why>]` | control's command with `task`. `--brief` may then be left out (2.3), and `--for review` passes the set `reviewer` unless `--as` is given. |
 | `ade task return <KEY> --ready\|--blocked\|--declined --summary [--head] [--report <file>] [--all-done\|--not-done "<what>: <why>"...]` | `task.return`. `--ready` without `--head` offers the report. `--ready` needs `--all-done` or `--not-done`; without them `ade` prints the same command in both forms, quoted for the shell it runs in, or says to run it again with the answer at its end (strictness.md 6). |

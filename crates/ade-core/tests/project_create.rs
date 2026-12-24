@@ -23,6 +23,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "fixtures/create_strictness.rs"]
+mod create_strictness;
 #[path = "fixtures/project_clone_https.rs"]
 mod project_clone_https;
 #[path = "fixtures/task_store.rs"]

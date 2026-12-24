@@ -576,8 +576,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let tasks = requested.tasks && agents;
     let task_diff = tasks && requested.task_diff;
     let not_done = tasks && requested.not_done;
-    // Not offered before the proposal of a PM and the command line are built (strictness.md 8).
-    let strictness = false;
+    let strictness = tasks && requested.strictness;
     let window_close = requested.window_close && owner;
     let project_run = requested.project_run;
     let worktree_cleanup = requested.worktree_cleanup && extension_caller;
@@ -624,6 +623,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
             .chain(task_diff.then(|| crate::wire::tasks::DIFF_FEATURE.to_owned()))
             .chain(not_done.then(|| crate::wire::tasks::NOT_DONE_FEATURE.to_owned()))
+            .chain(strictness.then(|| crate::wire::strictness::FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
             .chain(owner_pages.then(|| "owner_pages".to_owned()))
             .chain(project_run.then(|| crate::wire::project_run::FEATURE.to_owned()))
