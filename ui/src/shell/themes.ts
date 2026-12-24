@@ -119,8 +119,7 @@ function show(): void {
 // still draws the frame around the page's own header (ADE-199).
 function frameWindow(): void {
   const desktop = desktopWindow();
-  const systemFrame =
-    desktop !== null && (!desktop.ownFrame || desktop.trafficLights);
+  const systemFrame = desktop !== null && !desktop.ownFrame;
   if (!systemFrame || choice === framed) return;
   framed = choice;
   invoke("window_theme", { choice }).catch((error: unknown) =>
