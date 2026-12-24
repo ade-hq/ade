@@ -4,7 +4,7 @@
 // (`core-team-source.ts`), which maps the task journal onto these types.
 import { createContext } from "solid-js";
 import { createDemoTeamSource } from "./demo-team-source";
-import type { HolderStop } from "./stop";
+import type { HolderStop, HolderWarning } from "./stop";
 import type { TaskJournalActions } from "./task-actions";
 import type {
   Common_Sprint,
@@ -416,6 +416,8 @@ export interface Task {
   holderEnded?: string | null;
   /** Why it stopped, when the core has said so. */
   holderStop?: HolderStop | null;
+  /** What looks wrong about a holder that runs (tasks.md 2.4). */
+  holderWarning?: HolderWarning | null;
   /** The review round now and the limit, for the board's row. */
   rounds?: { used: number; max: number } | null;
   /** The record's parts beyond the board's row are read when it opens. */

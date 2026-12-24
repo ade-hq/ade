@@ -1,10 +1,12 @@
 //! The dialogue view's reader (adapters.md 13): the role's conversation from the
 //! agent CLI's own record of the verified session, read on demand from a byte
 //! offset. The core's adapter tick keeps a `Watch` of the located file's length and
-//! publishes `terminal.dialogue_updated` when it grows; nothing here tails a file.
+//! publishes `terminal.dialogue_updated` when it grows. The same tick reads the new
+//! lines once for the calls that the warnings count (`calls`).
 //! A client plugs in by implementing `Source`.
 
 mod antigravity;
+pub(crate) mod calls;
 mod claude;
 pub(crate) mod codex;
 mod page;
@@ -18,8 +20,8 @@ use crate::{
     claude::Generation,
     supervisor::timestamp,
     wire::agents::{
-        AccountClient, AdapterVerification, DialogueItem, DialogueReadArgs, DialogueReadResult,
-        DialogueRole, DialogueSender, DialogueState, DialogueUnavailable,
+        AccountClient, AdapterSessionMode, AdapterVerification, DialogueItem, DialogueReadArgs,
+        DialogueReadResult, DialogueRole, DialogueSender, DialogueState, DialogueUnavailable,
     },
 };
 
@@ -300,7 +302,7 @@ const RETRY_MS: i64 = 5_000;
 /// What the adapter tick keeps of one generation's dialogue file: which session it
 /// located the file for, and the length it last saw. The tick asks the client's
 /// `Source` for the file once per session and then only reads its length, so the
-/// growth of any verified generation is seen the same way and nothing tails a file.
+/// growth of any verified generation is seen the same way.
 #[derive(Default)]
 pub(crate) struct Watch {
     session: Option<String>,
@@ -308,9 +310,30 @@ pub(crate) struct Watch {
     size: Option<u64>,
     retry_at: i64,
     awaiting_first: bool,
+    /// Where the calls are read on from, and whether something may stand there.
+    calls: Option<(calls::Place, bool)>,
 }
 
 impl Watch {
+    /// Where new calls may stand in the record.
+    pub(crate) fn unread(&self) -> Option<calls::Place> {
+        let (place, unread) = self.calls.as_ref()?;
+        unread.then(|| place.clone())
+    }
+
+    /// The calls after `place` were read up to `next`. Another session's place stays as it is.
+    pub(crate) fn read(&mut self, place: &calls::Place, next: u64, more: bool) {
+        if let Some((current, unread)) = self.calls.as_mut().filter(|(now, _)| now == place) {
+            current.from = next;
+            *unread = more;
+        }
+    }
+
+    /// Whether the file was seen before.
+    pub(crate) fn known(&self) -> bool {
+        self.size.is_some()
+    }
+
     /// The file's length when it differs from the one last seen: the size
     /// `terminal.dialogue_updated` carries. A binding that is not verified, or the
     /// session changing (`/clear`, a new session), forgets the file.
@@ -361,7 +384,18 @@ impl Watch {
         match metadata {
             Ok(metadata) => {
                 let size = metadata.len();
-                (self.size.replace(size) != Some(size)).then_some(size)
+                let grown = self.size.replace(size) != Some(size);
+                if grown {
+                    let from = match (&self.calls, generation.binding.session_mode) {
+                        (Some((place, _)), _) => place.from,
+                        (None, AdapterSessionMode::New) => 0,
+                        // What a resumed session did before is not of this turn.
+                        (None, AdapterSessionMode::Resume) => size,
+                    };
+                    let client = generation.binding.client;
+                    self.calls = Some((calls::Place { client, path, from }, true));
+                }
+                grown.then_some(size)
             }
             Err(_) => {
                 // The file is gone or moved: search again after the pause.

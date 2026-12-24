@@ -5,7 +5,7 @@ use super::{
 use crate::{
     agents::{
         claude::Generation,
-        turn_end::{OwnWork, TurnEnd, TurnOutcome},
+        turn_end::{Left, OwnWork, TurnEnd, TurnOutcome},
         waits::{self, Asked, OWN_MOVE_BOUND, Tab},
     },
     ipc::{Caller, internal},
@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod own;
+mod warn;
 mod way_on;
 pub(crate) use own::{AfterStop, after_stop, own_stop, untold};
 use way_on::WayOn;
@@ -129,7 +130,7 @@ impl Stop {
             reason: self.reason,
             evidence: self.evidence,
             at: timestamp(at),
-            since: (self.evidence == TaskWorkerEndedEvidence::Quiet).then(|| timestamp(self.since)),
+            since: None,
             wait: self.wait.clone(),
             until: self.until.clone(),
             gate: self.gate,
@@ -157,6 +158,9 @@ struct Look<'a> {
     /// The last output, input, report, change of state or end of a wait.
     last: Millis,
     quiet_ms: Millis,
+    /// The last sign that the client itself gave, and what the tab's processes said last.
+    life: Option<Millis>,
+    left: Option<Left>,
 }
 
 impl Look<'_> {
@@ -324,13 +328,19 @@ impl Look<'_> {
             .saturating_add(bound)
     }
 
-    /// The turn is over and nothing was handed in, or, until ADE-524 warns of it, the worker has
-    /// given no sign for so long and nothing says whether its turn is over.
+    /// The turn is over and nothing was handed in. An end that nothing proves is none: the warning
+    /// `silent` comes at its time.
     fn turn_over(&self, store: &Store) -> Result<Option<Stop>, StoreError> {
         let turn = &self.adapter.turn;
-        if self.activity.waiting || turn.own_work() == OwnWork::GoesOn {
+        if self.activity.waiting
+            || turn.own_work() == OwnWork::GoesOn
+            || matches!(self.left, Some(Left::Work | Left::Unread))
+        {
             return Ok(None);
         }
+        let Some(evidence) = self.end_evidence() else {
+            return Ok(None);
+        };
         let question = store.own_question(self.task, &self.adapter.binding.role_id)?;
         if question.open {
             return Ok(None);
@@ -351,16 +361,17 @@ impl Look<'_> {
         };
         Ok(Some(Stop::new(
             TaskWorkerEndedReason::TurnEnded,
-            self.end_evidence(),
+            evidence,
             since,
             due,
         )))
     }
 
-    fn end_evidence(&self) -> TaskWorkerEndedEvidence {
+    /// What says that the turn is over. `None`: the client did not say so.
+    fn end_evidence(&self) -> Option<TaskWorkerEndedEvidence> {
         use TaskWorkerEndedEvidence as Evidence;
         let binding = &self.adapter.binding;
-        match binding.client {
+        Some(match binding.client {
             AccountClient::ClaudeCode if self.activity.confirmed_idle => Evidence::ConfirmedIdle,
             AccountClient::Codex if self.activity.turn_report => Evidence::TurnReport,
             AccountClient::QwenCode | AccountClient::Antigravity
@@ -369,8 +380,8 @@ impl Look<'_> {
                 Evidence::AdapterState
             }
             _ if self.adapter.turn.end.is_some() => Evidence::TurnReport,
-            _ => Evidence::Quiet,
-        }
+            _ => return None,
+        })
     }
 
     /// Whether the stop that is on record still stands (tasks.md 2.4, rule 1): one wait of the tab
@@ -464,6 +475,7 @@ pub(crate) fn observe(
             at,
         )
         .map_err(|_| internal())?;
+        let (life, left) = service.warnings.seen((terminal, adapter.generation));
         let look = Look {
             terminal,
             adapter,
@@ -485,10 +497,16 @@ pub(crate) fn observe(
                 .max(state_since)
                 .max(last_wait_end.unwrap_or(started)),
             quiet_ms: service.worker_ended_quiet_ms,
+            life,
+            left,
         };
         let stop = look.stop(store).map_err(|_| internal())?;
         let previous = assignment.worker_ended.as_ref();
         let stands = previous.is_some_and(|previous| look.stands(previous));
+        let of = (&task, assignments.as_slice(), assignment);
+        if warn::observe(service, store, of, &look, stop.is_some() || stands, at)? {
+            continue;
+        }
         if let Some(previous) = previous.filter(|_| stands) {
             if look.keeps_limit(previous) {
                 continue;
@@ -599,7 +617,6 @@ fn tell(
         role: role.as_ref().map_or("the worker", |role| &role.key),
         ended: &ended,
         since: stop.since,
-        quiet_ms: service.worker_ended_quiet_ms,
         overloaded: stop.overloaded,
         review,
     }

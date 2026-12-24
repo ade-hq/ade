@@ -41,7 +41,12 @@ import { strings } from "../strings";
 import { raisedToOwner } from "../waiting/raised";
 import { createDemoTeamSource } from "./demo-team-source";
 import { mergeChecksKey, type TaskJournalActions } from "./task-actions";
-import { stoppedOf, type HolderStop, type Stopped } from "./stop";
+import {
+  stoppedOf,
+  type HolderStop,
+  type HolderWarning,
+  type Stopped,
+} from "./stop";
 import { createTaskJournalActions } from "./task-actions-core";
 import {
   answerKept,
@@ -167,6 +172,8 @@ interface Feed {
    * 2.4), by task id; null once something happened after it.
    */
   ended: Map<string, Stopped | null>;
+  /** What looks wrong about a holder that runs, the same way. */
+  warned: Map<string, HolderWarning | null>;
   /** The tasks of the questions that went up to the owner (tasks.md 3.6). */
   raised: ReadonlySet<string>;
   /** The questions as the core gave them, for an answer being written. */
@@ -252,6 +259,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         pending: new Map(),
         stop: null,
         ended: new Map(),
+        warned: new Map(),
         raised: new Set(),
         questions: new Map(),
         named: new Set(),
@@ -379,6 +387,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       task.holderEnded = stopped?.at ?? null;
       task.holderStop = stopped?.why ?? null;
     }
+    if (feed.warned.has(summary.id))
+      task.holderWarning = feed.warned.get(summary.id) ?? null;
     return task;
   }
 
@@ -404,10 +414,12 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     const stopped = open?.worker_ended
       ? stoppedAt(open.worker_ended.at, open.worker_ended)
       : null;
+    const warning = open?.worker_warning ?? null;
     // The reset, and whether the agent goes on, can change on one stop.
-    const known = feed.ended.get(id) ?? null;
-    if (JSON.stringify(stopped) === JSON.stringify(known)) return;
+    const known = [feed.ended.get(id) ?? null, feed.warned.get(id) ?? null];
+    if (JSON.stringify([stopped, warning]) === JSON.stringify(known)) return;
     feed.ended.set(id, stopped);
+    feed.warned.set(id, warning);
     emit(feed, { kind: "task", task: row(feed, task) });
   }
 
@@ -598,6 +610,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     );
     if (!journal) task.activity = undefined;
     feed.ended.set(id, stoppedOf(task));
+    feed.warned.set(id, task.holderWarning ?? null);
     return task;
   }
 
@@ -727,18 +740,26 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           summary.id,
           stoppedAt(journal.at, journal.data.worker_ended ?? null),
         );
-      else if (
+      else if (journal?.kind === "worker_warned" && currentAssignment) {
+        // Of several that stand the core shows the first (tasks.md 2.4).
+        if (feed.warned.get(summary.id))
+          void readMarker(client, feed, summary.id).catch(() => undefined);
+        else feed.warned.set(summary.id, journal.data.worker_warning ?? null);
+      } else if (
         previousAssignment !== assignment ||
         (journal?.kind === "session_changed" && currentAssignment)
       ) {
         feed.ended.set(summary.id, null);
+        feed.warned.set(summary.id, null);
       } else if (
         !journal &&
-        (feed.ended.get(summary.id) || standsStill(summary))
+        (feed.ended.get(summary.id) ||
+          feed.warned.get(summary.id) ||
+          standsStill(summary))
       )
-        // The core clears the stop without a journal row when the holder
-        // goes on, and writes it again when a recovery has failed (tasks.md
-        // 2.4): a change of status alone reads it again.
+        // The core clears the stop or a warning without a journal row when
+        // the holder goes on, and writes a stop again when a recovery has
+        // failed (tasks.md 2.4): a change of status alone reads it again.
         void readMarker(client, feed, summary.id).catch(() => undefined);
       emit(feed, { kind: "task", task: row(feed, summary) });
       // The end of the work closes a question that went up, and no message

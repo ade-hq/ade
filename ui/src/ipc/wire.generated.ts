@@ -5845,6 +5845,7 @@ export type Common_TaskEvent = {
     | "session_changed"
     | "reassigned"
     | "worker_ended"
+    | "worker_warned"
     | "raised"
     | "head_changed"
     | "review_submitted"
@@ -5881,6 +5882,7 @@ export type Common_TaskEvent = {
     to?: Common_TaskHolder;
     note?: Common_TaskText;
     worker_ended?: Common_TaskWorkerEnded;
+    worker_warning?: Common_TaskWorkerWarning;
     message_id?: Common_Uuid7;
     raised_to?: "pm" | "owner";
   };
@@ -7800,6 +7802,7 @@ export type Common_TaskAssignment = {
   state: "open" | "ended";
   end: Common_TaskAssignmentEnd | null;
   worker_ended: Common_TaskWorkerEnded | null;
+  worker_warning?: Common_TaskWorkerWarning;
   generations: Common_TaskGeneration[];
   started_at: Common_Timestamp;
 };
@@ -7990,6 +7993,14 @@ export type Common_TaskWorkerEnded = {
   error?: string;
 };
 
+export type Common_TaskWorkerWarning = {
+  kind: "silent" | "repeating" | "refusals";
+  since: Common_Timestamp;
+  at: Common_Timestamp;
+  count?: number;
+  command_since?: Common_Timestamp;
+};
+
 export type Common_TaskPullRequestUrl = string;
 
 export type Common_ErrorV1 = Common_Error & {
@@ -8043,6 +8054,7 @@ export type Common_TaskNotice = {
     | "verdict"
     | "withdrawn"
     | "worker_stopped"
+    | "worker_warning"
     | "unanswered"
     | "unread"
     | "answered"

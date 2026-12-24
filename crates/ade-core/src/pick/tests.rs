@@ -368,6 +368,7 @@ fn work(vendors: &[TaskVendor]) -> TaskAssignment {
         state: TaskAssignmentState::Ended,
         end: None,
         worker_ended: None,
+        worker_warning: None,
         generations: (!vendors.is_empty())
             .then(|| TaskGeneration {
                 terminal_id: TASK.into(),

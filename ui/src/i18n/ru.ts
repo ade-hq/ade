@@ -2733,6 +2733,13 @@ export const ru: typeof en = {
       /** A reason that this window does not know. */
       unknown: "агент остановился",
     },
+    /** What looks wrong about a holder that runs; for silence, `stop.silent`. */
+    warning: {
+      longCommand: (minutes: number) =>
+        `одна команда идёт уже ${numbers.format(minutes)} мин`,
+      repeating: "повторяет одно и то же действие",
+      refusals: "снова просит то, что ему не разрешено",
+    },
     /** The project page's «ПМ» and «Команда» cards, filled from the team. */
     cards: {
       loading: "Загружаем…",
@@ -2895,6 +2902,8 @@ export const ru: typeof en = {
         session_changed: "Смена сессии",
         reassigned: "Переназначение работы",
         worker_ended: "Агент остановился",
+        /** For a kind that this window does not know. */
+        worker_warned: "Предупреждение",
         raised: "Без ответа: сообщено ПМ",
         head_changed: "Обновление коммита",
         dispatch_queued: "Назначение в очереди",

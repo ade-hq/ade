@@ -14,6 +14,7 @@ use crate::{
     claude::Generation,
     ipc::object,
     supervisor::timestamp,
+    tasks::warnings::SILENT,
     wire::{
         accounts::{AccountMoveBlocked, parse_limit_timestamp},
         agents::{AdapterReportSource, ReportArgs},
@@ -21,6 +22,7 @@ use crate::{
 };
 
 mod raised;
+mod warnings;
 
 const MINUTE: i64 = 60_000;
 /// What Claude Code begins a turn with when a background command of the agent has ended.
@@ -100,38 +102,48 @@ impl Work {
 
     /// The journal's copies of the stops, oldest first.
     pub(super) fn rows(&self, core: &Core) -> Vec<Value> {
+        self.copies(core, "worker_ended", "worker_ended")
+    }
+
+    /// The same of the warnings.
+    fn warnings(&self, core: &Core) -> Vec<Value> {
+        self.copies(core, "worker_warned", "worker_warning")
+    }
+
+    fn copies(&self, core: &Core, kind: &str, copy: &str) -> Vec<Value> {
         let db = core.db();
         let mut rows = db
-            .prepare(
-                "SELECT data FROM task_events WHERE task_id = ?1 AND kind = 'worker_ended'
-                 ORDER BY n",
-            )
+            .prepare("SELECT data FROM task_events WHERE task_id = ?1 AND kind = ?2 ORDER BY n")
             .unwrap();
         let rows: Vec<String> = rows
-            .query_map([&self.task], |row| row.get(0))
+            .query_map([self.task.as_str(), kind], |row| row.get(0))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
         rows.iter()
             .map(|data| serde_json::from_str::<Value>(data).unwrap())
             .filter(|data| data["assignment_id"] == self.assignment.as_str())
-            .map(|data| data["worker_ended"].clone())
+            .map(|data| data[copy].clone())
             .collect()
     }
 
     /// The notices of the stops: what they are about and their text. All went to whoever gave out
     /// the work.
     pub(super) fn told(&self, core: &Core) -> Vec<(Value, String)> {
+        self.notices(core, "worker_stopped")
+    }
+
+    fn notices(&self, core: &Core, event: &str) -> Vec<(Value, String)> {
         let db = core.db();
         let mut rows = db
             .prepare(
                 "SELECT to_role_id, notice, text FROM messages
                  WHERE task_id = ?1 AND kind = 'notice'
-                     AND json_extract(notice, '$.event') = 'worker_stopped' ORDER BY id",
+                     AND json_extract(notice, '$.event') = ?2 ORDER BY id",
             )
             .unwrap();
         let rows: Vec<(String, String, String)> = rows
-            .query_map([&self.task], |row| {
+            .query_map([self.task.as_str(), event], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .unwrap()
@@ -167,6 +179,27 @@ impl Work {
         assert_eq!(told.len(), 1, "{told:?}");
         assert_eq!(told[0].0["result"], record["reason"]);
         assert_eq!(told[0].1, notice);
+    }
+
+    /// One warning and nothing else: a journal row with its copy, and this notice.
+    #[track_caller]
+    fn warned_once(&self, core: &Core, record: &Value, notice: &str) {
+        assert_eq!(self.warnings(core), slice::from_ref(record));
+        let told = self.notices(core, "worker_warning");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0["result"], record["kind"]);
+        assert_eq!(told[0].1, notice);
+    }
+
+    /// The notice of a warning: what looks wrong and since when, that nothing was stopped, and
+    /// where to look.
+    fn warning(&self, worker: &str, what: &str, since: i64, seen: i64) -> String {
+        let key = &self.key;
+        format!(
+            "{key}: {what} adehq has stopped nothing.\nSince {}.\n\
+             Look: ade task show {key}, ade dialogue {worker}",
+            clock(since, seen)
+        )
     }
 
     /// The notice of a stopped work: what happened, since when and until when, where to look.
@@ -893,7 +926,7 @@ async fn a_turn_that_left_work_running_is_no_stop_until_that_work_ends() {
     );
 }
 
-/// Until ADE-524 warns of it: neither an end nor work is proved, and the notice claims neither.
+/// Neither an end nor work is proved, and the notice claims neither.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_without_any_sign_is_told_as_silent_and_not_as_stopped() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -904,21 +937,18 @@ async fn a_worker_without_any_sign_is_told_as_silent_and_not_as_stopped() {
     worker.begins(&core, "Count the rows");
     worker.reports(&core, "PostToolUse", json!({"tool_name": "Bash"}));
     let last = worker.looks(&core, now());
-    let due = last + core.service().worker_ended_quiet_ms;
-    worker.looks(&core, due - 1);
-    assert!(work.rows(&core).is_empty());
+    let due = last + SILENT;
+    for at in [last + core.service().worker_ended_quiet_ms, due - 1] {
+        worker.looks(&core, at);
+        assert!(work.warnings(&core).is_empty());
+    }
     worker.looks(&core, due);
     worker.looks(&core, due + 60 * MINUTE);
-    let record = json!({"reason": "turn_ended", "evidence": "quiet", "at": timestamp(due),
-        "since": timestamp(last)});
-    let key = &work.key;
-    let notice = format!(
-        "{key}: no sign of work from worker. It has shown no sign of work for 5 minutes. Whether \
-         its turn has ended is not known.\nSince {}.\n\
-         Look: ade task show {key}, ade dialogue worker",
-        clock(last, due)
-    );
-    work.told_once(&core, &record, &notice);
+    let record = json!({"kind": "silent", "since": timestamp(last), "at": timestamp(due)});
+    let what = "no sign of work from worker for 30 minutes. It may still be working.";
+    work.warned_once(&core, &record, &work.warning("worker", what, last, due));
+    assert_eq!(work.ended(&core), Value::Null);
+    assert!(work.rows(&core).is_empty() && work.told(&core).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

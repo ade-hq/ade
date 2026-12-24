@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod raised;
+mod warnings;
 
 const SECOND: Duration = Duration::from_secs(1);
 const LEASE: Millis = 600_000;
@@ -1336,12 +1337,35 @@ impl WorkerRelaunch {
         assignment.worker_ended
     }
 
-    fn assert_one_notice(&self, core: &Core) -> String {
-        self.assert_worker_notice(core, "turn_ended").1
+    /// The warning that stands now.
+    fn warned(&self, core: &Core) -> Option<crate::wire::tasks::TaskWorkerWarning> {
+        core.service.warnings.standing(&self.assignment)
+    }
+
+    fn assert_one_warning(&self, core: &Core) -> String {
+        use crate::wire::tasks::{TaskEventKind, TaskNoticeEvent};
+
+        let told = (TaskEventKind::WorkerWarned, TaskNoticeEvent::WorkerWarning);
+        self.assert_notice(core, told, "silent").1
     }
 
     fn assert_worker_notice(&self, core: &Core, result: &str) -> (u64, String) {
-        use crate::wire::tasks::{TaskEventKind, TaskEventsArgs, TaskMailbox, TaskNoticeEvent};
+        use crate::wire::tasks::{TaskEventKind, TaskNoticeEvent};
+
+        let told = (TaskEventKind::WorkerEnded, TaskNoticeEvent::WorkerStopped);
+        self.assert_notice(core, told, result)
+    }
+
+    fn assert_notice(
+        &self,
+        core: &Core,
+        (kind, event): (
+            crate::wire::tasks::TaskEventKind,
+            crate::wire::tasks::TaskNoticeEvent,
+        ),
+        result: &str,
+    ) -> (u64, String) {
+        use crate::wire::tasks::{TaskEventKind, TaskEventsArgs, TaskMailbox};
 
         let shared = core.service.store_handle().unwrap();
         let store = shared.lock().unwrap();
@@ -1359,10 +1383,7 @@ impl WorkerRelaunch {
                 .iter()
                 .any(|event| event.kind == TaskEventKind::Returned)
         );
-        let mut incidents = page
-            .events
-            .iter()
-            .filter(|event| event.kind == TaskEventKind::WorkerEnded);
+        let mut incidents = page.events.iter().filter(|event| event.kind == kind);
         let incident = incidents.next().expect("one stored incident");
         assert!(incidents.next().is_none());
         assert_eq!(
@@ -1380,7 +1401,7 @@ impl WorkerRelaunch {
             }
         );
         let notice = message.notice.as_ref().unwrap();
-        assert_eq!(notice.event, TaskNoticeEvent::WorkerStopped);
+        assert_eq!(notice.event, event);
         assert_eq!(
             notice.assignment_id.as_deref(),
             Some(self.assignment.as_str())
@@ -1394,7 +1415,7 @@ impl WorkerRelaunch {
 fn successor_waits_set_the_quiet_boundary_even_with_a_predecessor_wait_open() {
     use crate::wire::{
         control::{ControlCondition, ControlWatch, WaitArgs},
-        tasks::{TaskNoticeEvent, TaskWorkerEndedEvidence, TaskWorkerEndedReason},
+        tasks::{TaskNoticeEvent, TaskWorkerWarningKind},
     };
 
     run(async {
@@ -1436,27 +1457,30 @@ fn successor_waits_set_the_quiet_boundary_even_with_a_predecessor_wait_open() {
         assert!(case.observe(&core, started, started + quiet).is_none());
         let last_drop = started + quiet + 1;
         current_event.leave(|| last_drop);
-        assert!(
-            case.observe(&core, started, last_drop + quiet - 1)
-                .is_none()
-        );
-        let due = last_drop + quiet;
-        let notice = case
-            .observe(&core, started, due)
-            .expect("the successor is quiet");
-        assert_eq!(notice.reason, TaskWorkerEndedReason::TurnEnded);
-        assert_eq!(notice.evidence, TaskWorkerEndedEvidence::Quiet);
-        assert_eq!(notice.at, crate::supervisor::timestamp(due));
-        assert_eq!(case.observe(&core, started, due), Some(notice.clone()));
+        // Nothing proves an end: five minutes are no stop, and thirty give one warning.
+        let due = last_drop + crate::tasks::warnings::SILENT;
+        for at in [last_drop + quiet, due - 1] {
+            assert!(case.observe(&core, started, at).is_none());
+            assert_eq!(case.warned(&core), None);
+        }
+        assert!(case.observe(&core, started, due).is_none());
+        let warning = case.warned(&core).expect("the successor is silent");
+        assert_eq!(warning.kind, TaskWorkerWarningKind::Silent);
+        assert_eq!(warning.since, crate::supervisor::timestamp(last_drop));
+        assert_eq!(warning.at, crate::supervisor::timestamp(due));
+        assert!(case.observe(&core, started, due).is_none());
+        assert_eq!(case.warned(&core), Some(warning.clone()));
 
         let waits = &core.service.mail.waits;
         assert!(waits.open_for_role(role_id(&case.worker)));
         case.predecessor.leave(|| due + 1);
         assert!(!waits.open_for_role(role_id(&case.worker)));
         assert!(waits.open_for_role(role_id(&case.lead)));
-        assert_eq!(case.observe(&core, started, due + 1), Some(notice));
+        assert!(case.observe(&core, started, due + 1).is_none());
+        assert_eq!(case.warned(&core), Some(warning));
         assert!(case.observe(&core, due + 2, due + 2).is_none());
-        let notice_id = case.assert_one_notice(&core);
+        assert_eq!(case.warned(&core), None, "it goes on");
+        let notice_id = case.assert_one_warning(&core);
         let delivered = answer(
             &core,
             &case.lead,
@@ -1470,7 +1494,7 @@ fn successor_waits_set_the_quiet_boundary_even_with_a_predecessor_wait_open() {
             .iter()
             .filter_map(|message| Some((&message.id, message.notice.as_ref()?.event)))
             .collect();
-        assert_eq!(notices, [(&notice_id, TaskNoticeEvent::WorkerStopped)]);
+        assert_eq!(notices, [(&notice_id, TaskNoticeEvent::WorkerWarning)]);
         drop(foreign_terminal);
     });
 }
@@ -1483,14 +1507,18 @@ fn a_predecessors_last_drop_does_not_start_the_successors_quiet_interval_over() 
         owner.ready().await;
         let mut case = WorkerRelaunch::with_open_wait(&core);
         let started = case.started;
-        let due = started + core.service.worker_ended_quiet_ms;
+        let due = started + crate::tasks::warnings::SILENT;
         case.predecessor.leave(|| started + 1);
-        assert!(case.observe(&core, started, due - 1).is_none());
+        for at in [started + core.service.worker_ended_quiet_ms, due - 1] {
+            assert!(case.observe(&core, started, at).is_none());
+            assert_eq!(case.warned(&core), None);
+        }
+        assert!(case.observe(&core, started, due).is_none());
         assert_eq!(
-            case.observe(&core, started, due).unwrap().at,
+            case.warned(&core).unwrap().at,
             crate::supervisor::timestamp(due)
         );
-        case.assert_one_notice(&core);
+        case.assert_one_warning(&core);
     });
 }
 

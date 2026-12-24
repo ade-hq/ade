@@ -8,10 +8,7 @@ use crate::{
     store::{Millis, tasks::millis},
     wire::{
         accounts::LimitGateKind,
-        tasks::{
-            TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
-            TaskWorkerEndedReason,
-        },
+        tasks::{TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedReason},
     },
 };
 
@@ -21,8 +18,6 @@ pub(crate) struct StopText<'a> {
     pub(crate) role: &'a str,
     pub(crate) ended: &'a TaskWorkerEnded,
     pub(crate) since: Millis,
-    /// `worker_ended_quiet_ms`, for a stop that nothing proves.
-    pub(crate) quiet_ms: Millis,
     /// `no_account`: a model without capacity keeps the accounts away, and no hold does.
     pub(crate) overloaded: bool,
     /// The round and the subject, when the stopped work is a review.
@@ -33,20 +28,12 @@ impl StopText<'_> {
     pub(crate) fn text(&self) -> String {
         let Self { key, role, .. } = self;
         let recorded = millis(&self.ended.at).unwrap_or(self.since);
-        let mut text = if self.ended.evidence == TaskWorkerEndedEvidence::Quiet {
-            format!(
-                "{key}: no sign of work from {role}. It has shown no sign of work for {}. \
-                 Whether its turn has ended is not known.",
-                span(self.quiet_ms)
-            )
+        let work = if self.review.is_some() {
+            "review"
         } else {
-            let work = if self.review.is_some() {
-                "review"
-            } else {
-                "work"
-            };
-            format!("{key}: the {work} by {role} stopped. {}", self.what())
+            "work"
         };
+        let mut text = format!("{key}: the {work} by {role} stopped. {}", self.what());
         match &self.review {
             Some((round, Some(subject))) => text.push_str(&format!(
                 " Review round {round} of {} is not finished.",
@@ -179,13 +166,4 @@ pub(super) fn clock(at: Millis, today: Millis) -> String {
         (Some(at), _) => at.format("%Y-%m-%d %H:%M").to_string(),
         (None, _) => crate::supervisor::timestamp(at),
     }
-}
-
-fn span(ms: Millis) -> String {
-    let (n, unit) = if ms % 60_000 == 0 {
-        (ms / 60_000, "minute")
-    } else {
-        (ms / 1_000, "second")
-    };
-    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }

@@ -24,6 +24,7 @@ fn fixture(root: &Path) -> (Runtime, Receiver<Value>, SyncSender<Value>) {
         },
         send,
         receive,
+        heard: Arc::default(),
     };
     (runtime, output, input)
 }
@@ -1198,4 +1199,56 @@ fn a_recorded_result_with_a_529_is_an_overload_of_its_turns_model() {
         assert_eq!(seen, expected, "{name}");
         assert!(runtime.take_overloads().is_empty(), "each one is told once");
     }
+}
+
+/// The client's own state can come again and again while a tool hangs.
+#[test]
+fn a_part_of_an_answer_is_a_sign_of_life_and_the_clients_state_is_not() {
+    use ade_platform::fake::{FakeConfig, platform};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let (platform, machine) = platform(FakeConfig::new(&root)).unwrap();
+    let spec = LaunchSpec {
+        program: root.join("claude-stream"),
+        args: Vec::new(),
+        cwd: root.clone(),
+        env: ade_platform::Environment::new(),
+        tag: "managed-stream".into(),
+        sandbox: None,
+    };
+    let (answers, answer) = mpsc::channel::<()>();
+    let answer = Mutex::new(answer);
+    machine.register_program(
+        &spec.program,
+        Arc::new(move |ctx, _| {
+            ctx.write_out(b"{\"type\":\"system\",\"subtype\":\"status\"}\n")
+                .unwrap();
+            let bound = Duration::from_secs(5);
+            answer.lock().unwrap().recv_timeout(bound).unwrap();
+            ctx.write_out(b"{\"type\":\"assistant\",\"message\":{}}\n")
+                .unwrap();
+        }),
+    );
+    let (_child, runtime) = Runtime::spawn(
+        &platform,
+        &spec,
+        PtySize::new(80, 24, 0, 0).unwrap(),
+        id(9).to_string(),
+        root.join("queue.json"),
+        Queue::default(),
+        None,
+    )
+    .unwrap();
+    let state = runtime.receive.recv_timeout(Duration::from_secs(3));
+    assert_eq!(state.unwrap()["type"], "system");
+    assert_eq!(runtime.heard(), None);
+    let before = now();
+    answers.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while runtime.heard().is_none() {
+        assert!(Instant::now() < until, "the answer is a sign");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(runtime.heard() >= Some(before));
 }

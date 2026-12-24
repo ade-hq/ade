@@ -651,7 +651,10 @@ function TaskBody(props: {
   onOpenTask: (taskId: string, opener: string) => void;
 }) {
   const titleId = createUniqueId();
-  const now = createStopClock(() => props.task.holderStop);
+  const now = createStopClock(
+    () => props.task.holderStop,
+    () => props.task.holderWarning,
+  );
   const problem = () => holderProblem(props.session, props.task, now());
   // Publishing task detail can replace the task object without reopening it.
   // A search can also open the same message again with a fresh request.

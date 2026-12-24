@@ -11,7 +11,7 @@ import {
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
-import { createStopClock, stopLine, stopTone } from "../team/stop";
+import { createStopClock, holderMark } from "../team/stop";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -1494,20 +1494,26 @@ export function RoleTabHeader(props: {
   const deaf = () => props.terminal.deaf && !props.terminal.waits;
   const accountLabel = (id: string) =>
     accounts().find((account) => account.id === id)?.label ?? id;
-  /** Why the role left its task, unless the tab shows its own wait. */
-  const taskStop = () => (props.terminal.waits ? null : props.task?.ended);
-  const stopClock = createStopClock(() => taskStop()?.why);
+  /** The role's task, unless the tab shows its own wait. */
+  const ownTask = () => (props.terminal.waits ? null : props.task);
+  const stopClock = createStopClock(
+    () => ownTask()?.ended?.why,
+    () => ownTask()?.warning,
+  );
+  /** Why the role left its task, or what looks wrong while it works. */
+  const taskMark = () =>
+    holderMark(ownTask()?.ended, ownTask()?.warning, stopClock());
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
-      <Show when={taskStop()}>
-        {(ended) => (
+      <Show when={taskMark()}>
+        {(mark) => (
           <p class="role-tab-notice" role="status">
             <span class="roster-task-key" translate="no">
               {props.task?.key}
             </span>{" "}
-            <span class="stop-words" data-tone={stopTone(ended().why)}>
-              {stopLine(ended(), stopClock())}
+            <span class="stop-words" data-tone={mark().tone}>
+              {mark().words}
             </span>
           </p>
         )}

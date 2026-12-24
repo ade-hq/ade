@@ -21,7 +21,7 @@ import {
 import { BoardTaskForm } from "./BoardTaskForm";
 import { Badge, RichText } from "./parts";
 import type { TeamSession } from "./session";
-import { stopTone } from "./stop";
+import { stopTone, warningWords } from "./stop";
 import { AssigneeAvatar } from "./TaskBoard";
 import { createPhone } from "./TaskParts";
 import { partyOf } from "./task-wire";
@@ -106,10 +106,18 @@ export function BoardTaskDetails(props: {
   const history = createMemo(() =>
     events().filter((event) => !event.data.comment),
   );
-  /** The row of the stop that still stands: nobody must act on the older ones. */
+  /**
+   * The row of the stop or the warning that still stands: nobody must act on
+   * the older ones.
+   */
   const standing = createMemo(() => {
-    const { holderEnded, holderStop } = props.task;
-    if (!holderEnded) return undefined;
+    const { holderEnded, holderStop, holderWarning } = props.task;
+    if (!holderEnded)
+      return warningWords(holderWarning, 0)
+        ? history().find(
+            ({ data }) => data.worker_warning?.at === holderWarning?.at,
+          )
+        : undefined;
     return history().find(
       ({ kind, data }) =>
         kind === "worker_ended" &&
@@ -117,9 +125,11 @@ export function BoardTaskDetails(props: {
     );
   });
   const toneOf = (event: Common_TaskEvent) =>
-    standing() === event
-      ? stopTone(event.data.worker_ended ?? null)
-      : undefined;
+    standing() !== event
+      ? undefined
+      : event.kind === "worker_warned"
+        ? "warn"
+        : stopTone(event.data.worker_ended ?? null);
   const next = () => {
     const cursor = olderCursor();
     return cursor === undefined ? props.task.olderActivity : cursor;

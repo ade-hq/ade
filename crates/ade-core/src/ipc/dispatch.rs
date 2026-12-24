@@ -31,7 +31,7 @@ use crate::{
     git,
     pty::{InputCompletion, TerminalWait},
     store::Store,
-    supervisor::{Service, snapshot},
+    supervisor::{Service, now, snapshot},
     wire::{
         DecodeError, JsonObject,
         accounts::{ClientIconsResult, ResolveArgs},
@@ -426,7 +426,13 @@ impl Service {
                     Ok(object(crate::wire::agents::StopContextResult { text }))
                 }
                 Ok(Request::CoreStatus(_)) => Err(refusal),
-                _ => self.trace_control_refusal(principal, &call.trace.op, Err(refusal)),
+                decoded => {
+                    if let (Ok(_), Some((terminal, generation))) = (decoded, &binding.generation) {
+                        let reason = Err(refusal_reason(&refusal));
+                        self.note_request((terminal, *generation), &call.trace, reason);
+                    }
+                    self.trace_control_refusal(principal, &call.trace.op, Err(refusal))
+                }
             };
             self.finish_call(connection, id, call.trace, result.map(Some));
             return;
@@ -513,6 +519,15 @@ impl Service {
             request,
             &mut effects,
         );
+        if let Caller::Role {
+            terminal_id,
+            generation,
+            ..
+        } = &caller
+        {
+            let answer = executed.as_ref().map(|_| ()).map_err(refusal_reason);
+            self.note_request((terminal_id, *generation), &call.trace, answer);
+        }
         let result = match executed {
             Ok(Execution::Input(completion)) => {
                 // Enqueue in request order on the sequential lane. The PTY
@@ -1512,6 +1527,12 @@ impl Service {
         Ok(Execution::Reply(result))
     }
 
+    /// A role asked ADE for something (tasks.md 2.4, the warnings).
+    fn note_request(&self, tab: (&str, u64), trace: &CallTrace, answer: Result<(), Option<&str>>) {
+        let order = trace.op_id.is_some();
+        self.warnings.request(tab, &trace.op, order, answer, now());
+    }
+
     fn trace_control_refusal<T>(
         &self,
         principal: &Principal,
@@ -2225,6 +2246,12 @@ fn autostart_result(
         }
     };
     Ok(object(AutostartStatus { state }))
+}
+
+/// Why ADE did not allow the request (control.md 6.3). `None`: it failed in another way.
+fn refusal_reason(cause: &Error<ErrorCode>) -> Option<&str> {
+    let reason = cause.details.get("reason").and_then(Value::as_str);
+    reason.filter(|_| cause.code == ErrorCode::PermissionDenied)
 }
 
 pub(super) fn unsupported(op: &str) -> Error<ErrorCode> {

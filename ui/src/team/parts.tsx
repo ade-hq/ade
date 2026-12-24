@@ -6,7 +6,7 @@ import { initial } from "../format";
 import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
 import { blockedStates, type TeamSession } from "./session";
-import { stopTone, stopWords } from "./stop";
+import { stopTone, stopWords, warningWords } from "./stop";
 import {
   isClosed,
   taskSteps,
@@ -87,7 +87,7 @@ export function Badge(props: {
   );
 }
 
-/** Why the task's agent cannot move it now, if it cannot. */
+/** Why the task's agent cannot move it now, or what looks wrong about it. */
 export function holderProblem(
   session: TeamSession,
   task: Task,
@@ -103,9 +103,12 @@ export function holderProblem(
     };
   }
   const state = session.agent(task.holder)?.state;
-  if (!state || !blockedStates.includes(state)) return null;
-  const words = text.holderProblem[state as keyof typeof text.holderProblem];
-  return words ? { words, tone: "danger" } : null;
+  if (state && blockedStates.includes(state)) {
+    const words = text.holderProblem[state as keyof typeof text.holderProblem];
+    if (words) return { words, tone: "danger" };
+  }
+  const words = warningWords(task.holderWarning, now);
+  return words ? { words, tone: "warn" } : null;
 }
 
 /** "работает", or "завис · нет вывода 47 мин" with the detail a state has. */

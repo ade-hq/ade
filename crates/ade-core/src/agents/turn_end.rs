@@ -34,6 +34,29 @@ pub(crate) enum OwnWork {
     Unknown,
 }
 
+/// What the processes of a tab say about the work that its turns started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// Something they started still runs.
+    Work,
+    Nothing,
+    /// None of it is seen, and the list is not whole, as always on macOS: a helper whose parent
+    /// has ended can be missing in it.
+    NoneSeen,
+    /// They could not be looked at.
+    Unread,
+}
+
+impl Left {
+    pub(crate) fn own_work(self) -> OwnWork {
+        match self {
+            Self::Work => OwnWork::GoesOn,
+            Self::Nothing => OwnWork::Nothing,
+            Self::NoneSeen | Self::Unread => OwnWork::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TaskKind {
@@ -182,6 +205,23 @@ impl Turn {
             && self.named.whole
             && self.named.tasks.is_empty()
             && self.named.wake_ups.is_empty()
+    }
+
+    /// Since when the client names a command that goes on after the turn, the oldest of several.
+    pub(crate) fn command_since(&self) -> Option<i64> {
+        self.end.as_ref()?;
+        self.named
+            .tasks
+            .iter()
+            .filter(|task| task.kind == TaskKind::Command)
+            .map(|task| task.since)
+            .min()
+    }
+
+    /// When the client wakes itself up after the turn, the first time that it names.
+    pub(crate) fn wakes_at(&self) -> Option<i64> {
+        self.end.as_ref()?;
+        self.named.wake_ups.iter().filter_map(|wake| wake.at).min()
     }
 
     /// Whether the tab's processes have to be looked at. Once nothing is left of what the turns

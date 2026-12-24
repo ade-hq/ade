@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     time::{Duration, Instant},
@@ -495,9 +496,15 @@ pub(crate) struct Runtime {
     transport: TransportState,
     send: SyncSender<Value>,
     receive: Receiver<Value>,
+    /// When the last part of an answer or a tool's result came. 0 before the first.
+    heard: Arc<AtomicI64>,
 }
 
 impl Runtime {
+    pub(crate) fn heard(&self) -> Option<i64> {
+        Some(self.heard.load(Ordering::Acquire)).filter(|at| *at > 0)
+    }
+
     pub(crate) fn spawn(
         platform: &Platform,
         spec: &LaunchSpec,
@@ -547,6 +554,8 @@ impl Runtime {
                 }
             }
         });
+        let heard = Arc::new(AtomicI64::new(0));
+        let hears = heard.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut bytes = Vec::new();
@@ -561,6 +570,13 @@ impl Runtime {
                 let Ok(frame) = serde_json::from_slice::<Value>(&bytes) else {
                     break;
                 };
+                // The other types can come again and again while a tool hangs.
+                if matches!(
+                    frame["type"].as_str(),
+                    Some("assistant" | "stream_event" | "user" | "result")
+                ) {
+                    hears.store(now(), Ordering::Release);
+                }
                 if matches!(
                     frame["type"].as_str(),
                     Some(
@@ -597,6 +613,7 @@ impl Runtime {
                 transport: TransportState::default(),
                 send,
                 receive,
+                heard,
             },
         ))
     }

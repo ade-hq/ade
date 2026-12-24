@@ -225,7 +225,7 @@ For a role continuing in its current generation, the notice of `task.dispatch` c
 
 ### 2.4 When a worker finishes, asks or stops
 
-Contract of ADE-492. ADE-521 and ADE-522 are built: the core keeps what each client says at the end of a turn (adapters 6.7) and tells the reasons below. ADE-524 adds the warnings.
+Contract of ADE-492, built by ADE-521, ADE-522 and ADE-524: the core keeps what each client says at the end of a turn (adapters 6.7) and tells the reasons and the warnings below.
 
 Whoever gave out an open `work` or `review` assignment hears each of these once, as a notice (3.1):
 
@@ -274,7 +274,7 @@ An older window shows a reason that it does not know as a stop without a named r
 
 1. The client reported the end of its last turn, and since then no prompt, no tool and no request came.
 2. The client names no work of its own that goes on: a command in the background, a subagent, a monitor, a wake-up it has set.
-3. Where the client cannot say that, no process still runs that a turn of this generation started, this one or an earlier one: the core compares the tab's processes (platform 1.5) with those from before the first turn. A helper that the client keeps by its own configuration, such as an MCP server, is not work when the adapter can name it. A tab whose processes cannot be read has no such proof. Event: a worker starts a build, answers a short question in the next turn, and the build goes on.
+3. Where the client cannot say that, no process still runs that a turn of this generation started, this one or an earlier one: the core compares the tab's processes (platform 1.5) with those from before the first turn. A helper that the client keeps by its own configuration, such as an MCP server, is not work when the adapter can name it. A list that is not whole, as always on macOS (platform 1.5.1), still counts: a process in it that a turn started is work, and when it shows none the end is told. A helper whose parent has ended can be missing in such a list, and then its work is not seen. Only a tab that could not be looked at at all has no proof: there is no list from before the first turn, the look failed, or it did not show even the client itself. Event: a worker starts a build, answers a short question in the next turn, and the build goes on.
 4. The generation has no `event.wait` open. The time runs from the end of that wait.
 5. The worker has no question about this task open that nobody has answered (3.6). The time runs from the answer, so a worker that ended its turn after asking and does not read the answer is told as well.
 6. The tab has no wait of waiting.md, and no move or handover runs.
@@ -291,7 +291,7 @@ Then `turn_ended` is recorded 60 s after the end where the client itself says 1 
 
 A turn that ended without a `Stop`, by Escape or an error, has no lists (recorded for `StopFailure` with 2.1.357); there the processes decide for every client. Without proof nothing is recorded as an end. The tab then gets the warning `silent` at its time, so the case is told later and in other words, and is not lost. That is the price for a helper that a client starts after its first turn began and keeps: it counts as work until the warning.
 
-Until ADE-524 builds that warning, a worker that nothing proves idle or at work is still recorded as `turn_ended` after `worker_ended_quiet_ms` without output, input or a report, with the evidence `quiet` and with `since`, the last sign of work; its notice and its words on the screen say that there is no sign of work, and not that a turn has ended. Work that is known to go on is never recorded so.
+A core before ADE-524 recorded a worker that nothing proved idle or at work as `turn_ended` after `worker_ended_quiet_ms`, with the evidence `quiet` and with `since`, the last sign of work. No core writes that any more. The journals keep such rows, so the schema and the words of the screen keep them too.
 
 Event: an agent starts a build in the background, says "I will look at the result" and ends its turn. Until now it was reported as stopped after five minutes, and a lead that believes this starts a second agent in the same folder.
 
@@ -312,14 +312,34 @@ ADE does nothing about it by itself. Claude Code repeats a refused request once 
 | `worker_warning` | The case | Its bound | It ends with |
 | --- | --- | --- | --- |
 | `silent` | A turn runs, or one of points 1 to 3 above cannot be shown, and the client gave no sign of life: no report, no record in its session file, no part of an answer, no request to ADE, no input. What the terminal draws does not count where the client gives such signs, because a waiting screen redraws itself while the command behind it hangs. Not while the tab waits, stands at a limit or has an `event.wait` or a question open, and not before a wake-up that the client named | 30 minutes | the next sign of life |
-| `repeating` | The same tool was called with the same input again and again in one turn, also with other calls between. ADE's own wait does not count | 20 times | the end of the turn |
+| `repeating` | The same tool was called with the same input again and again in one turn, also with other calls between. A call that only waits, as ADE's own wait does, does not count | 20 times | the end of the turn |
 | `refusals` | The same request was refused again and again: by ADE with one reason for one operation (control 6.3), or by the client's own rule where it reports that | three in a row, or 20 in the generation | the generation; the same refusal is not told twice in it |
 
 Claude Code ends a command in front after ten minutes at most by default ([tools reference](https://code.claude.com/docs/en/tools-reference#timeout-and-output-limits)), so half an hour without any sign is no ordinary command there. The bound is an estimate; a command that really takes longer costs the lead one look.
 
 `silent` has two wordings. When the client itself says that a command of its own runs, the warning says how long that command has been running, since "no sign of work" would be wrong about a long build. The warning then has `command_since` (7.6): when the client first named the command, and of several the oldest. The time can be a little short, since a list at the end of a turn gives no start. The client says so in its list of background work, as Claude Code does, by a report that a command begins without one that it ended, as Antigravity CLI's `PreToolUse` and `PostToolUse` do, or by a call of its command tool in the session record that has no result yet. A process that only the core sees is not enough: it can be a helper that waits for nothing. Without a word from the client `command_since` is absent. Both wordings are one case with one bound and one notice.
 
-For `repeating` ADE counts the calls of the turn by a digest of tool and input, in memory only, and never keeps the input. Event: an agent looks for the same file and asks for the same status in turn, twenty times each. A client whose calls ADE cannot read gives no `repeating`: Claude Code, Qwen Code and Antigravity CLI report the tool after its use, Codex writes it into its record, and no recording shows a loop. Claude Code reports denials of its automatic mode only ([PermissionDenied](https://code.claude.com/docs/en/hooks#permissiondenied)), and ADE does not listen to that yet.
+A sign of life is what the client itself gives, noted as it comes:
+
+| Sign | Clients |
+| --- | --- |
+| a report that ADE accepts from the client's hooks. A status line counts only when its prompt, its time at the model or its agent state is another one than before, since an idle client draws the same line again and again | all but OpenCode |
+| a new record in the verified session's file | Claude Code in both forms, Codex, Qwen Code, Antigravity CLI |
+| a part of an answer or the result of a tool on the dialogue's stream | Claude Code in a dialogue |
+| an event of any session of the tab's own server | OpenCode |
+| a request of the role to ADE, refused ones included; input in the tab | all |
+
+The output of the terminal counts only in a tab whose session is not verified.
+
+For `refusals` ADE counts its own refusals (control 6.3) by operation and reason. A request that changes something and that ADE accepts ends the row, whatever it asked for. An accepted look-up ends only the row of the same operation, because the `ade` command looks up a name before each order. Which refusals of its own a client reports is said below.
+
+A bound of `refusals` or `repeating` that was reached before the task was given out tells nothing by itself. The case is told when the same thing happens once more under the task and is still over its bound. Event: a role is refused three times while it has no task, gets one, and asks for the same again.
+
+For `repeating` ADE counts the calls of the turn by a digest of tool and input, in memory only, and never keeps the input. Event: an agent looks for the same file and asks for the same status in turn, twenty times each. That is one case: a turn gives one notice, whatever else it repeats. The digest leaves out the caption that the model words anew for each call: `description` of a shell command, Codex's `justification`, Antigravity's `toolSummary`. The calls that only wait are `ade event wait` and Codex's `wait`, `wait_agent`, `sleep` and `write_stdin` without `chars`, which is how it waits for a command that runs ([source](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs)).
+
+ADE takes the calls from where each of them stands, a failed one too: for Claude Code, Codex and Qwen Code from the verified session's record, for Antigravity CLI from its `PreToolUse`. Claude Code's `PostToolUse` could miss the missing file, since it comes [after a successful call and only some failed ones](https://code.claude.com/docs/en/hooks#posttooluse). A helper's own calls are not counted, and in a resumed session the count begins with what the record gets after the start. OpenCode gives no `repeating`: ADE cannot read its calls. No recording shows a real loop.
+
+No client's own refusals count for `refusals` yet. Claude Code reports denials of its automatic mode only ([PermissionDenied](https://code.claude.com/docs/en/hooks#permissiondenied)), and ADE does not listen to that yet.
 
 Events: a test hangs on a lock, and the screen shows a running clock until the morning. An agent asks for the same missing file for an hour. A worker tries to start helpers, which its set does not allow, and rewords the command each time.
 
@@ -1360,7 +1380,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     { "type": "object", "required": ["kind", "head"], "properties": { "kind": { "const": "commit" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false },
     { "type": "object", "required": ["kind", "report_id"], "properties": { "kind": { "const": "report" }, "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false } ] },
   "TaskGeneration": { "description": "One role generation that held an assignment (tasks.md 5.1).", "type": "object", "required": ["terminal_id", "generation", "client", "model", "vendors", "started_at", "ended_at"], "properties": { "terminal_id": { "$ref": "#/$defs/Uuid7" }, "generation": { "type": "integer", "minimum": 1 }, "client": { "$ref": "#/$defs/AccountClient" }, "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] }, "vendors": { "description": "The vendor of the launch model, then of other models its usage records name.", "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "started_at": { "$ref": "#/$defs/Timestamp" }, "ended_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } },
-  "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval", "needs_answer", "limit_reset", "no_account", "resumed_idle", "start_unconfirmed", "signed_out", "turn_failed", "refused", "gate_stop", "account_removed"] }, "evidence": { "description": "quiet: nothing proves that the turn has ended (until ADE-524).", "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state", "turn_error"] }, "at": { "$ref": "#/$defs/Timestamp" },
+  "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval", "needs_answer", "limit_reset", "no_account", "resumed_idle", "start_unconfirmed", "signed_out", "turn_failed", "refused", "gate_stop", "account_removed"] }, "evidence": { "description": "quiet: only in rows of a core before the warning silent. Nothing proved then that the turn had ended.", "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state", "turn_error"] }, "at": { "$ref": "#/$defs/Timestamp" },
     "since": { "description": "quiet only: the last sign of work; the window counts its minutes from here.", "$ref": "#/$defs/Timestamp" },
     "wait": { "description": "The id of the tab's wait it stands on (waiting.md 1).", "type": "string", "maxLength": 200 },
     "until": { "description": "at_limit and gate_stop: the reset of the limit or the bound. no_account: the first known time that can bring an account, which is the end of a hold, an overload or a kept reserve, or the reset that the recovery waits for. Absent when no time is known, and once that hold or overload is over.", "$ref": "#/$defs/Timestamp" },
@@ -1368,7 +1388,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     "goes_on": { "description": "at_limit, gate_stop, no_account and exited: the agent goes on without anybody, by adehq or, at at_limit, by its own client. Absent when nobody goes on with it.", "type": "boolean" },
     "wait_over": { "description": "no_account only: a hold or an overload that kept an account away is over, no other end is known, and nobody goes on with the agent, so a new start can help. Absent otherwise, also where the accounts are only used up.", "type": "boolean" },
     "error": { "description": "signed_out, turn_failed and refused: the client's own code, never its message.", "type": "string", "maxLength": 64 } } },
-  "TaskWorkerWarning": { "description": "tasks.md 2.4: stands while the case lasts.", "type": "object", "required": ["kind", "since", "at"], "properties": { "kind": { "enum": ["silent", "repeating", "refusals"] }, "since": { "$ref": "#/$defs/Timestamp" }, "at": { "$ref": "#/$defs/Timestamp" }, "count": { "type": "integer", "minimum": 1 },
+  "TaskWorkerWarning": { "description": "tasks.md 2.4: stands while the case lasts.", "type": "object", "required": ["kind", "since", "at"], "properties": { "kind": { "enum": ["silent", "repeating", "refusals"] }, "since": { "$ref": "#/$defs/Timestamp" }, "at": { "$ref": "#/$defs/Timestamp" }, "count": { "description": "repeating and refusals: how many there were when it was told.", "type": "integer", "minimum": 1 },
     "command_since": { "description": "silent only. Present: the client says that a command of its own runs, and since when it has said so; the window shows the words for a long command and counts its minutes from here. Absent: the client gives no sign of life, and the window counts from since.", "$ref": "#/$defs/Timestamp" } } },
   "TaskContinues": { "description": "The assignment this one takes over from another agent (tasks.md 2.7).", "type": "object", "required": ["assignment_id", "cause"], "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "cause": { "enum": ["limit", "exited", "replaced"] } }, "additionalProperties": false },
   "TaskAssignmentEnd": { "type": "object", "required": ["reason", "at"], "properties": { "reason": { "enum": ["returned", "reviewed", "withdrawn", "taken_over", "closed", "role_removed", "start_failed"] }, "result": { "description": "With returned only.", "enum": ["ready", "blocked", "declined"] }, "summary": { "$ref": "#/$defs/TaskText" }, "report": { "$ref": "#/$defs/TaskReportRef" }, "head": { "$ref": "#/$defs/CommitId" }, "handin_receipt_ids": { "description": "The CI receipts the hand-in checks were accepted with (tasks.md 2.2).", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/Uuid7" } }, "at": { "$ref": "#/$defs/Timestamp" } } },
@@ -1830,9 +1850,9 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | merged without an approval | «влито без проверки» | "merged without a check" |
 | review items | «другой производитель модели», «все замечания закрыты», «основная ветка внутри» | "another model maker", "all findings settled", "contains the target branch" |
 
-A reason has one colour in every place that shows it. It is red where somebody must act, and amber where nobody has to yet: with `goes_on`, whatever the reason, and for a `turn_ended` that only `quiet` stands on. In the journal only the stop that still stands has a colour.
+A reason has one colour in every place that shows it. It is red where somebody must act, and amber where nobody has to yet: with `goes_on`, whatever the reason, for a `turn_ended` that only `quiet` stands on, and for every warning. A stop on record hides a warning, and of several warnings the first of the table in 2.4 is shown. In the journal only the stop or the warning that still stands has a colour.
 
-The journal of a task names the reason with the same words in place of one "agent stopped" for all. A window that does not know a reason, because the core is newer, shows «агент остановился» / "agent stopped working" and never an empty place; for a warning it does not know it shows nothing.
+The journal of a task names the reason with the same words in place of one "agent stopped" for all. A window that does not know a reason, because the core is newer, shows «агент остановился» / "agent stopped working" and never an empty place; for a warning it does not know it shows nothing at the role and «Предупреждение» / "Warning" in the journal.
 
 The name of a role is never declined: a Russian string has it as the subject or before a colon.
 

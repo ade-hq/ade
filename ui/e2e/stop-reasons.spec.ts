@@ -14,6 +14,7 @@ import type {
   Common_TaskDetail,
   Common_TaskEvent,
   Common_TaskWorkerEnded,
+  Common_TaskWorkerWarning,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 import { expectColumns } from "./support/columns";
@@ -40,6 +41,8 @@ interface Stop {
   words: Text;
   /** On the task of a review the words speak of the review. */
   review?: Text;
+  /** Instead of a stop: what looks wrong about an agent that runs. */
+  warning?: Common_TaskWorkerWarning;
   state?: AgentState;
   role?: Text;
   title?: Text;
@@ -326,6 +329,7 @@ function world(language: Language, list: readonly Stop[] = stops) {
       at: stoppedAt,
       ...(stop.record.evidence === "quiet" ? { since: silentSince } : {}),
     } as Common_TaskWorkerEnded;
+    const { warning } = stop;
     const task: Common_TaskDetail = {
       id: id(14, n),
       project_id: teamId,
@@ -334,7 +338,7 @@ function world(language: Language, list: readonly Stop[] = stops) {
       kind: "implementation",
       state: "open",
       step: stop.review ? "review" : "worker",
-      status: "waiting",
+      status: warning ? "working" : "waiting",
       board: {
         status: "in_progress",
         position: 1024 * (n + 1),
@@ -374,7 +378,8 @@ function world(language: Language, list: readonly Stop[] = stops) {
           same_maker_id: null,
           state: "open",
           end: null,
-          worker_ended: ended,
+          worker_ended: warning ? null : ended,
+          ...(warning ? { worker_warning: warning } : {}),
           generations: [],
           started_at: ago(60),
         },
@@ -391,13 +396,21 @@ function world(language: Language, list: readonly Stop[] = stops) {
     const data = { assignment_id: assignmentId };
     setup.waiting.events![task.id] = [
       event(task, 1, "dispatched", data, ago(60)),
-      event(
-        task,
-        2,
-        "worker_ended",
-        { ...data, worker_ended: ended },
-        stoppedAt,
-      ),
+      warning
+        ? event(
+            task,
+            2,
+            "worker_warned",
+            { ...data, worker_warning: warning },
+            warning.at,
+          )
+        : event(
+            task,
+            2,
+            "worker_ended",
+            { ...data, worker_ended: ended },
+            stoppedAt,
+          ),
     ];
     return task;
   });
@@ -907,5 +920,114 @@ for (const [language, width] of [
     await expectWholeWords(page.locator(".board-chips .team-badge"));
     await expectInsideCard(page.locator(".board-card .team-badge"));
     await frame(page, info, `603-board-${at}`);
+  });
+}
+
+// ADE-524: an agent that runs but looks wrong. Nothing was stopped, so nobody
+// has to act yet and every one of them is amber.
+const warningOf = (
+  warning: Omit<Common_TaskWorkerWarning, "at">,
+  words: Text,
+): Stop => ({
+  reason: warning.kind,
+  record: { evidence: "adapter_state" },
+  state: "running",
+  warning: { ...warning, at: ago(4.5) },
+  words,
+});
+const warnings: Stop[] = [
+  warningOf(
+    { kind: "silent", since: ago(34.6) },
+    {
+      ru: "не подаёт признаков работы уже {n} мин",
+      en: "no sign of work for {n} min",
+    },
+  ),
+  warningOf(
+    { kind: "silent", since: ago(34.6), command_since: ago(52.6) },
+    {
+      ru: "одна команда идёт уже {n} мин",
+      en: "one command has been running for {n} min",
+    },
+  ),
+  warningOf(
+    { kind: "repeating", since: ago(9), count: 20 },
+    {
+      ru: "повторяет одно и то же действие",
+      en: "keeps repeating the same action",
+    },
+  ),
+  warningOf(
+    { kind: "refusals", since: ago(6), count: 3 },
+    {
+      ru: "снова просит то, что ему не разрешено",
+      en: "keeps asking for what it is not allowed to do",
+    },
+  ),
+];
+const longCommand = 1;
+const journalOfCommand = {
+  ru: "Одна команда идёт уже 48 мин",
+  en: "One command has been running for 48 min",
+};
+
+for (const [language, width] of [
+  ["ru", 390],
+  ["ru", 1024],
+  ["ru", 1200],
+  ["ru", 1440],
+  ["en", 390],
+] as const) {
+  const at = `${language}-${String(width)}`;
+
+  test(`an agent that runs but looks wrong is named in amber, ${at}`, async ({
+    page,
+  }, info) => {
+    // Tall enough for the four lines in one frame.
+    await open(page, language, width, 1500, "agents", warnings);
+    for (const [n, stop] of warnings.entries()) {
+      const line = rosterLine(page, n);
+      await expect(line).toHaveText(pattern(stop.words[language]));
+      await expect(line).toBeInViewport({ ratio: 0.9 });
+      await expect.poll(() => tonesSeen(line), stop.words.ru).toEqual(["warn"]);
+    }
+    await expectWholeWords(page.locator(".roster-task-ended"));
+    await frame(page, info, `524-roster-${at}`);
+
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    for (const [n, stop] of warnings.entries()) {
+      const badge = boardBadge(page, n);
+      await expect(badge).toHaveText(pattern(stop.words[language]));
+      await expect
+        .poll(() => tonesSeen(badge), stop.words.ru)
+        .toEqual(["warn"]);
+    }
+    await expectWholeWords(page.locator(".board-chips .team-badge"));
+    await expectInsideCard(page.locator(".board-card .team-badge"));
+    await frame(page, info, `524-board-${at}`);
+
+    await page
+      .locator(`[data-board-card="${key(longCommand)}"] .board-card-title`)
+      .click();
+    const row = page
+      .locator(".board-events li p")
+      .filter({ hasText: journalOfCommand[language] });
+    await expect(row).toHaveCount(1);
+    expect(await tonesSeen(row)).toEqual(["warn"]);
+    await row.scrollIntoViewIfNeeded();
+    await frame(page, info, `524-journal-${at}`);
+
+    await page.goto(
+      `/?project=${teamId}&tab=terminals&terminal=${tabId(longCommand)}`,
+    );
+    const note = page
+      .locator(".project-terminals .role-tab-header .role-tab-notice")
+      .filter({ hasText: key(longCommand) });
+    const said = pattern(warnings[longCommand]!.words[language]);
+    await expect(note.locator(".stop-words")).toHaveText(said);
+    await expectWholeWords(note);
+    await note.scrollIntoViewIfNeeded();
+    await expect(note).toBeInViewport({ ratio: 0.9 });
+    await frame(page, info, `524-tab-${at}`);
   });
 }

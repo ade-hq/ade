@@ -332,6 +332,7 @@ pub(crate) fn dispatch(
         state: TaskAssignmentState::Open,
         end: None,
         worker_ended: None,
+        worker_warning: None,
         generations: Vec::new(),
         started_at: timestamp(at),
     };

@@ -2709,6 +2709,12 @@ export const en = {
         `${appName} does not repeat such a request.${role ? ` ${role} decides what to do next.` : ""}`,
       unknown: "agent stopped working",
     },
+    warning: {
+      longCommand: (minutes: number) =>
+        `one command has been running for ${numbers.format(minutes)} min`,
+      repeating: "keeps repeating the same action",
+      refusals: "keeps asking for what it is not allowed to do",
+    },
 
     cards: {
       loading: "Loading…",
@@ -2865,6 +2871,7 @@ export const en = {
         session_changed: "Changed session",
         reassigned: "Reassigned work",
         worker_ended: "Agent stopped working",
+        worker_warned: "Warning",
         raised: "No response: PM told",
         head_changed: "Updated commit",
         dispatch_queued: "Queued dispatch",

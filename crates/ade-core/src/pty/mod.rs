@@ -415,7 +415,11 @@ impl Manager {
             }
             // Reuse the completion report already used by the account gates.
             if let Some(process) = &running {
-                process.last_task_report.store(now(), Ordering::Release);
+                let at = now();
+                process.last_task_report.store(at, Ordering::Release);
+                if role_client.is_some() {
+                    service.warnings.report(report, at);
+                }
             }
             if role_client.is_some()
                 && report.source == AdapterReportSource::CodexNotify

@@ -98,6 +98,8 @@ struct Snapshot {
     /// The title the client gave the terminal, and whether a look has yet to compare it.
     title: Option<String>,
     retitled: bool,
+    /// The last event of any of the tab's sessions, a subagent's included.
+    worked: Option<i64>,
 }
 
 /// A session of the tab that its client does not show now.
@@ -358,6 +360,12 @@ impl Monitor {
         snapshot.apply(&self.session, generation, |records| {
             store.write_opencode_usage(terminal, number, &shown, records)
         })
+    }
+
+    /// When the server last told of work in this tab.
+    pub(crate) fn worked(&self) -> Option<i64> {
+        let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.worked
     }
 
     /// What the person has to answer in the client, while the state waits for that.
@@ -679,6 +687,7 @@ fn receive_event(
     };
     let mut state = snapshot.lock().expect("OpenCode reports poisoned");
     let state = &mut *state;
+    state.worked = state.worked.max(Some(at));
     let shown = state.shown(launch) == id;
     let mut look = false;
     if by_the_person(event) && state.going_to(launch) != id && valid_id(id) {
@@ -1420,6 +1429,31 @@ mod tests {
             snapshot.lock().unwrap().heard,
             Some((Turn::Succeeded, 2000))
         ));
+    }
+
+    /// A subagent works in a session of its own while the shown one waits for it.
+    #[test]
+    fn an_event_of_any_session_of_the_tab_is_a_sign_of_life() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
+        let snapshot = Mutex::new(Snapshot::default());
+        let hears = |created: i64, session: &str, location: Option<&Path>| {
+            let mut event = json!({
+                "type": "session.execution.started",
+                "created": created,
+                "data": {"sessionID": session},
+            });
+            if let Some(path) = location {
+                event["location"] = json!({"directory": path});
+            }
+            receive_event(&endpoint, "ses_fixture", &snapshot, 1000, &event);
+            snapshot.lock().unwrap().worked
+        };
+        assert_eq!(hears(999, "ses_fixture", None), None, "from before the tab");
+        assert_eq!(hears(1000, "ses_fixture", None), Some(1000));
+        assert_eq!(hears(2000, "ses_helper", None), Some(2000));
+        assert_eq!(hears(3000, "ses_other", Some(other.path())), Some(2000));
     }
 
     /// When the chosen model disappears, the client moves the session to another one by itself.
