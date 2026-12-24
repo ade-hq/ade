@@ -503,7 +503,6 @@ export function HandoverPanel(props: {
   const resumeAvailable = () => {
     // No client continues another one's session (handover.md 1.4). It also ends here: the plan's
     // account for another client is asked by this answer, and the lines below ask for that account.
-    if (!sameClient()) return false;
     if (freshRegistration()) return false;
     const answer = preview();
     if (answer) return answer.resume.available;
