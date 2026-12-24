@@ -15,6 +15,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { createStarts, type Start } from "../accounts/StartAccounts";
 import { createClientChoice } from "../clients/ClientChoice";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
@@ -64,12 +65,6 @@ import {
 } from "./handover";
 import { createClientPrompts, type ClientPrompts } from "./client-prompts";
 import { PackView } from "./HandoverPack";
-import {
-  clientReason,
-  createReplaceTargets,
-  mayStart,
-  soleAccount,
-} from "./replace-target";
 import { ProfileRecovery, profileProblem } from "./ProfileRecovery";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import "./handover.css";
@@ -116,6 +111,22 @@ function limitLine(account: Common_Account, now: number): string | undefined {
     : undefined;
 }
 
+/** Why a client cannot take the role, from what a new tab of it would get. */
+function clientReason(start: Start | undefined): string | undefined {
+  switch (start?.kind) {
+    case "account":
+      return undefined;
+    case "notInstalled":
+      return text.clientReasons.notInstalled;
+    case "none":
+      return text.clientReasons.none;
+    case "unusable":
+      return text.clientReasons.unusable(start.label);
+    default:
+      return text.clientReasons.unknown;
+  }
+}
+
 export function HandoverPanel(props: {
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
@@ -135,8 +146,6 @@ export function HandoverPanel(props: {
   currentAccount: () => string | undefined;
   /** The «Аккаунт» field's id, for «Сменить аккаунт» to focus it. */
   accountFieldId?: string;
-  /** Why the last press started nothing: above the buttons, where it is always in view. */
-  refusal?: JSX.Element;
   onClose: () => void;
   onSubmit: (request: HandoverSubmit) => void;
   ref?: (form: HTMLFormElement) => void;
@@ -172,11 +181,13 @@ export function HandoverPanel(props: {
     asked: () => changedAccount(props.controls.operationError()),
   });
   const planned = () => planMode() === "managed";
-  /** The client that the person picked for the agent, which the plan is asked for. */
-  const pickedClient = () =>
-    planned() && !sameClient() ? client() : undefined;
   /** ADE-620: another client than the agent's is the person's choice, and the agent stays on it. */
-  const clientLine = () => clientAtLimit(atLimit(), pickedClient(), false);
+  const clientLine = () =>
+    clientAtLimit(
+      atLimit(),
+      planned() && !sameClient() ? client() : undefined,
+      false,
+    );
   const [picked, setPicked] = createSignal<string>();
   const pickAccount = (id: string) => {
     setListed(id);
@@ -187,7 +198,7 @@ export function HandoverPanel(props: {
       ? picked() ||
         shownAccount(launch.preview(), picked() === "") ||
         (sameClient() ? (props.currentAccount() ?? "") : "")
-      : listed() || (sole()?.id ?? "");
+      : listed();
   /**
    * The account the estimate is asked for. It says whether the session can go on, and the plan's
    * account follows from that, so for the same client it is the session's own one until a pick.
@@ -223,23 +234,17 @@ export function HandoverPanel(props: {
     setShowing(false);
   };
 
-  // Which clients can take the role: installed, with an account that can start.
+  // Which clients can take the role: installed, with an account to use.
   const choice = createClientChoice(
     props.controls.accounts,
     () => !props.sandbox,
   );
-  const targetOf = createReplaceTargets({
-    actions: () => (props.sandbox ? null : props.controls.accounts()),
-    projectId: props.controls.projectId,
-    roleId: () => agent().role_id,
-    clients: () => choice.open().filter((each) => each !== current()),
-  });
-  const accountsOf = (of: Common_AccountClient) =>
-    props.sandbox
-      ? []
-      : (props.controls.accounts()?.list() ?? []).filter(
-          (each) => each.client === of,
-        );
+  const starts = createStarts(
+    props.controls.accounts,
+    props.controls.projectId,
+    choice.open,
+    () => !props.sandbox,
+  );
   const clientOptions = (): DropdownOption<Common_AccountClient>[] => {
     if (props.sandbox)
       return [
@@ -253,38 +258,51 @@ export function HandoverPanel(props: {
     return choice.options(current()).map((option) => {
       if (option.value === current())
         return { ...option, hint: text.now, disabled: false };
-      const reason =
-        option.hint ??
-        clientReason(
-          targetOf(option.value),
-          accountsOf(option.value),
-          planned(),
-        );
+      const start = starts
+        .starts()
+        ?.find((entry) => entry.client === option.value)?.start;
+      const reason = option.hint ?? clientReason(start);
       return { ...option, hint: reason, disabled: Boolean(reason) };
     });
   };
 
-  const accounts = () => accountsOf(client());
+  const accounts = () =>
+    props.sandbox
+      ? []
+      : (props.controls.accounts()?.list() ?? []).filter(
+          (each) => each.client === client(),
+        );
   // For another client, the account the role would get: its own, else the
   // launch order (accounts.md 3.1).
-  const order = () =>
-    sameClient() || planned() ? undefined : targetOf(client());
-  const defaultAccount = () => {
-    const given = order();
-    return given && "account" in given ? given.account : null;
-  };
-  /** The launch order gives the picked client no account, so the press names one of these. */
-  const toName = () => {
-    const given = planMode() === "loading" ? undefined : order();
-    return given &&
-      "refused" in given &&
-      (given.refused.kind === "none" || given.refused.kind === "unusable")
-      ? given.others
-      : undefined;
-  };
-  /** Without a plan that could not be read: that one can name another account. */
-  const sole = () =>
-    planMode() === "none" ? soleAccount(toName() ?? []) : undefined;
+  const [defaultAccount, setDefaultAccount] =
+    createSignal<Common_Account | null>(null);
+  createEffect(
+    () => ({
+      actions: props.sandbox ? null : props.controls.accounts(),
+      chosen: client(),
+      own: sameClient() || planned(),
+    }),
+    ({ actions, chosen, own }) => {
+      setDefaultAccount(null);
+      if (!actions || own) return;
+      let live = true;
+      actions
+        .resolve({
+          client: chosen,
+          role_id: agent().role_id,
+          project_id: props.controls.projectId(),
+        })
+        .then(
+          (result) => {
+            if (live) setDefaultAccount(result.account);
+          },
+          () => undefined,
+        );
+      return () => {
+        live = false;
+      };
+    },
+  );
   const accountOptions = (): DropdownOption<string>[] => {
     const now = Date.now();
     const rows = accounts().map((each) => ({
@@ -308,16 +326,9 @@ export function HandoverPanel(props: {
     }
     if (planned())
       return [
-        {
-          value: "",
-          label: planItem(launch.preview(), nameOf, pickedClient()),
-        },
+        { value: "", label: planItem(launch.preview(), nameOf) },
         ...rows,
       ];
-    if (toName())
-      return account()
-        ? rows
-        : [{ value: "", label: text.pickAccount, disabled: true }, ...rows];
     const keepsOwn =
       sameClient() &&
       rows.some((option) => option.value === props.currentAccount());
@@ -395,7 +406,12 @@ export function HandoverPanel(props: {
   const hasProfileAlternative = () => {
     const affected = catalog()?.account_id ?? account();
     return accounts().some(
-      (row) => row.id !== affected && mayStart(row) && !recovering(row.id),
+      (row) =>
+        row.id !== affected &&
+        row.home.state === "ok" &&
+        row.sign_in.state !== "signed_out" &&
+        row.sign_in.state !== "expired" &&
+        !recovering(row.id),
     );
   };
   const freshRegistration = () => freshRegistrations().has(estimated());
@@ -564,7 +580,7 @@ export function HandoverPanel(props: {
   const unnamed = createUnnamedPress(() => namesNobody(launch.preview()));
   const unnamedWhy = press.hold(() =>
     unnamed.waiting() && !launch.loading()
-      ? unnamedReason(launch.preview(), pickedClient())
+      ? unnamedReason(launch.preview())
       : undefined,
   );
   /** A new session on the plan's account, with no model named here, gets the plan's own. */
@@ -659,7 +675,6 @@ export function HandoverPanel(props: {
   const submitWhy = () => {
     const blocked = props.blocked();
     if (blocked) return blocked;
-    if (toName() && !account()) return text.profile.chooseAccount;
     const resolved = account() || catalog()?.account_id;
     if (resolved ? recovering(resolved) : attemptedScope() === recoveryScope())
       return text.profile.chooseAccount;
@@ -1137,7 +1152,6 @@ export function HandoverPanel(props: {
           </Show>
         </section>
       </div>
-      {props.refusal}
       <div class="core-form-actions handover-actions">
         <button
           type="submit"
