@@ -115,7 +115,7 @@ impl StopText<'_> {
             Reason::GateStop => {
                 let bound = match self.ended.gate {
                     Some(LimitGateKind::ProjectShare | LimitGateKind::FiveHourShare) => {
-                        "the project used up its share of the account"
+                        "the project used up its limit on the account"
                     }
                     Some(LimitGateKind::OverflowMaximum) => {
                         "its overflow account is over the maximum set in the project's plan"
