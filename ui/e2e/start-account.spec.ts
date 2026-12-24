@@ -3644,14 +3644,15 @@ test.describe("the client a person chose", () => {
   });
   /** The setting of the agent, wherever it was opened from. */
   const setting = (page: Page, language: Language) => {
-    const name = catalogs[language].terminal.single.client;
+    const { role, single } = catalogs[language].terminal;
+    const name = single.client;
     const panel = page.getByRole("dialog", { name, exact: true });
     return {
       panel,
       field: panel.getByRole("combobox", { name, exact: true }),
       atLimit: page
         .locator(".role-tab-limit")
-        .getByRole("button", { name, exact: true }),
+        .getByRole("button", { name: role.changeClient, exact: true }),
     };
   };
   const fits = async (page: Page, width: number) =>
@@ -3694,6 +3695,7 @@ test.describe("the client a person chose", () => {
       await pick(words.clientByPlan);
       await expect(field).toHaveText(words.clientByPlan);
       await expect(panel.getByText(stays, { exact: true })).toHaveCount(0);
+      await shot(page, { path: picture(info, "client-by-plan") });
       // A choice given back by mistake is one pick away while the panel is open.
       await pick("Claude Code");
       await expect(panel.getByText(stays, { exact: true })).toBeVisible();
@@ -3728,7 +3730,7 @@ test.describe("the client a person chose", () => {
         page.locator(".role-tab-limit").getByRole("button"),
       ).toHaveText([
         catalogs[language].terminal.role.changeAccount,
-        words.client,
+        catalogs[language].terminal.role.changeClient,
       ]);
       await fits(page, width);
       await atLimit.scrollIntoViewIfNeeded();
@@ -3805,6 +3807,34 @@ test.describe("the client a person chose", () => {
 
   // The scenes above have a core without role control, as on macOS and Windows. The choice holds
   // there all the same. With role control the roles come from their own events.
+  for (const language of ["ru", "en"] as const)
+    test(`On a phone the menu with the setting scrolls to its last item, ${language}`, async ({
+      page,
+    }, info) => {
+      const view = await open(page, language, 390, waits("claude_code"));
+      await view.openMenu();
+      const remove = view.menu.getByRole("button", {
+        name: view.role.remove,
+        exact: true,
+      });
+      await expect(
+        view.menu.getByRole("button", {
+          name: catalogs[language].terminal.single.client,
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(remove).not.toBeInViewport();
+      await view.menu.hover();
+      await expect(async () => {
+        await page.mouse.wheel(0, 400);
+        await expect(remove).toBeInViewport({ ratio: 1, timeout: 1000 });
+      }).toPass({ timeout: 10_000 });
+      await expect(remove).toBeEnabled();
+      await shot(page, {
+        path: info.outputPath(`ade-620-client-menu-end-${language}-390.png`),
+      });
+    });
+
   test("The setting is the same on a core that offers role control", async ({
     page,
   }) => {
@@ -3849,15 +3879,12 @@ test.describe("the client a person chose", () => {
   }) => {
     await addLateAnswers(page, "role.list");
     await open(page, "ru", 1440, waits("claude_code"));
-    const { changeAccount } = ru.terminal.role;
+    const { changeAccount, changeClient } = ru.terminal.role;
     const buttons = page.locator(".role-tab-limit").getByRole("button");
     await answerIsLate(page);
     await expect(buttons).toHaveText([changeAccount]);
     await releaseAnswers(page);
-    await expect(buttons).toHaveText([
-      changeAccount,
-      ru.terminal.single.client,
-    ]);
+    await expect(buttons).toHaveText([changeAccount, changeClient]);
   });
 
   for (const [scene, setup] of [

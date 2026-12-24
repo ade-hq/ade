@@ -1518,6 +1518,8 @@ export const ru: typeof en = {
       newSession: "Перезапустить с новой сессией",
       start: "Запустить",
       changeAccount: "Сменить аккаунт",
+      /** ADE-620: beside the one above, opens the setting of the client. */
+      changeClient: "Сменить клиента",
       limitLine: (account: string | null, reset: string | null) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */

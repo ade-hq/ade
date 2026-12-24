@@ -2161,7 +2161,7 @@ export function RoleTabHeader(props: {
             </Show>
             <Show when={chosenClient()}>
               <RoleAction
-                label={strings.terminal.single.client}
+                label={text.changeClient}
                 run={(event) => {
                   closeMenu();
                   toggleOptions("client", undefined, event.currentTarget);

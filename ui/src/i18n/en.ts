@@ -1521,6 +1521,7 @@ export const en = {
       newSession: "Restart with a new session",
       start: "Start",
       changeAccount: "Switch account",
+      changeClient: "Switch client",
       limitLine: (account: string | null, reset: string | null) =>
         `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
