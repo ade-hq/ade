@@ -282,6 +282,10 @@ impl Building {
                         return;
                     }
                 }
+                // Probe: the build leaves 300 ms after it is told to.
+                if ctx.sleep(Duration::from_millis(300)).is_err() {
+                    return;
+                }
                 ctx.exit(0);
             }),
         );
@@ -380,6 +384,42 @@ async fn a_ceiling_waits_for_the_process_that_a_codex_agent_left_running() {
         (!seen.iter().any(|one| one.pid == build)).then_some(())
     })
     .await;
+    check_gates(&core, &project);
+    stopped(&core, terminal).await;
+}
+
+/// Codex names no command, so what its turns left in the tab decides, from the end of the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_old_order_a_ceiling_waits_for_the_process() {
+    let core = looks_often("");
+    let (building, launches) = Building::install(&core);
+    // The end of the turn reads the account anew, and this case has a reading of its own.
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    prove_codex(&core, terminal, &launch, false).await;
+    building.asked.store(true, Ordering::Release);
+    wait("the build", || {
+        building.runs.load(Ordering::Acquire).then_some(())
+    })
+    .await;
+    let before = now();
+    codex_notify(&mut owner, terminal, &launch.session).await;
+    let after = now();
+    ceiling(&core, &account, 50);
+    account.reading(&core, 60, now() + 60 * MINUTE);
+    check_gates(&core, &project);
+    let until = waits_until(&core, terminal).await;
+    let hour = 60 * MINUTE;
+    assert!((before + hour..=after + hour).contains(&until), "{until}");
+
+    building.built.store(true, Ordering::Release);
+    two_looks(&core).await;
     check_gates(&core, &project);
     stopped(&core, terminal).await;
 }
