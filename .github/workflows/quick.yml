@@ -1,8 +1,8 @@
 name: ADE quick
 
-# The quick lane for a push to a branch other than main: the quick checks, the
-# check, the unit tests and the browser files that the branch adds or changes,
-# on Linux only. It has no job named `gate`, and
+# The quick lane for a push to a work branch: the quick checks, the check, the
+# unit tests and the browser files that the branch adds or changes, on Linux
+# only. It has no job named `gate`, and
 # gate.yml has no branch-push trigger: GitHub counts a skipped required check as
 # passing, so a quick run must leave the required `gate` check missing, and
 # scripts/check-policy.mjs enforces that. The full gate of a branch is a push of
@@ -10,9 +10,10 @@ name: ADE quick
 # it. The rules of gate.yml hold here too: GitHub-hosted runners, and only in
 # ade-hq/ade.
 on:
-  # Every branch but main and full/**, no tags.
+  # Every branch but main, full/** and real/**, no tags. A real/** branch only
+  # starts its own workflow; the quick run of its head is the work branch's.
   push:
-    branches: ["**", "!main", "!full/**"]
+    branches: ["**", "!main", "!full/**", "!real/**"]
 
 permissions:
   contents: read

@@ -28,7 +28,7 @@ import { stoppedOf } from "./stop";
 import type { RoleTask } from "../core/CoreRoster";
 import {
   TeamSourceContext,
-  isClosed,
+  holds,
   type Team,
   type TeamSource,
 } from "./team-source";
@@ -170,9 +170,7 @@ export function roleTask(
   roleId: string,
 ): RoleTask | null {
   if (!session || !roleId) return null;
-  const held = session.team.tasks.filter(
-    (task) => task.holder === roleId && !isClosed(task),
-  );
+  const held = session.team.tasks.filter((task) => holds(roleId, task));
   const first =
     held.find((task) => task.holderEnded) ??
     held.find((task) => task.holderWarning) ??

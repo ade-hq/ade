@@ -120,6 +120,10 @@ const skillsAndRules = (skills: number, rules: number) =>
 const startable = (until?: string) =>
   until ? ` Запустить можно будет после ${moment(until)}.` : "";
 
+/** ADE-631: how a line about a refused start or restart begins. */
+const refusedStart = (running: boolean) =>
+  running ? "Агент не перезапущен и работает как раньше" : "Агент не запущен";
+
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
   const day = new Date(version.approved_at);
@@ -282,6 +286,8 @@ export const ru: typeof en = {
       "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у клиента».",
     launcher:
       "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у клиента».",
+    resumeUnread:
+      "adehq не удалось узнать права из настроек Codex, поэтому сессия не продолжена: в ней могли остаться прежние права. Попробуйте ещё раз или начните новую сессию.",
     willBe: (permission: string) => `Права: ${permission}`,
     chipAsClient: "Права как у клиента",
     newRoles: {
@@ -899,6 +905,8 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      byPlanNoneUntil: (until: string) =>
+        `По плану проекта: сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
       byPlanNoAccountOf: (client: string) =>
         `По плану проекта: нет аккаунта ${client}`,
@@ -1000,6 +1008,20 @@ export const ru: typeof en = {
       noneFreeRunning: (until?: string) =>
         `Агент не перезапущен и работает как раньше: лимит подходящего аккаунта на исходе.${startable(until)}`,
     },
+    /** ADE-631: the project's plan started nothing. `running`: the role's earlier agent works on. */
+    planRefused: {
+      limits: (running: boolean, until?: string) =>
+        `${refusedStart(running)}: в плане проекта сейчас нет аккаунта с запасом лимита.${startable(until)}`,
+      unread: (running: boolean, until?: string) =>
+        `${refusedStart(running)}: не удалось узнать, сколько лимита осталось на аккаунтах плана. Обновите данные на странице «Лимиты».${startable(until)}`,
+      signIn: (running: boolean) =>
+        `${refusedStart(running)}: в аккаунтах плана не выполнен вход. Войдите в «Настройках», в разделе «Аккаунты».`,
+      other: (running: boolean, until?: string) =>
+        `${refusedStart(running)}: план проекта не смог выбрать аккаунт.${startable(until)}`,
+    },
+    /** ADE-631: without a plan, the client has accounts and none is the default. */
+    noDefaultAccount:
+      "Для этого клиента не выбран аккаунт по умолчанию. Выберите аккаунт или назначьте его в «Настройках», в разделе «Аккаунты».",
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
       refused:
@@ -1619,6 +1641,8 @@ export const ru: typeof en = {
         }),
       remove: "Удалить роль",
       more: "Ещё действия",
+      /** ADE-539: opens «Код» at the folder the agent works in. */
+      viewChanges: "Посмотреть изменения",
       dialog: "Диалог",
       cancel: "Отмена",
       account: "Аккаунт",
@@ -1764,6 +1788,9 @@ export const ru: typeof en = {
           `${appName} не видит, чем занят агент: ${client} работает без хуков ${appName}. Проверьте настройки ${client} и перезапустите агента.`,
         tooOld: (client: string) =>
           `${appName} не видит, чем занят агент: версия ${client} слишком старая или не определена. Обновите ${client} и перезапустите агента.`,
+        /** The refusal of a resume: the update alone does not help that session. */
+        tooOldToResume: (client: string) =>
+          `Сессия не продолжена: версия ${client} слишком старая или не определена. Обновите ${client} и начните новую сессию.`,
         beforeStart: `При запуске Codex спросит о хуках ${appName}: подтвердите доверие, и ${appName} будет видеть, чем занят агент и когда он ждёт вас.`,
         asks: `Агент ждёт вашего ответа: Codex спрашивает, доверять ли хукам ${appName}. Ответьте во вкладке агента: через хуки ${appName} видит, чем занят агент.`,
         asksShort: `Ответить Codex о хуках ${appName}`,
@@ -4716,7 +4743,7 @@ export const ru: typeof en = {
       effective: (placement: string) => `Сейчас: ${placement}`,
       placement: (placement: string) => `Устройство: ${placement}`,
       gpuWait:
-        "Установить и запустить можно будет после проверки на видеокарте.",
+        "Установить и запустить пока нельзя: разработчики adehq ещё не проверили этот движок на видеокарте.",
       modelLabel: "Модель",
       install_accelerated: "Установить",
       install_cpu: "Установить для процессора",

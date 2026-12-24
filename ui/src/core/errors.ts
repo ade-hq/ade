@@ -9,6 +9,7 @@ import {
   chosenClientText,
   heldText,
   overloadedText,
+  planRefusalText,
   slowedText,
 } from "./holds";
 
@@ -81,9 +82,25 @@ function conversationOpenText(
   if (details.reason !== "lease_held" || typeof open !== "object" || !open)
     return undefined;
   const { client, position } = open as Record<string, unknown>;
-  const name = Object.entries(clientNames).find(([key]) => key === client)?.[1];
+  const name = clientName(client);
   return name && typeof position === "number"
     ? text.conversationOpen(strings.terminal.option(name, position))
+    : undefined;
+}
+
+/** The name of a client that this app knows. */
+function clientName(client: unknown): string | undefined {
+  return Object.entries(clientNames).find(([key]) => key === client)?.[1];
+}
+
+/** A session whose client is below the version that can resume it (adapters.md 4.5). */
+function tooOldToResumeText(
+  details: Record<string, unknown>,
+): string | undefined {
+  const name =
+    details.reason === "client_too_old" && clientName(details.client);
+  return name
+    ? strings.terminal.role.hookStatus.tooOldToResume(name)
     : undefined;
 }
 
@@ -101,14 +118,21 @@ export function reasonText(
     overloadedText(code, details) ??
     slowedText(code, details) ??
     chosenClientText(code, details) ??
+    planRefusalText(code, details) ??
+    (code === "no_account" && details.reason === "no_default"
+      ? text.noDefaultAccount
+      : undefined) ??
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??
+    tooOldToResumeText(details) ??
     (details.what === "permission_profile_blocked"
       ? strings.rolePermission.blocked
       : details.what === "permission_profile_launcher"
         ? strings.rolePermission.launcher
-        : undefined)
+        : details.what === "permission_resume_unread"
+          ? strings.rolePermission.resumeUnread
+          : undefined)
   );
 }
 
