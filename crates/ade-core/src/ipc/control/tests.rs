@@ -197,6 +197,7 @@ impl Core {
         let claude = bin.join("claude");
         fs::write(&claude, "").unwrap();
         let (send, launches) = mpsc::channel();
+        let registrations = claude_answers::Registrations::default();
         machine.register_program(
             claude,
             Arc::new(move |ctx: ProcCtx, args| {
@@ -205,6 +206,7 @@ impl Core {
                     return;
                 }
                 if args == ["auth", "status"] {
+                    registrations.status(&ctx);
                     let home = ctx
                         .environment()
                         .get(OsStr::new("CLAUDE_CONFIG_DIR"))
@@ -214,7 +216,12 @@ impl Core {
                     return;
                 }
                 if claude_answers::asked(&args) {
-                    claude_answers::answer(&ctx);
+                    // Later numbers would speak against what a case has let a session report.
+                    if registrations.open(&ctx) {
+                        claude_answers::answer(&ctx);
+                    } else {
+                        claude_answers::without_numbers(&ctx);
+                    }
                     return;
                 }
                 let session = args
