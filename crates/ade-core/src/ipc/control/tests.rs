@@ -1,7 +1,7 @@
 use std::{
     ffi::OsStr,
     fs,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak, mpsc},
     thread,
@@ -528,6 +528,28 @@ impl Client {
 
     async fn mutation(&mut self, op: &str, args: Value, id: Uuid) -> Value {
         self.call(op, args, Some(id)).await
+    }
+
+    /// Turns the LAN listener on, which the fixture binds to loopback, and gives its address.
+    /// Another socket can take the free port before the core does, so the core's word that this
+    /// very port is in use gets another one, a few times. Any other answer fails at once and is
+    /// printed with the core's reason.
+    async fn listen_on_lan(&mut self) -> SocketAddr {
+        let mut tries_left = 5;
+        loop {
+            tries_left -= 1;
+            let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = free.local_addr().unwrap();
+            drop(free);
+            let args = json!({"enabled":true,"port":address.port()});
+            let lan = self.req("lan.configure", args).await;
+            let status = ok(&lan);
+            if status["state"] == "listening" {
+                return address;
+            }
+            let taken = status["failure"] == "port_in_use" && status["port"] == address.port();
+            assert!(taken && tries_left > 0, "{tries_left} tries left: {lan}");
+        }
     }
 
     async fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
@@ -1344,7 +1366,7 @@ async fn sandbox_grants_follow_the_delegated_set_and_start_scope() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paired_phone_can_use_the_sandbox_preference_and_launch_arguments() {
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpStream;
     use tungstenite::{
         Message, client,
         client::IntoClientRequest,
@@ -1360,17 +1382,7 @@ async fn a_paired_phone_can_use_the_sandbox_preference_and_launch_arguments() {
         .await;
     let (mut pm, _) = core.capability(&pm_process).await;
 
-    // The fixture binds the actual LAN listener to loopback.
-    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = reservation.local_addr().unwrap();
-    drop(reservation);
-    let lan = owner
-        .req(
-            "lan.configure",
-            json!({"enabled":true,"port":address.port()}),
-        )
-        .await;
-    assert_eq!(ok(&lan)["state"], "listening");
+    let address = owner.listen_on_lan().await;
     let code = ok(&owner.req("lan.pairing_code", json!({})).await)["code"].clone();
     let connect = |auth: Value| {
         let stream = TcpStream::connect_timeout(&address, BOUND).unwrap();

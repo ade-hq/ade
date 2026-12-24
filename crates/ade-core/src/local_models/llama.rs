@@ -283,6 +283,8 @@ impl Llama {
 
     pub(super) fn snapshot(&self) -> LlamaView {
         let activity = self.activity.lock().expect("llama-server activity");
+        // Before the engine and the models, which then have what a finished download installed.
+        let download = activity.download.as_ref().map(Download::snapshot);
         let runtime = self.runtime_view(&activity);
         let running = activity
             .loaded
@@ -305,11 +307,13 @@ impl Llama {
                 .map(|loaded| loaded.profile.name.clone()),
             running,
             disk_available_bytes: self.store.model_disk_available(),
-            download: activity.download.as_ref().map(Download::snapshot),
+            download,
         }
     }
 
     fn runtime_view(&self, activity: &Activity) -> ManagedView {
+        // Before the inventory, which then has what a finished install brought.
+        let install = activity.install.as_ref().map(InstallJob::progress);
         let inventory = self.store.inventory(LLAMA_SLOT);
         let failure = activity
             .failure
@@ -343,7 +347,7 @@ impl Llama {
             can_rollback: inventory.previous.is_some(),
             process,
             transition: activity.transition,
-            install: activity.install.as_ref().map(InstallJob::progress),
+            install,
             failure,
         }
     }
