@@ -82,8 +82,11 @@ fn a_letter_after_a_no_wakes_the_agent_once_and_not_before_ten_seconds() {
     });
     let refused = Instant::now();
     bench.types(&project, "\x1b");
+    let mut ended = Value::Null;
     bench.until("the refusal ends the turn", |bench| {
-        bench.state(&project) == "waiting_input"
+        let agent = bench.tab(&project)["agent"].clone();
+        ended = agent["idle_confirmed_at"].clone();
+        agent["state"] == "waiting_input" && ended.is_string()
     });
     letter(&mut bench, &project);
     bench.until("the letter wakes the agent", |bench| {
@@ -91,6 +94,10 @@ fn a_letter_after_a_no_wakes_the_agent_once_and_not_before_ten_seconds() {
     });
     let after = refused.elapsed();
     assert!(after >= Duration::from_secs(10), "after {after:?}");
+    // Until then the tab still stands with the end of the refused turn and its error.
+    bench.until("the woken turn has ended", |bench| {
+        bench.tab(&project)["agent"]["idle_confirmed_at"].as_str() > ended.as_str()
+    });
     bench.finished(&project, NOTICE, 1);
     thread::sleep(SETTLED);
     assert_eq!(bench.requests(NOTICE).len(), 1);
