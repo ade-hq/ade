@@ -52,13 +52,15 @@ impl Service {
         message: serde_json::Value,
         not_done: bool,
     ) -> Result<JsonObject, TaskFault> {
+        // Only a client that knows approvals sends one back, and approvals come with accounts.
+        let approvals = message.get("approval").is_some();
         let features = super::Features {
             agents: true,
             tasks: true,
             not_done,
             strictness: true,
-            // Only a client that knows approvals sends one back.
-            control: message.get("approval").is_some(),
+            accounts: approvals,
+            control: approvals,
             ..super::Features::default()
         };
         let call = self.decode_call(message, features, false).unwrap();
