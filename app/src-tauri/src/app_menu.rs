@@ -196,10 +196,9 @@ fn on_bar(app: &AppHandle, change: impl FnOnce(&AppHandle, &mut Bar) + Send + 's
 /// The words the last page told, in an earlier run too. A file that cannot be read, or that
 /// another version wrote with other items, gives way to English until the page speaks.
 fn last_told(paths: Option<&dyn Paths>) -> serde_json::Result<Words> {
-    paths
-        .and_then(|paths| std::fs::read(paths.dirs().state.join(TOLD)).ok())
-        .and_then(|told| serde_json::from_slice(&told).ok())
-        .map_or_else(|| serde_json::from_str(ENGLISH), Ok)
+    // Probe: nothing is remembered.
+    let _ = paths;
+    serde_json::from_str(ENGLISH)
 }
 
 fn keep(paths: &dyn Paths, words: &Words) -> Result<(), Box<dyn Error>> {

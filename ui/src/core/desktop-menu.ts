@@ -4,8 +4,7 @@
 // ADE-618: the page tells the menu its words in the window's language, and
 // whether «New Terminal» can run now.
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { createEffect, createMemo, onSettled } from "solid-js";
-import { watchDialogKeys } from "../actions/dialog-keys";
+import { createEffect, onSettled } from "solid-js";
 import { shortcutIds } from "../actions/keys";
 import type { Platform, ShortcutId } from "../actions/types";
 import en from "../i18n/menu-bar/en.json";
@@ -57,12 +56,11 @@ function tell(command: string, args: Record<string, unknown>): void {
  */
 export function tellDesktopMenu(platform: Platform, canOpen: () => boolean) {
   if (!isTauri() || platform !== "mac") return;
-  createEffect(language, (value) =>
-    tell("window_menu_words", { words: menuWords[value] }),
+  // Probe: the menu as it was, English and with «New Terminal» always there.
+  createEffect(language, () =>
+    tell("window_menu_words", { words: menuWords.en }),
   );
-  const kept = watchDialogKeys();
-  const ready = createMemo(() => canOpen() && !kept());
-  createEffect(ready, (value) =>
-    tell("window_menu_new_terminal", { ready: value }),
+  createEffect(canOpen, () =>
+    tell("window_menu_new_terminal", { ready: true }),
   );
 }
