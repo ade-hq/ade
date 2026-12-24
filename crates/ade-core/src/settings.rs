@@ -17,9 +17,8 @@ pub(crate) fn definition(id: &str) -> Option<&'static Definition> {
 }
 
 impl Definition {
-    /// Why this build refuses a value that the contract has (core-ipc 4.4.9). The computer's cleanup
-    /// mode says it for the project's as well, and the screens read the same `not_yet` of the
-    /// registry, so taking that one entry out lifts all of it.
+    /// The value that only some systems take, with the words for the others (core-ipc 4.4.9). The
+    /// computer's cleanup mode says it for the project's as well.
     pub(crate) fn not_yet(&self, value: &Value) -> Option<&'static NotYet> {
         if ![CLEANUP_MODE, CLEANUP_PROJECT_MODE].contains(&self.id.as_str()) {
             return None;
@@ -28,6 +27,15 @@ impl Definition {
             .not_yet
             .as_ref()
             .filter(|not_yet| not_yet.value == *value)
+    }
+
+    /// The setting as a system takes it that cannot do its `not_yet`.
+    pub(crate) fn without_not_yet(&self) -> Self {
+        let mut setting = self.clone();
+        if let Some(values) = setting.allowed.as_array_mut() {
+            values.retain(|value| self.not_yet(value).is_none());
+        }
+        setting
     }
 
     pub(crate) fn accepts(&self, value: &Value) -> bool {
@@ -61,7 +69,6 @@ impl Definition {
                 .as_array()
                 .expect("choices in registry")
                 .iter()
-                .filter(|choice| self.not_yet(choice).is_none())
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(", "),

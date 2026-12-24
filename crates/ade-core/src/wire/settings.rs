@@ -55,7 +55,7 @@ pub struct Definition {
     pub not_yet: Option<NotYet>,
 }
 
-/// A value that the contract has and this build does not do yet, with the words that say so.
+/// A value that the contract has and not every system does yet, with the words for the others.
 #[derive(Debug, Clone, Deserialize)]
 pub struct NotYet {
     pub value: Value,

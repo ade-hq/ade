@@ -823,7 +823,8 @@ Env and key names, compared without case: `.env` and `.env.*` (not `.env.example
 - `suggest`: the pass judges and stores the counts; the person removes.
 - `automatic`: the pass removes what no reason keeps. Where the system cannot tell the working directories of other programs, it acts as `suggest`, and the plan says so with `automatic_available: false`.
 - The effective mode is the project's value, or the computer's for `inherit`. The pass reads mode, days and pin for each folder in the queue before admission, and once more in the last check, right before Git starts. A change therefore also stops a removal that has not begun to delete; once Git has started, it ends as usual. Settings that cannot be read count as `off`.
-- Until the pass below is built, the core does not take `automatic` for the computer or for a project: it refuses the value with `invalid_argument`, `reason: "not_yet_available"` and the words for it, and a saved one counts as `off`, so that no update begins to delete folders without a new choice of the person; the card that builds the pass lifts this.
+- Only on Linux for now. Where the system cannot tell the working directories of other programs, the core does not take `automatic` for the computer or for a project: it refuses the value with `invalid_argument`, `reason: "not_yet_available"` and the words for it, and `setting.allowed` of `settings.get` and `settings.list` leaves the value out. One that is saved there all the same is returned as it is saved, so a client also shows a value that is not among the allowed ones.
+- One that was saved before the core took it holds from the update on. The first pass then only writes the records of the folders, and the days count from them, so nothing goes before they are over.
 
 **The pass** runs in the core, one at a time for all projects.
 

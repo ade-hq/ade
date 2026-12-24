@@ -482,8 +482,8 @@
     "not_yet": {
       "value": "automatic",
       "reason": {
-        "en": "Coming later. For now adehq does not remove folders by itself.",
-        "ru": "Появится позже. Сейчас adehq сам папки не удаляет."
+        "en": "Only on Linux for now.",
+        "ru": "Пока только на Linux."
       }
     },
     "label": {

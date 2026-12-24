@@ -28,7 +28,37 @@ impl RealCore {
         if std::env::consts::OS != "linux" {
             return None;
         }
-        let root = tempfile::tempdir().unwrap();
+        let (core, environment) = Self::begin(tempfile::tempdir().unwrap());
+        let mut owner = core.owner(&WITH_CLEANUP).await;
+        owner.ready().await;
+        let mut real = Self {
+            repo: core
+                .service
+                .platform
+                .paths
+                .projects_root_default()
+                .join("shop"),
+            owner,
+            core,
+            environment,
+            project: String::new(),
+        };
+        let repo = real.repo.clone();
+        std::fs::create_dir_all(&repo).unwrap();
+        real.git(&repo, &["init", "-b", "main"]);
+        std::fs::write(repo.join("tracked.txt"), "one\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), ".env\n").unwrap();
+        real.git(&repo, &["add", "--all"]);
+        real.git(&repo, &["commit", "-m", "files"]);
+        let added = real.change("project.register", json!({"path": repo})).await;
+        real.project = added["project"]["id"].as_str().unwrap().into();
+        // Only a team project closes tasks.
+        let mode = json!({"project_id": real.project, "mode": "team"});
+        real.ask("project.set_agent_mode", mode).await;
+        Some(real)
+    }
+
+    fn begin(root: tempfile::TempDir) -> (Core, Environment) {
         let canonical = root.path().canonicalize().unwrap();
         let (mut platform, machine) = fake::platform(FakeConfig::new(&canonical)).unwrap();
         let native = ade_platform::native(PlatformConfig {
@@ -58,9 +88,8 @@ impl RealCore {
             git: Some(("/usr/bin/git".into(), environment.clone())),
             refresh_pause: None,
         });
-        let repo = platform.paths.projects_root_default().join("shop");
-        std::fs::create_dir_all(&repo).unwrap();
-
+        // The core starts in a computer where the projects folder is there.
+        std::fs::create_dir_all(platform.paths.projects_root_default()).unwrap();
         let lifetime = machine.another_instance().lifetime;
         let (send, receive) = sync_channel(1);
         let thread = thread::spawn(move || {
@@ -81,26 +110,37 @@ impl RealCore {
             machine,
             root,
         };
+        (core, environment)
+    }
+
+    /// The core ends and starts again on what it left.
+    async fn restart(self) -> Self {
+        let Self {
+            owner,
+            core,
+            repo,
+            project,
+            ..
+        } = self;
+        drop(owner);
+        let Core {
+            service,
+            running,
+            root,
+            ..
+        } = core;
+        drop(service);
+        drop(running);
+        let (core, environment) = Self::begin(root);
         let mut owner = core.owner(&WITH_CLEANUP).await;
         owner.ready().await;
-        let mut real = Self {
+        Self {
             owner,
             core,
             environment,
             repo,
-            project: String::new(),
-        };
-        let repo = real.repo.clone();
-        real.git(&repo, &["init", "-b", "main"]);
-        std::fs::write(repo.join("tracked.txt"), "one\n").unwrap();
-        real.git(&repo, &["add", "--all"]);
-        real.git(&repo, &["commit", "-m", "files"]);
-        let added = real.change("project.register", json!({"path": repo})).await;
-        real.project = added["project"]["id"].as_str().unwrap().into();
-        // Only a team project closes tasks.
-        let mode = json!({"project_id": real.project, "mode": "team"});
-        real.ask("project.set_agent_mode", mode).await;
-        Some(real)
+            project,
+        }
     }
 
     fn git(&self, dir: &Path, args: &[&str]) {
@@ -168,6 +208,59 @@ impl RealCore {
         let db = Connection::open(self.core.database()).unwrap();
         db.busy_timeout(BOUND).unwrap();
         db
+    }
+
+    async fn set(&mut self, id: &str, value: Value) {
+        let set = json!({"id": id, "value": value});
+        assert_eq!(self.ask("settings.set", set).await["value"], value);
+    }
+
+    async fn last_pass(&mut self) -> Value {
+        let plan = json!({"project_id": self.project});
+        self.ask("worktree.cleanup.plan", plan).await["last_pass"].clone()
+    }
+
+    /// The next stored pass that is not this one.
+    async fn pass_after(&mut self, before: &Value) -> Value {
+        timeout(BOUND, async {
+            loop {
+                let pass = self.last_pass().await;
+                if pass != *before {
+                    return pass;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    /// Everything that the store knows of the close and of the last pass is this much older.
+    fn time_passes(&self, days: i64) {
+        let db = self.db();
+        let span = days * 86_400_000;
+        db.execute(
+            "UPDATE tasks SET closed_at = closed_at - ?1 WHERE closed_at IS NOT NULL",
+            [span],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE worktrees SET finished = json_set(finished, '$.at', finished ->> '$.at' - ?1)
+             WHERE finished IS NOT NULL",
+            [span],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE projects SET cleanup_pass = json_set(cleanup_pass, '$.at', ?1)
+             WHERE cleanup_pass IS NOT NULL",
+            [crate::supervisor::timestamp(now() - span)],
+        )
+        .unwrap();
+    }
+
+    fn has_branch(&self, name: &str) {
+        let reference = format!("refs/heads/{name}");
+        self.git(&self.repo, &["rev-parse", "--verify", &reference]);
     }
 }
 
@@ -379,5 +472,144 @@ fn a_close_does_not_wait_for_the_record_of_its_folder() {
             record,
             json!({"task_id":task,"branch":"topic","head":head,"at":at})
         );
+    });
+}
+
+/// The whole way on a real repository: the person chose that adehq removes by itself, and the tasks
+/// close one after another. The folder that nothing keeps goes, and its branch stays. Every other
+/// one is as it was, and the counts say why.
+#[test]
+fn a_finished_folder_goes_by_itself_and_one_in_use_stays() {
+    run(async {
+        let Some(mut real) = RealCore::start().await else {
+            return;
+        };
+        let mut watcher = real.watcher(&WITH_CLEANUP).await;
+        real.set("worktree_cleanup", json!("automatic")).await;
+        real.set("worktree_cleanup_days", json!(0)).await;
+
+        let unsaved = real.folder("unsaved").await;
+        std::fs::write(unsaved.path.join("notes.txt"), "mine\n").unwrap();
+        let secret = real.folder("secret").await;
+        std::fs::write(secret.path.join(".env"), "KEY=mine\n").unwrap();
+        let pinned = real.folder("pinned").await;
+        let pin = json!({"worktree_id": pinned.id, "pinned": true});
+        real.ask("worktree.pin", pin).await;
+        let open = real.folder("open").await;
+        let cwd = json!({"cwd": {"kind": "worktree", "worktree_id": open.id}});
+        real.change("terminal.create", cwd).await;
+        let works = real.folder("works").await;
+        let mut program = Command::new("sleep")
+            .arg("300")
+            .current_dir(&works.path)
+            .spawn()
+            .unwrap();
+        let free = real.folder("free").await;
+        let kept = [&unsaved, &secret, &pinned, &open, &works];
+        for folder in kept {
+            real.close(folder).await;
+        }
+        real.close(&free).await;
+
+        let pass = loop {
+            let told = next_pass(&mut watcher).await;
+            if told["last_pass"]["removed"] != json!(0) {
+                break told["last_pass"].clone();
+            }
+        };
+        program.kill().unwrap();
+        program.wait().unwrap();
+        assert_eq!(pass["mode"], "automatic");
+        assert_eq!(pass["removed"], 1, "{pass}");
+        assert_eq!(
+            pass["kept"],
+            json!({"ignored_files": 1, "in_use": 1, "outside_program": 1, "pinned": 1,
+                "uncommitted": 1})
+        );
+        assert!(!free.path.exists());
+        real.has_branch("free");
+        for folder in kept {
+            assert!(folder.path.join("tracked.txt").is_file());
+        }
+        assert!(unsaved.path.join("notes.txt").is_file());
+        assert!(secret.path.join(".env").is_file());
+        let log = json!({"project_id": real.project});
+        let log = real.ask("worktree.cleanup.log", log).await;
+        let entries = log["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{log}");
+        assert_eq!(entries[0]["branch"], "free");
+        assert_eq!(entries[0]["by"], json!({"kind": "automatic"}));
+    });
+}
+
+/// Three days and a night later the computer comes back. The look at the projects finds the pass of
+/// that evening too old, and the folder's days are over.
+#[test]
+fn after_a_long_sleep_the_daily_pass_removes_what_has_waited_enough() {
+    run(async {
+        let Some(mut real) = RealCore::start().await else {
+            return;
+        };
+        let mut watcher = real.watcher(&WITH_CLEANUP).await;
+        real.set("worktree_cleanup", json!("automatic")).await;
+        let done = real.folder("done").await;
+        real.close(&done).await;
+        let pass = next_pass(&mut watcher).await["last_pass"].clone();
+        assert_eq!(pass["removed"], 0);
+        assert_eq!(pass["kept"], json!({"waiting": 1}));
+        drop(watcher);
+
+        assert!(done.path.is_dir());
+        real.time_passes(4);
+        let before = real.last_pass().await;
+        real = real.restart().await;
+        let pass = real.pass_after(&before).await;
+        assert_eq!((&pass["removed"], &pass["kept"]), (&json!(1), &json!({})));
+        assert!(!done.path.exists());
+        real.has_branch("done");
+    });
+}
+
+/// The mode was saved while no core did anything by it, and the task closed long before. The update
+/// takes nothing at once: its first pass writes the record, and the days count from there.
+#[test]
+fn a_mode_saved_before_the_update_waits_the_days_from_the_first_pass() {
+    run(async {
+        let Some(mut real) = RealCore::start().await else {
+            return;
+        };
+        let mut watcher = real.watcher(&WITH_CLEANUP).await;
+        let old = real.folder("old").await;
+        real.close(&old).await;
+        next_pass(&mut watcher).await;
+        drop(watcher);
+        let db = real.db();
+        for sql in [
+            "UPDATE worktrees SET finished = NULL",
+            "UPDATE projects SET cleanup_pass = NULL",
+            "UPDATE tasks SET closed_at = closed_at - 7776000000 WHERE closed_at IS NOT NULL",
+        ] {
+            db.execute(sql, []).unwrap();
+        }
+        drop(db);
+        let state = real.core.service.platform.paths.dirs().state.clone();
+        let saved = json!({"worktree_cleanup": "automatic"});
+        std::fs::write(state.join("ui-settings.json"), saved.to_string()).unwrap();
+
+        real = real.restart().await;
+        let first = real.pass_after(&Value::Null).await;
+        assert_eq!(first["mode"], "automatic");
+        assert_eq!(first["removed"], 0);
+        assert_eq!(first["kept"], json!({"waiting": 1}));
+        for (days, removed) in [(2, 0), (2, 1)] {
+            assert!(old.path.is_dir());
+            real.time_passes(days);
+            let before = real.last_pass().await;
+            real = real.restart().await;
+            let pass = real.pass_after(&before).await;
+            assert_eq!(pass["removed"], removed, "{pass}");
+        }
+        assert!(!old.path.exists());
+        real.has_branch("old");
     });
 }

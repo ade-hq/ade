@@ -48,6 +48,7 @@ use crate::{
             AutostartState, AutostartStatus, OperationGetResult, ReloadEnvironmentResult,
             StatusResult, SubscribeArgs, SubscriptionSnapshot, UnsubscribeResult,
         },
+        settings::SettingsListResult,
         terminals::InputResult,
     },
 };
@@ -1003,7 +1004,9 @@ impl Service {
                 let result = pick_calls::dispatch(self, &store, caller, request, receipt.as_ref());
                 self.trace_control_refusal(principal, op, result)?
             }
-            Request::SettingsList(_) => object(json!({"settings": &*crate::settings::REGISTRY})),
+            Request::SettingsList(_) => object(SettingsListResult {
+                settings: self.settings_here(),
+            }),
             Request::SettingsGet(call) => self.setting(
                 principal,
                 &call.args.id,
