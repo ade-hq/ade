@@ -617,7 +617,9 @@ for (const theme of ["dark", "light"] as const)
   for (const width of [390, 1440]) {
     const at = `ru-${String(width)}-${theme}`;
     const readable = async (scope: Locator) => {
-      await expect(scope.locator("svg.client-mark").first()).toBeVisible();
+      // On a phone the list of projects, with a mark of its own, is hidden.
+      const inView = scope.locator("svg.client-mark").filter({ visible: true });
+      await expect(inView.first()).toBeVisible();
       for (const contrast of await letterContrasts(scope))
         expect(contrast).toBeGreaterThanOrEqual(4.5);
     };
