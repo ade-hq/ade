@@ -7,6 +7,8 @@ import { ErrorMessage } from "../core/parts";
 import type { AccountActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
 import type {
+  Common_Account,
+  Common_AccountClient,
   Common_AccountPlan as Plan,
   Common_AccountPlanGate as Gate,
   Common_Terminal,
@@ -26,7 +28,8 @@ export function roleTitle(title: string) {
   return worker?.[1] ? text.worker(worker[1]) : title;
 }
 
-export function planReason(reason: string) {
+/** `client`: whose account it is, for a reason that names the client. */
+export function planReason(reason: string, client?: Common_AccountClient) {
   switch (reason) {
     case "primary_available":
       return text.primaryAvailable;
@@ -68,6 +71,10 @@ export function planReason(reason: string) {
     case "platform_path_unavailable":
     case "qualification_pending":
       return text.clientUnavailable;
+    case "client_not_chosen":
+      return client
+        ? text.clientNotChosen(strings.accounts.clients[client])
+        : text.noCandidate;
     case "billing_unverified":
       return text.billing;
     case "account_held":
@@ -79,6 +86,18 @@ export function planReason(reason: string) {
     default:
       return text.noCandidate;
   }
+}
+
+/** The client that the reason of the whole plan speaks of: it is the reason of one of its accounts. */
+export function reasonClient(
+  {
+    reason,
+    skipped,
+  }: Pick<Result<"account.plan.preview">, "reason" | "skipped">,
+  accounts: readonly Pick<Common_Account, "id" | "client">[],
+) {
+  const id = skipped.find((row) => row.reason === reason)?.account_id;
+  return accounts.find((account) => account.id === id)?.client;
 }
 
 export function usePlanPreview(input: {
@@ -140,7 +159,8 @@ export function usePlanPreview(input: {
       };
     },
   );
-  return { result, error, loading };
+  const accounts = () => input.actions()?.list() ?? [];
+  return { result, error, loading, accounts };
 }
 
 export function AccountPlanStatus(props: {
@@ -226,7 +246,13 @@ export function AccountPlanStatus(props: {
               <Show when={reason()}>
                 {(reason) => (
                   <p role="status">
-                    {text.blocked(props.role, planReason(reason()))}
+                    {text.blocked(
+                      props.role,
+                      planReason(
+                        reason(),
+                        reasonClient(value(), props.preview.accounts()),
+                      ),
+                    )}
                     {/* An overloaded model has no reset to name. */}
                     <Show
                       when={reason() !== "capacity_block" && value().retry_at}

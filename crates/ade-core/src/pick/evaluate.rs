@@ -277,6 +277,19 @@ impl Request {
         self.chosen_client().is_none_or(|chosen| chosen == client)
     }
 
+    /// Whether the request itself asks for this client: by its name, by a model of it, or by the
+    /// choice of a person that the agent keeps.
+    fn asks_for(&self, client: AccountClient) -> bool {
+        let named = match &self.intent {
+            Intent::Named(named) if named.model.is_some() => Some(named.client),
+            Intent::Override { tuple, .. } => Some(tuple.client),
+            // A restart that names a model of the agent's client.
+            Intent::Continue(prior) => Some(prior.tuple.client),
+            _ => self.chosen_client(),
+        };
+        named == Some(client)
+    }
+
     /// A worker without a task or a session, which the plan can place anywhere.
     fn unbound_worker(&self) -> bool {
         match &self.intent {
@@ -1616,8 +1629,12 @@ impl Pick<'_> {
                 reasons.push("effort_above_ceiling");
             }
         }
+        let definition = option.client.definition();
+        if !definition.capabilities.plan_may_choose && !self.request.asks_for(option.client) {
+            reasons.push("client_not_chosen");
+        }
         match profile {
-            _ if !option.client.definition().launch_available => {
+            _ if !definition.launch_available => {
                 reasons.push("qualification_pending");
             }
             None => reasons.push("model_unsupported"),

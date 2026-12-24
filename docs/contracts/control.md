@@ -392,7 +392,7 @@ session or an `ade` caller is refused with `owner_only`.
 
 | `reason` | Operation | Condition |
 | --- | --- | --- |
-| `api_account` | `agent.start`, `agent.relaunch`, `task.dispatch` when it resumes a generation (tasks 2.2) | The account the launch would use is `api_key` or `prepaid` (accounts 1.4). Event: a worker's start spends API credit. |
+| `api_account` | `agent.start`, `agent.relaunch`, `task.dispatch` when it resumes a generation (tasks 2.2) | The account the launch would use is `api_key` or `prepaid` (accounts 1.4), or its client is one that the plan may not choose by itself ([pick.md](pick.md#a-client-the-plan-does-not-choose)): ADE does not know its cost or what is left, whatever kind the account is stored with. No project consent (5.4) takes the place of this question. Event: a worker's start spends API credit. |
 | `overage_account` | `agent.start`, `agent.relaunch`, `task.dispatch` when it resumes a generation (tasks 2.2) | The account is a subscription whose `overage` is `possible` or `unknown`, and the owner has not consented to that for this project (5.4). The project's `allowed` list is an order of preference (accounts 3.4) and counts as no consent. Event: a night of workers runs past the plan into paid usage. |
 | `standing_role` | `agent.start` | The role is new and its set is `pm`, `lead` or `duty`. Event: an agent solves a problem by adding a second lead. |
 | `external_worktree` | `worktree.remove` | `confirm_external` is true. Event: a folder outside ADE's layout, which the owner made by hand, is deleted. |

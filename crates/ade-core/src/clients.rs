@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ade_platform::{Environment, portable::win_search};
+use ade_platform::{Environment, HostOs, host_os, portable::win_search};
 
 use crate::{
     agents::{
@@ -101,6 +101,11 @@ pub struct ClientCapabilities {
     pub sandbox_replay: bool,
     /// ADE passes the role's answer language and permission to it (control.md 4.1).
     pub role_profile: bool,
+    /// The account plan may choose it by itself. Not so where ADE does not know its cost or what
+    /// is left: such a client starts when a start asks for it, an agent that asks for it waits for
+    /// the person (control.md 5.1), and no work goes on there without a person (accounts.md 1.4).
+    /// The kind that its account is stored with changes none of this.
+    pub plan_may_choose: bool,
 }
 
 pub(crate) enum WindowsInstall {
@@ -345,6 +350,7 @@ const CLAUDE_CODE: ClientDefinition = ClientDefinition {
         effort_options: &["low", "medium", "high", "xhigh", "max", "ultracode"],
         sandbox_replay: true,
         role_profile: true,
+        plan_may_choose: true,
     },
 };
 
@@ -381,6 +387,7 @@ const CODEX: ClientDefinition = ClientDefinition {
         effort_options: &["low", "medium", "high", "xhigh", "max", "ultra"],
         sandbox_replay: false,
         role_profile: true,
+        plan_may_choose: true,
     },
 };
 
@@ -407,6 +414,7 @@ const QWEN_CODE: ClientDefinition = ClientDefinition {
         effort_options: &["low", "medium", "high", "xhigh", "max"],
         sandbox_replay: false,
         role_profile: true,
+        plan_may_choose: true,
     },
 };
 
@@ -433,8 +441,15 @@ const ANTIGRAVITY: ClientDefinition = ClientDefinition {
         effort_options: &["none", "low", "medium", "high", "xhigh", "max"],
         sandbox_replay: false,
         role_profile: true,
+        plan_may_choose: true,
     },
 };
+
+/// OpenCode 2 starts where a real client has run through ADE. No such run was made on macOS or
+/// Windows, so there it stays listed and off.
+const fn opencode_starts_on(host: HostOs) -> bool {
+    matches!(host, HostOs::Linux)
+}
 
 const OPENCODE_2: ClientDefinition = ClientDefinition {
     id: AccountClient::OpenCode2,
@@ -451,7 +466,7 @@ const OPENCODE_2: ClientDefinition = ClientDefinition {
     storage_name: "open_code2",
     default_home: ".config/opencode",
     home_layout: HomeLayout::Xdg(&OPENCODE_ROOTS),
-    launch_available: false,
+    launch_available: opencode_starts_on(host_os()),
     rulesync_target: "opencode",
     report_sources: &[AdapterReportSource::OpenCode2Server],
     capabilities: ClientCapabilities {
@@ -459,6 +474,7 @@ const OPENCODE_2: ClientDefinition = ClientDefinition {
         effort_options: &[],
         sandbox_replay: false,
         role_profile: true,
+        plan_may_choose: false,
     },
 };
 
@@ -467,6 +483,29 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    /// ADE does not know the cost of OpenCode or what is left: it runs on any provider.
+    #[test]
+    fn the_plan_may_choose_every_client_but_opencode() {
+        for client in AccountClient::REGISTERED {
+            assert_eq!(
+                client.definition().capabilities.plan_may_choose,
+                client != AccountClient::OpenCode2,
+                "{client:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn opencode_starts_on_linux_alone() {
+        assert!(opencode_starts_on(HostOs::Linux));
+        assert!(!opencode_starts_on(HostOs::Macos));
+        assert!(!opencode_starts_on(HostOs::Windows));
+        for client in AccountClient::REGISTERED {
+            let starts = client != AccountClient::OpenCode2 || host_os() == HostOs::Linux;
+            assert_eq!(client.definition().launch_available, starts, "{client:?}");
+        }
+    }
 
     #[test]
     fn registry_agrees_with_persisted_ids_and_report_ownership() {

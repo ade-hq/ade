@@ -1656,6 +1656,54 @@ fn qwen_without_a_reading_can_start_on_an_unlimited_primary_row() {
     });
 }
 
+/// Event: a person adds an OpenCode account, leaves its kind at "subscription", puts it into the
+/// project's plan and starts a role on it by name.
+#[test]
+fn opencode_in_a_plan_starts_whatever_ade_does_not_know_of_its_limit() {
+    let fixture = Fixture::new();
+    fixture.project("unlimited", 1, false);
+    fixture.project("capped", 2, false);
+    let read = |id: &'static str, created: i64, read_at: i64, used: f64| {
+        let mut spec = AccountSpec::new(id, AccountClient::OpenCode2, created);
+        let end = Some(AS_OF + HOUR);
+        spec.reading = Some(reading(
+            LimitSource::OpenCode2Console,
+            read_at,
+            LimitVerdict::Unknown,
+            vec![raw(
+                "OpenCode Go weekly",
+                Some(used),
+                end,
+                None,
+                used >= 100.0,
+            )],
+        ));
+        fixture.account(spec);
+    };
+    fixture.account(AccountSpec::new("never", AccountClient::OpenCode2, 1));
+    read("fresh", 2, AS_OF, 25.0);
+    read("stale", 3, AS_OF - 2 * FRESH, 25.0);
+    read("full", 4, AS_OF, 100.0);
+    let all = ["never", "fresh", "stale", "full"];
+    let rows = |share| all.map(|id| primary(id, share, None)).to_vec();
+    manage(&fixture, "unlimited", rows(None), vec![]);
+    manage(&fixture, "capped", rows(Some(50)), vec![]);
+    fixture.with(|store| {
+        let reason = |id: &str, project| {
+            let row = store.account(id).unwrap().unwrap();
+            gate::start_refusal(store, &row, Some(project), AS_OF, FRESH)
+                .unwrap()
+                .map(|refusal| refusal.details["reason"].clone())
+        };
+        for id in ["never", "fresh", "stale"] {
+            assert_eq!(reason(id, "unlimited"), None, "{id}");
+            // The person's own share still needs a reading.
+            assert_eq!(reason(id, "capped").unwrap(), "share_unknown", "{id}");
+        }
+        assert_eq!(reason("full", "unlimited").unwrap(), "vendor_limit_reached");
+    });
+}
+
 #[test]
 fn qwen_without_a_reading_can_start_on_an_overflow_row_without_a_maximum() {
     let fixture = Fixture::new();

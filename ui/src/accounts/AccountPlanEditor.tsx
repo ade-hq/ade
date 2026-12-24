@@ -308,7 +308,7 @@ export function AccountPlanEditor(props: {
     const client = account(id)?.client;
     if (projected?.unavailable) return planReason(projected.unavailable);
     if (reason && reason !== "account_model_unavailable")
-      return planReason(reason);
+      return planReason(reason, client);
     if (active || next || !selected || !client || selected.client === client)
       return undefined;
     const prior = plan().allowed.findIndex((row) => row.account_id === id);
@@ -317,7 +317,7 @@ export function AccountPlanEditor(props: {
     );
     if (prior >= 0 && (choice < 0 || prior < choice))
       return text.skipped(strings.accounts.clients[selected.client]);
-    return reason ? planReason(reason) : undefined;
+    return reason ? planReason(reason, client) : undefined;
   }
 
   function List(list: { pool: Pool; label: string }) {

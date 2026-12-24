@@ -24,6 +24,15 @@ pub(super) fn start_args(pair: &Pair, key: &str) -> Value {
            "cwd":{"kind":"project"}, "control":{"set":"worker"}})
 }
 
+/// Where OpenCode does not start, that is the reason of every refusal, whatever else is wrong.
+pub(super) fn opencode_refusal<'a>(code: &'a str, reason: &'a str) -> (&'a str, &'a str) {
+    if AccountClient::OpenCode2.definition().launch_available {
+        (code, reason)
+    } else {
+        ("unsupported", "qualification_pending")
+    }
+}
+
 pub(super) async fn relaunch(
     owner: &mut Client,
     launch: &Value,
@@ -320,12 +329,15 @@ async fn a_refused_start_on_opencode_stops_nothing_and_saves_no_language() {
     let new = owner
         .mutation("agent.start", start.clone(), Uuid::now_v7())
         .await;
-    for response in [&plain, &handover, &new] {
-        assert_eq!(response["error"]["code"], "unsupported", "{response}");
-        assert_eq!(
-            response["error"]["details"]["reason"], "qualification_pending",
-            "{response}"
-        );
+    for (response, code, reason) in [
+        (&plain, "no_account", "no_account_in_plan"),
+        (&handover, "no_account", "no_account_in_plan"),
+        (&new, "invalid_argument", "client_mismatch"),
+    ] {
+        let expected = opencode_refusal(code, reason);
+        assert_eq!(response["error"]["code"], expected.0, "{response}");
+        let given = &response["error"]["details"]["reason"];
+        assert_eq!(given, expected.1, "{response}");
     }
     assert_no_launch(&core);
     assert!(terminal_generation(&core, &started["terminal"], 1).is_some());

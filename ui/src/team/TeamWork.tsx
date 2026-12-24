@@ -518,30 +518,31 @@ export function TeamPanels(props: {
     <>
       <For each={props.single ? (["tasks"] as const) : teamTabs}>
         {(tab) => {
+          const board = () => (
+            <TeamLoad team={props.team}>
+              {(session) => (
+                <TabArea
+                  tab={tab}
+                  single={props.single ?? false}
+                  session={session}
+                  nav={nav}
+                  projectId={props.projectId}
+                  places={props.places}
+                  open={
+                    props.active &&
+                    props.selected === tab &&
+                    (tab !== "agents" || props.rolesOpen !== false)
+                  }
+                />
+              )}
+            </TeamLoad>
+          );
+          // Every read of `agentsLive` builds the roster anew, so it is read once: a second one
+          // would stay off the page and still ask the core for all that the first one asks.
           const content = () => (
             <>
               {tab === "agents" ? props.agentsLaunch : null}
-              {tab === "agents" && props.agentsLive ? (
-                props.agentsLive
-              ) : (
-                <TeamLoad team={props.team}>
-                  {(session) => (
-                    <TabArea
-                      tab={tab}
-                      single={props.single ?? false}
-                      session={session}
-                      nav={nav}
-                      projectId={props.projectId}
-                      places={props.places}
-                      open={
-                        props.active &&
-                        props.selected === tab &&
-                        (tab !== "agents" || props.rolesOpen !== false)
-                      }
-                    />
-                  )}
-                </TeamLoad>
-              )}
+              {(tab === "agents" ? props.agentsLive : undefined) ?? board()}
             </>
           );
           return (

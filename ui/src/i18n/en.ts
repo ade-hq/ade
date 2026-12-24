@@ -1769,7 +1769,6 @@ export const en = {
         `The agent stays on ${client}: at a limit it moves to another account of this client or waits for the reset. To let it change the client, choose By the plan.`,
       clientWaits: (client: string) =>
         `The agent stays on ${client}. At a limit it waits for the reset: automatic account switching is off in the plan.`,
-      noAdapter: (client: string) => `${client}: not supported yet`,
       launchOrder: "By launch order",
       launchOrderAccount: (label: string) => `By launch order: “${label}”`,
       notInstalled:
@@ -4003,6 +4002,8 @@ export const en = {
         "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
       agentIntroductionUnchecked:
         "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
+      agentIntroductionNotPassed:
+        "OpenCode does not get this introduction yet. Put anything important in your first message.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,
@@ -5519,6 +5520,8 @@ export const en = {
       noWindow: "No usable reading for this window",
       noModel: "Required model or effort unavailable",
       clientUnavailable: "Client or platform path unavailable",
+      clientNotChosen: (client: string) =>
+        `The plan does not choose ${client} by itself: ${appName} does not know its cost or what is left`,
       billing: "Subscription route unverified",
       held: "Account on hold",
       overloaded: "The provider's model is overloaded right now",
@@ -6162,6 +6165,7 @@ export const en = {
     openCode2Search:
       "At its first web search OpenCode asks in its own tab: allow searching, choose a service, or switch it off. With no answer in a minute, that search is cancelled. The words of an allowed search go to an outside service: OpenCode picks it unless you choose one.",
     openCode2Pending: "Account setup is pending qualification.",
+    openCodeNeedsAccount: "Add an OpenCode account first: Settings → Accounts.",
     openCode2SignIn:
       "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
     openCode2KeySignIn:

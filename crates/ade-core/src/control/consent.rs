@@ -84,14 +84,17 @@ fn invalid_account(reason: &str) -> Error<ErrorCode> {
     )
 }
 
-/// The current account kind and policy decide whether the owner must be asked.
+/// The current account kind and policy decide whether the owner must be asked. ADE does not
+/// know the cost of a client that the plan may not choose by itself or what is left, whatever kind
+/// its account was stored with.
 pub(crate) fn launch_reason(
     store: &Store,
     project: &str,
     account: &crate::store::AccountRecord,
 ) -> Result<Option<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
     use crate::wire::{accounts::AccountOverage, control::ControlApprovalReason};
-    if account.account.kind != AccountKind::Subscription {
+    let client = account.account.client.definition();
+    if account.account.kind != AccountKind::Subscription || !client.capabilities.plan_may_choose {
         return Ok(Some(ControlApprovalReason::ApiAccount));
     }
     if account.account.overage == AccountOverage::None {

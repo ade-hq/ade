@@ -102,8 +102,12 @@ fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<Err
     )
 }
 
+/// The owner's word on the account, and the client's: ADE does not know the cost of one that the
+/// plan may not choose by itself or what is left, whatever kind the account was stored with.
 fn non_metered(row: &AccountRecord) -> bool {
-    row.account.kind == AccountKind::Subscription && row.account.overage == AccountOverage::None
+    row.account.kind == AccountKind::Subscription
+        && row.account.overage == AccountOverage::None
+        && row.account.client.definition().capabilities.plan_may_choose
 }
 
 /// The refusal of a move's target that is not a subscription without

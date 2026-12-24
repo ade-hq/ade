@@ -20,6 +20,7 @@ mod private_server;
 mod role_profile;
 mod standing;
 mod team_dialogue;
+mod unknown_cost;
 
 use std::{
     collections::HashMap,

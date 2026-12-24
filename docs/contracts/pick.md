@@ -317,6 +317,23 @@ used up at night, and the agent goes on in Codex.
 
 The choice is kept with the launch of the role's newest generation, and every launch takes it over.
 
+### A client the plan does not choose
+
+A client is never the plan's own choice while ADE does not know its cost or what is left
+(`plan_may_choose` in the client's definition). OpenCode 2 is the only one: it runs on whatever
+provider the person signed in to. Event: a person's table names OpenCode, every subscription is used
+up at night, and the work would go on where a turn may cost money.
+
+- An option, an agent's own pair and an account of such a client have the blocker `client_not_chosen`
+  unless the request asks for the client. It does so with `client_chosen`, a named model of it, an
+  `override`, or the client that a person chose for the agent.
+- This is one rule for a start, a move at a limit, a failback, a recovery, an overloaded model and a
+  client given back to the plan. A plan that has accounts of such a client only refuses.
+- An agent can ask for the client. The person is asked before anything starts, whatever kind the
+  account is stored with ([control.md](control.md#51-when-the-owner-is-asked), `api_account`).
+- A role on such a client does not go on by itself after a limit or a restart
+  ([accounts.md](accounts.md#14-kinds-and-metered-accounts)).
+
 ### An overloaded model
 
 A provider can refuse a request because the model has no capacity at that moment. That is no limit

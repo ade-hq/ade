@@ -2,6 +2,7 @@
 
 mod chosen_client;
 mod named;
+mod only_when_asked;
 mod overloaded;
 mod own_pair;
 
