@@ -1987,7 +1987,9 @@ impl Run {
         }
         // The start would refuse this too, but then the agent has already ended.
         crate::agents::own_program::forwarder(&self.service).map_err(Exit::Failed)?;
-        self.codex_rights = self.read_codex_rights().map_err(Exit::Failed)?;
+        if std::env::var_os("ADE_PROBE_TRIES").is_some() {
+            self.codex_rights = self.read_codex_rights().map_err(Exit::Failed)?;
+        }
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self

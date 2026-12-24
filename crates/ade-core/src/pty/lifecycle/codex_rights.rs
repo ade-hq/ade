@@ -129,7 +129,8 @@ fn refused(passes: bool) -> Failure {
 
 /// Codex gave no answer this time. With nobody there the resume is tried again.
 pub(super) fn unanswered(failure: &Failure) -> bool {
-    failure.retryable
+    std::env::var_os("ADE_PROBE_TRIES").is_some()
+        && failure.retryable
         && failure
             .details
             .get("what")
