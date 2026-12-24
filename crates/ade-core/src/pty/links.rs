@@ -209,7 +209,10 @@ pub(super) fn bare(text: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::screen::Screen, *};
+    use super::{
+        super::screen::{Screen, plain as text},
+        *,
+    };
     use crate::wire::common::Size;
 
     const SIZE: Size = Size { cols: 24, rows: 4 };
@@ -245,22 +248,6 @@ mod tests {
             .map(|link| link.split_once("\x1b\\").unwrap())
             .filter(|(address, _)| !address.is_empty())
             .map(|(address, drawn)| (address, text(drawn)))
-            .collect()
-    }
-
-    /// What is drawn, without the sequences.
-    fn text(drawn: &str) -> String {
-        let mut boundary = Boundary::Ground;
-        drawn
-            .chars()
-            .filter(|sign| {
-                let before = boundary;
-                let mut bytes = [0; 4];
-                for byte in sign.encode_utf8(&mut bytes).bytes() {
-                    boundary = boundary.advance(byte);
-                }
-                before == Boundary::Ground && !sign.is_control()
-            })
             .collect()
     }
 
