@@ -108,3 +108,37 @@ async fn a_sign_in_counts_once_its_command_has_stored_one() {
         assert_eq!(account["sign_in"]["source"], source, "{status:?}");
     }
 }
+
+/// Event: the person types a provider's key in the sign-in tab of an account that pays by use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_typed_in_the_tab_counts_and_the_account_stays_metered() {
+    use ade_platform::ExitStatus;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let id = pair.first.id.as_str();
+    for kind in ["api_key", "prepaid"] {
+        let changed = core.db().execute(
+            "UPDATE accounts SET client = 'open_code2', kind = ?2, sign_in = json_object(
+               'state', 'unknown', 'source', 'none', 'method', NULL, 'identity', NULL,
+               'plan', NULL, 'expires_at', NULL, 'checked_at', NULL) WHERE id = ?1",
+            [id, kind],
+        );
+        assert_eq!(changed.unwrap(), 1);
+        core.service()
+            .sign_in_tab_exited(id, Some(&ExitStatus::UnixCode { code: 0 }));
+
+        let listed = owner.req("account.list", json!({})).await;
+        let limits = owner.req("usage.limits", json!({})).await;
+        let row = |response: &Value, name: &str| {
+            let accounts = ok(response)["accounts"].as_array().unwrap().clone();
+            let mut accounts = accounts.into_iter();
+            accounts.find(|account| account[name] == id).unwrap()
+        };
+        let account = row(&listed, "id");
+        assert_eq!(account["sign_in"]["state"], "configured", "{account}");
+        assert_eq!(account["kind"], kind, "{account}");
+        assert_eq!(row(&limits, "account_id")["metered"], true, "{kind}");
+    }
+}

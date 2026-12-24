@@ -426,12 +426,7 @@ impl Service {
         let row = get(store, id)?;
         self.require_account_home(&row)?;
         super::require_launch_available(row.account.client, "account.sign_in")?;
-        if row.account.kind != AccountKind::Subscription
-            || matches!(
-                row.account.sign_in.method.as_deref(),
-                Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
-            )
-        {
+        if !signs_in_by_tab(&row.account) {
             return Err(invalid("/args/account_id", "owner_setup"));
         }
         if login_args(row.account.client).is_none() {
@@ -462,6 +457,17 @@ impl Service {
             .ok_or_else(|| unusable(&binding.account_id, "client_not_installed"))?;
         Ok((program, args))
     }
+}
+
+/// Whether the client's own sign-in sets this account up. OpenCode's one command takes a provider's
+/// sign-in or its key, so there the kind says only who pays (accounts.md 1.8).
+fn signs_in_by_tab(account: &Account) -> bool {
+    account.client == AccountClient::OpenCode2
+        || (account.kind == AccountKind::Subscription
+            && !matches!(
+                account.sign_in.method.as_deref(),
+                Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
+            ))
 }
 
 fn login_args(client: AccountClient) -> Option<&'static [&'static str]> {
@@ -655,6 +661,30 @@ mod tests {
         let file = File::create(row.canonical.as_path().join("oauth_creds.json")).unwrap();
         let written = UNIX_EPOCH + Duration::from_millis((MARKED + offset_ms) as u64);
         file.set_modified(written).unwrap();
+    }
+
+    /// Event: the person saves an OpenCode account as an API key, the choice for a provider's key,
+    /// and presses its sign-in.
+    #[test]
+    fn a_key_or_credit_is_set_up_in_the_tab_of_opencode_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let mut account = qwen_row(&root, AccountSignIn::default()).account;
+        for client in [
+            AccountClient::ClaudeCode,
+            AccountClient::Codex,
+            AccountClient::QwenCode,
+            AccountClient::OpenCode2,
+        ] {
+            account.client = client;
+            for (kind, opens) in [
+                (AccountKind::Subscription, true),
+                (AccountKind::ApiKey, client == AccountClient::OpenCode2),
+                (AccountKind::Prepaid, client == AccountClient::OpenCode2),
+            ] {
+                account.kind = kind;
+                assert_eq!(signs_in_by_tab(&account), opens, "{client:?} {kind:?}");
+            }
+        }
     }
 
     #[test]

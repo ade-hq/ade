@@ -320,6 +320,7 @@ const words = {
     step: "Остался один шаг, вход: откроется терминал, в нём вы выберете поставщика моделей и войдёте. Для модели на этом компьютере вход не нужен.",
     signIn: "Войти",
     done: "Вход настроен",
+    key: "Ключ API, оплата по использованию",
   },
   en: {
     about: [
@@ -333,6 +334,7 @@ const words = {
     step: "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
     signIn: "Sign in",
     done: "Sign-in set up",
+    key: "API key, pay per use",
   },
 } as const;
 
@@ -406,4 +408,69 @@ for (const language of ["ru", "en"] as const)
       await expect(row.getByText(text.done, { exact: true })).toBeVisible();
       await expect(step).toHaveCount(0);
       await shot(card, { path: frame("signed-in") });
+    });
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1440])
+    test(`an OpenCode 2 account saved as an API key has its sign-in in the open, in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const text = words[language];
+      const calls = (op: string) =>
+        page.evaluate(
+          (op) =>
+            (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.calls
+              .filter((call) => call.op === op)
+              .map((call) => call.args),
+          op,
+        );
+      await page.setViewportSize({ width, height: 900 });
+      await addCoreBridge(page, coreBridge, { language });
+      await page.goto("/?section=settings&settings=accounts");
+      const card = page.locator(
+        'section.accounts-client[data-client="open_code2"]',
+      );
+      await card.getByRole("button", { name: text.menu, exact: true }).click();
+      await card.getByRole("button", { name: text.add, exact: true }).click();
+      await card.getByRole("radio", { name: text.key, exact: true }).check();
+      await card
+        .getByRole("button", { name: text.create, exact: true })
+        .click();
+      await expect
+        .poll(() => calls("account.create"))
+        .toEqual([
+          expect.objectContaining({ client: "open_code2", kind: "api_key" }),
+        ]);
+
+      // A provider's key is typed in the same terminal, so the step is the same.
+      const row = card.locator("li.account");
+      const step = row.getByText(text.step, { exact: true });
+      const signIn = row.getByRole("button", {
+        name: text.signIn,
+        exact: true,
+      });
+      await expect(step).toBeVisible();
+      await expect(signIn).toHaveCount(1);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(card, {
+        path: info.outputPath(`opencode-key-step-${language}-${width}.png`),
+      });
+      await signIn.click();
+      await expect
+        .poll(() => calls("account.sign_in"))
+        .toEqual([{ account_id: await row.getAttribute("data-account-id") }]);
+
+      await page.evaluate(() =>
+        (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.signedIn(),
+      );
+      await expect(row.getByText(text.done, { exact: true })).toBeVisible();
+      await expect(step).toHaveCount(0);
+      // The account still pays by use.
+      await row.locator(".account-label").click();
+      await expect(row.getByText(text.key, { exact: true })).toBeVisible();
+      await shot(card, {
+        path: info.outputPath(`opencode-key-set-${language}-${width}.png`),
+      });
     });

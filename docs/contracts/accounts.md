@@ -111,7 +111,7 @@ For Codex, `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN` can take precedence over the
 
 ### 1.8 Signing in
 
-`account.sign_in` opens a terminal tab (core-ipc 4.5.3) in the account's home environment (3.2) running the client's own subscription sign-in, and the owner finishes it in the browser. ADE automates no browser step. For an `api_key` or `prepaid` account it opens no tab and is refused with `invalid_argument` (`reason: "owner_setup"`). The UI shows the vendor's setup steps instead (1.7), and the owner runs `account.check_sign_in` afterwards.
+`account.sign_in` opens a terminal tab (core-ipc 4.5.3) in the account's home environment (3.2) running the client's own subscription sign-in, and the owner finishes it in the browser. ADE automates no browser step. For an `api_key` or `prepaid` account of any client but OpenCode 2 it opens no tab and is refused with `invalid_argument` (`reason: "owner_setup"`). The UI shows the vendor's setup steps instead (1.7), and the owner runs `account.check_sign_in` afterwards. OpenCode 2 has one command for a provider's sign-in and for its key, so there the kind says only who pays (1.4): the tab opens for every kind, and the account keeps the kind its owner gave it.
 
 | Client | Command in the tab |
 | --- | --- |

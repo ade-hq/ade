@@ -401,16 +401,17 @@ function AccountItem(props: {
     account().client === "antigravity";
   // Qwen Code and OpenCode 2 have a sign-in tab but no status command to
   // check (accounts.md 1.5, 1.8): the core reads Qwen's folder after the tab
-  // ends, and how OpenCode's command ended.
+  // ends, and how OpenCode's command ended. OpenCode's tab takes a provider's
+  // sign-in or its key, so there the kind says only who pays.
   const canSignIn = () =>
-    (account().client === "claude_code" ||
+    account().client === "open_code2" ||
+    ((account().client === "claude_code" ||
       account().client === "codex" ||
-      account().client === "qwen_code" ||
-      account().client === "open_code2") &&
-    account().kind === "subscription" &&
-    !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
-      account().sign_in.method ?? "",
-    );
+      account().client === "qwen_code") &&
+      account().kind === "subscription" &&
+      !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
+        account().sign_in.method ?? "",
+      ));
   const showInlineSignIn = () =>
     openedFromLink() &&
     details() &&
