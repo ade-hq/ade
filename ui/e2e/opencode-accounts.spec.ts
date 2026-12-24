@@ -318,7 +318,11 @@ const words = {
     add: "Новый аккаунт",
     create: "Создать",
     step: "Остался один шаг, вход: откроется терминал, в нём вы выберете поставщика моделей и войдёте. Для модели на этом компьютере вход не нужен.",
+    keyStep:
+      "Остался один шаг, вход: откроется терминал, в нём вы выберете поставщика моделей и введёте ключ.",
     signIn: "Войти",
+    more: "Действия: OpenCode 2",
+    keyHelp: "Как настроить ключ",
     done: "Вход настроен",
     key: "Ключ API, оплата по использованию",
     keyNote:
@@ -334,7 +338,11 @@ const words = {
     add: "New account",
     create: "Create",
     step: "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
+    keyStep:
+      "One step is left, the sign-in: a terminal opens, and you choose the model provider there and enter the key.",
     signIn: "Sign in",
+    more: "Actions: OpenCode 2",
+    keyHelp: "How to set up the key",
     done: "Sign-in set up",
     key: "API key, pay per use",
     keyNote:
@@ -364,8 +372,19 @@ for (const language of ["ru", "en"] as const)
       const card = page.locator(
         'section.accounts-client[data-client="open_code2"]',
       );
-      for (const line of text.about)
-        await expect(card.getByText(line, { exact: true })).toBeVisible();
+      const sizes: number[] = [];
+      for (const line of text.about) {
+        const shown = card.getByText(line, { exact: true });
+        await expect(shown).toBeVisible();
+        sizes.push(
+          await shown.evaluate((line) =>
+            Number.parseFloat(getComputedStyle(line).fontSize),
+          ),
+        );
+      }
+      // What OpenCode is comes first; the two hints under it are smaller.
+      expect(sizes[1]).toBeLessThan(sizes[0]!);
+      expect(sizes[2]).toBe(sizes[1]);
 
       await card.getByRole("button", { name: text.menu, exact: true }).click();
       await card.getByRole("button", { name: text.add, exact: true }).click();
@@ -451,15 +470,17 @@ for (const language of ["ru", "en"] as const)
           expect.objectContaining({ client: "open_code2", kind: "api_key" }),
         ]);
 
-      // A provider's key is typed in the same terminal, so the step is the same.
+      // A provider's key is typed in the same terminal, and the step says so.
       const row = card.locator("li.account");
-      const step = row.getByText(text.step, { exact: true });
+      const step = row.getByText(text.keyStep, { exact: true });
+      const help = row.getByText(text.keyHelp, { exact: true });
       const signIn = row.getByRole("button", {
         name: text.signIn,
         exact: true,
       });
       await expect(step).toBeVisible();
       await expect(signIn).toHaveCount(1);
+      await expect(help).toHaveCount(1);
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
@@ -479,7 +500,20 @@ for (const language of ["ru", "en"] as const)
       // The account still pays by use.
       await row.locator(".account-label").click();
       await expect(row.getByText(text.key, { exact: true })).toBeVisible();
+      await expect(help).toHaveCount(0);
       await shot(card, {
         path: info.outputPath(`opencode-key-set-${language}-${width}.png`),
       });
+
+      // Another key is typed in the same sign-in, from the account's menu.
+      await expect(signIn).toBeHidden();
+      await row.getByRole("button", { name: text.more, exact: true }).click();
+      await expect(signIn).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`opencode-key-menu-${language}-${width}.png`),
+      });
+      await signIn.click();
+      await expect
+        .poll(async () => (await calls("account.sign_in")).length)
+        .toBe(2);
     });
