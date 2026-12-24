@@ -6,7 +6,9 @@ use std::{
     time::Instant,
 };
 
-use ade_platform::{PlatformConfig, RecordedTree, can_kill_recovery_survivors, native};
+use ade_platform::{
+    PlatformConfig, RecordedTree, can_kill_recovery_survivors, fixture_fs::bind_unix_socket, native,
+};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -15,7 +17,7 @@ use tokio::runtime::Handle;
 use super::*;
 use crate::runtime_packages::{
     InstallPhase, PackagePin,
-    vllm::{output::AnswerEnd, placement::TensorParallel},
+    vllm::{BuildManifest, output::AnswerEnd, placement::TensorParallel},
 };
 
 const MODEL: &str = "fixture-model";
@@ -71,13 +73,19 @@ fn fixture_launcher(args: &[&str]) -> ! {
     assert_eq!(std::env::var("VLLM_TARGET_DEVICE").unwrap(), "cpu");
     assert_eq!(std::env::var("HIP_VISIBLE_DEVICES").unwrap(), "");
     for (name, expected) in [
-        ("TMPDIR", home.clone()),
-        ("VLLM_RPC_BASE_PATH", home.clone()),
         ("VLLM_CACHE_ROOT", home.join("cache")),
         ("VLLM_CONFIG_ROOT", home.join("config")),
     ] {
         assert_eq!(folder(name), expected);
     }
+    // vLLM binds `ipc://$VLLM_RPC_BASE_PATH/<uuid4>` before it serves (local-engines.md 5.1).
+    let sockets = folder("VLLM_RPC_BASE_PATH");
+    if host_os() != HostOs::Windows {
+        let socket = sockets.join(Uuid::now_v7().hyphenated().to_string());
+        bind_unix_socket(&socket).expect("a socket in VLLM_RPC_BASE_PATH");
+        fs::write(home.join("socket"), socket.as_os_str().as_encoded_bytes()).unwrap();
+    }
+    assert_eq!(folder("TMPDIR"), sockets);
     fs::write(home.join("args"), args.join(" ")).unwrap();
     if std::env::var(FIXTURE_VERSION).unwrap() == BROKEN {
         std::process::exit(6);
@@ -302,6 +310,11 @@ fn zip_archive(name: &str, data: &[u8]) -> Vec<u8> {
 
 /// Serves one archive to one download.
 fn archive_server(extension: &str, bytes: Vec<u8>) -> url::Url {
+    let length = bytes.len() as u64;
+    serve_once(extension, length, std::io::Cursor::new(bytes))
+}
+
+fn serve_once(extension: &str, length: u64, mut body: impl Read + Send + 'static) -> url::Url {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let url = format!(
         "http://{}/fixture{extension}",
@@ -317,11 +330,10 @@ fn archive_server(extension: &str, bytes: Vec<u8>) -> url::Url {
         let mut socket = stream.into_inner();
         write!(
             socket,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            bytes.len()
+            "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
         )
         .unwrap();
-        socket.write_all(&bytes).unwrap();
+        std::io::copy(&mut body, &mut socket).unwrap();
     });
     url.parse().unwrap()
 }
@@ -333,7 +345,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        // The platform's runtime folder is short, as `$XDG_RUNTIME_DIR` is; the temporary folder
+        // of macOS is not.
+        let root = if host_os() == HostOs::Windows {
+            tempfile::tempdir()
+        } else {
+            tempfile::tempdir_in("/tmp")
+        }
+        .unwrap();
         let platform = restarted(root.path());
         let serving = VllmServing::new(&platform);
         Self { root, serving }
@@ -664,4 +683,151 @@ async fn settings_that_fail_to_start_bring_the_previous_ones_back() {
         Some(settings.saved_profile().unwrap())
     );
     fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sockets_open_in_a_short_folder_that_ends_with_the_launch() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    let settings = fixture.settings("model", &json!({}));
+    fixture.serving.start(&settings).await.unwrap();
+    let sockets = fixture.serving.launch.as_ref().unwrap().sockets.clone();
+    let name = Uuid::now_v7().hyphenated().to_string();
+    assert_eq!(name.len(), SOCKET_NAME_LENGTH);
+    // The slot folder of this data folder has no room for the socket (local-engines.md 5.1).
+    let runtime = fixture.runtime();
+    assert!(runtime.join(&name).as_os_str().len() > 107);
+    assert!(sockets.starts_with(fixture.root.path().join("data prefix").join("run")));
+    if host_os() != HostOs::Windows {
+        // The server bound its socket there, and the folder takes another one.
+        let bound = PathBuf::from(fs::read_to_string(runtime.join("socket")).unwrap());
+        assert_eq!(bound.parent(), Some(sockets.as_path()));
+        bind_unix_socket(&sockets.join(&name)).unwrap();
+    }
+    fixture.serving.stop().unwrap();
+    assert!(!sockets.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_that_fail_with_no_launch_in_memory_bring_the_saved_profile_back_and_start_nothing()
+ {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    let rejected = fixture.settings("rejected", &json!({ "other_model": true }));
+    // Nothing was saved before, so nothing stays saved.
+    assert_eq!(
+        fixture.serving.apply(&rejected).await,
+        Err(Failure::Readiness.into())
+    );
+    assert_eq!(fixture.serving.saved_profile().unwrap(), None);
+
+    let settings = fixture.settings("model", &json!({}));
+    fixture.serving.start(&settings).await.unwrap();
+    fixture.serving.stop().unwrap();
+    assert_eq!(
+        fixture.serving.apply(&rejected).await,
+        Err(Failure::Readiness.into())
+    );
+    assert_eq!(fixture.running(), None);
+    assert!(fixture.serving.launch.is_none());
+    assert_eq!(
+        fixture.serving.saved_profile().unwrap(),
+        Some(settings.saved_profile().unwrap())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_without_a_previous_build_refuses_and_leaves_the_server_running() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    let settings = fixture.settings("model", &json!({}));
+    fixture.serving.start(&settings).await.unwrap();
+    let (address, runtime) = (fixture.address(), fixture.runtime());
+
+    assert_eq!(
+        fixture.serving.rollback(&settings).await,
+        Err(Failure::PackageMissing.into())
+    );
+    assert_eq!(fixture.running().as_deref(), Some(FIRST));
+    assert_eq!(fixture.address(), address);
+    assert_eq!(fixture.runtime(), runtime);
+    assert_eq!(
+        fixture.serving.telemetry().await.unwrap().readiness,
+        ModelReadiness::Ready
+    );
+    fixture.serving.stop().unwrap();
+}
+
+/// The ROCm job of the vLLM package workflow runs this on the archive it has just built, with the
+/// tiny model of `scripts/ci/vllm/cpu-smoke.py` (local-engines.md 5.1): the store installs it, the
+/// adapter starts it with its own environment, one answer comes over the API and the tree stops.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "the hosted vLLM package job supplies the real archive and the tiny model"]
+async fn the_hosted_package_answers_once_on_the_cpu_and_stops() {
+    let variable = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+    let manifest: BuildManifest =
+        serde_json::from_slice(&fs::read(variable("ADE_VLLM_MANIFEST")).unwrap()).unwrap();
+    let archive = fs::File::open(variable("ADE_VLLM_ARCHIVE")).unwrap();
+    let root = tempfile::tempdir_in(variable("ADE_VLLM_ROOT")).unwrap();
+    let platform = restarted(root.path());
+    let mut serving = VllmServing::new(&platform);
+    let pin = PackagePin {
+        runtime: RUNTIME.into(),
+        version: manifest.version.clone(),
+        os: host_os(),
+        arch: std::env::consts::ARCH.into(),
+        sha256: manifest.qualification_digest().unwrap(),
+        download_bytes: manifest.sizes.compressed_bytes,
+        unpacked_limit: manifest.sizes.unpack_limit_bytes,
+        executable: manifest.entrypoint.clone().into(),
+        url: serve_once(
+            ".tar.zst",
+            manifest.sizes.compressed_bytes,
+            BufReader::new(archive),
+        ),
+    };
+    let job = serving.store.install(&Handle::current(), pin).unwrap();
+    let progress = job.wait().await;
+    assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
+
+    let settings = VllmSettings {
+        model: "ade-cpu-smoke".into(),
+        model_directory: variable("ADE_VLLM_MODEL"),
+        backend: EngineBackend::Rocm,
+        requested: Placement {
+            devices: Vec::new(),
+            tensor_parallel: None,
+        },
+        placement: CheckedPlacement {
+            tensor_parallel: TensorParallel::ONE,
+            mask: DeviceMask::Cpu,
+        },
+        tool_parser: None,
+    };
+    serving.start(&settings).await.unwrap();
+    let sockets = serving.launch.as_ref().unwrap().sockets.clone();
+    let mut pieces = 0;
+    let answer = serving
+        .answer("one two three", 4, |_| pieces += 1)
+        .await
+        .unwrap();
+    let telemetry = serving.telemetry().await.unwrap();
+    serving.stop().unwrap();
+    assert_eq!(serving.process(), ProcessState::Stopped);
+    assert!(!sockets.exists());
+    fs::write(
+        variable("ADE_VLLM_RESULT"),
+        json!({
+            "version": telemetry.backend.variant,
+            "backend": telemetry.backend.backend,
+            "model": telemetry.model,
+            "answer_end": format!("{:?}", answer.end),
+            "answer_characters": answer.text.chars().count(),
+            "pieces": pieces,
+            "socket_folder_bytes": sockets.as_os_str().len(),
+            "stopped": true,
+        })
+        .to_string(),
+    )
+    .unwrap();
 }

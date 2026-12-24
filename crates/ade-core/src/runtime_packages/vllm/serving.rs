@@ -6,10 +6,11 @@ use std::{
     fs,
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
-use ade_platform::{Environment, HostOs, Platform, host_os};
+use ade_platform::{Environment, HostOs, Paths, Platform, host_os};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -20,7 +21,7 @@ use super::{
     placement::{CheckedPlacement, DeviceMask},
 };
 use crate::runtime_packages::{
-    Failure, ProcessState, StartPackage, Store, Supervisor, read_state, remove_dir,
+    Failure, ProcessState, StartPackage, Store, Supervisor, read_state, remove_dir, remove_file,
     serving::{
         AnswerDelta, AnswerEvents, EffectiveBackend, GpuStatus, ModelReadiness, SILENCE_BOUND,
         ServingError, Telemetry,
@@ -35,6 +36,12 @@ const PROFILE: &str = "profile.json";
 const PROFILE_SCHEMA: u32 = 1;
 const STATE: &str = "state";
 const RUNTIME_PREFIX: &str = "runtime-";
+/// The short socket folder of a launch in the platform's runtime folder: this letter and
+/// `SOCKETS_ID_BYTES` random bytes in hexadecimal (local-engines.md 5.1).
+const SOCKETS_PREFIX: char = 'v';
+const SOCKETS_ID_BYTES: usize = 3;
+/// vLLM names each ZeroMQ socket with a uuid4 (local-engines.md 5.1).
+const SOCKET_NAME_LENGTH: usize = 36;
 /// vLLM loads the whole model before it answers.
 const READY_BOUND: Duration = Duration::from_secs(10 * 60);
 const READY_POLL: Duration = Duration::from_millis(200);
@@ -104,6 +111,7 @@ impl VllmSettings {
 
 struct Launch {
     settings: VllmSettings,
+    sockets: PathBuf,
     service: Service,
     backend: EffectiveBackend,
 }
@@ -114,6 +122,9 @@ pub struct VllmServing {
     store: Store,
     supervisor: Supervisor,
     launch: Option<Launch>,
+    /// The platform's runtime folder, which holds the short socket folders.
+    runtime_folder: PathBuf,
+    paths: Arc<dyn Paths>,
 }
 
 impl VllmServing {
@@ -123,6 +134,8 @@ impl VllmServing {
             supervisor: Supervisor::new(platform, RUNTIME.into())
                 .with_readiness_timeout(READY_BOUND),
             launch: None,
+            runtime_folder: platform.paths.dirs().runtime.clone(),
+            paths: platform.paths.clone(),
         }
     }
 
@@ -153,34 +166,49 @@ impl VllmServing {
 
     /// Stop the server and start the previous build with these settings. It becomes active only
     /// once it is ready; otherwise the active build starts again and the failure is returned.
+    /// Without a previous build it refuses with `PackageMissing` before the server is touched.
     pub async fn rollback(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
         settings.saved_profile()?;
+        if self.store.inventory(RUNTIME)?.previous.is_none() {
+            return Err(Failure::PackageMissing.into());
+        }
         self.stop()?;
         self.settle().await?;
         self.launch_or_restore(settings, StartPackage::Previous)
             .await
     }
 
-    /// Replace the settings. When the new ones do not start, the previous ones are written back
-    /// and started, and the first failure is returned. `process` tells what runs afterwards.
+    /// Replace the settings. When the new ones do not start, the saved profile is written back,
+    /// settings that ran in this core start again, and the first failure is returned. Without a
+    /// launch in memory nothing starts, since the saved placement is unchecked (local-engines.md
+    /// 5.1). `process` tells what runs afterwards.
     pub async fn apply(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
         settings.saved_profile()?;
+        // An unreadable profile has nothing to bring back.
+        let saved = self.saved_profile().ok().flatten();
         let previous = self.launch.as_ref().map(|launch| launch.settings.clone());
         self.stop()?;
         let result = self.start(settings).await;
-        if result.is_err()
-            && let Some(previous) = previous
-        {
-            // The owner needs the reason for the rejected settings, not this second outcome.
-            let _ = self.start(&previous).await;
+        if result.is_err() {
+            // The owner needs the reason for the rejected settings, not these second outcomes.
+            let _ = self.restore_profile(saved.as_ref());
+            if let Some(previous) = previous {
+                let _ = self.start(&previous).await;
+            }
         }
         result
     }
 
     /// vLLM drains on the terminate signal; the supervisor proves that the whole tree is gone.
+    /// The socket folder of the launch goes with it (local-engines.md 5.1).
     pub fn stop(&mut self) -> Result<(), ServingError> {
-        self.launch = None;
-        Ok(self.supervisor.stop()?)
+        let launch = self.launch.take();
+        self.supervisor.stop()?;
+        if let Some(launch) = launch {
+            // A folder that stays is private and unused. The next ready launch tries again.
+            let _ = remove_dir(&launch.sockets);
+        }
+        Ok(())
     }
 
     pub async fn telemetry(&self) -> Result<Telemetry, ServingError> {
@@ -255,6 +283,37 @@ impl VllmServing {
         Ok(self.supervisor.recover().await?)
     }
 
+    fn restore_profile(&self, saved: Option<&SavedProfile>) -> Result<(), Failure> {
+        let slot = self.store.lock(RUNTIME)?;
+        match saved {
+            Some(saved) => slot.save(PROFILE, saved),
+            None => Ok(remove_file(&self.store.directory(RUNTIME)?.join(PROFILE))?),
+        }
+    }
+
+    /// A new private folder for the sockets of one launch, short enough for a socket name of
+    /// vLLM. Errors: `Process` without an absolute runtime folder or when the path exceeds the
+    /// host's limit (local-engines.md 5.1).
+    fn sockets_folder(&self) -> Result<PathBuf, Failure> {
+        if !self.runtime_folder.is_absolute() {
+            return Err(Failure::Process);
+        }
+        loop {
+            let mut id = [0u8; SOCKETS_ID_BYTES];
+            getrandom::fill(&mut id).map_err(|_| Failure::Process)?;
+            let sockets = self
+                .runtime_folder
+                .join(format!("{SOCKETS_PREFIX}{}", hex::encode(id)));
+            let length = sockets.as_os_str().len() + 1 + SOCKET_NAME_LENGTH;
+            if socket_path_limit().is_some_and(|limit| length > limit) {
+                return Err(Failure::Process);
+            }
+            if !sockets.exists() {
+                return Ok(sockets);
+            }
+        }
+    }
+
     async fn launch_or_restore(
         &mut self,
         settings: &VllmSettings,
@@ -276,11 +335,15 @@ impl VllmServing {
         let saved_profile = settings.saved_profile()?;
         let state = self.store.directory(RUNTIME)?.join(STATE);
         let runtime = state.join(format!("{RUNTIME_PREFIX}{}", Uuid::now_v7().simple()));
+        let sockets = self.sockets_folder()?;
         {
             // The supervisor takes the slot next.
             let slot = self.store.lock(RUNTIME)?;
             slot.ensure_private_dir(&state)?;
             slot.ensure_private_dir(&runtime)?;
+            self.paths
+                .ensure_private_dir(&sockets)
+                .map_err(|_| Failure::Storage)?;
             slot.save(PROFILE, &saved_profile)?;
         }
         let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -308,7 +371,7 @@ impl VllmServing {
             placement: settings.placement.clone(),
             tool_parser: settings.tool_parser,
         };
-        let env = launch_environment(&profile, &runtime, &service.key);
+        let env = launch_environment(&profile, &runtime, &sockets, &service.key);
         let mut version = None;
         let started = &mut version;
         let probe = &service;
@@ -331,9 +394,11 @@ impl VllmServing {
         self.launch = Some(Launch {
             backend: settings.effective_backend(version),
             settings: settings.clone(),
+            sockets: sockets.clone(),
             service,
         });
         remove_older_runtimes(&state, &runtime);
+        remove_older_sockets(&self.runtime_folder, &sockets);
         Ok(())
     }
 
@@ -378,8 +443,13 @@ impl Service {
 }
 
 /// Nothing is inherited apart from the search path, or `SystemRoot` on Windows. The launch's
-/// own folder holds every place vLLM writes to (local-engines.md 5.1).
-fn launch_environment(profile: &LaunchProfile<'_>, runtime: &Path, key: &str) -> Environment {
+/// own folders hold every place vLLM writes to: the short one its sockets (local-engines.md 5.1).
+fn launch_environment(
+    profile: &LaunchProfile<'_>,
+    runtime: &Path,
+    sockets: &Path,
+    key: &str,
+) -> Environment {
     let mut env = Environment::new();
     if host_os() == HostOs::Windows {
         if let Some(root) = std::env::var_os("SystemRoot") {
@@ -394,10 +464,10 @@ fn launch_environment(profile: &LaunchProfile<'_>, runtime: &Path, key: &str) ->
     }
     for (name, folder) in [
         ("HOME", runtime.to_owned()),
-        ("TMPDIR", runtime.to_owned()),
+        ("TMPDIR", sockets.to_owned()),
         ("VLLM_CACHE_ROOT", runtime.join("cache")),
         ("VLLM_CONFIG_ROOT", runtime.join("config")),
-        ("VLLM_RPC_BASE_PATH", runtime.to_owned()),
+        ("VLLM_RPC_BASE_PATH", sockets.to_owned()),
     ] {
         env.set(name, folder.as_os_str());
     }
@@ -415,6 +485,32 @@ fn remove_older_runtimes(state: &Path, current: &Path) {
             // A folder that stays is private and unused. The next launch tries again.
             let _ = remove_dir(&entry.path());
         }
+    }
+}
+
+/// The socket folders of earlier launches, which a ready launch has outlived.
+fn remove_older_sockets(runtime_folder: &Path, current: &Path) {
+    for entry in fs::read_dir(runtime_folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let sockets = name.to_str().is_some_and(|name| {
+            name.len() == 1 + 2 * SOCKETS_ID_BYTES
+                && name.starts_with(SOCKETS_PREFIX)
+                && name[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        if sockets && entry.path() != current {
+            // A folder that stays is private and unused. The next launch tries again.
+            let _ = remove_dir(&entry.path());
+        }
+    }
+}
+
+/// The longest Unix socket path without the terminating NUL: 107 bytes on Linux, 103 on macOS.
+/// vLLM has no Windows build (local-engines.md 3, 5.1).
+fn socket_path_limit() -> Option<usize> {
+    match host_os() {
+        HostOs::Linux => Some(107),
+        HostOs::Macos => Some(103),
+        HostOs::Windows => None,
     }
 }
 
