@@ -139,8 +139,8 @@ Each runs under the task's lock, in one transaction with its journal row, its re
 
 | Operation | Who | Checks before admission | What it does |
 | --- | --- | --- | --- |
-| `task.create` | owner, PM, lead | the parent is open and in the project | The task, and its first assignment: a PM's own task is held by that PM for `plan`, a lead's own by that lead for `lead`. The owner's goes to the project's live PM for `plan`, else to its live lead for `lead`, with a notice; with neither it has no holder. A session counts as a PM or lead by its set. |
-| `task.update` | the creator, every role in the chain with purpose `plan` or `lead`, the owner | the task is open | Changes the given fields, adds words. Raising `max_review_rounds` above the policy's is for the PM and the owner only (5.2). A role cannot make a task looser than its step (strictness.md 4, not built yet). |
+| `task.create` | owner, PM, lead | the parent is open and in the project; the branch of `target` exists | The task, and its first assignment: a PM's own task is held by that PM for `plan`, a lead's own by that lead for `lead`. The owner's goes to the project's live PM for `plan`, else to its live lead for `lead`, with a notice; with neither it has no holder. A session counts as a PM or lead by its set. |
+| `task.update` | the creator, every role in the chain with purpose `plan` or `lead`, the owner | the task is open; the branch of `target` exists; `target` and `head` not in one request | Changes the given fields, adds words. Raising `max_review_rounds` above the policy's is for the PM and the owner only (5.2). Once the task, or one below it, was given out for `work`, a role's change of `target`, `kind` or `parent_id` that would loosen it is refused with `owner_only` (strictness.md 4). |
 | `task.dispatch` | the holder, the owner; with `continues` also the dispatcher of the open assignment it takes over | the task is open; the receiver is live, in this project and fits the purpose; `role_busy`; for `work` with `continues` 2.7; for `review` 5.2. The only exception to the live-receiver check is the return and resume path below. | A new assignment under the caller's and a notice in the receiver's mailbox. Dispatch to a worker or reviewer that completed its assignment uses the return and resume path below. |
 | `agent.start` with `task` | as `task.dispatch` | those of `task.dispatch` and of `agent.start` | The same for a role that does not run yet, written in the admission transaction that creates the role. The first prompt is the text of 2.3, followed by the request's `prompt` when there is one. `work` for a task that has a worktree starts in that worktree (`conflict`, `details.reason: "other_worktree"`). The approvals of control 5 apply as to any start: while one is pending nothing is assigned, and the checks run again at admission. A spawn that fails ends the assignment with `start_failed`, and the caller holds the task again. |
 | `task.return` | the holder | `not_holder`; for `ready` see below | Ends the caller's assignment with `returned` and the result, stores the report, sets `head`, and puts a notice in the dispatcher's mailbox. |
@@ -818,7 +818,7 @@ Sometimes no other maker is to be had: the only other subscription is at its lim
 
 The record `TaskSameMaker` keeps who allowed it, why, the makers on both sides, and each account with the reason that ruled it out and until when, if that is known. The reviewer must still be another role than any author. Dispatch, submission and merge check all read this stored record, so a subscription that resets an hour later does not undo a review that was rightly given. It holds for the review it was recorded for; the next dispatch looks again. The policy stays as it is.
 
-Where a step asks for another maker ([strictness.md](strictness.md) 2, not built yet), a role's exception asks the owner first, and the accounts are searched by the makers of the models they give, not of their client.
+Where a step asks for another maker ([strictness.md](strictness.md) 2), a role's exception asks the owner first and is recorded only after the yes, and the accounts are searched by the makers of the models they give, not of their client.
 
 ### 5.3 The CI receipt
 
@@ -928,7 +928,7 @@ One per project, changed with `task.policy.set` by the owner only, whatever the 
 
 The defaults are computed when the policy is first read and are stored then, so a later change of accounts does not change a rule silently. A change applies to the next check; receipts stay as they are.
 
-**The step over the policy** ([strictness.md](strictness.md), not built yet). The owner chooses how strictly agents work, for the project, for a branch that tasks are merged into, or for one task. The step then decides `independence`, `max_review_rounds` and whether `ci` and `handin.ci` are waited for. It is stored apart, with who chose it and when, and laid over the policy at each read, for the task that is judged. This record keeps what the owner set by hand. Without a step, as in every project that exists when it is built, the policy holds alone. `task.policy.get` shows the policy with the project's step laid over; `task.policy.set` stores only what differs from that, and a change of one of these fields makes the project's step `own`. A task can name its own `target`; without one it is the parent task's, else the policy's. An inherited step never loosens another branch that a part is merged into (strictness.md 3).
+**The step over the policy** ([strictness.md](strictness.md)). The owner chooses how strictly agents work, for the project, for a branch that tasks are merged into, or for one task. The step then decides `independence`, `max_review_rounds` and whether `ci` and `handin.ci` are waited for. It is stored apart, with who chose it and when, and laid over the policy at each read, for the task that is judged. This record keeps what the owner set by hand. Without a step, as in every project from before the update until the owner chooses one, the policy holds alone. `task.policy.get` shows the policy with the project's step laid over; `task.policy.set` stores only what differs from that, and a change of one of these fields makes the project's step `own`. A task can name its own `target`; without one it is the parent task's, else the policy's. An inherited step never loosens another branch that a part is merged into (strictness.md 3).
 
 This repository's own policy, as an example:
 
@@ -1255,6 +1255,8 @@ The optional `task_diff` feature requires `tasks` and `agents`. Without negotiat
 
 The optional `not_done` feature requires `tasks`. It adds `not_done` to `task.return`, `task.list` and `TaskSummary`, and `task.not_done.seen`. Without it these arguments are refused, the operation is `unknown_op`, and `task.return` passes as before ([strictness.md](strictness.md) 6).
 
+The `strictness` feature requires `tasks` too. It has `strictness.get` and `strictness.set`, which are `unknown_op` without it, and `target` in `task.create` and `task.update`, which is refused without it ([strictness.md](strictness.md) 8). A project that is registered or created over a connection with it starts with the step `usual`.
+
 ### 7.2 Operations
 
 Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `task_create_request`. The [built-in board contract](task-board.md) defines sprint operations in the same `tasks` family.
@@ -1279,6 +1281,8 @@ Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `tas
 | `task.policy.get` | read | project | none needed | `task_policy_get_args` / `task_policy_result` |
 | `task.not_done.seen` | write | task | by value | `task_not_done_seen_args` / `task_result` |
 | `task.policy.set` | write | project | by value | `task_policy_set_args` / `task_policy_result` |
+| `strictness.get` | read | project | none needed | `strictness_get_args` / `strictness_get_result` |
+| `strictness.set` | write | project | `op_id` | `strictness_set_args` / `strictness_set_result` |
 | `mail.send` | write | project, task | `op_id` | `mail_send_args` / `mail_result` |
 | `mail.inbox` | write | the caller's mailbox | by value (reading again returns the same) | `mail_inbox_args` / `mail_inbox_result` |
 | `mail.ack` | write | messages | by value | `mail_ack_args` / `mail_ack_result` |
@@ -1302,7 +1306,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 
 | Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `task.list`, `task.get`, `task.diff`, `task.events`, `task.report`, `task.policy.get`, `mail.list`, `merge.check` | P | P | P | P | P | P | all |
+| `task.list`, `task.get`, `task.diff`, `task.events`, `task.report`, `task.policy.get`, `strictness.get`, `mail.list`, `merge.check` | P | P | P | P | P | P | all |
 | `task.create`, `task.comment`, `task.archive` | P | P | no | no | no | no | no |
 | `sprint.list`, `sprint.get` | P | P | P | P | P | P | all |
 | `sprint.create`, `sprint.update`, `sprint.start`, `sprint.preview`, `sprint.complete` | P | P | no | no | no | no | no |
@@ -1314,6 +1318,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | `event.wait` | P | P | P | P | P | P | no |
 | `review.submit` | O | O | no | O | O | no | no |
 | `review.resolve`, `review.verify_fix`, `review.allow_same_maker`, `merge.approve`, `merge.record` | H | H | no | no | no | no | no |
+| `strictness.set` | P | no | no | no | no | no | no |
 | `task.policy.set`, `task.not_done.seen` | no | no | no | no | no | no | no |
 
 In single-agent projects, the mailbox operations reach project-run failure messages only, and waits accept the mailbox condition only.
@@ -1324,7 +1329,7 @@ In single-agent projects, the mailbox operations reach project-run failure messa
 - `task.reopen`: for a closed task, H is the last chain.
 - S for `task.reassign` means that `from` is the caller.
 - The policy is the owner's: `task.policy.set` gives every role and session `permission_denied` with `owner_only`. So is the step: a PM can only ask for a branch's, in the person's words (strictness.md 4). The rows of the operations that are not built yet stand in strictness.md 8; each joins this table with its code.
-- Operations that start a generation, including `agent.start` with `task` and `task.dispatch` on the return and resume path, keep every approval and consent of control 5. Other task operations ask no approval. Merging is the lead's decision once the receipts are there.
+- Operations that start a generation, including `agent.start` with `task` and `task.dispatch` on the return and resume path, keep every approval and consent of control 5. Other task operations ask no approval, with two exceptions that come with the steps ([strictness.md](strictness.md) 4): a PM's `strictness.set` for a branch, and a role's request for the same maker, `same_maker` or `review.allow_same_maker`, where the step asks for another. Neither has an effect before the owner's yes. Without a step the same-maker request asks nobody. Merging is the lead's decision once the receipts are there.
 - The owner's window and phone may call everything except `mail.inbox` and the waits for `mail` and `task`, which need a mailbox.
 
 ### 7.4 Events
@@ -1335,8 +1340,9 @@ Topic `tasks` (`TaskTopic`), added to `Topic` and to the topics that `events.sub
 | --- | --- | --- |
 | `task.updated` | `task_updated_data`: the `TaskSummary` and the journal row, which is null when only a computed field changed (`status`, `ci`, the branch's tip). A merge of several tasks sends one per task. | after each commit that changes a task. Changes that come only from an agent's state are coalesced to at most one per second per task. |
 | `mail.updated` | `task_mail_updated_data`: the message as it is now | on sending and on each change of its delivery |
+| `strictness.updated` | `project_id` | after `strictness.set`, after a `task.policy.set` that changed the project's step, and when a branch with a step is gone. The step of every task of the project may be another one now, and no `task.updated` is sent for them: a view reads anew. |
 
-Both carry whole entities (core-ipc 7.1). The topic has no snapshot, as `roles` has none: a view subscribes, then calls `task.list`. `events.subscribe` with `tasks` on a connection without the feature fails as for `roles`.
+The first two carry whole entities (core-ipc 7.1). The topic has no snapshot, as `roles` has none: a view subscribes, then calls `task.list`. `events.subscribe` with `tasks` on a connection without the feature fails as for `roles`.
 
 The topic is for the window and the phone. Roles have no `events.subscribe` (control 4.4); they use `event.wait`.
 
@@ -1359,7 +1365,7 @@ Queue creation and blocking reason changes record `dispatch_queued` in the task 
 | `round_limit` | `round`, `max_rounds` | 5.2 |
 | `merge_refused` | `items`: each that fails or is pending, as `{name, task_id, reason}`, `task_id` null for the two about the whole update | 2.6, 5.5 |
 
-From the general vocabulary: `not_found` with `details.kind` `project`, `task`, `role`, `assignment`, `message`, `report` or `finding`; `already_exists` for a key; `permission_denied` with the reasons of control 6.3, also for a target that does not exist when the caller is not the owner; `unavailable` with `details.dependency` `git` or, new, `github`; and `conflict` with the `details.reason` values named above: `single_agent_project`, `no_mailbox`, `ci_not_required`, `author_running`, `other_worktree`, `other_report`, `has_commit`, `not_pushed`, `handin_checks`, `commit_not_local`, `not_on_target`, `not_this_head`, `reopen_limit`, `changed`, `already_archived`.
+From the general vocabulary: `not_found` with `details.kind` `project`, `task`, `role`, `assignment`, `message`, `report`, `finding` or `branch`; `already_exists` for a key; `permission_denied` with the reasons of control 6.3, also for a target that does not exist when the caller is not the owner; `unavailable` with `details.dependency` `git` or, new, `github`; and `conflict` with the `details.reason` values named above: `single_agent_project`, `no_mailbox`, `ci_not_required`, `author_running`, `other_worktree`, `other_report`, `has_commit`, `not_pushed`, `handin_checks`, `commit_not_local`, `not_on_target`, `not_this_head`, `reopen_limit`, `changed`, `already_archived`, `other_target` with `targets`.
 
 ### 7.6 Schemas: `common.schema.json` additions
 
@@ -1616,9 +1622,9 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
   "task_events_result": { "type": "object", "required": ["events", "next"], "properties": { "events": { "description": "Newest first.", "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskEvent" } }, "next": { "type": ["integer", "null"], "minimum": 1 } } },
   "task_report_args": { "type": "object", "required": ["report_id"], "properties": { "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
   "task_report_result": { "type": "object", "required": ["report", "text"], "properties": { "report": { "$ref": "#/$defs/TaskReportRef" }, "text": { "type": ["string", "null"], "maxLength": 262144 } } },
-  "task_create_args": { "type": "object", "required": ["project_id", "title", "kind"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "key": { "description": "Omitted: the project's next number.", "$ref": "#/$defs/TaskKey" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "kind": { "$ref": "#/$defs/TaskKind" }, "body": { "type": "string", "maxLength": 65536 }, "words": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/TaskWords" } }, "parent_id": { "$ref": "#/$defs/Uuid7" }, "stacked_on": { "$ref": "#/$defs/Uuid7" }, "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 } }, "additionalProperties": false },
+  "task_create_args": { "type": "object", "required": ["project_id", "title", "kind"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "key": { "description": "Omitted: the project's next number.", "$ref": "#/$defs/TaskKey" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "kind": { "$ref": "#/$defs/TaskKind" }, "body": { "type": "string", "maxLength": 65536 }, "words": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/TaskWords" } }, "parent_id": { "$ref": "#/$defs/Uuid7" }, "stacked_on": { "$ref": "#/$defs/Uuid7" }, "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "target": { "description": "The branch it is merged into (strictness.md 3). Omitted: the parent task's, else the policy's.", "$ref": "#/$defs/BranchName" } }, "additionalProperties": false },
   "task_result": { "description": "The task after the operation.", "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskSummary" }, "assignment_id": { "description": "dispatch, recall, return and review.submit: the assignment they opened or ended.", "$ref": "#/$defs/Uuid7" }, "receipt_id": { "description": "review.submit, review.verify_fix, review.allow_same_maker: the record.", "$ref": "#/$defs/Uuid7" } } },
-  "task_update_args": { "type": "object", "required": ["task_id"], "minProperties": 2, "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "kind": { "$ref": "#/$defs/TaskKind" }, "body": { "type": "string", "maxLength": 65536 }, "head": { "description": "From a plan or lead holder: the new tip to offer, after a rebase or a merge (tasks.md 1.3).", "$ref": "#/$defs/CommitId" }, "add_words": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/TaskWords" } }, "worktree_id": { "$ref": "#/$defs/Uuid7" }, "stacked_on": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 } }, "additionalProperties": false },
+  "task_update_args": { "type": "object", "required": ["task_id"], "minProperties": 2, "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "kind": { "$ref": "#/$defs/TaskKind" }, "body": { "type": "string", "maxLength": 65536 }, "head": { "description": "From a plan or lead holder: the new tip to offer, after a rebase or a merge (tasks.md 1.3).", "$ref": "#/$defs/CommitId" }, "add_words": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/TaskWords" } }, "worktree_id": { "$ref": "#/$defs/Uuid7" }, "stacked_on": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "target": { "description": "null: the parent task's again, else the policy's.", "oneOf": [{ "$ref": "#/$defs/BranchName" }, { "type": "null" }] } }, "additionalProperties": false },
   "task_dispatch_args": { "type": "object", "required": ["task_id", "to", "purpose"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskHolder" }, "purpose": { "enum": ["lead", "work", "review"] }, "note": { "$ref": "#/$defs/TaskText" }, "continues": { "$ref": "#/$defs/TaskContinues" }, "same_maker": { "$ref": "#/$defs/task_same_maker_args" } }, "additionalProperties": false },
   "task_return_args": { "type": "object", "required": ["task_id", "result", "summary"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "result": { "enum": ["ready", "blocked", "declined"] }, "summary": { "$ref": "#/$defs/TaskText" }, "head": { "$ref": "#/$defs/CommitId" }, "report": { "type": "string", "minLength": 1, "maxLength": 262144 }, "not_done": { "description": "With the feature not_done, required for ready and refused for the others: what was left out, empty when nothing was (strictness.md 6).", "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/TaskNotDoneItem" } } }, "additionalProperties": false },
   "task_not_done_seen_args": { "type": "object", "required": ["task_id", "at"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "at": { "description": "not_done.at of the list that was on the screen. When a later return has changed the list, nothing is marked.", "$ref": "#/$defs/Timestamp" } }, "additionalProperties": false },
@@ -1774,8 +1780,9 @@ Each command is one operation unless the table says otherwise. The program, `--j
 | Command | Operation |
 | --- | --- |
 | `ade task list [--mine] [--closed]`, `ade task show <KEY>` (first what was left out, of the tasks below it too, and last the person's `words`; the step is not built yet, strictness.md 5), `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
-| `ade task create --title --kind [--body <file>] [--words <text> --said-at --source] [--parent <KEY>] [--stacked-on <KEY>] [--key <KEY>]` | `task.create` |
-| `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>` | `task.update` |
+| `ade task create --title --kind [--body <file>] [--words <text> --said-at --source] [--parent <KEY>] [--stacked-on <KEY>] [--key <KEY>] [--target <branch>]` | `task.create` |
+| `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>`, `--target <branch>\|none` | `task.update` |
+| `ade strictness get`, `ade strictness set <step>\|none --branch <branch> --why "<the person's words>"` | `strictness.get`, `strictness.set` ([strictness.md](strictness.md) 4). `set` is a PM's proposal and waits for the person's answer. Their yes sets the step (the approval is `used` then), and the same request, sent once more, reads it. |
 | `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. Shows the queued dispatch id and blocking reason if the return stop or an approval is pending (2.2). `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
 | `ade role start ... --task <KEY> --for work\|review [--continues <role> --cause ...] [--same-maker <why>]` | control's command with `task`. `--brief` may then be left out (2.3), and `--for review` passes the set `reviewer` unless `--as` is given. |
 | `ade task return <KEY> --ready\|--blocked\|--declined --summary [--head] [--report <file>] [--all-done\|--not-done "<what>: <why>"...]` | `task.return`. `--ready` without `--head` offers the report. `--ready` needs `--all-done` or `--not-done`; without them `ade` prints the same command in both forms, quoted for the shell it runs in, or says to run it again with the answer at its end (strictness.md 6). |

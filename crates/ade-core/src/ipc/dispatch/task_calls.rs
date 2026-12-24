@@ -2,16 +2,29 @@ use std::sync::Arc;
 
 use super::{Call, Caller, Fault, ReplyEffects, Service, internal, object, receipts};
 use crate::{
+    control::approvals::{self, Terms},
     events::Written,
-    store::tasks::{TaskMutation, TaskRecord},
+    git,
+    store::tasks::{TaskMutation, TaskRecord, TaskWrite},
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
+    strictness::{self, Proposal},
     supervisor::now,
     tasks::{
         self, TaskFault, board, chain, close,
         independence::{Authors, Pool},
-        mail, not_done, policy, record, returns, reviews,
+        mail, not_done, policy, record, returns, reviews, target,
     },
-    wire::{JsonObject, common::Principal, requests::Request, tasks::*, terminals::Survivors},
+    wire::{
+        JsonObject,
+        agents::AdapterRole,
+        common::Principal,
+        control::{ControlApprovalReason, ControlApprovalSubject},
+        events::SubscriptionData,
+        requests::Request,
+        strictness::StrictnessSetResult,
+        tasks::*,
+        terminals::Survivors,
+    },
 };
 
 mod merge_calls;
@@ -39,10 +52,15 @@ impl Service {
         message: serde_json::Value,
         not_done: bool,
     ) -> Result<JsonObject, TaskFault> {
+        // Only a client that knows approvals sends one back, and approvals come with accounts.
+        let approvals = message.get("approval").is_some();
         let features = super::Features {
             agents: true,
             tasks: true,
             not_done,
+            strictness: true,
+            accounts: approvals,
+            control: approvals,
             ..super::Features::default()
         };
         let call = self.decode_call(message, features, false).unwrap();
@@ -120,6 +138,7 @@ impl Service {
                     | Request::TaskEvents(_)
                     | Request::TaskReport(_)
                     | Request::TaskPolicyGet(_)
+                    | Request::StrictnessGet(_)
                     | Request::MailList(_)
                     | Request::MergeCheck(_)
             )
@@ -197,6 +216,14 @@ impl Service {
                 "Move the task separately from updating its commit",
             ));
         }
+        if matches!(request, Request::TaskUpdate(request)
+            if request.args.head.is_some() && request.args.target.is_some())
+        {
+            return Err(tasks::invalid(
+                "/args/target",
+                "Change the target separately from the commit",
+            ));
+        }
         if let Request::TaskReturn(request) = request
             && call.features.not_done
         {
@@ -221,12 +248,18 @@ impl Service {
             )?;
             return self.dispatch_journal(&store, caller, op, request, receipt, effects);
         }
+        let mut checks = true;
         let policy_project = match request {
             Request::TaskCreate(request) => {
                 tasks::require_planner(caller, op)?;
                 Some(request.args.project_id.as_str())
             }
-            Request::TaskPolicyGet(request) => Some(request.args.project_id.as_str()),
+            Request::TaskPolicyGet(request) => {
+                let id = request.args.project_id.as_str();
+                // While Git does not answer, the step is shown as it asks.
+                checks = policy::checks_of_step(self, &store, caller, op, id).unwrap_or(true);
+                Some(id)
+            }
             Request::TaskUpdate(request) if request.args.head.is_none() => {
                 tasks::require_planner(caller, op)?;
                 None
@@ -243,11 +276,23 @@ impl Service {
             }
             Request::TaskPolicySet(request) => {
                 policy::validate_ci_origin(self, &store, caller, &request.args)?;
+                let id = &request.args.project_id;
+                checks = policy::checks_of_step(self, &store, caller, op, id)?;
+                None
+            }
+            Request::StrictnessGet(request) => {
+                let id = &request.args.project_id;
+                let project =
+                    tasks::project(&store.lock().expect("store poisoned"), caller, op, id)?;
+                // Without an answer from Git each branch keeps its step.
+                let _ =
+                    self.with_git_context(&store, |context| git::forget_gone(context, &project));
                 None
             }
             Request::TaskList(_)
             | Request::TaskGet(_)
             | Request::TaskNotDoneSeen(_)
+            | Request::StrictnessSet(_)
             | Request::SprintList(_)
             | Request::SprintGet(_)
             | Request::TaskEvents(_)
@@ -277,6 +322,13 @@ impl Service {
             .map(|project| policy::source(self, &store, caller, op, project))
             .transpose()?
             .flatten();
+        let target = target::named(self, &store, caller, op, request)?;
+        if let Request::StrictnessSet(call) = request
+            && let Some(branch) = &call.args.branch
+            && call.args.step.is_some()
+        {
+            target::known(self, &store, caller, op, &call.args.project_id, branch)?;
+        }
         let mut store = store.lock().expect("store poisoned");
         if let Some(receipt) = &receipt
             && let Some(result) = receipt.check(&*store)?
@@ -398,6 +450,8 @@ impl Service {
                         .map_err(|_| Fault::CapabilityRevoked.into_error())?;
                     store.put_task_policy(id, &policy).map_err(|_| internal())?;
                 }
+                let policy =
+                    strictness::shown(&store, id, &policy, checks).map_err(|_| internal())?;
                 Ok(object(TaskPolicyResult { policy }))
             }
             Request::TaskPolicySet(request) => {
@@ -406,13 +460,83 @@ impl Service {
                     .fence
                     .pass(principal)
                     .map_err(|_| Fault::CapabilityRevoked.into_error())?;
-                policy::set(&mut store, caller, &request.args).map(object)
+                let args = &request.args;
+                let Some(saved) = strictness::save(&store, caller, args, checks, now())? else {
+                    return policy::set(&mut store, caller, args).map(object);
+                };
+                let mut changes = vec![Change::PutTaskPolicy(&args.project_id, &saved.policy)];
+                changes.extend(saved.step.as_ref().map(|step| Change::SetStrictness {
+                    project: &args.project_id,
+                    branch: None,
+                    strictness: Some(step),
+                }));
+                store.apply(&changes).map_err(|_| internal())?;
+                self.publish_steps(&changes);
+                Ok(object(TaskPolicyResult {
+                    policy: saved.shown,
+                }))
+            }
+            Request::StrictnessGet(request) => {
+                let project = tasks::project(&store, caller, op, &request.args.project_id)?;
+                strictness::get(&store, &project.id)
+                    .map(object)
+                    .map_err(|_| internal())
+            }
+            Request::StrictnessSet(request) => {
+                let mut receipt = receipt.ok_or_else(internal)?;
+                let args = &request.args;
+                let mut unchanged = false;
+                let strictness = if matches!(caller, Caller::Owner) {
+                    strictness::set(&store, caller, args, now())?
+                } else {
+                    match strictness::propose(&store, caller, args, now())? {
+                        Proposal::Held(held) => {
+                            unchanged = true;
+                            held
+                        }
+                        Proposal::Ask(subject) => {
+                            let terms = Terms {
+                                project: args.project_id.clone(),
+                                subject: *subject,
+                                reasons: vec![ControlApprovalReason::Strictness],
+                            };
+                            let asked = approvals::Request::for_receipt(&receipt.request, None);
+                            return Err(self.approvals.propose(self, &store, &asked, terms));
+                        }
+                    }
+                };
+                receipt.request.scope.project_id = Some(args.project_id.clone());
+                receipt.request.target = Some(OperationTarget {
+                    kind: "project".into(),
+                    id: args.project_id.clone(),
+                });
+                let change = Change::SetStrictness {
+                    project: &args.project_id,
+                    branch: args.branch.as_deref(),
+                    strictness: strictness.as_ref(),
+                };
+                let result = object(StrictnessSetResult {
+                    strictness: strictness.clone(),
+                });
+                let changes = if unchanged { vec![] } else { vec![change] };
+                let result = self.complete_journal(&mut store, receipt, result, &changes)?;
+                if unchanged && let Some(branch) = &args.branch {
+                    self.approvals.proposal_held(self, &args.project_id, branch);
+                }
+                Ok(result)
             }
             Request::TaskCreate(request) => {
                 let receipt = receipt.ok_or_else(internal)?;
                 let project = tasks::project(&store, caller, op, &request.args.project_id)?;
                 let (policy, initialize) = policy::load(&store, &project, source.as_ref())?;
-                let created = record::create(&store, caller, &policy, &request.args, now())?;
+                let created = record::create_for(
+                    &store,
+                    caller,
+                    &policy,
+                    &request.args,
+                    target.flatten(),
+                    now(),
+                )?;
                 let result =
                     record::result(&created.record, created.journal.data.assignment_id.clone());
                 let mut changes = Vec::with_capacity(2);
@@ -439,7 +563,7 @@ impl Service {
                 let at = now();
                 let mut args = request.args.clone();
                 let neighbors = board::place(&store, caller, &task, &mut args, at)?;
-                let journal = record::update(&store, caller, &mut task, &args, at)?;
+                let journal = record::update_for(&store, caller, &mut task, &args, target, at)?;
                 let result = record::result(&task, None);
                 let changes: Vec<_> = neighbors
                     .iter()
@@ -648,6 +772,16 @@ impl Service {
         self.complete_journal(store, receipt, object(result), changes)
     }
 
+    fn publish_steps(&self, changes: &[Change<'_>]) {
+        for change in changes {
+            if let Change::SetStrictness { project, .. } = change {
+                let project_id = (*project).to_owned();
+                let updated = SubscriptionData::StrictnessUpdated { project_id };
+                self.hub.publish(updated, None);
+            }
+        }
+    }
+
     fn complete_journal(
         &self,
         store: &mut Store,
@@ -673,6 +807,7 @@ impl Service {
         }
         tasks::publish(self, store, since);
         tasks::sprints::publish_changes(self, changes);
+        self.publish_steps(changes);
         crate::projects::create::publish_operation(self, store, op_id);
         Ok(response)
     }
@@ -680,7 +815,7 @@ impl Service {
 
 impl Service {
     fn dispatch_journal(
-        &self,
+        self: &Arc<Self>,
         shared: &std::sync::Mutex<Store>,
         caller: &Caller,
         op: &str,
@@ -892,12 +1027,8 @@ impl Service {
                     let authors = Authors::new(&list);
                     let event = store.latest_task_event(task_id).map_err(|_| internal())?;
                     drop(store);
-                    let pool = Pool::read(
-                        self,
-                        &receipt.request.principal,
-                        &task.summary.project_id,
-                        &authors.vendors,
-                    )?;
+                    let pool =
+                        Pool::read(self, &receipt.request.principal, &task, &authors.vendors)?;
                     store = shared.lock().expect("store poisoned");
                     if let Some(result) = receipt.check(&*store)? {
                         return Ok(result);
@@ -911,6 +1042,7 @@ impl Service {
                 }
             }
             let at = now();
+            let mut allowed = None;
             let (mutation, assignment) = match request {
                 Request::TaskDispatch(call) => {
                     let args = &call.args;
@@ -990,6 +1122,14 @@ impl Service {
                         },
                     )?;
                     tasks::dispatch_queue::supersede(&store, &mut task, &mut plan.mutation, at)?;
+                    allowed = self.same_maker_allowed(
+                        &store,
+                        &receipt,
+                        request.approval_id(),
+                        &task,
+                        role.as_ref(),
+                        &plan.mutation,
+                    )?;
                     (plan.mutation, Some(plan.id))
                 }
                 Request::TaskReturn(call) => {
@@ -1047,6 +1187,9 @@ impl Service {
                 &record::result(&task, assignment),
                 changes,
             )?;
+            if let Some(allowed) = &allowed {
+                self.approvals.consume(self, allowed);
+            }
             if matches!(request, Request::TaskClose(_)) && !changes.is_empty() {
                 effects.closed_tasks.push(task.summary);
             }
@@ -1185,7 +1328,7 @@ impl Service {
     }
 
     fn dispatch_review(
-        &self,
+        self: &Arc<Self>,
         shared: &std::sync::Mutex<Store>,
         caller: &Caller,
         op: &str,
@@ -1267,12 +1410,8 @@ impl Service {
                     let authors = Authors::new(&list);
                     reviews::exception_review(&task, &journal, &authors, &policy, &call.args)?;
                     drop(store);
-                    let pool = Pool::read(
-                        self,
-                        &receipt.request.principal,
-                        &task.summary.project_id,
-                        &authors.vendors,
-                    );
+                    let pool =
+                        Pool::read(self, &receipt.request.principal, &task, &authors.vendors);
                     store = shared.lock().expect("store poisoned");
                     pool.map(ReviewObservation::SameMaker)
                 }
@@ -1303,6 +1442,7 @@ impl Service {
             {
                 continue;
             }
+            let mut allowed = None;
             let (mutation, result) = match (request, planned?) {
                 (Request::ReviewSubmit(call), ReviewObservation::Submission(files, covers)) => {
                     let list = chain::assignments(&store, &task)?;
@@ -1325,7 +1465,7 @@ impl Service {
                 }
                 (Request::ReviewAllowSameMaker(call), ReviewObservation::SameMaker(pool)) => {
                     let list = chain::assignments(&store, &task)?;
-                    reviews::allow_same_maker(
+                    let (mutation, result) = reviews::allow_same_maker(
                         &store,
                         caller,
                         &mut task,
@@ -1333,17 +1473,66 @@ impl Service {
                         &list,
                         &pool,
                         now(),
-                    )?
+                    )?;
+                    allowed = self.same_maker_allowed(
+                        &store,
+                        &receipt,
+                        request.approval_id(),
+                        &task,
+                        None,
+                        &mutation,
+                    )?;
+                    (mutation, result)
                 }
                 _ => return Err(internal()),
             };
-            return self.complete_task(
+            let result = self.complete_task(
                 &mut store,
                 receipt,
                 &result,
                 &[Change::MutateTask(&task, &mutation)],
-            );
+            )?;
+            if let Some(allowed) = &allowed {
+                self.approvals.consume(self, allowed);
+            }
+            return Ok(result);
         }
         Err(chain::conflict("changed"))
+    }
+
+    /// The person's yes to an exception that a role asks for. None: the step asks nobody, or the
+    /// change makes no exception.
+    fn same_maker_allowed(
+        self: &Arc<Self>,
+        store: &Store,
+        receipt: &receipts::Receipt,
+        approval: Option<&str>,
+        task: &TaskRecord,
+        reviewer: Option<&AdapterRole>,
+        mutation: &TaskMutation,
+    ) -> Result<Option<approvals::Checked>, TaskFault> {
+        let exception = mutation.writes.iter().find_map(|write| match write {
+            TaskWrite::SameMaker(exception, _) => Some(exception),
+            _ => None,
+        });
+        let Some(exception) = exception else {
+            return Ok(None);
+        };
+        let vendors = &exception.reviewer_vendors;
+        let Some(asked) = strictness::same_maker(store, task, vendors, &exception.why)? else {
+            return Ok(None);
+        };
+        let terms = Terms {
+            project: task.summary.project_id.clone(),
+            subject: ControlApprovalSubject {
+                role_key: reviewer.map(|role| role.key.clone()),
+                role_title: reviewer.map(|role| role.title.clone()),
+                same_maker: Some(asked),
+                ..ControlApprovalSubject::default()
+            },
+            reasons: vec![ControlApprovalReason::Strictness],
+        };
+        let request = approvals::Request::for_receipt(&receipt.request, approval);
+        self.approvals.check(self, store, &request, terms).map(Some)
     }
 }

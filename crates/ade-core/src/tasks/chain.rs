@@ -10,7 +10,7 @@ use crate::{
         GenerationState, Millis, Store, TerminalRecord,
         tasks::{Notice, TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, step},
     },
-    strictness::text,
+    strictness::{self, InForce, text},
     supervisor::timestamp,
     wire::{
         agents::{AdapterRole, AdapterRoleState},
@@ -337,10 +337,7 @@ pub(crate) fn dispatch(
         generations: Vec::new(),
         started_at: timestamp(at),
     };
-    let policy = store
-        .task_policy(&task.summary.project_id)
-        .map_err(|_| internal())?
-        .ok_or_else(internal)?;
+    let InForce { step, policy, .. } = strictness::in_force(store, task)?;
     let project = store
         .project(&task.summary.project_id)
         .map_err(|_| internal())?
@@ -442,6 +439,11 @@ pub(crate) fn dispatch(
         usize::from(takeover.is_some()),
         TaskWrite::Assign(Box::new(assignment)),
     );
+    if let Some(step) = step {
+        mutation
+            .writes
+            .push(TaskWrite::Strictness(id.clone(), Box::new(step)));
+    }
     if launch.is_none() {
         notice(
             &mut mutation,

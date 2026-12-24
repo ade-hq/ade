@@ -16,7 +16,7 @@ use super::{
     args::Options,
     commands::{is_uuid, role},
     output::{field, items, row},
-    worktrees,
+    strictness, worktrees,
 };
 
 pub(super) const REPORT_LIMIT: u64 = 256 * 1024;
@@ -83,6 +83,7 @@ impl Command {
                     "--source",
                     "--parent",
                     "--stacked-on",
+                    "--target",
                     "--key",
                     "--board-status",
                     "--position",
@@ -103,6 +104,7 @@ impl Command {
                     "--source",
                     "--head",
                     "--stacked-on",
+                    "--target",
                     "--max-rounds",
                     "--worktree",
                     "--parent",
@@ -234,6 +236,13 @@ impl Command {
                     command.input["stacked_on"] = Value::Null;
                 } else {
                     command.link(&options, "--stacked-on", "stacked_on");
+                }
+                if let Some(branch) = options.value("--target") {
+                    command.input["target"] = if !create && branch == "none" {
+                        Value::Null
+                    } else {
+                        json!(branch)
+                    };
                 }
                 number(
                     &mut command.input,
@@ -462,6 +471,10 @@ impl Command {
                 ));
             }
             input.as_object_mut().expect("arguments").remove("not_done");
+        }
+        if input.get("target").is_some() {
+            // Without it the work would go to another branch than the one named.
+            strictness::known(client, "--target")?;
         }
         let mut result = if self.receipt() {
             client.write(self.op, input, args.op_id, None).await?

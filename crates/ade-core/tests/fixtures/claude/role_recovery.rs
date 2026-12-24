@@ -622,7 +622,12 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "ALTER TABLE tasks DROP COLUMN not_done;
+            "DROP TABLE branch_strictness;
+             ALTER TABLE task_assignments DROP COLUMN strictness;
+             ALTER TABLE tasks DROP COLUMN target;
+             ALTER TABLE tasks DROP COLUMN strictness;
+             ALTER TABLE projects DROP COLUMN strictness;
+             ALTER TABLE tasks DROP COLUMN not_done;
              ALTER TABLE worktrees DROP COLUMN pinned_at;
              ALTER TABLE worktrees DROP COLUMN finished;
              ALTER TABLE projects DROP COLUMN cleanup_pass;
@@ -662,7 +667,7 @@ fn an_older_store_migrates_with_every_role_off() {
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 35);
+    assert_eq!(fixture.count("PRAGMA user_version"), 36);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 

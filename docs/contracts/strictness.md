@@ -1,6 +1,6 @@
 # How strictly agents work
 
-Task ADE-687. In the core: section 6, and the lines "at every step and without one" of section 5 (ADE-692). The steps have no code yet. A person says once how much care a project, a branch or a task gets, and the agents there work by it. Event: somebody tries an idea where nothing can be lost, and waits for tests, a review and questions meant for real money.
+Task ADE-687. In the core: the steps, sections 2, 3, 4 and 8 (ADE-691); section 6 and the lines "at every step and without one" of section 5 (ADE-692). Not built yet: what these sections leave for later, the lines "with a step" of section 5, and the choice of a step in the window. A person says once how much care a project, a branch or a task gets, and the agents there work by it. Event: somebody tries an idea where nothing can be lost, and waits for tests, a review and questions meant for real money.
 
 The step lies over the policy of [tasks.md](tasks.md) 5.6 ("tasks N"; "control N" is [control.md](control.md)). Names a person reads live only in `ui/src/i18n/{ru,en}.ts`. The wire, the store and the agents use the fixed ids of section 2.
 
@@ -57,38 +57,38 @@ The rest of the policy stays as the person set it. What GitHub asks of a branch,
 
 **Two makers.** A step with the review `vendor` or `several` needs models of two makers from the project's accounts. Else it stands in the picker with the reason and a way to add an account, and cannot be pressed. The core refuses it too, in `strictness.set` and in a `task.policy.set` that would make such a step: `conflict`, `reason: "one_maker"`, `makers`. Event: a person with two Claude subscriptions chooses `careful`, and no merge passes any more.
 
-`independence::given_makers(service, project)` counts, before the store lock like the pool of tasks 5.2. It takes the live accounts that the project allows, or all when it names none, and the makers of the models each gives, never `unknown`:
+`strictness::makers(store, project)` counts them when the answer matters. It takes the live accounts that the project allows, or all when it names none, and the makers of the models each gives, never `unknown`:
 
 | Account | Its makers |
 | --- | --- |
 | Claude Code; Codex | Anthropic; OpenAI |
 | Antigravity | Google, and Anthropic when its last limits reading has the group "Claude and GPT models" (`pick/evaluate.rs:414`). One such account gives two. |
-| Qwen Code | by the names in its model list, without entries served from this computer. The parser reads the address and drops it (`accounts/model_catalog/qwen.rs:292`), so it has to keep it. |
+| Qwen Code | by the names of the models in the account's own settings, without those served from this computer |
 | OpenCode 2, and every local model | none, except a model that the person named for reviews in this project and whose name tells the maker |
 
 That choice is the rows of `projects.<id>.kinds.review` in the pick policy, which only the person writes. They have no form yet, only the policy's text in the settings and `ade pick policy replace`.
 
 The count is stored nowhere, and an account counts whatever its limits or sign-in are now. After the choice the step is never lowered by itself:
 
-- **The other maker's limit is used up.** The review waits for the reset. A role's exception for the same maker (tasks 5.2) asks the person first, by an approval of control 5 with the new reason `strictness`, and only after the core found no usable account.
-- **The other maker's account is removed, or the project no longer allows it.** The lock stays, so a review by the same maker is refused. `strictness.get` marks the step `one_maker`; the project's page and Overview say so and offer `usual` or another account.
-- **`usual` with one maker** is always open: another session of the same model reviews money, and the step's description says so.
+- **The other maker's limit is used up.** The review waits for the reset. A role's exception for the same maker (tasks 5.2) asks the person first, by an approval of control 5 with the new reason `strictness`, and only after the core found no usable account. Before the yes nothing is recorded and no review starts. A start with `agent.start` puts this into the same question as the account and the new role; a dispatch that waits for the reviewer's running turn asks when its turn comes (control 5.2). The person's own exception asks nobody.
+- **The other maker's account is removed, or the project no longer allows it.** Where the step asks for another maker by itself (`vendor`, `several`), the lock stays, so a review by the same maker is refused. `strictness.get` marks the step `one_maker`; the project's page and Overview say so and offer `usual` or another account.
+- **`usual` with one maker** is always open: another session of the same model reviews money, and the step's description says so. For `usual` the makers are counted at each check, so this also holds when the second account goes while such a task is under way.
 
 ## 3. Which step counts
 
-The first that exists: the task's own; its nearest parent task's; that of the branch the task is merged into; the project's. A child takes its parent's step, so splitting a task does not loosen it. It does not loosen another place either: a part that is merged into another branch than its parent takes the stricter of the parent's step and that branch's (or the project's), value by value. Event: a part of "copy the test server" at `draft` changes `main`.
+The first that exists: the task's own; its nearest parent task's; that of the branch the task is merged into; the project's. A child takes its parent's step, so splitting a task does not loosen it. It does not loosen another place either: a part that is merged into another branch than its parent takes the stricter of the parent's step and that branch's (or the project's), value by value. Event: a part of "copy the test server" at `draft` changes `main`. A place without a step counts with what the policy asks for, so a part of a draft does not reach `main` without its review. When both ask for the same, the step stays, so a `critical` part keeps its reviewer of another maker.
 
 **The place is the branch a task is merged into**, by its exact name, and not the one the work is done on. Otherwise loose work on `try` would reach `main` without a review: merging `try` into `main` is a task of its own, judged by the step of `main` over the whole difference. An environment is no place yet, since the core has no record of any.
 
-- A task gets its own target: `target` of `task.create` and `task.update` (`--target <branch>`), null for the parent task's, else the policy's. Event: the lead splits a task for `try` and names no target. The remote is the policy's when the branch exists there, else none.
+- A task gets its own target: `target` of `task.create` and `task.update` (`--target <branch>`), null for the parent task's, else the policy's. Event: the lead splits a task for `try` and names no target. The remote is the policy's when the branch exists there as last fetched, else none. Naming the policy's own branch gives the policy's target as it stands, without a look at Git. A branch that is nowhere is refused (`not_found`, `kind: "branch"`): a typing mistake would show only at the merge.
 - A role without a task works by the step of the branch checked out in its folder when that branch has one, else by that of the policy's target. For a standing role that is `main`, also when it sets up a test server. So the PM makes such work a task with the server's branch as its target, by the PM's line in section 5. A server without a branch of its own has no step until a task can have one.
-- Members of one merge need the same target (`conflict`, `other_target`). Each has the review items of its own step; `ci_passed` follows the strictest. The same holds for a commit that several tasks offer.
-- The step of a branch goes with it: when the core reads the step and finds neither a local nor a remote-tracking ref, it removes the step. Event: `try` at `draft` is deleted after the experiment, and a later `try` holds real orders.
+- Members of one merge need the same target (`conflict`, `other_target`, `targets`). Each has the review items of its own step; `ci_passed` follows the strictest. The same holds for a commit that several open tasks offer, also when only one of them is merged.
+- The step of a branch goes with it. When the core lists the project's folders, as it does at every start, or answers `strictness.get`, and finds neither a local nor a remote-tracking ref, it removes the step and sends `strictness.updated`. `strictness.set` refuses such a branch (`not_found`, `kind: "branch"`). When the core itself deletes a branch and no remote-tracking ref of that name is left, the step goes at once. Event: `try` at `draft` is deleted after the experiment, and a later `try` holds real orders. A branch that the person deletes and makes again in a terminal between two reads keeps the step they gave to that name.
 
-**The policy is never rewritten.** One function, `strictness::in_force(store, task, makers)`, gives the step, where it came from and the policy with the step laid over it. Everything that judges a task reads this in place of `Store::task_policy`. Without the step the policy set by hand holds again.
+**The policy is never rewritten.** One function, `strictness::in_force(store, task)`, gives the step, where it came from and the policy with the step laid over it. Everything that judges a task reads this in place of `Store::task_policy`. Without the step the policy set by hand holds again.
 
-- `task.policy.get` answers with the project's step laid over, so an older window shows what holds. `task.policy.set` stores only the fields that differ from that answer. Another independence, another number of rounds, or `ci` turned on or off makes the project's step `own`.
-- A project that exists at the update has no step, and the page says «не выбрано» until the person chooses. A project created or added afterwards, over a connection with the feature, starts with `usual`.
+- `task.policy.get` answers with the project's step laid over, so an older window shows what holds. `task.policy.set` stores only what differs from that answer: another independence, another number of rounds, and CI turned on or off altogether go to the project's step, which becomes `own` unless a named step has just these values; the rest goes to the policy. So the next answer is what was saved, and the policy set by hand is there again when the step is taken away. `ci: all` that only the step asks for is shown where the origin's checks can be read. The page saves all its choices at once, so an open part «Слияние» reads the policy anew on `strictness.updated`; else a new target would carry the old independence with it.
+- A project that exists at the update has no step, and the page says «не выбрано» until the person chooses. A project created or added afterwards, over a connection with the feature, starts with `usual`; one that adehq knew before keeps what it had.
 - A change counts at the next check, as in tasks 5.6. Receipts stay, and a merge receipt keeps the step each member was measured by.
 
 **Without a step the locks and the policy are as before the update.** These cases show it:
@@ -108,9 +108,9 @@ The first that exists: the task's own; its nearest parent task's; that of the br
 | Target of a task | sets | sets, within the rule below | refused as today |
 | Review by the same maker, where the step asks for another | allows | asks | refused as today |
 
-No agent sets a step. When the person says one in the chat, the PM sends `strictness.set` for the branch with their words in `why`. That is an approval too, with the same reason: its card shows the branch, from, to, the words and, for `draft` and `fast`, the line of the picker. One press sets the step in the person's name; until then the old one holds.
+No agent sets a step. When the person says one in the chat, the PM sends `strictness.set` for the branch with their words in `why`. That is an approval too, with the same reason: its card shows the branch, from, to, the words and, for `draft` and `fast`, the line of the picker. Where the branch goes by the project's step, now or after a yes, it names that step, with the same line for `draft` and `fast` after a yes. One press sets the step in the person's name; until then the old one holds. The core sets it with the press and does not wait for the PM's command to come again, as other approvals do (control 5.2): the shell of an agent gives a command up after some minutes, and the person would believe in a step that nobody set. When the branch or the project got another step by then and the card no longer says what holds, the press sets nothing (`terms_changed`). A newer proposal for a branch takes the place of the one before. A step that the branch already holds asks nobody, and takes away a proposal that still waits. A PM names a step and not values of its own.
 
-No role makes a task looser. Once a task was given out for `work`, a role's `task.update` of `target`, `kind` or `parent_id` that would lower any value of section 2 is refused with `owner_only`. Event: the review by another maker takes long at night, and the lead calls the critical task routine.
+No role makes a task looser. Once a task, or one below it, was given out for `work`, a role's `task.update` of `target`, `kind` or `parent_id` that would lower any value of section 2 is refused with `owner_only`. Event: the review by another maker takes long at night, and the lead calls the critical task routine.
 
 ## 5. What agents are told
 
@@ -219,16 +219,14 @@ Two features, both requiring `tasks`. `not_done` adds the field to `task.return`
 | Operation | Args |
 | --- | --- |
 | `task.not_done.seen` | `task_id`, and `at` of the list that was on the screen |
-| `strictness.get` | `project_id`; gives all steps, with who chose each and when, the makers, and the conflicts |
-| `strictness.set` | `project_id`, one of `branch` and `task_id` or neither, `step` (null takes it away), `own?`, `why?` |
+| `strictness.get` | `project_id`; gives the step of the project and of each branch, with who chose it and when and whether it is `one_maker`, and the makers; the conflicts later |
+| `strictness.set` | `project_id`, `branch?`, `step` (null takes it away), `own?` (all five values, only with the step `own`; those of a named step are stored as that step), `why?`: the person's words, which a PM's proposal needs. `task_id?` comes with a task's own step. |
 | `strictness.conflict` | `setting`, `source` |
 
-Who may call them, with the letters and columns of tasks 7.3, where `task.not_done.seen` stands. A row moves there together with its code, since the core's cases compare that table with the core's own.
+Who may call them stands in tasks 7.3. The row that is left moves there together with its code, since the core's cases compare that table with the core's own.
 
 | Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `strictness.get` | P | P | P | P | P | P | all |
-| `strictness.set` | P | no | no | no | no | no | no |
 | `strictness.conflict` | P | P | P | P | P | P | no |
 
 The person may call all four. Every `strictness.set` of a PM asks the person first, and only for a branch (section 4).

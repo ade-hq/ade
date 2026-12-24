@@ -42,6 +42,7 @@ import type {
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
+  Common_StrictnessStep,
   Common_OwnSkillsVersion,
   Common_RestartObstacle,
 } from "../ipc/wire.generated";
@@ -7172,6 +7173,7 @@ export const en = {
         ignored_files: "the folder holds ignored files",
         cli_write: "command line request without a session",
         cli_session: "command line access for a week",
+        strictness: "changes how strictly agents work",
       } satisfies Record<Common_ControlApprovalReason, string>,
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
@@ -7182,6 +7184,7 @@ export const en = {
         ignored_files: "ignored files",
         cli_write: "no session",
         cli_session: "week-long session",
+        strictness: "strictness",
       } satisfies Record<Common_ControlApprovalReason, string>,
       why: (reasons: readonly string[]) => {
         const said = reasons.join(", ");
@@ -7204,6 +7207,32 @@ export const en = {
         session: "Session",
         sessionEnds: "Session until",
         replaces: "Replaces",
+        strictnessNow: "Now",
+        strictnessNext: "Becomes",
+        task: "Task",
+        reviewerMaker: "Reviewed by a model of",
+      },
+      sameMaker: {
+        what: (key: string) => `Review of ${key} by a model of the same maker`,
+        why: "the strictness asks for a model of another maker, and no account with one is free",
+        words: "Why not wait, as the agent says",
+      },
+      strictness: {
+        what: (branch: string, step: string) =>
+          `Strictness of the branch “${branch}”: ${step}`,
+        steps: {
+          draft: "Draft",
+          fast: "Fast",
+          usual: "Usual",
+          careful: "Careful",
+          maximum: "Maximum",
+          own: "Own settings",
+        } satisfies Record<Common_StrictnessStep, string>,
+        none: "not chosen",
+        asProject: (step: string) => `as the project (${step})`,
+        words: "Your words, as the agent gave them",
+        loose:
+          "In this branch agents do what you named without a question, with money and data too, and data can be lost. adehq does not know which database and which payment keys the work there uses.",
       },
       byClient: "the client's default",
       noProject: "No project",

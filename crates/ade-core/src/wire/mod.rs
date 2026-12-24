@@ -34,6 +34,7 @@ pub mod search;
 pub mod session;
 pub mod settings;
 pub mod sprints;
+pub mod strictness;
 pub mod tasks;
 pub mod telemetry;
 pub mod terminals;

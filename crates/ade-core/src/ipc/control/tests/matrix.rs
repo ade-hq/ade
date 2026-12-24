@@ -875,6 +875,7 @@ fn every_feature() -> Vec<&'static str> {
         "worktree_cleanup",
         "worktree_changes",
         "worktree_commits",
+        "strictness",
     ];
     [FEATURES, &more].concat()
 }
@@ -903,7 +904,12 @@ async fn context_names_every_operation_that_the_contracts_give_the_caller() {
         let (_, launch) = core.launch(&mut owner, &project, &account, set, set).await;
         let proof = json!({"scheme": "role-capability", "proof": read_proof(&launch)});
         let told = told(&core, launch.pid, Some(proof), &features).await;
-        assert_eq!(told, column(at), "{set}");
+        let mut expected = column(at);
+        // The row says P, and the person allows every step that a PM names (strictness.md 4).
+        if let Some(asks) = expected.get_mut("strictness.set") {
+            *asks = true;
+        }
+        assert_eq!(told, expected, "{set}");
     }
 
     let proof = "c2Vzc2lvbg==";
@@ -956,6 +962,7 @@ async fn context_leaves_out_what_the_connection_has_no_feature_for() {
             "project.run.clear",
             "project.run.set",
             "project.run.show",
+            "strictness.get",
             "task.diff",
             "worktree.changes",
             "worktree.cleanup.log",
@@ -966,4 +973,48 @@ async fn context_leaves_out_what_the_connection_has_no_feature_for() {
     );
     fewer.sort();
     assert_eq!(fewer, whole);
+}
+
+/// Event: a PM that runs in two projects takes the key of the wrong one. The person would get a
+/// question about a branch that this PM has nothing to do with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_proposes_a_step_only_in_its_own_project() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let foreign = core.project("other");
+    for id in [&project, &foreign] {
+        let held = json!({"step":"draft","by":{"kind":"owner"},"at":"2026-01-02T03:04:05.000Z"});
+        let held = serde_json::from_value(held).unwrap();
+        let store = core.service().store_handle().unwrap();
+        let mut store = store.lock().unwrap();
+        store
+            .apply(&[Change::SetStrictness {
+                project: id,
+                branch: Some("try"),
+                strictness: Some(&held),
+            }])
+            .unwrap();
+    }
+    let account = core.account(&mut owner).await;
+    let (_, launch) = core
+        .launch(&mut owner, &project, &account, "pm", "pm")
+        .await;
+    let proof = json!({"scheme": "role-capability", "proof": read_proof(&launch)});
+    let (mut pm, _) = core.hello(launch.pid, Some(proof), &every_feature()).await;
+    let away = |id: &str| json!({"project_id":id,"branch":"try","step":null,"why":"As elsewhere"});
+
+    let refused = pm
+        .mutation("strictness.set", away(&foreign), Uuid::now_v7())
+        .await;
+    reason(&refused, "outside_scope");
+    let cards = owner
+        .req("control.approval.list", json!({"project_id":foreign}))
+        .await;
+    assert_eq!(ok(&cards)["approvals"], json!([]));
+
+    let asked = pm
+        .mutation("strictness.set", away(&project), Uuid::now_v7())
+        .await;
+    assert_eq!(asked["error"]["code"], "approval_required", "{asked}");
 }

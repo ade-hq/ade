@@ -9,6 +9,7 @@ use crate::{
     hosts::{Operation, Registry},
     ipc::{Caller, error, internal},
     store::{ProjectRecord, Store},
+    strictness,
     supervisor::Service,
     wire::{
         accounts::AccountClient,
@@ -120,6 +121,26 @@ pub(crate) fn validate_ci_origin(
             json!({"reason": "not_github"}),
         ))
     }
+}
+
+/// Whether the checks can be read that only the project's step asks for. Where they cannot, there is
+/// no such lock (strictness.md 2). True also when the step asks for nothing of its own.
+pub(crate) fn checks_of_step(
+    service: &Service,
+    store: &Mutex<Store>,
+    caller: &Caller,
+    op: &str,
+    id: &str,
+) -> Result<bool, TaskFault> {
+    let registered = {
+        let store = store.lock().expect("store poisoned");
+        let registered = project(&store, caller, op, id)?;
+        if !strictness::asks_for_checks(&store, id).map_err(|_| internal())? {
+            return Ok(true);
+        }
+        registered
+    };
+    Ok(read_origin(service, store, &registered)?.commit_checks)
 }
 
 /// Returns the policy and whether it still needs to be persisted.

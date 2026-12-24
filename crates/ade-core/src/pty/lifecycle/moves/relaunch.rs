@@ -226,6 +226,7 @@ impl Manager {
                 new_role: false,
                 managed: crate::pty::managed::writes_in_dialogue(&adapter),
                 prompt: args.prompt.clone(),
+                same_maker: None,
                 checked: None,
             };
             // An outside CLI approval cannot authorize a move onto a metered account.

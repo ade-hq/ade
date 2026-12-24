@@ -362,6 +362,18 @@
         }
       }
     },
+    "strictness_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "strictness.updated" },
+        "data": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        }
+      }
+    },
     "mail_updated": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": { "name": { "const": "mail.updated" }, "data": { "$ref": "common.schema.json#/$defs/task_mail_updated_data" } }
@@ -392,6 +404,7 @@
         { "$ref": "#/$defs/task_updated" },
         { "$ref": "#/$defs/sprint_changed" },
         { "$ref": "#/$defs/sprint_membership_changed" },
+        { "$ref": "#/$defs/strictness_updated" },
         { "$ref": "#/$defs/mail_updated" },
         { "$ref": "#/$defs/account_added" },
         { "$ref": "#/$defs/account_updated" },

@@ -9,6 +9,7 @@ use super::{CiEvidence, Reader, State, Status, Target, assess, deciding, unfinis
 use crate::{
     hosts::ProjectBinding,
     store::{Store, StoreError},
+    strictness::merge_checks,
     supervisor::{Service, timestamp},
     wire::tasks::{
         TaskCiChecks, TaskCiRequirement, TaskCiStanding, TaskCiStandingState as Standstill,
@@ -466,8 +467,8 @@ impl Reader {
             && let Some(policy) = store.task_policy(&task.project_id)?
         {
             let target = Target::new(&task.project_id, head, TaskWaitForChecks::Merge);
-            task.ci_standing =
-                self.with_seen(&target, &policy.ci, |seen| shown(&seen.found).cloned());
+            let checks = merge_checks(&policy, task);
+            task.ci_standing = self.with_seen(&target, &checks, |seen| shown(&seen.found).cloned());
             let stalled = task
                 .ci_standing
                 .as_ref()

@@ -151,6 +151,7 @@ pub(super) fn placement_only(args: &TaskUpdateArgs) -> bool {
         && args.worktree_id.is_none()
         && args.stacked_on.is_none()
         && args.max_review_rounds.is_none()
+        && args.target.is_none()
 }
 
 /// Resolve the requested slot while the store lock is held. Only a full gap

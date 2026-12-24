@@ -9,6 +9,8 @@ use super::{
     },
     common::{Error, Principal, Seq, Timestamp, Uuid7},
     projects::Project,
+    strictness::StrictnessStep,
+    tasks::TaskVendor,
     terminals::{State, Terminal},
 };
 
@@ -54,7 +56,8 @@ wire_enum!(ControlApprovalReason {
     ExternalWorktree,
     IgnoredFiles,
     CliWrite,
-    CliSession
+    CliSession,
+    Strictness
 });
 wire_enum!(ControlApprovalState {
     Pending,
@@ -271,6 +274,32 @@ wire_struct!(ControlSession {
     created_at: Timestamp,
     expires_at: Timestamp
 });
+/// The step a PM proposes for a branch (strictness.md 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlStrictness {
+    pub branch: String,
+    /// The branch's own step now. `null`: it goes by the project's.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub from: Option<StrictnessStep>,
+    /// What counts there now: `from`, else the project's. `null`: no step.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub before: Option<StrictnessStep>,
+    /// `null`: the branch goes by the project's step again.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub step: Option<StrictnessStep>,
+    /// What counts there after a yes: `step`, else the project's. `null`: no step.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub after: Option<StrictnessStep>,
+}
+// A review by the maker of the work, where the step asks for another maker (strictness.md 2).
+wire_struct!(ControlSameMaker {
+    task_id: Uuid7,
+    key: String,
+    title: String,
+    vendors: Vec<TaskVendor>,
+    why: String
+});
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlTerms {
@@ -309,6 +338,8 @@ pub struct ControlTerms {
     pub ignored_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strictness: Option<ControlStrictness>,
 }
 wire_struct!(ControlIgnoredGroup {
     path: String,
@@ -339,6 +370,8 @@ pub struct ControlApprovalSubject {
     pub session_expires_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaces: Option<ControlReplaces>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_maker: Option<ControlSameMaker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

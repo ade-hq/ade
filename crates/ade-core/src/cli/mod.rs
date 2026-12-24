@@ -14,6 +14,7 @@ mod reviews;
 mod roles;
 mod settings;
 mod sprints;
+mod strictness;
 mod tasks;
 mod terminals;
 mod wire;

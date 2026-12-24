@@ -6,8 +6,8 @@ use uuid::{Uuid, Version};
 use crate::wire::control::ControlSessionSet;
 
 use super::{
-    Failure, events, mail, merge, owner_pages, pick, reviews, roles, settings, sprints, tasks,
-    terminals::Wait, worktrees,
+    Failure, events, mail, merge, owner_pages, pick, reviews, roles, settings, sprints, strictness,
+    tasks, terminals::Wait, worktrees,
 };
 
 pub(super) const HELP: &str = "\
@@ -61,13 +61,19 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
     Board filters: [--board-status STATUS] [--assignee person:UUID|role:UUID]
       [--label LABEL] [--sprint UUID] [--active|--archived]
   task create --title TITLE --kind KIND [--body FILE] [--words TEXT --said-at TIME --source SOURCE]
-    [--parent KEY] [--stacked-on KEY] [--key KEY]
+    [--parent KEY] [--stacked-on KEY] [--key KEY] [--target BRANCH]
   task update [KEY] [--title TITLE] [--kind KIND] [--body FILE] [--head COMMIT]
     [--words TEXT --said-at TIME --source SOURCE] [--worktree WORKTREE]
-    [--parent KEY|none] [--stacked-on KEY|none] [--max-rounds N]
+    [--parent KEY|none] [--stacked-on KEY|none] [--max-rounds N] [--target BRANCH|none]
+    --target is the branch the work is merged into. Without it: that of the parent task, else
+    the project's.
   task comment KEY --body FILE | archive KEY
     Board fields for create/update: [--board-status STATUS] [--position N]
       [--assignees LIST|none] [--labels JSON_ARRAY] [--sprint UUID|none]
+  strictness get | set STEP --branch BRANCH --why WORDS
+    How strictly agents work, for the project and its branches. A PM proposes the step that the
+    person named for a branch, with their words, and the person confirms it. STEP is draft, fast,
+    usual, careful, maximum, or none to take the branch's step away.
   sprint list [--before UUID] [--limit N] | show UUID
   sprint create --name NAME --start YYYY-MM-DD --end YYYY-MM-DD [--goal TEXT]
   sprint update UUID [--name NAME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--goal TEXT|--clear-goal]
@@ -176,6 +182,7 @@ pub(super) enum Command {
     Spend,
     Models,
     Settings(settings::Command),
+    Strictness(strictness::Command),
     Pick(pick::Command),
     OwnerPages(owner_pages::Command),
     Operation(Uuid),
@@ -210,6 +217,7 @@ impl Command {
                 | Self::Events(_)
                 | Self::Reviews(_)
                 | Self::Merge(_)
+                | Self::Strictness(_)
         )
     }
 
@@ -223,6 +231,7 @@ impl Command {
             Self::Mail(command) => command.receipt(),
             Self::Reviews(command) => command.receipt(),
             Self::Merge(command) => command.receipt(),
+            Self::Strictness(command) => command.receipt(),
             Self::WorktreeWrite(command) => command.receipt(),
             Self::RoleWrite(command) => matches!(
                 command,
@@ -358,6 +367,7 @@ impl Args {
                 owner_pages::Command::parse(family, action, rest, &mut limit)?,
             ),
             ["settings", rest @ ..] => Command::Settings(settings::Command::parse(rest)?),
+            ["strictness", rest @ ..] => Command::Strictness(strictness::Command::parse(rest)?),
             ["task", action, rest @ ..] => Command::Tasks(tasks::Command::parse(action, rest)?),
             ["sprint", action, rest @ ..] => Command::Sprints(sprints::Command::parse(
                 action,

@@ -10,6 +10,8 @@ use crate::{
 #[derive(Debug)]
 pub(crate) enum TaskWrite {
     Assign(Box<TaskAssignment>),
+    /// The step an assignment was given out under (strictness.md 8).
+    Strictness(String, Box<crate::wire::strictness::StrictnessInForce>),
     QueueDispatch(Box<super::dispatch_queue::QueuedDispatch>),
     DispatchLaunchReceipt(String, String),
     UpdateDispatch(Box<TaskQueuedDispatch>),
@@ -120,6 +122,12 @@ pub(in crate::store) fn apply(
                     ],
                 )?;
                 attach_active_generation(connection, &assignment.id, role, at)?;
+            }
+            TaskWrite::Strictness(id, step) => {
+                connection.execute(
+                    "UPDATE task_assignments SET strictness = ?2 WHERE id = ?1",
+                    params![id, to_json(step)?],
+                )?;
             }
             TaskWrite::End(id, end) => finish_assignment(connection, id, end)?,
             TaskWrite::Generation(id, generation) => {
@@ -311,7 +319,7 @@ pub(super) fn write_record(connection: &Connection, task: &TaskRecord) -> Result
              branch = ?7, stacked_on = ?8, max_review_rounds = ?9, updated_at = ?10,
              head = ?11, report_id = ?12, state = ?13, last_step = ?14, close = ?15,
              earlier_closes = ?16, opened_at = ?17, closed_at = ?18, parent_id = ?19, board = ?20,
-             not_done = ?21
+             not_done = ?21, target = ?22, strictness = ?23
          WHERE id = ?1",
         params![
             summary.id,
@@ -343,6 +351,8 @@ pub(super) fn write_record(connection: &Connection, task: &TaskRecord) -> Result
                     .ok_or(StoreError::InvalidData("missing task board"))?
             )?,
             summary.not_done.as_ref().map(to_json).transpose()?,
+            task.own_target.as_ref().map(to_json).transpose()?,
+            task.own_strictness.as_ref().map(to_json).transpose()?,
         ],
     )?;
     Ok(())

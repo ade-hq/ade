@@ -315,6 +315,8 @@ pub(super) fn reconcile(
     let listed = read_for_project(context, turn, project, true)?;
     let settled = super::recovery::reconcile_operations(context, turn, project, &listed, startup)?;
     reconcile_rows(context, project, &listed, &settled)?;
+    // The folders are listed all the same when this look fails.
+    let _ = super::forget_gone(context, project);
     Ok(listed)
 }
 

@@ -12,6 +12,7 @@ use crate::{
         common::{AuthScheme, Error, ErrorCode, Grant, Principal, PrincipalKind, Scope},
         control::{ContextResult, ControlOperation, ControlProject, ControlSet, ControlStartedBy},
         requests::Request,
+        strictness::SET_OP,
         tasks::{TaskAssignmentState, TaskPurpose, TaskRef, TaskState},
         worktrees::Location,
     },
@@ -119,6 +120,7 @@ const TABLE: &[Row] = &[
             "task.events",
             "task.report",
             "task.policy.get",
+            "strictness.get",
             "sprint.list",
             "sprint.get",
             "mail.list",
@@ -178,6 +180,10 @@ const TABLE: &[Row] = &[
     Row {
         ops: &["review.submit"],
         cells: b"OO-OO--",
+    },
+    Row {
+        ops: &["strictness.set"],
+        cells: b"P------",
     },
     Row {
         ops: &["task.policy.set", "task.not_done.seen"],
@@ -315,7 +321,10 @@ pub(in crate::ipc) fn coarse(
         None => Err(denied(caller.seat(), op, "owner_only")),
         Some(b'-')
             if caller.seat().is_none()
-                || matches!(op, "task.policy.set" | "task.not_done.seen") =>
+                || matches!(
+                    op,
+                    "task.policy.set" | "task.not_done.seen" | "strictness.set"
+                ) =>
         {
             Err(denied(caller.seat(), op, "owner_only"))
         }
@@ -915,6 +924,8 @@ pub(in crate::ipc) fn scope(
         | Request::SprintPreview(_)
         | Request::SprintComplete(_)
         | Request::TaskPolicyGet(_)
+        | Request::StrictnessGet(_)
+        | Request::StrictnessSet(_)
         | Request::MailList(_) => is_project(field("project_id")),
         _ if crate::wire::tasks::OPS.contains(&op) => return Err(crate::tasks::unsupported()),
         _ => false,
@@ -1068,6 +1079,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (!crate::wire::tasks::OPS.contains(&op) || features.tasks)
         && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
         && (op != crate::wire::tasks::NOT_DONE_OP || features.not_done)
+        && (!crate::wire::strictness::OPS.contains(&op) || features.strictness)
         && (op != "agent.start with task" || features.tasks)
         && (!crate::wire::project_run::OPS.contains(&op) || features.project_run)
         && (!crate::wire::worktrees::CLEANUP_OPS.contains(&op) || features.worktree_cleanup)
@@ -1284,7 +1296,7 @@ pub(in crate::ipc) fn context(
             };
             (access != b'-').then(|| ControlOperation {
                 op: op.into(),
-                ask: (access == b'?').then_some(true),
+                ask: (access == b'?' || (op == SET_OP && access != b'a')).then_some(true),
             })
         })
         .collect();

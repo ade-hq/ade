@@ -16,15 +16,13 @@ use crate::{
         Millis, Store,
         tasks::{Reviews, TaskMutation, TaskRecord, TaskWrite, millis},
     },
+    strictness,
     supervisor::{Service, timestamp},
     wire::{agents::AdapterRole, tasks::*},
 };
 
 pub(crate) fn policy(store: &Store, task: &TaskRecord) -> Result<TaskPolicy, TaskFault> {
-    store
-        .task_policy(&task.summary.project_id)
-        .map_err(|_| internal())?
-        .ok_or_else(internal)
+    Ok(strictness::in_force(store, task)?.policy)
 }
 
 pub(crate) struct ReviewDispatch<'a> {

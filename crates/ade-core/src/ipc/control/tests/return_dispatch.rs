@@ -1,5 +1,7 @@
 use super::*;
 
+mod same_maker;
+
 async fn mutate(client: &mut Client, op: &str, args: Value) -> Value {
     let response = client.mutation(op, args, Uuid::now_v7()).await;
     assert_eq!(response["ok"], true, "{op}: {response}");

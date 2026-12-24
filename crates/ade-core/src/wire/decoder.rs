@@ -345,6 +345,8 @@ impl RequestDecoder {
                         | "worktree.remove"
                         | "terminal.send"
                         | "control.session.open"
+                        | "task.dispatch"
+                        | "review.allow_same_maker"
                 ))
         {
             return Err(DecodeError::InvalidArgument {

@@ -6,6 +6,7 @@ mod only_when_asked;
 mod overloaded;
 mod own_pair;
 mod own_rules;
+mod steps;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};

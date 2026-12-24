@@ -21,6 +21,7 @@ use rusqlite::params;
 
 mod event_wait;
 mod stalls;
+mod steps;
 
 pub(crate) const REPOSITORY: &str = "ade-hq/ade";
 const PROJECT: &str = "0194abde-d200-7000-8000-000000000001";
@@ -44,6 +45,8 @@ pub(crate) struct FakeGh {
     answers: Arc<Mutex<HashMap<String, String>>>,
     /// Every endpoint that was asked for, answered or not.
     asked: Arc<Mutex<Vec<String>>>,
+    /// None: the project has no origin.
+    origin: Arc<Mutex<Option<String>>>,
     controller: Arc<dyn CoreLifetime>,
     _root: tempfile::TempDir,
 }
@@ -59,6 +62,10 @@ impl FakeGh {
         let bin = root.path().canonicalize().unwrap();
         let git = bin.join("git-fixture");
         let checkout = platform.paths.home().to_path_buf();
+        let origin = Arc::new(Mutex::new(Some(format!(
+            "https://github.com/{REPOSITORY}.git"
+        ))));
+        let remote = origin.clone();
         machine.register_program(
             &git,
             Arc::new(move |ctx: ProcCtx, args| {
@@ -67,7 +74,9 @@ impl FakeGh {
                     Some("--show-toplevel" | "--git-common-dir") => {
                         format!("{}\n", checkout.display())
                     }
-                    Some("origin") => format!("https://github.com/{REPOSITORY}.git\n"),
+                    Some("origin") if remote.lock().unwrap().is_some() => {
+                        format!("{}\n", remote.lock().unwrap().as_ref().unwrap())
+                    }
                     _ => {
                         ctx.exit(2);
                         return;
@@ -135,6 +144,7 @@ impl FakeGh {
             trace,
             answers,
             asked,
+            origin,
             controller: machine.another_instance().lifetime,
             _root: root,
         }

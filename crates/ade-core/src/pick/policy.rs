@@ -464,6 +464,18 @@ pub(crate) fn paused_projects(config: &Path) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// The models that the person named for the reviews of this project. A file that cannot be read or
+/// parsed names none here; a start answers with its fault.
+pub(crate) fn named_reviewers(config: &Path, project: &str) -> Vec<PickOption> {
+    let Ok(policy) = read(config) else {
+        return Vec::new();
+    };
+    (policy.projects.get(project))
+        .and_then(|rule| rule.kinds.get(&Kind::Review))
+        .cloned()
+        .unwrap_or_default()
+}
+
 fn read(config: &Path) -> Result<ActivePolicy, PolicyError> {
     let file = match fs::File::open(config.join(POLICY_FILE)) {
         Ok(file) => file,

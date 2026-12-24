@@ -12,17 +12,21 @@ use uuid::Uuid;
 
 use super::{
     Millis, Store, StoreError,
-    entities::{enum_text, from_json, from_text, optional_json, read_many, read_one, to_json},
+    entities::{
+        enum_text, from_json, from_text, optional_json, read_many, read_one, to_json,
+        to_optional_json,
+    },
 };
 use crate::{
     supervisor::timestamp,
+    wire::strictness::Strictness,
     wire::tasks::{
         TaskActor, TaskAssignment, TaskAssignmentState, TaskBoardStatus, TaskCiState, TaskClose,
         TaskContinues, TaskCurrentHolder, TaskEvent, TaskEventData, TaskEventKind, TaskEventsArgs,
         TaskEventsResult, TaskHolder, TaskListArgs, TaskListArgsState, TaskListResult, TaskMail,
         TaskMailDelivery, TaskMailDeliveryReach, TaskMailKind, TaskMailOrigin, TaskMailbox,
         TaskNotice, TaskNoticeEvent, TaskPolicy, TaskPurpose, TaskRef, TaskReportRef,
-        TaskReportResult, TaskState, TaskStatus, TaskSummary, TaskWords,
+        TaskReportResult, TaskState, TaskStatus, TaskSummary, TaskTarget, TaskWords,
     },
 };
 
@@ -78,6 +82,10 @@ pub struct TaskRecord {
     pub body: String,
     pub words: Vec<TaskWords>,
     pub max_review_rounds: Option<u64>,
+    /// Where this task itself says it is merged. None: the parent's, else the policy's.
+    pub own_target: Option<TaskTarget>,
+    /// The step given to this task itself (strictness.md 3).
+    pub own_strictness: Option<Strictness>,
     pub created_by: TaskActor,
     pub close: Option<TaskClose>,
     pub earlier_closes: Vec<TaskClose>,
@@ -229,6 +237,8 @@ impl Store {
                         .get::<_, Option<i64>>("max_review_rounds")?
                         .map(unsigned)
                         .transpose()?,
+                    own_target: optional_json(row, "target")?,
+                    own_strictness: optional_json(row, "strictness")?,
                     created_by: from_json(row, "created_by")?,
                     close,
                     earlier_closes: from_json(row, "earlier_closes")?,
@@ -236,6 +246,7 @@ impl Store {
             },
         )?;
         if let Some(task) = &mut task {
+            crate::strictness::show(self, task)?;
             self.with_task_ci(&mut task.summary)?;
         }
         Ok(task)
@@ -255,7 +266,7 @@ impl Store {
             &format!(
                 "SELECT t.id, t.project_id, t.key, t.title, t.kind, t.state, t.last_step,
                         t.parent_id, t.worktree_id, t.branch, t.head, t.report_id, t.stacked_on,
-                        t.created_at, t.updated_at, t.board, t.not_done,
+                        t.created_at, t.updated_at, t.board, t.not_done, t.target, t.strictness,
                         json_extract(t.close, '$.outcome') AS outcome,
                         {HOLDER_COLUMNS}
                  FROM tasks t {HOLDER_JOIN}
@@ -291,17 +302,29 @@ impl Store {
                 board,
                 args.not_done,
             ],
-            |row| summary(row, super::entities::optional_text(row, "outcome")?),
+            |row| {
+                let summary = summary(row, super::entities::optional_text(row, "outcome")?)?;
+                Ok((summary, super::strictness::link(row)?))
+            },
         )?;
         let next = if tasks.len() as u64 > limit {
             tasks.pop();
-            tasks.last().map(|task| task.id.clone())
+            tasks.last().map(|(task, _)| task.id.clone())
         } else {
             None
         };
-        for task in &mut tasks {
-            self.with_task_ci(task)?;
-        }
+        let steps = crate::strictness::Steps::load(self, &args.project_id)?;
+        let tasks = tasks
+            .into_iter()
+            .map(|(mut task, own)| {
+                if let Some(steps) = &steps {
+                    let judged = steps.task(self, &task, own)?;
+                    judged.show(&mut task);
+                }
+                self.with_task_ci(&mut task)?;
+                Ok(task)
+            })
+            .collect::<Result<_, StoreError>>()?;
         Ok(TaskListResult { tasks, next })
     }
 
@@ -325,7 +348,7 @@ impl Store {
 
     fn with_task_ci(&self, summary: &mut TaskSummary) -> Result<(), StoreError> {
         if let Some(head) = &summary.head {
-            summary.ci = self.ci_task_state(&summary.project_id, head)?;
+            summary.ci = self.ci_task_state(summary, head)?;
         }
         settle_ci_status(&self.connection, summary)?;
         Ok(())
@@ -558,14 +581,17 @@ pub(super) fn insert(
     let summary = &task.summary;
     connection.execute(
         "INSERT INTO tasks (id, project_id, key, title, kind, body, words, parent_id, stacked_on,
-                           max_review_rounds, state, last_step, created_by, created_at, opened_at, updated_at, board)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11, ?12, ?13, ?13, ?13, ?14)",
+                           max_review_rounds, state, last_step, created_by, created_at, opened_at, updated_at, board,
+                           target, strictness)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11, ?12, ?13, ?13, ?13, ?14, ?15, ?16)",
         params![
             summary.id, summary.project_id, summary.key, summary.title, enum_text(summary.kind)?,
             task.body, to_json(&task.words)?, summary.parent_id, summary.stacked_on,
             task.max_review_rounds.map(integer).transpose()?,
             enum_text(summary.step)?, to_json(&task.created_by)?, entry.at,
             to_json(summary.board.as_ref().ok_or(StoreError::InvalidData("missing task board"))?)?,
+            to_optional_json(task.own_target.as_ref())?,
+            to_optional_json(task.own_strictness.as_ref())?,
         ],
     )?;
     connection.execute(
@@ -749,6 +775,8 @@ fn summary(
         ci_told: None,
         outcome,
         not_done: optional_json(row, "not_done")?,
+        target: None,
+        strictness: None,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
     })

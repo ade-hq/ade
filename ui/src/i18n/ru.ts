@@ -42,6 +42,7 @@ import type {
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
+  Common_StrictnessStep,
   Common_OwnSkillsVersion,
 } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
@@ -7213,6 +7214,7 @@ export const ru: typeof en = {
         ignored_files: "в папке есть игнорируемые файлы",
         cli_write: "запрос из командной строки без сессии",
         cli_session: "доступ из командной строки на неделю",
+        strictness: "меняет, как строго работают агенты",
       } satisfies Record<Common_ControlApprovalReason, string>,
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
@@ -7223,6 +7225,7 @@ export const ru: typeof en = {
         ignored_files: "игнорируемые файлы",
         cli_write: "без сессии",
         cli_session: "сессия на неделю",
+        strictness: "строгость",
       } satisfies Record<Common_ControlApprovalReason, string>,
       why: (reasons: readonly string[]) => {
         const said = reasons.join(", ");
@@ -7245,6 +7248,32 @@ export const ru: typeof en = {
         session: "Сессия",
         sessionEnds: "Сессия до",
         replaces: "Заменяет",
+        strictnessNow: "Сейчас",
+        strictnessNext: "Станет",
+        task: "Задача",
+        reviewerMaker: "Проверит модель",
+      },
+      sameMaker: {
+        what: (key: string) => `Проверка ${key} моделью того же производителя`,
+        why: "строгость просит проверку моделью другого производителя, а свободного аккаунта с ней нет",
+        words: "Почему не подождать, со слов агента",
+      },
+      strictness: {
+        what: (branch: string, step: string) =>
+          `Строгость ветки «${branch}»: ${step}`,
+        steps: {
+          draft: "Черновик",
+          fast: "Быстро",
+          usual: "Обычно",
+          careful: "Тщательно",
+          maximum: "Максимум",
+          own: "Свои настройки",
+        } satisfies Record<Common_StrictnessStep, string>,
+        none: "не выбрана",
+        asProject: (step: string) => `как у проекта (${step})`,
+        words: "Ваши слова, как их передал агент",
+        loose:
+          "Агенты в этой ветке без вопроса сделают то, что вы назвали, в том числе с деньгами и данными, и данные могут пропасть. adehq не знает, с какой базой и с какими ключами оплаты там работают.",
       },
       byClient: "по умолчанию клиента",
       noProject: "Без проекта",

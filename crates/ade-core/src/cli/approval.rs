@@ -7,6 +7,7 @@ use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use super::{Client, Failure};
+use crate::wire::strictness;
 
 pub(super) async fn call(
     client: &mut Client<'_>,
@@ -46,7 +47,7 @@ pub(super) async fn call(
                     eprintln!("ade: waiting for the owner to approve {op}");
                     announced = true;
                 }
-                approval_id = wait(client, &id, deadline, failure).await?;
+                approval_id = wait(client, op, &id, deadline, failure).await?;
             }
             "approval_invalid"
                 if failure.error.details.get("reason") == Some(&json!("terms_changed"))
@@ -73,6 +74,7 @@ pub(super) async fn call(
 
 async fn wait(
     client: &mut Client<'_>,
+    op: &str,
     id: &str,
     deadline: Instant,
     pending: Failure,
@@ -93,6 +95,8 @@ async fn wait(
         match result {
             Ok(result) => match result["approval"]["state"].as_str() {
                 Some("approved") => return Ok(Some(id.into())),
+                // The press set the step already, and the same request reads it.
+                Some("used") if op == strictness::SET_OP => return Ok(None),
                 Some("pending") if Instant::now() >= deadline => return Err(pending),
                 Some("pending") => {}
                 Some(state @ ("denied" | "expired")) => {
