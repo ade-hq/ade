@@ -671,7 +671,9 @@ export function RoleTabHeader(props: {
         .filter((at): at is string => at != null)
         .map((at) => Date.parse(at));
       const report = hookReportDue(hooks(), props.terminal);
-      return [gate, reset, report, ...limits]
+      const slowed = accountPlan.preview.result()?.active?.slowed_from?.until;
+      const room = slowed ? Date.parse(slowed) : null;
+      return [gate, reset, report, room, ...limits]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
     },
@@ -860,7 +862,7 @@ export function RoleTabHeader(props: {
     return current &&
       ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
       ? moveLine()
-      : (accountPlan.outcome() ?? moveLine());
+      : (accountPlan.outcome(clock()) ?? moveLine());
   };
   const target = (): RoleTarget => ({
     role_id: agent().role_id,
@@ -1400,6 +1402,10 @@ export function RoleTabHeader(props: {
     stopped() && !managedFallback()
       ? (naming(startSession()) ?? launchAccount(startSession()))
       : undefined;
+  /** The line of the next start says it, so the plan's own row about no account does not. */
+  const slowdownSaid = () =>
+    startAccount() !== undefined &&
+    accountPlan.preview.result()?.slowed_from !== undefined;
   /** Why «Запустить» cannot start now. */
   const startReason = () =>
     (startsResume() ? resumeReason() : busyReason()) ?? naming(startSession());
@@ -2467,13 +2473,14 @@ export function RoleTabHeader(props: {
           name={accountPlan.name}
           editHref={planHref()}
           showBlocked={
-            (props.terminal.state !== "running" &&
+            !slowdownSaid() &&
+            ((props.terminal.state !== "running" &&
               props.terminal.state !== "starting") ||
-            !!(
-              gateReason() ||
-              reachedLimit() ||
-              props.terminal.account_move_blocked
-            )
+              !!(
+                gateReason() ||
+                reachedLimit() ||
+                props.terminal.account_move_blocked
+              ))
           }
           showUsage
         />

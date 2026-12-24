@@ -145,6 +145,8 @@ function noAccountLine(
   chosen?: Common_AccountClient,
 ): string {
   const until = preview.retry_at ?? undefined;
+  if (preview.slowed_from && !isPaused(preview))
+    return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
   if (!chosen || isPaused(preview)) return noAccount(preview);
   // The plan's item locks the model, so only an account can be chosen beside it.

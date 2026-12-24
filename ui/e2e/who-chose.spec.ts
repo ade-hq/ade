@@ -23,6 +23,7 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import { today } from "./support/next-try";
 import { nothingWaits } from "./support/waiting-core";
 
 /** The same words as in `ui/src/i18n`, so that a change there is seen here. */
@@ -278,3 +279,74 @@ for (const width of [390, 1440])
       animations: "disabled",
     });
   });
+
+// ADE-519 (pick.md, "What the agent's tab says"): the plan started the agent past an account near
+// its limit, and the header says which one and until when.
+const elsewhere = {
+  ru: "Агент работает на «Claude, ночной»: аккаунт «Claude, основной» замедлен до 10:25.",
+  en: "The agent runs on “Claude, ночной”: account “Claude, основной” is slowed down until 10:25.",
+};
+
+function pastSlowed(until: string): Preview {
+  const shown = preview("plan");
+  return {
+    ...shown,
+    active: {
+      ...shown.active!,
+      slowed_from: {
+        account_id: mainAccount,
+        reason: "no_room",
+        window: "five_hour",
+        used_percent: 98,
+        until,
+      },
+    },
+  };
+}
+
+test.describe("an agent that the plan started past a slowed account", () => {
+  test.use({ timezoneId: "UTC" });
+
+  for (const language of ["ru", "en"] as const)
+    for (const width of [390, 1440])
+      test(`has the reason in its header, ${language} ${String(width)}`, async ({
+        page,
+      }, info) => {
+        await page.clock.setFixedTime(today.now);
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 950,
+        });
+        await open(page, language, pastSlowed(today.next));
+        const line = page.getByText(elsewhere[language], { exact: true });
+        await expect(line).toHaveCount(1);
+        await expect(line).toBeInViewport({ ratio: 1 });
+        // The plan chose the account, so the person has no mark there.
+        await expect(current(page, language)).not.toContainText(
+          labels[language].mark,
+        );
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-519-elsewhere-${language}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+      });
+
+  test("loses the reason when its time has passed", async ({ page }) => {
+    await page.clock.install({ time: today.now });
+    await page.setViewportSize({ width: 1440, height: 950 });
+    const soon = new Date(today.now.getTime() + 60_000).toISOString();
+    await open(page, "ru", pastSlowed(soon));
+    const line = page
+      .locator("p.role-tab-notice")
+      .filter({ hasText: "замедлен до 10:01" });
+    await expect(line).toBeVisible();
+    await page.clock.fastForward(61_000);
+    await expect(line).toHaveCount(0);
+    await expect(current(page, "ru")).toContainText("Claude, ночной");
+  });
+});
