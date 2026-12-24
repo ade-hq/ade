@@ -47,13 +47,6 @@ export function createClientChoice(
     };
   });
 
-  // Closed, the form forgets what was found: a person installs OpenCode and opens it again.
-  createEffect(shown, (open) => {
-    if (open) return;
-    setFound(undefined);
-    setFailed(undefined);
-  });
-
   /** Those a start can go to now. */
   const open = createMemo(
     () => accountClients.filter((client) => offer(client) === "open"),

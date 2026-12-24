@@ -474,7 +474,7 @@ const OPENCODE_2: ClientDefinition = ClientDefinition {
         effort_options: &[],
         sandbox_replay: false,
         role_profile: true,
-        plan_may_choose: false,
+        plan_may_choose: true,
     },
 };
 
