@@ -237,7 +237,8 @@ test("«Как в системе» follows the scheme the desktop window sends",
  * item of the menu, a button and a switch.
  */
 const controls = {
-  menuItem: '.sections .section-link[aria-current="page"]',
+  menuItem:
+    '.workspace > .sections .sections-nav .section-link[aria-current="page"]',
   button: ".language-setting .dropdown-button",
   switch: '.terminal-screen-reader input[role="switch"]',
 } as const;
@@ -375,7 +376,9 @@ test("controls take the new theme's background in an open window, both ways, fro
   await expectDrawnAsFresh(page, info, "dark", darkShots);
 
   const link = page
-    .locator('.sections .section-link:not([aria-current="page"])')
+    .locator(
+      '.workspace > .sections .sections-nav .section-link:not([aria-current="page"])',
+    )
     .first();
   await link.evaluate((element, name) => {
     Reflect.set(window, name, false);
