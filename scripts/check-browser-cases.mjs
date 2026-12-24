@@ -96,9 +96,15 @@ function declared(source, name) {
     "gm",
   );
   return [...source.matchAll(start)].map(({ index, 1: indent }) => {
-    const rest = source.slice(index);
-    const end = new RegExp(`^${indent}(?:\\S.*;|\\})$`, "m").exec(rest);
-    return end ? rest.slice(0, end.index + end[0].length) : rest;
+    const [first, ...rest] = source.slice(index).split("\n");
+    // Its other lines stand deeper, but for the ones that close a bracket.
+    const next = rest.findIndex(
+      (line) =>
+        line.trim() &&
+        line.search(/\S/) <= indent.length &&
+        !/^\s*[)}\]]/.test(line),
+    );
+    return [first, ...(next < 0 ? rest : rest.slice(0, next))].join("\n");
   });
 }
 
