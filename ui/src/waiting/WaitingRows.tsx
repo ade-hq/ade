@@ -28,7 +28,6 @@ import { strings } from "../strings";
 import { ManagedRequest } from "../dialogue/ManagedApproval";
 import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
-import { KeyText } from "../team/parts";
 import "../team/owner-pages.css";
 import { blockedByOverload, moveBlockedText } from "../core/moves";
 import { restartObstacle, waitTitle } from "./agent-wait";
@@ -47,7 +46,7 @@ export interface WaitingOpeners {
   project(projectId: string): void;
 }
 
-export function RowText(props: {
+function RowText(props: {
   title: string;
   /** The title ends with what the person has to know, so no line of it is cut. */
   whole?: boolean;
@@ -57,10 +56,10 @@ export function RowText(props: {
   return (
     <span class="waiting-summary">
       <span class="waiting-title" data-whole={props.whole ? "" : undefined}>
-        <KeyText text={props.title} />
+        {props.title}
       </span>
       <span class="waiting-where">
-        <KeyText text={props.where.filter(Boolean).join(" · ")} />
+        {props.where.filter(Boolean).join(" · ")}
         <Show when={props.marked}>
           {" "}
           <NoticeMark />
@@ -229,9 +228,7 @@ export function QuestionRow(props: {
       at={waitsSince.questions(props.mail)}
     >
       <div class="ov-question-body">
-        <p class="ov-question-text">
-          <KeyText text={props.mail.text} />
-        </p>
+        <p class="ov-question-text">{props.mail.text}</p>
         <AnswerForm
           session={{
             answer: (_id, body) => props.waiting.answer(props.mail, body),

@@ -2,7 +2,6 @@
 // Code leaves that choice to the program that shows the question.
 import { For, Show, createUniqueId } from "solid-js";
 import { strings } from "../strings";
-import { KeyText } from "../team/parts";
 import {
   OWN_ANSWER_CHARS,
   choose,
@@ -42,12 +41,10 @@ export function ManagedQuestion(props: {
               <legend>
                 <Show when={question().header}>
                   {(header) => (
-                    <span class="managed-question-header">
-                      <KeyText text={header()} />
-                    </span>
+                    <span class="managed-question-header">{header()}</span>
                   )}
                 </Show>
-                <KeyText text={question().text} />
+                {question().text}
               </legend>
               <Show when={question().several}>
                 <p class="muted managed-question-hint">{text.severalChoices}</p>
@@ -69,12 +66,12 @@ export function ManagedQuestion(props: {
                       />
                       <span>
                         <span class="managed-choice-label">
-                          <KeyText text={option().label} />
+                          {option().label}
                         </span>
                         <Show when={option().description}>
                           {(description) => (
                             <span class="managed-choice-detail">
-                              <KeyText text={description()} />
+                              {description()}
                             </span>
                           )}
                         </Show>

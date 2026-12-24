@@ -571,14 +571,33 @@
 
 /* A question to the owner opens in place with its answer field (tasks.md 9.2). */
 
-/* The row of «Обзор» (waiting.css), with one line less of the question. */
-.ov-question .ov-row-main {
-  white-space: normal;
+/* Icon, question, time and chevron in one line, as an approval row. */
+.ov-question .ov-row {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
 }
 
-.ov-question .waiting-title {
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+.ov-question .chevron {
+  display: inline-flex;
+  transition: transform var(--press);
+}
+
+.ov-question .chevron .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.ov-question .ov-row[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+
+/* Who did not answer before the question went up to the owner: whole, under
+   the line that names it. */
+.ov-question-silent {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: break-word;
+  white-space: normal;
 }
 
 .ov-question-body {

@@ -4244,6 +4244,8 @@ export const en = {
       } satisfies Record<WaitingKind, string>,
       questions: "Questions for you",
       openTerminal: "Open terminal",
+      question: (from: string, question: string) =>
+        `Question from ${from}: ${question}`,
       openTask: (key: string) => `Open task ${key}`,
     },
     ci: {
