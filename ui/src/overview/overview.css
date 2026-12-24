@@ -158,7 +158,7 @@
   white-space: nowrap;
 }
 
-.ov-button:not(.quiet, .primary):not(:disabled):not([aria-disabled="true"]),
+.ov-button:not(.quiet):not(:disabled):not([aria-disabled="true"]),
 .ov-button.ov-show-all {
   background: var(--glass-button);
   box-shadow: inset 0 0 0 1px var(--glass-edge);
@@ -1951,9 +1951,7 @@
     background: color-mix(in srgb, var(--text) 7%, transparent);
   }
 
-  .ov-button:not(.quiet, .primary):not(:disabled):not(
-      [aria-disabled="true"]
-    ):hover,
+  .ov-button:not(.quiet):not(:disabled):not([aria-disabled="true"]):hover,
   .ov-button.ov-show-all:not(:disabled):hover {
     background: var(--glass-button-hover);
   }
