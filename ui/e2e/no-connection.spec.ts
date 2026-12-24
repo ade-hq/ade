@@ -3,6 +3,7 @@
 // list say «Нет связи» instead. The core is the bridge of `control-core.ts`: no
 // real core, client or account.
 import { expect, test, type Page } from "@playwright/test";
+import { breakable, line } from "./support/connection";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
@@ -34,59 +35,6 @@ const labels = {
     line: "main · No connection",
   },
 } as const;
-
-/** Around the fake core's bridge: an end of the connection, and the way back. */
-function breakable() {
-  type Message = { index: number; message: unknown };
-  const bridge = (
-    window as unknown as {
-      __TAURI_INTERNALS__: {
-        transformCallback(callback: (message: unknown) => void): number;
-        invoke(command: string, args: unknown): Promise<unknown>;
-      };
-    }
-  ).__TAURI_INTERNALS__;
-  const { invoke, transformCallback } = bridge;
-  const ends = new Map<number, () => void>();
-  let away = false;
-  let end: (() => void) | undefined;
-  bridge.transformCallback = (callback) => {
-    let next = 0;
-    const id = transformCallback((message) => {
-      next = (message as Message).index + 1;
-      callback(message);
-    });
-    ends.set(id, () => {
-      const said = new TextEncoder().encode(
-        JSON.stringify({ reason: "io", detail: "dropped by the test" }),
-      );
-      callback({ index: next, message: new Uint8Array([0xff, ...said]) });
-    });
-    return id;
-  };
-  bridge.invoke = async (command, args) => {
-    if (command === "core_open") {
-      if (away) throw new Error("the core is not reachable");
-      end = ends.get((args as { channel: { id: number } }).channel.id);
-    }
-    return invoke(command, args);
-  };
-  Object.assign(window, {
-    ADE_LINE: (on: boolean) => {
-      away = !on;
-      if (away) end?.();
-    },
-  });
-}
-
-const line = (page: Page, on: boolean) =>
-  page.evaluate(
-    (value) =>
-      (window as unknown as { ADE_LINE: (on: boolean) => void }).ADE_LINE(
-        value,
-      ),
-    on,
-  );
 
 for (const [language, width] of [
   ["ru", 390],

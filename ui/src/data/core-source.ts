@@ -71,6 +71,7 @@ export function toProject(project: Common_Project): Project {
     path: project.path,
     canonical_path: project.canonical_path,
     ...(project.sandbox ? { sandbox: project.sandbox } : {}),
+    ...(project.paused ? { paused: project.paused } : {}),
     ...(project.agent_mode ? { agent_mode: project.agent_mode } : {}),
     ...(project.terminal_history_lines !== undefined
       ? { terminal_history_lines: project.terminal_history_lines }

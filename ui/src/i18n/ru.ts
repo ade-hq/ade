@@ -4260,6 +4260,7 @@ export const ru: typeof en = {
     badge: {
       active: "Активен",
       idle: "Не запущен",
+      paused: "На паузе",
       away: "Нет связи",
     },
     header: {
