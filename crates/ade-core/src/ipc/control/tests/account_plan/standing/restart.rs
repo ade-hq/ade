@@ -146,21 +146,24 @@ impl Commands {
 /// `has_room_after` for a tab that has had several generations.
 async fn has_room(core: &Core, pair: &Pair, role: &Role, reset: i64) {
     let stood = traced(core, STANDS);
-    let moved = core
-        .db()
-        .execute(
-            "UPDATE generations
-             SET launch = json_set(launch, '$.adapter.binding.state_since', ?3)
-             WHERE terminal_id = ?1 AND n = ?2",
-            params![
-                role.terminal["id"].as_str(),
-                role.terminal["generation"].as_i64(),
-                timestamp(now() - 120 * MINUTE)
-            ],
-        )
-        .unwrap();
-    assert_eq!(moved, 1);
-    five_hour(core, &pair.first, (100, reset), now() - 110 * MINUTE);
+    under_lock(core, || {
+        let moved = core
+            .db()
+            .execute(
+                "UPDATE generations
+                 SET launch = json_set(launch, '$.adapter.binding.state_since', ?3)
+                 WHERE terminal_id = ?1 AND n = ?2",
+                params![
+                    role.terminal["id"].as_str(),
+                    role.terminal["generation"].as_i64(),
+                    timestamp(now() - 120 * MINUTE)
+                ],
+            )
+            .unwrap();
+        assert_eq!(moved, 1);
+        pair.first
+            .reading_at(core, 100, reset, now() - 110 * MINUTE);
+    });
     two_looks(core).await;
     assert_eq!(awaited(core, role), Some((reset, false)));
     room(core, pair, MINUTE + 1000);
@@ -258,9 +261,8 @@ fn episodes(core: &Core, role: &Role) -> i64 {
 
 /// One value of the generation's stored binding.
 fn bind(core: &Core, role: &Role, path: &str, value: &str) {
-    let moved = core
-        .db()
-        .execute(
+    let moved = under_lock(core, || {
+        core.db().execute(
             "UPDATE generations SET launch = json_set(launch, ?2, ?3) WHERE terminal_id = ?1",
             params![
                 role.terminal["id"].as_str(),
@@ -268,8 +270,8 @@ fn bind(core: &Core, role: &Role, path: &str, value: &str) {
                 value
             ],
         )
-        .unwrap();
-    assert_eq!(moved, 1);
+    });
+    assert_eq!(moved.unwrap(), 1);
 }
 
 fn account(core: &Core, account: &Account, column: &str, value: Option<&str>) {
@@ -320,7 +322,9 @@ async fn whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone() {
     if !has_a_probe() {
         return;
     }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    // At one look a second: at twenty the restart at the end did not come now and then.
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     core.launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
         .await;
@@ -680,11 +684,7 @@ async fn a_restart_that_is_refused_is_tried_again_after_a_minute() {
 }
 
 fn quick_recovery() -> Core {
-    Core::start_fixture(
-        FakeContainment::Cgroup,
-        "recovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
-        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-    )
+    looks_often("recovery_watch_ms = 200\nrecovery_retry_ms = 10\n")
 }
 
 /// The agent is down by then, so the role's recovery brings it back with the line.
@@ -802,10 +802,12 @@ async fn a_reading_that_an_attempt_took_itself_wakes_no_other_attempt() {
     vendor.says(100, reset);
     let asked = vendor.asked();
     five_hour(&core, &pair.first, (2, reset), now() - 10 * MINUTE);
-    let moved = core.db().execute(
-        "UPDATE recovery_episodes SET due_at = 0 WHERE role_id = ?1 AND state = 'waiting'",
-        [role.id.as_str()],
-    );
+    let moved = under_lock(&core, || {
+        core.db().execute(
+            "UPDATE recovery_episodes SET due_at = 0 WHERE role_id = ?1 AND state = 'waiting'",
+            [role.id.as_str()],
+        )
+    });
     assert_eq!(moved.unwrap(), 1);
     let due = wait("the wait for the limit", || {
         next_look(&core, &role, "limit")
@@ -826,7 +828,12 @@ async fn a_reading_that_an_attempt_took_itself_wakes_no_other_attempt() {
 /// The duty is told to wait, and its next request is let through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_through() {
-    let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let (core, _vendor, mut owner, pair) = with_pair(Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    ))
+    .await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     let (_, launch) = core
         .launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
