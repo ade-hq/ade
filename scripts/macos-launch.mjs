@@ -30,10 +30,11 @@
 //             just before the click;
 //   header    a drag of the bar's empty space moves the window and leaves its
 //             size, a double-click there zooms it and another one brings it
-//             back, and after full screen the window, the traffic lights and
-//             the parts of the bar are where they were (platform.md 8); the
-//             pictures header-*.png show each result, those of the drag and
-//             the zoom the whole screen;
+//             back, minimizes it or does nothing where the person chose that
+//             in macOS, and after full screen the window, the traffic lights
+//             and the parts of the bar are where they were (platform.md 8);
+//             the pictures header-*.png show each result, those of the drag,
+//             the zoom and the way into the Dock the whole screen;
 //   keep      the red button closes the window while the app, the core and the
 //             terminal go on, a click on the Dock icon opens the window again,
 //             and ⌘Q ends the app but neither the core nor the terminal;
@@ -156,6 +157,8 @@ const SWITCH_BOUND = 5_000;
 const SWITCHER_TIME = 600;
 /** The window rests after a move, a zoom or the way in or out of full screen. */
 const MOVE_BOUND = 15_000;
+/** A zoom or a way into the Dock begins well within this time. */
+const NOTHING_MOVES = 1_500;
 /**
  * How far a dragged window may stay behind the pointer: the page starts the
  * move only after the first few pixels, and the system takes it from there.
@@ -1685,6 +1688,53 @@ try {
       say(`a second one brought it back to ${boundsOf(window)}`);
     });
     await keepScreen("header-zoom-back.png");
+
+    // Another choice of the person in macOS counts from the next double-click.
+    const choose = (choice) => {
+      const key = ["-g", "AppleActionOnDoubleClick"];
+      return run(
+        "/usr/bin/defaults",
+        choice === null
+          ? ["delete", ...key]
+          : ["write", ...key, "-string", choice],
+      );
+    };
+    await tried(async () => {
+      const before = await settled(pid, "the window does not rest", () => true);
+      await choose("Minimize");
+      await doubleClick(before);
+      await until(
+        "a double-click on the bar did not minimize the window",
+        MOVE_BOUND,
+        async () => !(await windowsOf(pid)).length,
+      );
+      say("with Minimize chosen a double-click minimized the window");
+      await keepScreen("header-minimize.png");
+      await type(
+        pid,
+        'set value of attribute "AXMinimized" of window 1 of adehq to false',
+      );
+      await settled(
+        pid,
+        "the window did not come back from the Dock",
+        (now) => boundsOf(now) === boundsOf(before),
+      );
+    });
+    await tried(async () => {
+      const before = await settled(pid, "the window does not rest", () => true);
+      await choose("None");
+      await doubleClick(before);
+      const enough = Date.now() + NOTHING_MOVES;
+      do {
+        const [now] = await windowsOf(pid);
+        if (!now || boundsOf(now) !== boundsOf(before))
+          throw new Error(
+            `with None chosen a double-click on the bar moved the window: it is ${now ? boundsOf(now) : "gone"}`,
+          );
+      } while (Date.now() < enough);
+      say("with None chosen a double-click did nothing");
+    });
+    await choose(setting);
 
     // From where the mouse left the window: after full screen it loses bounds
     // that a program gave it, with the system's title bar as well (ADE-653).
