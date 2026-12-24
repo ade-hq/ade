@@ -142,7 +142,10 @@ pub(super) fn step(told: &Told<'_>) -> Option<String> {
 }
 
 fn worked(told: &Told<'_>, step: &StrictnessInForce) -> Vec<String> {
-    let values = &step.values;
+    let named = |step| super::in_force::values(step);
+    let values = &named(step.step)
+        .or(named(Step::Usual))
+        .unwrap_or(step.values);
     let alone = told.reader == Reader::Alone;
     let review_of = if alone { Review::None } else { values.review };
     let compare = compare(values.care, review_of);
