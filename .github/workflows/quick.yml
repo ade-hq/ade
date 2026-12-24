@@ -46,7 +46,7 @@ jobs:
       - name: The new cases without one rule each
         shell: bash
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           cargo test -p ade-core --lib --no-run || exit 1
           cases="ipc::control::tests::open_wait::qwen:: only_a_client_that_does_not_report_each_begin_names_the_turn"
           wrong=0
