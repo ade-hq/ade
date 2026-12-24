@@ -167,6 +167,7 @@ type Setup = {
   accounts: Common_Account[];
   epoch: string;
   at: string;
+  handedOver?: Common_Account["projection_state"];
 } & FixtureBuild;
 
 /** The core's side of the desktop bridge, in the page before the app loads. */
@@ -235,6 +236,11 @@ function coreBridge(setup: Setup) {
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
+  let told = ev;
+  let applied = 0;
+  const tell = (name: string, data: object) =>
+    send({ t: "evt", sub: 1, ev: ++told, name, data });
+  Object.assign(window, { ADE_TELL: tell });
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
   const refuse = (id: number, code: string, details: object) =>
@@ -384,16 +390,45 @@ function coreBridge(setup: Setup) {
                   left_out: [],
                 });
                 break;
-              case "account.update":
-                reply(frame.id, {
-                  account: {
-                    ...setup.accounts.find(
-                      (account) => account.id === frame.args.account_id,
-                    ),
-                    projection: "ade",
-                  },
-                });
+              case "account.update": {
+                const account = {
+                  ...setup.accounts.find(
+                    (account) => account.id === frame.args.account_id,
+                  ),
+                  projection: "ade",
+                  ...(setup.handedOver && {
+                    projection_state: setup.handedOver,
+                  }),
+                };
+                if (setup.handedOver) tell("account.updated", { account });
+                reply(frame.id, { account });
                 break;
+              }
+              case "account.projection.apply":
+                applied += 1;
+                if (applied === 1)
+                  refuse(frame.id, "projection_failed", {
+                    reason: "link",
+                    paths: ["/fixture/.qwen-old/skills/review"],
+                  });
+                else {
+                  const projection = { state: "ok", reason: null, paths: [] };
+                  tell("account.projection.updated", {
+                    account_id: frame.args.account_id,
+                    projection,
+                  });
+                  reply(frame.id, { projection });
+                }
+                break;
+              case "account.projection.resolve": {
+                const projection = { state: "ok", reason: null, paths: [] };
+                tell("account.projection.updated", {
+                  account_id: frame.args.account_id,
+                  projection,
+                });
+                reply(frame.id, { outcome: "resolved", projection });
+                break;
+              }
               case "account.client_icons":
                 reply(frame.id, { icons: [] });
                 break;
@@ -687,3 +722,167 @@ for (const width of [390, 1440]) {
     ]);
   });
 }
+
+// ADE-682, a probe that is never merged: the frames of the rows and the way
+// each of them ends.
+test("probe: the rows of folders whose files are not written at 390px", async ({
+  page,
+}, info) => {
+  const changed = [
+    "/fixture/.claude/CLAUDE.md",
+    "/fixture/.claude/skills/review",
+  ];
+  const states: Record<string, Common_Account["projection_state"]> = {
+    [personalId]: {
+      state: "waiting",
+      reason: "client_running",
+      paths: ["/fixture/.qwen-personal"],
+    },
+    [oldId]: {
+      state: "failed",
+      reason: "link",
+      paths: ["/fixture/.qwen-old/skills/review"],
+    },
+    [claudeId]: {
+      state: "paused",
+      reason: "foreign_write",
+      paths: changed,
+      pause: {
+        pause_id: "01a254bc-f780-7009-8009-1c0000000009",
+        targets: changed.map((path) => ({
+          path,
+          hash: "a".repeat(64),
+          refused: [],
+          take_changes: true,
+        })),
+      },
+    },
+  };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await addCoreBridge(page, coreBridge, {
+    project,
+    accounts: accounts.map((account) =>
+      states[account.id]
+        ? {
+            ...account,
+            sign_in: account.id === claudeId ? signedIn : present,
+            limits: null,
+            projection: "ade" as const,
+            projection_state: states[account.id],
+          }
+        : account,
+    ),
+    epoch,
+    at,
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const rows = page.locator("li.account");
+  const waiting = rows.and(page.locator(`[data-account-id="${personalId}"]`));
+  const link = rows.and(page.locator(`[data-account-id="${oldId}"]`));
+  const paused = rows.and(page.locator(`[data-account-id="${claudeId}"]`));
+  await expect(waiting.locator("[data-handover]")).toContainText(
+    "с этим аккаунтом работает Qwen Code",
+  );
+  await expect(waiting.locator("[data-handover] button")).toHaveCount(0);
+  await expect(link.locator("[data-handover]")).toContainText(
+    "/fixture/.qwen-old/skills/review",
+  );
+  await expect(paused.locator("[data-handover]")).toContainText(
+    "/fixture/.claude/skills/review",
+  );
+  await noSideScroll(page, 390);
+  for (const [name, row] of [
+    ["b1-waiting", waiting],
+    ["b4-link", link],
+    ["b6-changed", paused],
+  ] as const)
+    await shot(row, {
+      path: info.outputPath(`ade-682-${name}-ru-390.png`),
+      animations: "disabled",
+    });
+
+  // The same link once more: one line, no second refusal, the button keeps the keyboard.
+  const retry = link.getByRole("button", { name: "Попробовать снова" });
+  await retry.click();
+  await expect(retry).toBeFocused();
+  await expect(link.locator("[data-handover]")).toContainText(
+    "на месте файла или папки стоит ссылка",
+  );
+  await expect(link.getByRole("alert")).toHaveCount(0);
+  await retry.click();
+  await expect(link.locator("[data-handover]")).toHaveCount(0);
+  await expect(link).toBeFocused();
+
+  await paused.getByRole("button", { name: /^Вернуть копию adehq/ }).click();
+  const question = paused.getByRole("group", { name: /^Вернуть копию adehq/ });
+  await expect(question).toBeFocused();
+  await shot(paused, {
+    path: info.outputPath("ade-682-b6-question-ru-390.png"),
+    animations: "disabled",
+  });
+  await question.getByRole("button", { name: "Вернуть копию adehq" }).click();
+  await expect(paused.locator("[data-handover]")).toHaveCount(0);
+  await expect(paused).toBeFocused();
+});
+
+test("probe: a handover that waits says so and then that it is written at 390px", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await addCoreBridge(page, coreBridge, {
+    project,
+    accounts: accounts.map((account) =>
+      account.id === personalId
+        ? { ...account, projection: "external" as const }
+        : account,
+    ),
+    epoch,
+    at,
+    handedOver: {
+      state: "waiting",
+      reason: "client_running",
+      paths: ["/fixture/.qwen-personal"],
+    },
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const personal = page.locator(`li.account[data-account-id="${personalId}"]`);
+  await personal
+    .getByRole("button", { name: "Подробнее: Qwen личный" })
+    .click();
+  await personal
+    .getByRole("button", { name: "Кто обновляет эту папку?" })
+    .click();
+  const dialog = personal.locator(".accounts-generator");
+  const handOver = "Передать выбранное adehq";
+  await dialog.getByRole("radio", { name: handOver }).check();
+  await dialog.getByRole("button", { name: "Посмотреть файлы" }).click();
+  await dialog.getByRole("checkbox", { name: /QWEN.md/ }).check();
+  await dialog
+    .getByRole("checkbox", {
+      name: "Выбранные файлы и записи будет обновлять только adehq",
+    })
+    .check();
+  await dialog.getByRole("button", { name: handOver }).click();
+  await expect(
+    dialog.getByText("Передача сохранена, но файлы пока не записаны."),
+  ).toBeVisible();
+  await expect(personal.locator("[data-handover]")).toBeInViewport();
+  await shot(page, {
+    path: info.outputPath("ade-682-a2-ru-390.png"),
+    animations: "disabled",
+  });
+  await page.evaluate((account_id) => {
+    (
+      window as unknown as { ADE_TELL: (name: string, data: object) => void }
+    ).ADE_TELL("account.projection.updated", {
+      account_id,
+      projection: { state: "ok", reason: null, paths: [] },
+    });
+  }, personalId);
+  await expect(
+    dialog.getByText(
+      "Передача сохранена. adehq записал выбранные файлы и записи.",
+    ),
+  ).toBeVisible();
+  await expect(personal.locator("[data-handover]")).toHaveCount(0);
+});

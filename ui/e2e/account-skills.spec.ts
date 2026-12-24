@@ -1153,3 +1153,5 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+// ADE-682, a probe that is never merged: this line lets the quick run the file.
