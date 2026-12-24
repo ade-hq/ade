@@ -4721,7 +4721,8 @@ test.describe("the client a person chose", () => {
       });
       await expect(lost).toHaveCount(0);
 
-      await opener.click();
+      // ADE-670: the form is open by itself, as it was.
+      await expect(opener).toHaveAttribute("aria-expanded", "true");
       await expect(field).toHaveText("Codex");
       await expect(
         form.getByRole("combobox", { name: account, exact: true }),
@@ -4735,6 +4736,74 @@ test.describe("the client a person chose", () => {
       });
     },
   );
+
+  test("An account that the form no longer offers stays named when the connection is back", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "nothing here depends on the engine");
+    await addLateAnswers(page);
+    await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        models,
+        accounts: [planned, chosen, claude],
+        project: { ...teamProject, agent_mode: "single" as const },
+        roles: [],
+        terminal: terminals[1]!,
+        resolves: true,
+        control: true,
+      },
+      "agents",
+    );
+    await page.goto(`/?project=${teamProject.id}`);
+    const { account, open: start } = ru.terminal.single;
+    const form = page.locator(".single-agent-start");
+    const field = form.getByRole("combobox", { name: account, exact: true });
+    const submit = form.locator('button[type="submit"]');
+    await page.getByRole("button", { name: start, exact: true }).click();
+    await field.click();
+    await page.getByRole("option", { name: chosen.label, exact: true }).click();
+    await expect(field).toContainText(chosen.label);
+    await expect(submit).toBeEnabled();
+
+    const lost = page.locator('[data-core="failed"]');
+    await page.evaluate(() =>
+      (window as unknown as { ADE_LINE: (up: boolean) => void }).ADE_LINE(
+        false,
+      ),
+    );
+    await expect(lost).toBeVisible();
+    await expect(form).toHaveCount(0);
+    // Meanwhile the project's plan is switched off, and the form is on Claude Code.
+    await answerWith(page, "account.plan.get", {
+      revision: 2,
+      mode: "legacy",
+      plan: null,
+      roles: [],
+      limits: [],
+    });
+    await page.evaluate(() => {
+      (window as unknown as { ADE_LINE: (up: boolean) => void }).ADE_LINE(true);
+      document
+        .querySelector<HTMLButtonElement>('[data-core="failed"] button')
+        ?.click();
+    });
+    await expect(lost).toHaveCount(0);
+
+    await expect(field).toHaveAccessibleDescription(
+      ru.handover.resumeReasons.client_mismatch,
+    );
+    await expect(field).toContainText(chosen.label);
+    await expect(submit).toBeDisabled();
+    await field.click();
+    await page.getByRole("option", { name: claude.label, exact: true }).click();
+    await expect(field).toHaveAccessibleDescription("");
+    await expect(submit).toBeEnabled();
+  });
 
   test(
     "The project's agent starts again on the client chosen before",

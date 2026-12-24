@@ -1,6 +1,6 @@
 // The account a role starts on in a project with a plan (accounts.md 3.4): said before the press,
 // sent with it, and the words of a refusal about it.
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
 import type { AccountActions } from "../data/projects-source";
@@ -183,6 +183,9 @@ function noAccountLine(
   );
 }
 
+/** What a person picked: a client, or none, which leaves it to the plan. */
+export type ClientPick = { client?: Common_AccountClient };
+
 /**
  * ADE-620: the client the person picked in a start form, which opens on the one they chose for the
  * role before. `undefined`: nobody chose, and a plan gives the client.
@@ -190,8 +193,8 @@ function noAccountLine(
 export function createClientPick(
   /** `null` while nobody chose, `undefined` while the roles are not read. */
   saved: () => Common_AccountClient | null | undefined,
+  [pick, setPick]: Signal<ClientPick | undefined> = createSignal<ClientPick>(),
 ) {
-  const [pick, setPick] = createSignal<{ client?: Common_AccountClient }>();
   // Roles that are not read say nothing, as on a lost connection: what was read last holds.
   const kept = createMemo<Common_AccountClient | null | undefined>((last) => {
     const now = saved();
@@ -304,15 +307,21 @@ export const accountOptions = (
     ...(everyClient ? { group: strings.accounts.clients[client] } : {}),
   }));
 
+export type ModelNames = {
+  client: Common_AccountClient;
+  model?: string;
+  effort?: string;
+};
+
 /**
  * The model and the effort named in a start form. Each holds only on the client it was named on,
  * since an account picked by name can bring another client.
  */
 export function createNamedModel(
   client: () => Common_AccountClient,
-  initial?: { client: Common_AccountClient; model?: string; effort?: string },
+  initial?: ModelNames,
+  [named, setNamed]: Signal<ModelNames | undefined> = createSignal(initial),
 ) {
-  const [named, setNamed] = createSignal(initial);
   const own = () => (named()?.client === client() ? named() : undefined);
   const model = () => own()?.model ?? "";
   return {

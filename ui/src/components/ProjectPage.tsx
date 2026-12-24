@@ -31,6 +31,7 @@ import {
 } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
+import { createHandDraft, createStartDraft } from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import {
@@ -121,8 +122,11 @@ export function ProjectPage(props: {
         });
     },
   );
-  const hasOwnerPages = () =>
-    !single() && !props.project.sandbox && ownerPages().enabled;
+  // A memo: every connection sets the pages again, and «Агенты» would be drawn
+  // anew with them, without what was typed into its forms (ADE-670).
+  const hasOwnerPages = createMemo(
+    () => !single() && !props.project.sandbox && ownerPages().enabled,
+  );
   const agentSection = () =>
     props.navigation.agentSection(projectId) ?? "roles";
   const rolesOpen = () => !hasOwnerPages() || agentSection() === "roles";
@@ -168,6 +172,25 @@ export function ProjectPage(props: {
   const roster =
     terminals &&
     createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
+  /** What stands in the start form of each place, until an agent of the project starts. */
+  const startDrafts = {
+    overview: createStartDraft(),
+    agents: createStartDraft(),
+    terminals: createStartDraft(),
+    hand: createHandDraft(),
+  };
+  createEffect(
+    () =>
+      terminals
+        ?.terminals()
+        .some(
+          ({ agent, state }) =>
+            agent && (state === "starting" || state === "running"),
+        ),
+    (runs) => {
+      if (runs) for (const draft of Object.values(startDrafts)) draft.clear();
+    },
+  );
   const [adding, setAdding] = createSignal(false);
   const [terminalDefaults, setTerminalDefaults] =
     createSignal<RoleLaunchDefaults>();
@@ -541,6 +564,8 @@ export function ProjectPage(props: {
                       onOpenTerminal={(id) => openTerminal(id, "terminal")}
                       onTerminals={() => links.onTab("terminals")}
                       places={rolePlaces}
+                      draft={startDrafts.overview}
+                      handDraft={startDrafts.hand}
                     >
                       {blocks}
                     </SingleAgent>
@@ -603,6 +628,7 @@ export function ProjectPage(props: {
                   }
                   onTerminals={() => tabs.select("terminals")}
                   onStarted={() => tabs.select("terminals")}
+                  draft={startDrafts.agents}
                 />
               </Show>
             ) : undefined
@@ -633,6 +659,7 @@ export function ProjectPage(props: {
                       picked={chosenSingleClient()}
                       selection={singleStart?.()}
                       onClient={setSingleClient}
+                      draft={startDrafts.terminals}
                       compact
                     />
                   </Show>

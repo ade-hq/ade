@@ -2,13 +2,18 @@
 // active, how many terminals run and what an agent does, so the page and the
 // list say «Нет связи» instead. The core is the bridge of `control-core.ts`: no
 // real core, client or account.
-import { expect, test, type Page } from "@playwright/test";
-import type { Common_AccountLimitReading } from "../src/ipc/wire.generated";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type {
+  Common_AccountLimitReading,
+  Terminals_PastSession,
+} from "../src/ipc/wire.generated";
 import { breakable, line } from "./support/connection";
+import { addLateAnswers, publishEvent } from "./support/late-answer";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
   mainAccount,
+  nightAccount,
   singleId,
   teamId,
   terminals,
@@ -80,6 +85,8 @@ type Again = {
   open: () => void;
   /** When it closed the last one, by the page's clock. */
   closed: number;
+  /** The past sessions that the core finds; without them it names none. */
+  sessions?: Terminals_PastSession[];
 };
 
 /**
@@ -115,6 +122,26 @@ function connectsAnew() {
         ) as { result?: { store?: { state: string } } };
         if (frame.result?.store) {
           frame.result.store.state = "locked";
+          const body = new TextEncoder().encode(JSON.stringify(frame));
+          callback({
+            ...(raw as object),
+            message: new Uint8Array([0, ...body]),
+          });
+          return;
+        }
+      }
+      if (again.sessions && message instanceof Uint8Array && message[0] === 0) {
+        const frame = JSON.parse(
+          new TextDecoder().decode(message.subarray(1)),
+        ) as {
+          result?: { terminals?: unknown[]; past_sessions?: unknown };
+        };
+        const { result } = frame;
+        if (result?.terminals) {
+          result.past_sessions = {
+            plan_account_id: null,
+            sessions: again.sessions,
+          };
           const body = new TextEncoder().encode(JSON.stringify(frame));
           callback({
             ...(raw as object),
@@ -553,6 +580,241 @@ for (const [language, width] of [
         await expect(badge).not.toHaveText(text.away);
         await expect(answer).toHaveCount(0);
       });
+
+    // ADE-670. The forms are the same at every width and in every engine.
+    if (language === "ru" && width === 390) {
+      const night = "Claude, ночной";
+      const parts = (page: Page) => {
+        const form = page.locator(".single-agent-start:visible");
+        return {
+          badge: page
+            .locator(".project-head .state-badge")
+            .filter({ visible: true }),
+          toggle: page
+            .getByRole("button", { name: "Запустить агента", exact: true })
+            .filter({ visible: true }),
+          form,
+          account: form.getByRole("combobox", { name: "Аккаунт", exact: true }),
+          dialogue: form.getByRole("switch", { name: "Писать в диалоге" }),
+          language: form
+            .locator(".answer-language-field")
+            .getByRole("combobox"),
+        };
+      };
+      const pick = async (page: Page, field: Locator, name: string) => {
+        await field.click();
+        await page.getByRole("option", { name }).click();
+        await expect(field).toContainText(name);
+      };
+      const tenSecondsAway = async (page: Page, meanwhile?: () => unknown) => {
+        const { badge } = parts(page);
+        const strip = page.locator('[data-core="connecting"]');
+        await again(page, "close");
+        await expect(strip).toBeVisible({ timeout: 10_000 });
+        await page.clock.fastForward(10_000);
+        await expect(badge).toHaveText(text.away);
+        await meanwhile?.();
+        await again(page, "open");
+        await expect(badge).not.toHaveText(text.away);
+        await expect(strip).toHaveCount(0);
+      };
+
+      for (const [place, path] of [
+        ["Обзор", `/?project=${singleId}`],
+        ["Терминалы", `/?project=${singleId}&tab=terminals`],
+        ["Агенты", `/?project=${teamId}&tab=agents`],
+      ] as const)
+        test(`the start form on «${place}» comes back with what was chosen`, async ({
+          page,
+          browserName,
+        }, info) => {
+          test.skip(browserName !== "chromium", "one browser checks the forms");
+          await page.clock.install();
+          await open(page, path, { terminals: [] }, connectsAnew);
+          const { toggle, form, account, dialogue, language } = parts(page);
+          // A team's form stands open.
+          if (place !== "Агенты") await toggle.click();
+          await pick(page, account, night);
+          await pick(page, language, "Английский");
+          await dialogue.click();
+          await expect(dialogue).toBeChecked();
+
+          await tenSecondsAway(page, () => expect(form).toHaveCount(0));
+          await expect(form).toBeVisible();
+          await expect(account).toContainText(night);
+          await expect(language).toHaveText("Английский");
+          await expect(dialogue).toBeChecked();
+          await frame(
+            page,
+            info.outputPath(`ade-670-back-${path.split("=").at(-1)}.png`),
+          );
+
+          if (place !== "Обзор") return;
+          // Closed by the person, it forgets them.
+          await toggle.click();
+          await expect(form).toHaveCount(0);
+          await toggle.click();
+          await expect(account).not.toContainText(night);
+          await expect(dialogue).not.toBeChecked();
+        });
+
+      test("the start form says that the chosen account is gone", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        await page.clock.install();
+        await addLateAnswers(page);
+        await open(page, `/?project=${singleId}`, {}, connectsAnew);
+        const { toggle, form, account } = parts(page);
+        const start = form.getByRole("button", {
+          name: "Запустить Claude Code",
+          exact: true,
+        });
+        await toggle.click();
+        await pick(page, account, night);
+        await expect(start).toBeEnabled();
+        await tenSecondsAway(page);
+        // The core sends what happened meanwhile, and no new snapshot.
+        await publishEvent(page, "account.removed", 100, {
+          account_id: nightAccount,
+        });
+        await expect(account).toContainText(night);
+        await expect(account).toHaveAccessibleDescription("Аккаунт удалён");
+        await expect(start).toBeDisabled();
+        await frame(page, info.outputPath("ade-670-gone-ru-390.png"));
+        await pick(page, account, "Claude, основной");
+        await expect(start).toBeEnabled();
+      });
+
+      test("the form for a hand-run agent leaves nothing in the ordinary one", async ({
+        page,
+        browserName,
+      }) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        const hand = {
+          ...terminals.find(({ project_id }) => project_id === singleId)!,
+          agent: undefined,
+          accounts: undefined,
+          hand_session: { client: "claude_code" as const },
+        };
+        await page.clock.install();
+        await addLateAnswers(page);
+        await open(
+          page,
+          `/?project=${singleId}`,
+          { terminals: [hand] },
+          connectsAnew,
+        );
+        const { toggle, form, language } = parts(page);
+        const press = (name: string) =>
+          page.getByRole("button", { name, exact: true }).click();
+        // Without its account the session cannot be taken over.
+        await press("Сделать агентом");
+        await press("Запустить нового агента");
+        await pick(page, language, "Английский");
+        await tenSecondsAway(page);
+        await expect(language).toHaveText("Английский");
+
+        await publishEvent(page, "terminal.removed", 100, {
+          terminal_id: hand.id,
+        });
+        await expect(form).toHaveCount(0);
+        await toggle.click();
+        await expect(language).toHaveText("Как у клиента");
+      });
+
+      test("the start form says that the chosen session is gone", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        const session = (id: string, title: string): Terminals_PastSession => ({
+          client: "claude_code",
+          session_id: id,
+          account_id: mainAccount,
+          worktree_id: null,
+          title,
+          last_activity: "2026-12-24T10:00:00Z",
+          live: false,
+          can_move_to_plan: false,
+        });
+        const newest = session(
+          "49a74f00-4a17-442e-b4ca-d660142e17d2",
+          "Добавить поиск",
+        );
+        const older = session(
+          "49a74f00-4a17-442e-b4ca-d660142e17d3",
+          "Проверить выгрузку",
+        );
+        const found = (sessions: Terminals_PastSession[]) =>
+          page.evaluate((rows) => {
+            (window as unknown as { ADE_AGAIN: Again }).ADE_AGAIN.sessions =
+              rows;
+          }, sessions);
+        await page.clock.install();
+        await open(page, `/?project=${singleId}`, {}, connectsAnew);
+        await found([newest, older]);
+        const { toggle, form } = parts(page);
+        const row = (title: string) =>
+          form.getByRole("button", { name: new RegExp(title) });
+        const start = form.locator('button[type="submit"]');
+        await toggle.click();
+        await expect(row(newest.title)).toHaveAttribute("aria-pressed", "true");
+        await row(older.title).click();
+        await expect(start).toBeEnabled();
+
+        await tenSecondsAway(page, () => found([newest]));
+        await expect(row(older.title)).toContainText("Сессия не найдена");
+        await expect(row(older.title)).toHaveAttribute("aria-pressed", "true");
+        await expect(row(newest.title)).toHaveAttribute(
+          "aria-pressed",
+          "false",
+        );
+        await expect(start).toBeDisabled();
+        await row(older.title).scrollIntoViewIfNeeded();
+        await frame(page, info.outputPath("ade-670-gone-session-ru-390.png"));
+        await row(newest.title).click();
+        await expect(start).toBeEnabled();
+        await expect(row(older.title)).toHaveCount(0);
+      });
+
+      test("«Добавить роль» keeps what was typed", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        const name = "Верстальщик";
+        const task = "Своя первая задача, набранная до обрыва.";
+        await page.clock.install();
+        // Every connection sets the owner's pages, whose sections hold the form.
+        await open(
+          page,
+          `/?project=${teamId}&tab=agents`,
+          { ownerPages: true },
+          connectsAnew,
+        );
+        const panel = page.getByRole("tabpanel", { name: "Агенты" });
+        await panel
+          .getByRole("button", { name: "Добавить роль", exact: true })
+          .click();
+        const form = panel.getByRole("form", { name: "Добавить роль" });
+        const typed = {
+          name: form.getByRole("textbox", { name: "Название роли" }),
+          kind: form.getByRole("combobox", { name: "Вводная", exact: true }),
+          task: form.getByLabel("Первое задание", { exact: true }),
+        };
+        await typed.name.fill(name);
+        await pick(page, typed.kind, "Ревьюер");
+        await typed.task.fill(task);
+
+        await tenSecondsAway(page);
+        await expect(typed.name).toHaveValue(name);
+        await expect(typed.kind).toHaveText("Ревьюер");
+        await expect(typed.task).toHaveValue(task);
+        await frame(page, info.outputPath("ade-670-role-ru-390.png"));
+      });
+    }
 
     test("a page that connects anew keeps the rows of the list", async ({
       page,
