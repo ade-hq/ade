@@ -1465,32 +1465,26 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
         return;
     };
     for episode in pending {
-        let (project, title) = {
+        let names = {
             let guard = store.lock().expect("store poisoned");
             let project = guard
                 .project(&episode.project_id)
                 .ok()
                 .flatten()
-                .map_or_else(|| "ADE".to_owned(), |project| project.name);
-            let title = guard
+                .map(|project| project.name);
+            let role = guard
                 .role_record(&episode.role_id, true)
                 .ok()
                 .flatten()
-                .map_or_else(|| "A role".to_owned(), |role| role.title);
-            (project, title)
+                .map(|role| role.title);
+            (project, role)
         };
         let link = service
             .remote
             .terminal_link(&episode.terminal_id, &episode.project_id);
-        service.notifications.recovery_failed(
-            service,
-            &format!("{project} · {title}"),
-            &format!(
-                "Not recovered: {}. Resume it when ready.",
-                episode.reason.as_deref().unwrap_or("unknown")
-            ),
-            link,
-        );
+        service
+            .notifications
+            .recovery_failed(service, names, episode.reason.as_deref(), link);
         let marked = store
             .lock()
             .expect("store poisoned")

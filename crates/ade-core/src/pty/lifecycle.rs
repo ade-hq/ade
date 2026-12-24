@@ -43,6 +43,7 @@ use crate::{
     claude::LaunchPlan,
     clients::start,
     ipc::{Receipt, error, internal, not_found, object, operation_view},
+    notifications::Language,
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
         OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
@@ -2017,27 +2018,30 @@ fn prepare_sandbox(
 pub(crate) fn finish_sandbox(service: &Service, terminal: &str, generation: u64) {
     let paths = service.platform.paths.as_ref();
     let state = sandbox_state(service, terminal, generation);
+    let language = Language::chosen(service);
     let message = match worktree_sandbox::recover(
         paths,
         &crate::agents::folder_trust::CLAUDE_WRITE,
         paths.home(),
         &state,
+        language,
     ) {
         Ok(None) => return,
         Ok(Some(message)) => message,
         Err(_) => {
             service.trace("sandbox.claude_reconciliation_failed");
-            "Could not merge Claude Code settings. ADE retained the private copy.".into()
+            let text = match language {
+                Language::English => {
+                    "Could not merge Claude Code settings. adehq kept the private copy."
+                }
+                Language::Russian => {
+                    "Не удалось объединить настройки Claude Code. adehq сохранил отдельную копию."
+                }
+            };
+            text.into()
         }
     };
-    std::thread::spawn(move || {
-        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            runtime.block_on(ade_platform::desktop_notification("adehq", &message, None));
-        }
-    });
+    service.notifications.settings_unmerged(message);
 }
 
 fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {

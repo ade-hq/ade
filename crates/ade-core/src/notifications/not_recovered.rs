@@ -1,0 +1,117 @@
+//! What the person reads when unattended recovery gave up on a role (recovery.md).
+
+use std::sync::Arc;
+
+use super::{Language, Notifications};
+use crate::supervisor::Service;
+
+impl Notifications {
+    /// The names are `None` where the record cannot be read. The link opens the role's tab.
+    pub(crate) fn recovery_failed(
+        &self,
+        service: &Arc<Service>,
+        (project, role): (Option<String>, Option<String>),
+        reason: Option<&str>,
+        link: Option<String>,
+    ) {
+        service.trace("notifications.recovery_failed");
+        let language = Language::chosen(service);
+        let why = reason
+            .and_then(|code| words(code, language))
+            .map_or_else(String::new, |why| format!(": {why}"));
+        let (unnamed, text) = match language {
+            Language::English => (
+                "A role",
+                format!("Not recovered{why}. Resume it when ready."),
+            ),
+            Language::Russian => (
+                "Роль",
+                format!("Не восстановлен{why}. Возобновите его, когда нужно."),
+            ),
+        };
+        let project = project.unwrap_or_else(|| "adehq".into());
+        let role = role.unwrap_or_else(|| unnamed.into());
+        self.deliver(
+            service,
+            language,
+            (format!("{project} · {role}"), text),
+            link,
+        );
+    }
+}
+
+/// The window's words for the codes that a failed recovery can have (`control.recovery.reasons` in
+/// ui/src/i18n). `None` for any other: a recovery can also end with the code of an error.
+fn words(code: &str, language: Language) -> Option<&'static str> {
+    let (english, russian) = match code {
+        "attempts" => ("three attempts failed", "три попытки не удались"),
+        "deadline" => ("eight days passed", "прошло восемь дней"),
+        "no_evidence" => ("no limit reading for a day", "сутки нет данных о лимите"),
+        "project_paused" => ("the project is paused", "проект на паузе"),
+        "invalid_pick_policy" => (
+            "the model selection rules cannot be read",
+            "правила выбора моделей не читаются",
+        ),
+        "opencode_model_not_chosen" => (
+            "no model is chosen for OpenCode",
+            "для OpenCode не выбрана модель",
+        ),
+        "opencode_model_not_found" => (
+            "OpenCode did not find the model",
+            "OpenCode не нашёл модель",
+        ),
+        "opencode_model_not_confirmed" => (
+            "OpenCode did not confirm the model",
+            "OpenCode не подтвердил модель",
+        ),
+        "opencode_content_unreadable" => (
+            "OpenCode's settings in the environment could not be read",
+            "не прочитаны настройки OpenCode в переменной окружения",
+        ),
+        "crash_budget" => (
+            "three crash recoveries today",
+            "три восстановления после сбоя за сутки",
+        ),
+        "possible_survivors" => (
+            "the old process may still run",
+            "старый процесс может ещё работать",
+        ),
+        "session_open" => (
+            "the conversation is open in a terminal",
+            "разговор открыт в терминале",
+        ),
+        "unverified" => ("the session is not confirmed", "сессия не подтверждена"),
+        "binding_changed" => ("the session changed", "сессия сменилась"),
+        "not_resumable" => ("the session cannot be resumed", "сессию нельзя возобновить"),
+        "unsupported_resume" => (
+            "the client cannot resume it",
+            "клиент не умеет её возобновить",
+        ),
+        "no_account" => ("the role has no account", "у роли нет аккаунта"),
+        "account_policy" => (
+            "the account is not allowed here",
+            "аккаунт здесь не разрешён",
+        ),
+        "account_removed" => ("the account was removed", "аккаунт удалён"),
+        "metered" => (
+            "the account can spend past its plan",
+            "аккаунт может тратить сверх плана",
+        ),
+        "sign_in" => ("the account needs a sign-in", "аккаунту нужен вход"),
+        "checkout" => ("the worktree is gone", "рабочей копии больше нет"),
+        "identity_mismatch" => ("another session answered", "ответила другая сессия"),
+        "billing_route" => (
+            "the account would not bill its subscription",
+            "аккаунт не будет списывать с подписки",
+        ),
+        "home" => (
+            "the account's folder is not usable",
+            "папка аккаунта недоступна",
+        ),
+        _ => return None,
+    };
+    Some(match language {
+        Language::English => english,
+        Language::Russian => russian,
+    })
+}

@@ -1,11 +1,11 @@
 //! What the person reads when the core itself stops an agent (accounts.md 4.4).
 
-use std::fmt::Display;
+use std::{fmt::Display, sync::Arc};
 
-use chrono::{DateTime, Datelike, TimeZone};
+use chrono::{DateTime, Datelike, Local, TimeZone};
 
-use super::Language;
-use crate::{tasks::ended::AfterStop, wire::accounts::LimitGateKind};
+use super::{Language, Notifications};
+use crate::{supervisor::Service, tasks::ended::AfterStop, wire::accounts::LimitGateKind};
 
 /// Why the core stopped an agent.
 pub(crate) enum Stopped<'a> {
@@ -15,6 +15,27 @@ pub(crate) enum Stopped<'a> {
     Removed(Option<&'a str>),
     /// The client stood at its limit, and the plan had no account for it.
     NoSuccessor,
+}
+
+impl Notifications {
+    /// The notice opens the agent's tab.
+    pub(super) fn agent_stopped(
+        &self,
+        service: &Arc<Service>,
+        (project, agent): (&str, &str),
+        (terminal, project_id): (&str, &str),
+        why: &Stopped<'_>,
+        after: &AfterStop,
+    ) {
+        let language = Language::chosen(service);
+        let text = why.text(after, &Local::now(), language);
+        self.deliver(
+            service,
+            language,
+            (format!("{project} · {agent}"), text),
+            service.remote.terminal_link(terminal, project_id),
+        );
+    }
 }
 
 impl Stopped<'_> {
@@ -75,7 +96,7 @@ impl Stopped<'_> {
         use LimitGateKind as Gate;
         let why = match self {
             Self::NoSuccessor => {
-                return "Stopped at the account limit: the project plan has no eligible successor"
+                return "Stopped at the account limit: the project plan has no account to move to"
                     .into();
             }
             Self::Gate(Gate::Ceiling, limit, label) => {
@@ -98,7 +119,7 @@ impl Stopped<'_> {
         use LimitGateKind as Gate;
         let why = match self {
             Self::NoSuccessor => {
-                return "Остановлен: лимит исчерпан, в плане проекта нет подходящего аккаунта"
+                return "Остановлен на лимите аккаунта: в плане проекта нет аккаунта для переноса"
                     .into();
             }
             Self::Gate(Gate::Ceiling, limit, label) => {
@@ -130,6 +151,23 @@ fn clock<Tz: TimeZone>(
 where
     Tz::Offset: Display,
 {
+    let at = DateTime::parse_from_rfc3339(until)
+        .ok()?
+        .with_timezone(&now.timezone());
+    let today = at.date_naive() == now.date_naive();
+    let text = match language {
+        _ if today => at.format("%H:%M").to_string(),
+        Language::English => at.format("%b %-d, %H:%M").to_string(),
+        Language::Russian => russian_date(&at),
+    };
+    Some((text, today))
+}
+
+/// "28 дек., 04:30", as the window writes it.
+pub(super) fn russian_date<Tz: TimeZone>(at: &DateTime<Tz>) -> String
+where
+    Tz::Offset: Display,
+{
     const MONTHS: [&str; 12] = [
         "янв.",
         "февр.",
@@ -144,15 +182,6 @@ where
         "нояб.",
         "дек.",
     ];
-    let at = DateTime::parse_from_rfc3339(until)
-        .ok()?
-        .with_timezone(&now.timezone());
-    let time = at.format("%H:%M");
-    let today = at.date_naive() == now.date_naive();
-    let text = match language {
-        _ if today => time.to_string(),
-        Language::English => at.format("%b %-d, %H:%M").to_string(),
-        Language::Russian => format!("{} {}, {time}", at.day(), MONTHS[at.month0() as usize]),
-    };
-    Some((text, today))
+    let month = MONTHS[at.month0() as usize];
+    format!("{} {month}, {}", at.day(), at.format("%H:%M"))
 }

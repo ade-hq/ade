@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{Notifications, Reason};
+use super::Notifications;
 use crate::{
     remote,
     supervisor::Service,
@@ -41,7 +41,7 @@ impl From<WaitReason> for Asks {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Language {
+pub enum Language {
     English,
     Russian,
 }
@@ -201,7 +201,6 @@ impl Notifications {
         let (text, label) = asks.words(Language::chosen(service));
         self.deliver_labelled(
             service,
-            Reason::Input,
             (format!("{project} · {agent}"), text.into()),
             link,
             label,

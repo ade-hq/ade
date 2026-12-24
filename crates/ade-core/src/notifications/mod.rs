@@ -4,6 +4,8 @@ mod agent;
 /// The writer of a Claude tab's hooks, for the reference test of its Linux and macOS output.
 #[cfg(test)]
 pub(crate) use agent::claude_hooks;
+mod not_recovered;
+mod restored;
 mod stopped;
 mod telegram;
 #[cfg(test)]
@@ -37,7 +39,8 @@ use crate::{
 pub(crate) use agent::Agent;
 pub(crate) use stopped::Stopped;
 pub(crate) use turns::Typed;
-pub(crate) use waiting::{Asks, Language};
+pub(crate) use waiting::Asks;
+pub use waiting::Language;
 
 const TOKEN_ACCOUNT: &str = "notifications:telegram";
 const PAIR_LIFETIME: Duration = Duration::from_secs(300);
@@ -59,9 +62,6 @@ enum Reason {
     Approval,
     NoOutput,
     Limit,
-    /// A subscription ceiling or project share stopped the agent (accounts.md 4.4).
-    Stopped,
-    Restored,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +71,7 @@ enum Channel {
 }
 
 impl Channels {
-    fn deliver(self, reason: Reason, mut send: impl FnMut(Channel, Reason)) {
+    fn deliver<R: Copy>(self, reason: R, mut send: impl FnMut(Channel, R)) {
         if self.desktop {
             send(Channel::Desktop, reason);
         }
@@ -131,9 +131,16 @@ pub(crate) struct Notifications {
     telegram_deliveries: Arc<Semaphore>,
     #[cfg(test)]
     telegram_origin: Option<String>,
+    /// A case reads the desktop's notices here, and none reaches the desktop it runs on.
+    #[cfg(test)]
+    desktop_capture: Option<Mutex<Vec<Shown>>>,
     #[cfg(feature = "test-loopback")]
     link_capture: Option<PathBuf>,
 }
+
+/// A notice's title, text and the words of its link.
+#[cfg(test)]
+type Shown = (String, String, Option<&'static str>);
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
@@ -152,6 +159,8 @@ impl Notifications {
             telegram_deliveries: Arc::new(Semaphore::new(16)),
             #[cfg(test)]
             telegram_origin: None,
+            #[cfg(test)]
+            desktop_capture: None,
             #[cfg(feature = "test-loopback")]
             link_capture: None,
         }
@@ -252,138 +261,74 @@ impl Notifications {
             .project_id
             .as_ref()
             .and_then(|id| store.project(id).ok().flatten());
-        let project = project.map_or_else(|| "ADE".into(), |project| project.name);
+        let project = project.map_or_else(|| "adehq".into(), |project| project.name);
         let agent = match &card.requester {
             ControlRequester::Role { title, .. } => title.clone(),
             ControlRequester::Cli { .. } => "CLI".into(),
         };
-        let message = Message {
-            project,
-            agent,
-            link: None,
-        };
+        let (text, label) = Asks::Permission.words(Language::chosen(service));
         self.deliver_labelled(
             service,
-            Reason::Approval,
-            message.render(Reason::Approval),
+            (format!("{project} · {agent}"), text.into()),
             None,
-            "Open the request",
+            label,
             Some(crate::remote::waiting_address(&card.id)),
         );
     }
 
-    /// Unattended recovery gave up on a role (recovery.md): the owner's
-    /// enabled channels get the outcome and a link to the role's tab.
-    pub(crate) fn recovery_failed(
-        &self,
-        service: &Arc<Service>,
-        title: &str,
-        text: &str,
-        link: Option<String>,
-    ) {
-        service.trace("notifications.recovery_failed");
-        self.deliver(service, Reason::Stopped, (title.into(), text.into()), link);
-    }
-
-    pub(crate) fn window_restored(
-        &self,
-        service: &Arc<Service>,
-        entries: &[crate::wire::session::RestoreEntry],
-    ) {
-        use crate::wire::session::RestoreOutcome;
-        let mut first_link = None;
-        let mut counts = [0; 5];
-        let text = entries
-            .iter()
-            .map(|entry| {
-                let (index, state) = match &entry.outcome {
-                    RestoreOutcome::Continued => (0, "session resumed".into()),
-                    RestoreOutcome::Interrupted => {
-                        (1, "interrupted mid-turn; continue when ready".into())
-                    }
-                    RestoreOutcome::WaitingLimit { resets_at } => {
-                        let mut line = "waiting for the account limit to reset".to_owned();
-                        if let Some(account) = &entry.account_label {
-                            line.push_str(&format!(" ({account})"));
-                        }
-                        if let Some(reset) = resets_at
-                            .as_deref()
-                            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                        {
-                            let reset = reset.with_timezone(&chrono::Local).format("%d %b %H:%M");
-                            line.push_str(&format!(" at {reset}"));
-                        }
-                        (2, line)
-                    }
-                    RestoreOutcome::StartedNew => (
-                        3,
-                        format!(
-                            "started a new session: ADE cannot resume sessions with this version of {}",
-                            agent::client_name(entry.client)
-                        ),
-                    ),
-                    RestoreOutcome::Removed => (4, "role or project removed".into()),
-                    RestoreOutcome::Unavailable => (4, "could not restore".into()),
-                };
-                counts[index] += 1;
-                let mut line = format!("{}: {state}", entry.title);
-                if !matches!(entry.outcome, RestoreOutcome::Removed)
-                    && let Some(link) = service
-                        .remote
-                        .terminal_link(&entry.terminal_id, &entry.project_id)
-                {
-                    line.push('\n');
-                    line.push_str(&link);
-                    first_link.get_or_insert(link);
-                }
-                line
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let restored = entries.len() - counts[4];
-        let agent = if restored == 1 { "agent" } else { "agents" };
-        let total = format!("Restored {restored} {agent}");
-        let parts = counts
-            .into_iter()
-            .zip([
-                "resumed",
-                "interrupted",
-                "waiting for a limit reset",
-                "started anew",
-                "skipped",
-            ])
-            .filter(|(count, _)| *count > 0)
-            .map(|(count, state)| format!("{count} {state}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let title = if parts.is_empty() {
-            total
-        } else {
-            format!("{total}: {parts}")
-        };
-        self.deliver(service, Reason::Restored, (title, text), first_link);
-    }
-
     fn dispatch(&self, service: &Arc<Service>, reason: Reason, message: Message) {
-        let (title, text) = message.render(reason);
-        self.deliver(service, reason, (title, text), message.link);
+        let language = Language::chosen(service);
+        let rendered = message.render(reason, language);
+        self.deliver(service, language, rendered, message.link);
     }
 
+    /// The notice of an agent's tab, in `language` like its text.
     fn deliver(
         &self,
         service: &Arc<Service>,
-        reason: Reason,
+        language: Language,
         rendered: (String, String),
         link: Option<String>,
     ) {
-        self.deliver_labelled(service, reason, rendered, link, "Open terminal", None);
+        let (_, label) = Asks::TurnEnded.words(language);
+        self.deliver_labelled(service, rendered, link, label, None);
+    }
+
+    /// A sandboxed Claude Code left settings that were not all merged back. They concern this
+    /// machine, so only its desktop tells it. The caller may have no runtime to send on.
+    pub(crate) fn settings_unmerged(&self, text: String) {
+        const TITLE: &str = "adehq";
+        if !self.status().channels.desktop {
+            return;
+        }
+        #[cfg(test)]
+        if self.captured(TITLE, &text, None) {
+            return;
+        }
+        std::thread::spawn(move || {
+            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                runtime.block_on(ade_platform::desktop_notification(TITLE, &text, None));
+            }
+        });
+    }
+
+    #[cfg(test)]
+    fn captured(&self, title: &str, text: &str, label: Option<&'static str>) -> bool {
+        let Some(shown) = &self.desktop_capture else {
+            return false;
+        };
+        let notice = (title.to_owned(), text.to_owned(), label);
+        shown.lock().expect("shown notices poisoned").push(notice);
+        true
     }
 
     /// `address` is what a press on the desktop's notice opens in ADE's window.
     fn deliver_labelled(
         &self,
         service: &Arc<Service>,
-        reason: Reason,
         rendered: (String, String),
         link: Option<String>,
         label: &'static str,
@@ -400,8 +345,12 @@ impl Notifications {
         {
             service.trace("notifications.link_capture_failed");
         }
-        channels.deliver(reason, |channel, _| {
+        channels.deliver((), |channel, ()| {
             if channel == Channel::Telegram && binding.is_none() {
+                return;
+            }
+            #[cfg(test)]
+            if channel == Channel::Desktop && self.captured(&rendered.0, &rendered.1, Some(label)) {
                 return;
             }
             let deliveries = match channel {
@@ -487,16 +436,21 @@ struct Message {
 }
 
 impl Message {
-    fn render(&self, reason: Reason) -> (String, String) {
-        let text = match reason {
-            Reason::Input => "Waiting for your input",
-            Reason::Approval => "Waiting for your approval",
-            Reason::NoOutput => {
+    fn render(&self, reason: Reason, language: Language) -> (String, String) {
+        let text = match (reason, language) {
+            (Reason::Input, Language::English) => "Waiting for your input",
+            (Reason::Input, Language::Russian) => "Ждёт вашего сообщения",
+            (Reason::Approval, _) => Asks::Permission.words(language).0,
+            (Reason::NoOutput, Language::English) => {
                 "No terminal output for 5 minutes. Check whether the agent needs input."
             }
-            Reason::Limit => "The agent reached its usage or rate limit",
-            Reason::Stopped => "Stopped at a usage limit you set",
-            Reason::Restored => "ADE restored sessions",
+            (Reason::NoOutput, Language::Russian) => {
+                "В терминале 5 минут нет вывода. Проверьте, не ждёт ли агент ответа."
+            }
+            (Reason::Limit, Language::English) => "The agent reached its usage or rate limit",
+            (Reason::Limit, Language::Russian) => {
+                "Агент исчерпал лимит или превысил частоту запросов"
+            }
         };
         (format!("{} · {}", self.project, self.agent), text.into())
     }
@@ -616,15 +570,11 @@ async fn pair(service: &Service, attempt: u64) -> std::result::Result<(), telegr
                 inner.settings = settings;
                 inner.cancel_pairing();
             }
-            if api
-                .send(
-                    &token,
-                    message.chat.id,
-                    "adehq notifications are connected to this chat.",
-                )
-                .await
-                .is_err()
-            {
+            let greeting = match Language::chosen(service) {
+                Language::English => "adehq notifications are connected to this chat.",
+                Language::Russian => "Уведомления adehq подключены к этому чату.",
+            };
+            if api.send(&token, message.chat.id, greeting).await.is_err() {
                 report_telegram_failure(&service.platform.trace);
             }
             return Ok(());
