@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 use super::*;
 use crate::runtime_packages::{
     InstallPhase, PackagePin,
-    vllm::{BuildManifest, output::AnswerEnd, placement::TensorParallel},
+    vllm::{output::AnswerEnd, placement::TensorParallel},
 };
 
 const MODEL: &str = "fixture-model";
@@ -363,7 +363,11 @@ impl Fixture {
 
     /// Stage a fake build through the store, as the reviewed one is.
     async fn install(&self, version: &str) {
-        let (name, script) = launcher(version);
+        self.install_launcher(version, launcher(version)).await;
+    }
+
+    /// Stage a build whose entrypoint `name` is `script`, through the store.
+    async fn install_launcher(&self, version: &str, (name, script): (&str, String)) {
         let (extension, bytes) = if host_os() == HostOs::Windows {
             (".zip", zip_archive(name, script.as_bytes()))
         } else {
@@ -819,74 +823,42 @@ async fn a_launch_that_fails_removes_its_socket_folder() {
     assert!(left.is_empty(), "{left:?}");
 }
 
-/// The ROCm job of the vLLM package workflow runs this on the archive it has just built, with the
-/// tiny model of `scripts/ci/vllm/cpu-smoke.py` (local-engines.md 5.1): the store installs it, the
-/// adapter starts it with its own environment, one answer comes over the API and the tree stops.
+/// The upstream CPU smoke job of the vLLM package workflow runs this with its vLLM 0.34.0+cpu and
+/// the tiny model of `scripts/ci/vllm/cpu-smoke.py` (local-engines.md 5.1): the build's launcher
+/// only runs that vLLM, the adapter starts it with its own arguments and environment, one answer
+/// comes over the API and the whole tree stops.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "the hosted vLLM package job supplies the real archive and the tiny model"]
-async fn the_hosted_package_answers_once_on_the_cpu_and_stops() {
-    let variable = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
-    let manifest: BuildManifest =
-        serde_json::from_slice(&fs::read(variable("ADE_VLLM_MANIFEST")).unwrap()).unwrap();
-    let archive = fs::File::open(variable("ADE_VLLM_ARCHIVE")).unwrap();
-    let root = tempfile::tempdir_in(variable("ADE_VLLM_ROOT")).unwrap();
-    let platform = restarted(root.path());
-    let mut serving = VllmServing::new(&platform);
-    let pin = PackagePin {
-        runtime: RUNTIME.into(),
-        version: manifest.version.clone(),
-        os: host_os(),
-        arch: std::env::consts::ARCH.into(),
-        sha256: manifest.qualification_digest().unwrap(),
-        download_bytes: manifest.sizes.compressed_bytes,
-        unpacked_limit: manifest.sizes.unpack_limit_bytes,
-        executable: manifest.entrypoint.clone().into(),
-        url: serve_once(
-            ".tar.zst",
-            manifest.sizes.compressed_bytes,
-            BufReader::new(archive),
-        ),
-    };
-    let job = serving.store.install(&Handle::current(), pin).unwrap();
-    let progress = job.wait().await;
-    assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
-
-    let settings = VllmSettings {
-        model: "ade-cpu-smoke".into(),
-        model_directory: variable("ADE_VLLM_MODEL"),
-        backend: EngineBackend::Rocm,
-        requested: Placement {
-            devices: Vec::new(),
-            tensor_parallel: None,
-        },
-        placement: CheckedPlacement {
-            tensor_parallel: TensorParallel::ONE,
-            mask: DeviceMask::Cpu,
-        },
-        tool_parser: None,
-    };
-    serving.start(&settings).await.unwrap();
-    let sockets = serving.launch.as_ref().unwrap().sockets.clone();
-    let mut pieces = 0;
-    let answer = serving
-        .answer("one two three", 4, |_| pieces += 1)
+#[ignore = "the upstream vLLM CPU smoke job supplies vLLM and the tiny model"]
+async fn a_real_vllm_on_the_cpu_answers_once_through_the_adapter_and_stops() {
+    let variable = |name: &str| std::env::var(name).expect(name);
+    let mut fixture = Fixture::new();
+    // The CPU build's own variables belong to this launcher, not to the adapter.
+    let script = format!(
+        "#!/bin/sh\n\
+         export VLLM_CPU_KVCACHE_SPACE=1 VLLM_CPU_OMP_THREADS_BIND=auto\n\
+         exec '{}' \"$@\"\n",
+        variable("ADE_VLLM_COMMAND").replace('\'', "'\\''")
+    );
+    fixture
+        .install_launcher(FIRST, ("bin/ade-vllm", script))
+        .await;
+    let mut settings = fixture.settings("model", &json!({}));
+    settings.model = "ade-cpu-smoke".into();
+    settings.model_directory = variable("ADE_VLLM_MODEL").into();
+    fixture.serving.start(&settings).await.unwrap();
+    let sockets = fixture.serving.launch.as_ref().unwrap().sockets.clone();
+    fixture
+        .serving
+        .answer("one two three", 4, |_| {})
         .await
         .unwrap();
-    let telemetry = serving.telemetry().await.unwrap();
     // The real engine starts its own processes: none of the recorded tree outlives the stop.
-    let record = read_json(
-        &serving
-            .store
-            .directory(RUNTIME)
-            .unwrap()
-            .join("process.json"),
-    )
-    .unwrap();
+    let record = read_json(&fixture.slot().join("process.json")).unwrap();
     assert_eq!(record["state"], "recorded");
     let tree: RecordedTree = serde_json::from_value(record["tree"].clone()).unwrap();
-    serving.stop().unwrap();
-    assert_eq!(serving.process(), ProcessState::Stopped);
-    let left = platform
+    fixture.serving.stop().unwrap();
+    assert_eq!(fixture.serving.process(), ProcessState::Stopped);
+    let left = restarted(fixture.root.path())
         .processes
         .find_survivors(&[tree])
         .unwrap()
@@ -894,19 +866,4 @@ async fn the_hosted_package_answers_once_on_the_cpu_and_stops() {
         .unwrap();
     assert!(left.exact.is_empty() && left.related.is_empty(), "{left:?}");
     assert!(!sockets.exists());
-    fs::write(
-        variable("ADE_VLLM_RESULT"),
-        json!({
-            "version": telemetry.backend.variant,
-            "backend": telemetry.backend.backend,
-            "model": telemetry.model,
-            "answer_end": format!("{:?}", answer.end),
-            "answer_characters": answer.text.chars().count(),
-            "pieces": pieces,
-            "socket_folder_bytes": sockets.as_os_str().len(),
-            "stopped": true,
-        })
-        .to_string(),
-    )
-    .unwrap();
 }
