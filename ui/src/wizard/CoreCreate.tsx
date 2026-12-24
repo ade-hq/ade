@@ -962,8 +962,6 @@ export function CorePlanStep(props: {
   };
   const [review, setReview] = createSignal<Review>({ kind: "new" });
   const [latestPlan, setPlanned] = createSignal<Planned | null>(null);
-  /** What stopped the answers before the page's own next question failed. */
-  const [stopped, setStopped] = createSignal<Planned | null>(null);
   const [asking, setPlanning] = createSignal(false);
   const [planFailure, setPlanError] = createSignal<unknown>(null);
   /** Set when the core refused a «Да» for a changed plan: what changed. */
@@ -1025,14 +1023,9 @@ export function CorePlanStep(props: {
           ? before
           : result,
       );
-      setStopped(null);
       if (again && clientsToSetUp(result.plan).length === 0) setSolved(true);
     } catch (error) {
       if (turn === asked) {
-        // The same answers are still stopped by it until an answer comes, so
-        // the next change of the accounts asks again. Other answers may not be.
-        const last = again ? (latestPlan() ?? stopped()) : null;
-        setStopped(last);
         setPlanned(null);
         setPlanError(error);
       }
@@ -1042,7 +1035,7 @@ export function CorePlanStep(props: {
   }
 
   const check = createPlanCheck({
-    plan: () => (latestPlan() ?? stopped())?.plan ?? null,
+    plan: () => latestPlan()?.plan ?? null,
     asking,
     accounts: () => props.accounts,
     again: () => {
