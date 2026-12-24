@@ -1015,6 +1015,16 @@ function lightsIn(picture, width) {
     }));`);
 }
 
+/**
+ * Whether what `lightsIn` found has the height of a traffic light, wherever it
+ * stands. In full screen the mark of adehq comes into the last light's column
+ * and is as colourful, but only 4 px of it are there.
+ */
+function isLight(found) {
+  const height = LIGHTS.bottom - LIGHTS.top;
+  return !!found && Math.abs(found.bottom - found.top - height) <= 2;
+}
+
 /** The traffic lights and the middles of the bar's parts in a new picture. */
 async function barIn(pid, name) {
   const [window] = await windowsOf(pid);
@@ -1761,7 +1771,7 @@ try {
         async () => {
           const now = await barIn(pid, "header-full.png");
           const moved = bar.parts[0].x - (now.parts[0]?.x ?? 0);
-          if (now.lights.some(Boolean) || Math.abs(moved - LIGHTS_ROOM) > 3)
+          if (now.lights.some(isLight) || Math.abs(moved - LIGHTS_ROOM) > 3)
             throw new Error(JSON.stringify(now));
           return now;
         },
