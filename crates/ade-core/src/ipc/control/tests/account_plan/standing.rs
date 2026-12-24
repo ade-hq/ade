@@ -272,9 +272,19 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
                    "on_crash": false, "authority": "ade", "expect_revision": 0}),
         )
         .await);
-    vendor.says(2, now() + 300 * MINUTE);
     // Late enough that the core has seen both roles at their limit.
-    two_hours_ago(&core, &pair, &[&watched, &plain], now() + 3000);
+    let reset = now() + 3000;
+    two_hours_ago(&core, &pair, &[&watched, &plain], reset);
+    // A look that began before that write can still ask. The vendor has no answer for it, and the
+    // reading that counts is asked for after the core has seen both.
+    for role in [&watched, &plain] {
+        wait("the limit to be seen", || {
+            (awaited(&core, role) == Some((reset, false))).then_some(())
+        })
+        .await;
+    }
+    let asked = vendor.asked();
+    vendor.says(2, now() + 300 * MINUTE);
     let before = stored(&core, &pair.first);
     if !has_a_probe() {
         two_looks(&core).await;
@@ -287,7 +297,7 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
         (traced(&core, PROVED) == 2).then_some(())
     })
     .await;
-    assert_eq!(vendor.asked(), 1, "one reading serves the account");
+    assert_eq!(vendor.asked(), asked + 1, "one reading serves the account");
     assert_eq!(stored(&core, &pair.first)["verdict"], "room");
     for role in [&watched, &plain] {
         assert_eq!(role.state(&core), "at_limit");
