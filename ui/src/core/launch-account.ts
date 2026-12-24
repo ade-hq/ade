@@ -94,6 +94,18 @@ export function shownAccount(
   return choice?.applies ? choice.account_id : preview?.next?.account_id;
 }
 
+/**
+ * The core has answered, and a press by this answer would start nobody. A paused project says so
+ * itself, and a chosen account that cannot start has its own refusal.
+ */
+export const startsNobody = (
+  preview: LaunchPreview | undefined,
+  byPlan = false,
+) =>
+  preview !== undefined &&
+  !isPaused(preview) &&
+  shownAccount(preview, byPlan) === undefined;
+
 /** The model and the effort of a role that waits: asked in the preview, then sent by the press. */
 export function namedArgs(role: {
   model?: string | null;
@@ -508,23 +520,33 @@ export function changedOn(
 
 /**
  * A refusal about the account in words; undefined for every other error. `running`: the role's
- * earlier agent works on.
+ * earlier agent works on. `replacing`: its replacement was refused, not a restart.
  */
-export function launchErrorText(error: unknown, name: Name, running = false) {
+export function launchErrorText(
+  error: unknown,
+  name: Name,
+  running = false,
+  replacing = false,
+) {
   const { reason, chosen_by, account_id, expected_account_id, ...rest } =
     details(error);
   if (typeof account_id !== "string") return undefined;
-  if (chosen_by === "person")
-    return (running ? text.refusedRunning : text.refused)(
-      name(account_id),
-      choiceReason(reason, rest.until ?? rest.resets_at ?? rest.retry_at),
+  const account = name(account_id);
+  if (chosen_by === "person") {
+    const why = choiceReason(
+      reason,
+      rest.until ?? rest.resets_at ?? rest.retry_at,
     );
-  return reason === "account_changed" && typeof expected_account_id === "string"
-    ? (running ? text.changedRunning : text.changed)(
-        name(expected_account_id),
-        name(account_id),
-      )
-    : undefined;
+    return running
+      ? text.refusedRunning(account, why, replacing)
+      : text.refused(account, why);
+  }
+  if (reason !== "account_changed" || typeof expected_account_id !== "string")
+    return undefined;
+  const from = name(expected_account_id);
+  return running
+    ? text.changedRunning(from, account, replacing)
+    : text.changed(from, account);
 }
 
 /** The start or the relaunch that was refused, to send it again by the plan. */
@@ -534,4 +556,9 @@ export type AttemptedLaunch =
       args: Args<"agent.start">;
       onSuccess?: (result: Result<"agent.start">) => void;
     }
-  | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
+  | {
+      op: "agent.relaunch";
+      args: Args<"agent.relaunch">;
+      /** Pressed in «Заменить агента», with or without a pack. */
+      replaces?: boolean;
+    };

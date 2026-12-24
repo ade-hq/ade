@@ -236,6 +236,7 @@ jobs:
     env:
       PLAYWRIGHT_PROJECT: webkit
       ADE_BROWSER_SHARD_TOTAL: "6"
+      ADE_BROWSER_MINUTES: "15"
       # The pinned Playwright container, as on the maintainers' machines, under Docker here.
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -261,13 +262,21 @@ jobs:
 
       # One Playwright worker per CPU of the runner.
       - name: Run browser e2e
-        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'webkit' && 15 || 9 }}
+        timeout-minutes: ${{ fromJSON(env.ADE_BROWSER_MINUTES) }}
         shell: bash
         env:
           LANE: ${{ needs.plan.outputs.lane }}
           ADE_BROWSER_SHARD: ${{ matrix.shard }}
           ADE_BROWSER_TIMINGS: "1"
         run: |
+          # A part that takes 80% of its limit says so, green or red: the parts need another
+          # split before a run is cut.
+          warn_near_limit() {
+            if ((SECONDS >= ADE_BROWSER_MINUTES * 48)); then
+              echo "::warning title=Browser part near its limit::$PLAYWRIGHT_PROJECT part $ADE_BROWSER_SHARD of $ADE_BROWSER_SHARD_TOTAL took $SECONDS s of its $((ADE_BROWSER_MINUTES * 60)) s"
+            fi
+          }
+          trap warn_near_limit EXIT
           args=()
           if [[ $LANE == shots* ]]; then
             args+=('/(projects|(concept|research)-[^/]+)\.spec\.ts$')
@@ -319,6 +328,7 @@ jobs:
     env:
       PLAYWRIGHT_PROJECT: chromium
       ADE_BROWSER_SHARD_TOTAL: "5"
+      ADE_BROWSER_MINUTES: "9"
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"

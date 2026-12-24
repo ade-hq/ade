@@ -1,6 +1,8 @@
 //! macOS: assembles the platform from the OS cards' modules (contract section 10). Owned by P0;
 //! each card replaces only its own files, whose constructors keep the signatures called here.
 //!
+mod full_screen;
+pub use full_screen::on_full_screen;
 mod identity;
 mod ipc;
 mod kqueue;

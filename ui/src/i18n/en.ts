@@ -38,6 +38,7 @@ import type {
   Common_AdapterHandoverUnavailable,
   Common_AdapterHandoverWorktreeDetail,
   Common_AccountLimitSource,
+  Common_UsageLimitsAccount,
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
@@ -119,11 +120,13 @@ const skillsAndRules = (skills: number, rules: number) =>
 const startable = (until?: string) =>
   until ? ` You can start it after ${moment(until)}.` : "";
 
+/** The role's earlier agent works on. `replacing`: a replacement was refused, not a restart. */
+const worksOn = (replacing?: boolean) =>
+  `The agent was not ${replacing ? "replaced" : "restarted"} and goes on as before`;
+
 /** ADE-631: how a line about a refused start or restart begins. */
-const refusedStart = (running: boolean) =>
-  running
-    ? "The agent was not restarted and goes on as before"
-    : "The agent did not start";
+const refusedStart = (running: boolean, replacing?: boolean) =>
+  running ? worksOn(replacing) : "The agent did not start";
 
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
@@ -867,6 +870,15 @@ export const en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
+    /** An older Antigravity takes the person's own settings, which lead off the subscription. */
+    antigravityRoute: {
+      provider: (version: string) =>
+        `The agent was not started: in this version of Antigravity, your modelProvider setting would move it from the subscription to paying by an API key. Update Antigravity to ${version} or later, or remove modelProvider.`,
+      cloud: (version: string) =>
+        `The agent was not started: in this version of Antigravity, signing in through Google Cloud (the enableAdc setting) would move it from the subscription to paying through Google Cloud. Update Antigravity to ${version} or later, or switch enableAdc off.`,
+      both: (version: string) =>
+        `The agent was not started: in this version of Antigravity, your modelProvider and enableAdc (Google Cloud sign-in) settings would move it from the subscription to paying by an API key or through Google Cloud. Update Antigravity to ${version} or later, or remove both settings.`,
+    },
     /** OpenCode does not start without a model the person chose or set. */
     openCodeModel: {
       notChosen:
@@ -886,6 +898,8 @@ export const en = {
     unusable: {
       home_missing:
         "The account's folder is missing: it was deleted, moved or is not a folder",
+      home_changed:
+        "Another folder is now in the account's place. Confirm that it is the same account: Settings → Accounts.",
       own_home:
         "adehq does not start roles in your own OpenCode folder. Add a separate OpenCode account for them: Settings → Accounts.",
       client_not_installed: "This account's client is not installed",
@@ -948,8 +962,8 @@ export const en = {
         `Continues on “${account}”: this conversation cannot move to “${chosen}”. Your choice applies to the next new session.`,
       refused: (account: string, reason: string) =>
         `The agent did not start. You chose “${account}” for it, but ${reason}.`,
-      refusedRunning: (account: string, reason: string) =>
-        `The agent was not restarted and goes on as before. You chose “${account}” for it, but ${reason}.`,
+      refusedRunning: (account: string, reason: string, replacing?: boolean) =>
+        `${worksOn(replacing)}. You chose “${account}” for it, but ${reason}.`,
       reasons: {
         limitUntil: (until: string) =>
           `its subscription limit is used up until ${moment(until)}`,
@@ -983,8 +997,8 @@ export const en = {
       chooseAnother: "Choose another account",
       changed: (from: string, to: string) =>
         `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
-      changedRunning: (from: string, to: string) =>
-        `The agent was not restarted and goes on as before: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+      changedRunning: (from: string, to: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
     },
     /** ADE-489: a start that an account's hold refused. */
     held: {
@@ -999,8 +1013,8 @@ export const en = {
     overloaded: {
       noneFree: (model: string, until?: string) =>
         `The agent did not start: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
-      noneFreeRunning: (model: string, until?: string) =>
-        `The agent was not restarted and goes on as before: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
+      noneFreeRunning: (model: string, until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
       named: (model: string) =>
         `The provider's model ${model} is overloaded right now: the first answer may not come.`,
     },
@@ -1008,19 +1022,19 @@ export const en = {
     slowed: {
       noneFree: (until?: string) =>
         `The agent did not start: the suitable account is close to its limit.${startable(until)}`,
-      noneFreeRunning: (until?: string) =>
-        `The agent was not restarted and goes on as before: the suitable account is close to its limit.${startable(until)}`,
+      noneFreeRunning: (until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: the suitable account is close to its limit.${startable(until)}`,
     },
     /** ADE-631: the project's plan started nothing. `running`: the role's earlier agent works on. */
     planRefused: {
-      limits: (running: boolean, until?: string) =>
-        `${refusedStart(running)}: the project plan has no account with room in its limits now.${startable(until)}`,
-      unread: (running: boolean, until?: string) =>
-        `${refusedStart(running)}: could not read how much of their limits the plan's accounts have left. Refresh them on the Limits page.${startable(until)}`,
-      signIn: (running: boolean) =>
-        `${refusedStart(running)}: the plan's accounts are not signed in. Sign in under Settings, Accounts.`,
-      other: (running: boolean, until?: string) =>
-        `${refusedStart(running)}: the project plan could not choose an account.${startable(until)}`,
+      limits: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: the project plan has no account with room in its limits now.${startable(until)}`,
+      unread: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: could not read how much of their limits the plan's accounts have left. Refresh them on the Limits page.${startable(until)}`,
+      signIn: (running: boolean, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: the plan's accounts are not signed in. Sign in under Settings, Accounts.`,
+      other: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: the project plan could not choose an account.${startable(until)}`,
     },
     /** ADE-631: without a plan, the client has accounts and none is the default. */
     noDefaultAccount:
@@ -1146,6 +1160,7 @@ export const en = {
       notInstalled: "not installed",
       none: "no account",
       unusable: (label: string) => `account “${label}” is unavailable`,
+      allUnusable: "accounts are unavailable",
       unknown: "could not check",
     },
     account: "Account",
@@ -1212,6 +1227,7 @@ export const en = {
       registered: (label: string) =>
         `“${label}” is ready to select in this draft.`,
     },
+    pickAccount: "Choose an account",
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
     limitLine: (value: string) => `Limit: ${value}`,
@@ -1797,6 +1813,11 @@ export const en = {
         /** The refusal of a resume: the update alone does not help that session. */
         tooOldToResume: (client: string) =>
           `The session was not resumed: the ${client} version is too old or unknown. Update ${client} and start a new session.`,
+        /** The same for a client whose session goes on after the update. */
+        tooOldUntilUpdated: (client: string) =>
+          `The session was not resumed: the ${client} version is too old or unknown. Update ${client} and try again.`,
+        offToResume: (client: string) =>
+          `The session was not resumed: hooks are switched off in the ${client} settings, and without them ${appName} cannot see what the agent does. Switch them on and try again.`,
         beforeStart: `At the start Codex will ask about ${appName}'s hooks: trust them, and ${appName} will see what the agent is doing and when it waits for you.`,
         asks: `The agent waits for your answer: Codex asks whether to trust ${appName}'s hooks. Answer in the agent's tab: through the hooks ${appName} sees what the agent is doing.`,
         asksShort: `Answer Codex about ${appName}'s hooks`,
@@ -5137,6 +5158,7 @@ export const en = {
       /** Beside "Refresh" that can bring nothing. */
       readBar: {
         quota_only: "Qwen Code does not report its limit on request",
+        home: "The account folder is unavailable",
         signed_out: "Sign in to this account first",
         probe_blocked: "Start a session on this account first",
         probe_not_eligible: "Start a session on this account first",
@@ -5203,6 +5225,16 @@ export const en = {
         qwen_console_sign_in: "Sign in to Qwen",
         qwen_console_unavailable: "Could not read the Qwen limit",
       } satisfies Record<Common_UsageNoneWhy, string>,
+      home: {
+        missing: "The account folder is missing: limits are not read",
+        not_a_directory:
+          "A file is in place of the account folder: limits are not read",
+        changed: "The account folder was replaced: limits are not read",
+      } satisfies Record<
+        NonNullable<Common_UsageLimitsAccount["home"]>,
+        string
+      >,
+      openAccount: "Open in Accounts",
       agyChecked: (time: string) =>
         `Checked ${at(time)} through agy usage: no windows`,
       agyDetail:
@@ -6338,10 +6370,24 @@ export const en = {
     },
     homeState: {
       missing:
-        "The folder is not on disk: new tabs open without this account. Put it back or remove the account from adehq.",
+        "The folder is not on disk: new tabs open without this account. Put the folder back or remove this entry.",
       not_a_directory:
-        "This path is now a file, not a folder: new tabs open without this account. Put the folder back or remove the account from adehq.",
+        "This path is now a file, not a folder: new tabs open without this account. Put the folder back or remove this entry.",
+      changed:
+        "Another folder is now at this path: this happens after a move to a new disk or a restore from a copy. No agent starts on this account and no limits are read until you confirm that it is the same account.",
     },
+    /** In the chip's place, so no green sign-in stands beside such a folder. */
+    homeChip: {
+      missing: "No folder",
+      not_a_directory: "A file, not a folder",
+      changed: "Folder replaced",
+    },
+    sameAccount: "This is the same account",
+    anotherAccount:
+      "If it is another account, remove this entry and add the folder again.",
+    anotherPerson: (there: string, own: string) =>
+      `${there} is signed in to this folder now, but the account was recorded for ${own}.`,
+    checkingFolder: "Checking the sign-in in this folder",
     signIn: {
       signed_in: "Signed in",
       signed_out: "Signed out",
@@ -6603,6 +6649,8 @@ export const en = {
       install_elevated:
         "adehq runs with administrator rights, so it will not run an installer. Start adehq as your own user.",
       client_installed: "This client is already installed",
+      profile_retired:
+        "Another account entry already holds this folder. Remove the extra entry.",
     } as Partial<Record<string, string>>,
     start: {
       title: "Accounts for a start",
@@ -6624,6 +6672,7 @@ export const en = {
       },
       reasons: {
         home_missing: "its folder is missing",
+        home_changed: "its folder was replaced",
         own_home: "it is your own OpenCode folder",
         signed_out: "it is signed out",
         expired: "its sign-in expired",

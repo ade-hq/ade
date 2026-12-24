@@ -168,10 +168,20 @@ fn profile_status_requires_both_features_and_preserves_the_old_wire() {
     write_catalogue(&home, "original-model");
     let probes = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&probes);
+    let replaced = Arc::new(AtomicBool::new(false));
+    let foreign = Arc::clone(&replaced);
     fx.fake_codex(move |ctx, args| {
         calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(args, ["app-server"]);
-        codex_status(&ctx, true);
+        // The folder of the same person would come back by itself (accounts.md 1.3).
+        if foreign.load(Ordering::SeqCst) {
+            assert_eq!(codex_request(&ctx)["method"], "account/read");
+            let account =
+                json!({"type":"chatgpt","email":"other@example.invalid","planType":"pro"});
+            codex_reply(&ctx, json!({"account":account,"requiresOpenaiAuth":true}));
+        } else {
+            codex_status(&ctx, true);
+        }
     });
     let account = fx.register("codex", &home);
     let id = account_id(&account);
@@ -206,8 +216,11 @@ fn profile_status_requires_both_features_and_preserves_the_old_wire() {
         assert_ne!(replacement, original);
     }
 
+    replaced.store(true, Ordering::SeqCst);
+    // The start asks the replaced folder once, and nothing after it does.
+    let before = probes.load(Ordering::SeqCst) + 1;
     fx.restart();
-    let before = probes.load(Ordering::SeqCst);
+    home_moves::wait_until(|| probes.load(Ordering::SeqCst) == before);
     let mut current = connect(&fx, PROFILE_STATUS, PROFILE_STATUS);
     let mut old = connect(&fx, CATALOGUE, CATALOGUE);
     let args = json!({"client":"codex","account_id":id});

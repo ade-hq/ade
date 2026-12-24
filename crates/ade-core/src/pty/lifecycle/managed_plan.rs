@@ -648,7 +648,7 @@ pub(super) fn move_skips(
             .and_then(serde_json::Value::as_str);
         let reason = match first {
             Some("metered") => MoveSkipReason::Metered,
-            Some("home_missing") => MoveSkipReason::Home,
+            Some("home_missing" | "home_changed") => MoveSkipReason::Home,
             Some("signed_out" | "expired") => MoveSkipReason::SignedOut,
             Some("billing_unverified") => MoveSkipReason::BillingRouteUnknown,
             Some(

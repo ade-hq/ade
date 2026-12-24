@@ -618,6 +618,7 @@ pub(super) fn compute(
             metered: Some(account.is_metered()),
             is_default: account.is_default,
             sign_in: account.sign_in.state,
+            home: None,
             place: project.map(|_| place),
             reading: view,
             codex_credits: reading.and_then(|reading| reading.codex_credits.clone()),

@@ -163,8 +163,9 @@ button.primary .icon {
 /* The macOS window's header (ADE-199): the system title bar is hidden over
    the page, and its traffic lights sit at the start of the first row, where
    the window puts them (crates/ade-platform/src/desktop.rs). The header
-   starts after them and draws no window buttons. */
-.topbar[data-traffic-lights] {
+   starts after them and draws no window buttons. The root has the attribute
+   only while they are there, so not in full screen (traffic-lights.ts). */
+:root[data-traffic-lights] .topbar {
   /* The lights from the window's edge: a 20 px inset, two 20 px steps and
      the last 14 px light. */
   --traffic-lights: 4.625rem;
@@ -248,7 +249,7 @@ button.primary .icon {
   }
 
   /* There too after the traffic lights. */
-  .topbar[data-traffic-lights] .wordmark {
+  :root[data-traffic-lights] .topbar .wordmark {
     flex-basis: calc(
       var(--sections-width) - var(--traffic-lights) - 2 * var(--space-3)
     );
