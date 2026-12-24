@@ -534,7 +534,7 @@ impl Manager {
             // Taking the account out of the plan is the person's own act and waits for nothing. There
             // and where a turn is not free the command is asked after for the notice alone.
             let holds = !removed && free;
-            let asks = !holds || allows_a_turn(&checks);
+            let asks = holds && allows_a_turn(&checks);
             match (removed, gate::stopping(checks)) {
                 (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
                 (removed, check) => {
