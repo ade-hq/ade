@@ -1197,9 +1197,15 @@ function controlBridge(setup: BridgeSetup) {
       if (!waiting || !mail) return;
       waiting.answered.add(id);
       waiting.late.add(id);
-      publish("mail.updated", {
-        message: { ...mail, delivery: { ...mail.delivery, state: "acked" } },
-      });
+      const message: Common_TaskMail = {
+        ...mail,
+        delivery: { ...mail.delivery, state: "acked" },
+      };
+      // A task that is read again says so in its thread.
+      waiting.thread = waiting.thread?.map((item) =>
+        item.id === id ? message : item,
+      );
+      publish("mail.updated", { message });
     } else {
       waiting?.failing.clear();
       for (const whole of Object.values(waiting?.wholeInputs ?? {}))
