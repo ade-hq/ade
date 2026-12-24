@@ -2301,3 +2301,137 @@ fn review_coverage_compares_whole_trees_after_moving_a_change() {
     assert_eq!(older(&reviewed), Coverage::Same);
     assert_eq!(older(&subject(&new_base, &rebased)), Coverage::Stale);
 }
+
+/// Probe for ADE-645, never for main: what the core holds after many Git writes that failed on
+/// macOS. A kept tree is released as recovery would release it, which on macOS never happens: it
+/// waits for the proof that the unit is empty.
+#[test]
+fn failed_writes_and_what_the_core_holds_after_them() {
+    use std::ffi::OsString;
+    use std::io::Write;
+
+    fn say(line: &str) {
+        // Straight to stderr, past the capture of libtest.
+        writeln!(std::io::stderr().lock(), "ADE-645 {line}").expect("report");
+    }
+
+    fn open_descriptors() -> usize {
+        fs::read_dir("/dev/fd").expect("/dev/fd").count()
+    }
+
+    /// One line of `ps -M` for each thread, after the head line.
+    fn threads() -> usize {
+        let output = Command::new("/bin/ps")
+            .args(["-M", "-p", &std::process::id().to_string()])
+            .output()
+            .expect("ps");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .skip(1)
+            .count()
+    }
+
+    /// Descriptors and threads once two readings agree: a thread ends just after its command.
+    fn held() -> (usize, usize) {
+        let mut last = (open_descriptors(), threads());
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = (open_descriptors(), threads());
+            if now == last {
+                break;
+            }
+            last = now;
+        }
+        last
+    }
+
+    if std::env::consts::OS != "macos" {
+        return;
+    }
+    let f = Fixture::new().expect("a native fixture");
+    let target = f.root.path().join("never-made");
+    let failing: Vec<OsString> = vec![
+        "worktree".into(),
+        "add".into(),
+        "--detach".into(),
+        target.into(),
+        "no-such-branch".into(),
+    ];
+    let working: Vec<OsString> = vec!["config".into(), "ade.probe".into(), "1".into()];
+    let write = |args: &[OsString], tag: &str, refuse: bool| {
+        f.runner.mutate(&f.repo, args, tag.to_owned(), |_| {
+            if refuse { Err(internal()) } else { Ok(()) }
+        })
+    };
+    let report = |what: &str, begun: Instant| {
+        let took = begun.elapsed().as_secs_f64();
+        let (descriptors, threads) = held();
+        say(&format!(
+            "{what}: {descriptors} descriptors, {threads} threads, {took:.1} s"
+        ));
+        (descriptors, threads)
+    };
+
+    // What the process opens once and keeps is open before the first count.
+    assert!(!write(&working, "git:warm", false).possible);
+    let start = report("before", Instant::now());
+
+    let begun = Instant::now();
+    for _ in 0..30 {
+        assert!(!write(&working, "git:works", false).possible);
+    }
+    report("after 30 writes that succeeded", begun);
+
+    let begun = Instant::now();
+    for _ in 0..30 {
+        let read = run_git_read(&f.runner, &f.repo, &["no-such-command".into()]).unwrap();
+        assert_ne!(read.exit_code(), Some(0));
+    }
+    report("after 30 reads that failed", begun);
+
+    let mut stopped = Vec::new();
+    let begun = Instant::now();
+    for number in 0..10 {
+        let tag = format!("git:stopped:{number}");
+        // The way of a timeout: the command has no result, so the core stops its tree.
+        let done = write(&failing, &tag, true);
+        assert!(done.result.is_err() && done.possible);
+        stopped.push(tag);
+    }
+    report("after 10 writes that the core stopped", begun);
+
+    let mut failed = Vec::new();
+    for count in [10, 50, 100] {
+        let begun = Instant::now();
+        let more = count - failed.len();
+        for number in failed.len()..count {
+            let tag = format!("git:failed:{number}");
+            let done = write(&failing, &tag, false);
+            assert_eq!(done.result.unwrap().exit_code(), Some(128));
+            assert!(done.possible, "macOS proves no unit empty");
+            failed.push(tag);
+        }
+        report(
+            &format!("after {count} writes that failed, {more} more"),
+            begun,
+        );
+    }
+
+    for (what, tags) in [("stopped", &stopped), ("failed", &failed)] {
+        let waiting = tags
+            .iter()
+            .filter(|tag| f.runner.live_tree_ended(tag).unwrap() == Some(false))
+            .count();
+        say(&format!(
+            "{waiting} of {} {what} writes are kept and not proven ended",
+            tags.len()
+        ));
+    }
+    let begun = Instant::now();
+    for tag in stopped.iter().chain(&failed) {
+        f.runner.release_tree(tag).unwrap();
+    }
+    let end = report("after the release of every kept tree", begun);
+    say(&format!("before {start:?}, at the end {end:?}"));
+}
