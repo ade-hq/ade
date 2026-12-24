@@ -209,10 +209,7 @@ export function WaitingCard(props: {
     });
   /** A newer question never pushes out of the preview what is being answered. */
   const previewed = (limit: number) =>
-    questionRows().filter(
-      ({ id }, index) =>
-        index < limit,
-    );
+    questionRows().filter((_row, index) => index < limit);
   const unread = () =>
     waiting?.unread().rows.filter((row) => row.projectId === props.projectId) ??
     [];
