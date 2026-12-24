@@ -68,6 +68,8 @@ const labels = {
     row: "Rule",
     modelError: "Choose a model",
     returnToForm: "Close the JSON view to return to the form.",
+    ownList: "Your list. adehq will not add new models to it.",
+    releaseList: "Use adehq's list",
   },
   ru: {
     heading: "Выбор моделей",
@@ -102,6 +104,8 @@ const labels = {
     row: "Правило",
     modelError: "Выберите модель",
     returnToForm: "Закройте JSON, чтобы вернуться к форме.",
+    ownList: "Ваш список. Новые модели adehq сюда сам не добавит.",
+    releaseList: "Вернуть список adehq",
   },
 } as const;
 
@@ -117,6 +121,7 @@ type Setup = FixtureBuild & {
   collide?: boolean;
   inspectInvalidDraft?: boolean;
   trackPolicyRequests?: boolean;
+  releaseKinds?: Pick_policy_policy["kinds"];
   catalogMode?:
     "legacy" | "bundled" | "unavailable" | "switch" | "fixed" | "passive";
 };
@@ -434,7 +439,11 @@ function bridge(setup: Setup) {
               reason: "unknown_version",
               revision,
             })
-          : reply({ policy, revision });
+          : reply({
+              policy,
+              revision,
+              ...(setup.releaseKinds && { release_kinds: setup.releaseKinds }),
+            });
       case "pick.policy.replace": {
         if (setup.trackPolicyRequests)
           document.documentElement.dataset.pickPolicyWrites = String(
@@ -596,6 +605,7 @@ async function open(
     | "inspectInvalidDraft"
     | "catalogMode"
     | "trackPolicyRequests"
+    | "releaseKinds"
   >,
 ) {
   await addCoreBridge<Setup>(page, bridge, {
@@ -1754,6 +1764,81 @@ test("saves one policy with edits from both the form and JSON", async ({
     .click();
   await openAdvanced(editor, text);
   await expect(json).toHaveValue(JSON.stringify(edited, null, 2));
+});
+
+for (const width of [390, 1440]) {
+  test(`a changed list says so and can be given back at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const text = labels.ru;
+    const editor = await open(page, "ru", "valid", {
+      policy: defaultPolicy,
+      collide: false,
+      trackPolicyRequests: true,
+      releaseKinds: defaultPolicy.kinds,
+    });
+    const html = page.locator("html");
+    const own = editor.getByText(text.ownList, { exact: true });
+    const giveBack = editor.getByRole("button", { name: text.releaseList });
+    const save = editor.getByRole("button", { name: text.save });
+    const standing = editor.locator('[data-pick-kind="standing"]');
+    const efforts = standing.getByRole("combobox", { name: text.effort });
+    await expect(efforts).toHaveCount(defaultPolicy.kinds.standing!.length);
+    const before = await efforts.allTextContents();
+    await expect(own).toHaveCount(0);
+
+    await standing
+      .getByRole("group", { name: `${text.row} 1`, exact: true })
+      .getByRole("button", { name: text.moveDown, exact: true })
+      .click();
+    // One line, under the list that was changed.
+    await expect(own).toHaveCount(1);
+    await expect(standing.getByText(text.ownList)).toBeVisible();
+    await capture(page, info, `ru-${width}-own-list`, giveBack);
+    await save.click();
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    await expect(own).toHaveCount(1);
+    await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
+
+    // The button changes the draft, and only the save counts.
+    await giveBack.click();
+    await expect(own).toHaveCount(0);
+    expect(await efforts.allTextContents()).toEqual(before);
+    await expect(save).toBeEnabled();
+    await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
+    await save.click();
+    await expect(html).toHaveAttribute("data-pick-policy-writes", "2");
+    await expect(
+      editor.getByText(text.repaired, { exact: true }),
+    ).toBeVisible();
+    const advanced = await openAdvanced(editor, text);
+    await expect(
+      advanced.getByRole("textbox", { name: text.document }),
+    ).toHaveValue(JSON.stringify(defaultPolicy, null, 2));
+  });
+}
+
+test("a core that sends no lists of its own gets no line under a list", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const editor = await open(page, "en", "valid", {
+    policy: defaultPolicy,
+    collide: false,
+  });
+  await editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("button", { name: text.moveDown, exact: true })
+    .first()
+    .click();
+  await expect(editor.getByRole("button", { name: text.save })).toBeEnabled();
+  await expect(editor.getByText(text.ownList, { exact: true })).toHaveCount(0);
+  await expect(
+    editor.getByRole("button", { name: text.releaseList }),
+  ).toHaveCount(0);
 });
 
 test("form save preserves entries that only JSON can represent", async ({

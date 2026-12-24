@@ -60,7 +60,11 @@
       "required": ["policy","revision"],
       "properties": {
         "policy": {"$ref":"pick-policy.schema.json#/$defs/policy"},
-        "revision": {"$ref":"#/$defs/revision"}
+        "revision": {"$ref":"#/$defs/revision"},
+        "release_kinds": {
+          "description": "The running release's own tables. A table of the policy that differs is the owner's. Absent from an older core.",
+          "$ref": "pick-policy.schema.json#/$defs/tables"
+        }
       },
       "additionalProperties": false
     },

@@ -503,20 +503,28 @@ pub(super) fn check_raw_policy(frame: &str) -> std::result::Result<(), (String, 
 fn policy_get(paths: &dyn ade_platform::Paths, store: &Store) -> Result<JsonObject> {
     let state = pick::for_edit(&paths.dirs().config, store).map_err(|_| policy_io())?;
     match state {
-        Ok(policy) => Ok(object(
-            json!({"policy":&*policy,"revision":policy.revision()}),
-        )),
+        Ok(policy) => Ok(object(json!({
+            "policy": &*policy,
+            "revision": policy.revision(),
+            "release_kinds": ActivePolicy::release().kinds,
+        }))),
         Err((diagnostic, revision)) => Err(policy_error(diagnostic, Some(&revision))),
     }
 }
 
-fn revision(paths: &dyn ade_platform::Paths, store: &Store) -> Result<Revision> {
-    pick::for_edit(&paths.dirs().config, store)
-        .map_err(|_| policy_io())
-        .map(|state| match state {
-            Ok(policy) => policy.revision().clone(),
-            Err((_, revision)) => revision,
-        })
+/// The rules in force, none for a damaged file, and the revision to replace.
+fn in_force(
+    paths: &dyn ade_platform::Paths,
+    store: &Store,
+) -> Result<(Option<ActivePolicy>, Revision)> {
+    let state = pick::for_edit(&paths.dirs().config, store).map_err(|_| policy_io())?;
+    Ok(match state {
+        Ok(policy) => {
+            let revision = policy.revision().clone();
+            (Some(policy), revision)
+        }
+        Err((_, revision)) => (None, revision),
+    })
 }
 
 fn policy_error(diagnostic: pick::PolicyError, revision: Option<&Revision>) -> Error<ErrorCode> {
@@ -553,7 +561,9 @@ fn stale(current: &Revision) -> Error<ErrorCode> {
 #[derive(Serialize, Deserialize)]
 struct Replacement {
     expected: Revision,
-    policy: pick::Policy,
+    /// The document of the file. An operation that an earlier release admitted has the whole
+    /// policy here.
+    policy: serde_json::Value,
     revision: Revision,
 }
 
@@ -563,22 +573,19 @@ fn replace(
     receipt: &Receipt,
     args: &crate::wire::pick::ReplaceArgs,
 ) -> Result<JsonObject> {
-    let current = revision(paths, store)?;
-    if current != args.expected_revision {
-        return Err(stale(&current));
+    let (current, expected) = in_force(paths, store)?;
+    if expected != args.expected_revision {
+        return Err(stale(&expected));
     }
-    let bytes = serde_json::to_vec(&args.policy).map_err(|_| internal())?;
-    let policy = ActivePolicy::parse(&bytes)
+    let policy = ActivePolicy::replacement(&args.policy, current.as_ref())
         .and_then(|policy| {
             policy.resolve(store)?;
             Ok(policy)
         })
         .map_err(|problem| policy_error(problem, None))?;
-    let canonical = serde_json::to_vec(&*policy).map_err(|_| internal())?;
-    ActivePolicy::parse(&canonical).map_err(|problem| policy_error(problem, None))?;
     let replacement = Replacement {
-        expected: current,
-        policy: (*policy).clone(),
+        expected,
+        policy: policy.document(),
         revision: policy.revision().clone(),
     };
     let plan = progress(Some(object(&replacement)));
@@ -611,13 +618,17 @@ fn apply_replacement(
     store: &Store,
     replacement: &Replacement,
 ) -> Result<JsonObject> {
-    let current = revision(paths, store)?;
-    let dir = &paths.dirs().config;
-    if current != replacement.revision || !dir.join(pick::POLICY_FILE).is_file() {
-        if current != replacement.expected {
-            return Err(stale(&current));
+    let bytes = serde_json::to_vec(&replacement.policy).map_err(|_| internal())?;
+    let policy = ActivePolicy::parse(&bytes).map_err(|problem| policy_error(problem, None))?;
+    let (current, revision) = in_force(paths, store)?;
+    // Two files can give the same rules and differ in what is the owner's.
+    let written = current.is_some_and(|current| current.document() == policy.document())
+        && paths.dirs().config.join(pick::POLICY_FILE).is_file();
+    if !written {
+        if revision != replacement.expected {
+            return Err(stale(&revision));
         }
-        pick::stage(paths, &replacement.policy)
+        pick::stage(paths, &policy)
             .and_then(|staged| staged.publish(paths, store, &replacement.expected))
             .map_err(|problem| match problem {
                 pick::PublishError::Io => policy_io(),
@@ -826,6 +837,80 @@ mod tests {
         assert_eq!(stale.code, ErrorCode::Conflict);
         assert_eq!(stale.details["revision"], result["revision"]);
         assert_eq!(policy_get(paths, &store).unwrap()["policy"], args.policy);
+    }
+
+    const PROJECT: &str = "0198c000-0000-7000-8000-0000000000a1";
+
+    fn replacement_receipt(args: &JsonObject) -> Receipt {
+        crate::ipc::receipts::request(
+            &crate::ipc::owner_principal(AuthScheme::Peer),
+            Uuid::now_v7().to_string(),
+            "pick.policy.replace",
+            &Uuid::now_v7().to_string(),
+            args,
+        )
+        .unwrap()
+    }
+
+    fn policy_file(paths: &dyn ade_platform::Paths) -> serde_json::Value {
+        let bytes = fs::read(paths.dirs().config.join(pick::POLICY_FILE)).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// The page gets the whole rules and sends them back with its edit.
+    #[test]
+    fn a_saved_pause_is_all_the_policy_file_holds() {
+        let fixture = crate::usage::fixture::Fixture::new();
+        fixture.project(PROJECT, 0, false);
+        let paths = fixture.service.platform.paths.as_ref();
+        let handle = fixture.service.store_handle().unwrap();
+        let mut store = handle.lock().unwrap();
+        let shown = policy_get(paths, &store).unwrap();
+        assert_eq!(shown["release_kinds"], shown["policy"]["kinds"]);
+        let mut args = ReplaceArgs {
+            policy: shown["policy"].clone(),
+            expected_revision: serde_json::from_value(shown["revision"].clone()).unwrap(),
+        };
+        args.policy["projects"][PROJECT] = json!({"paused": true});
+        let receipt = replacement_receipt(&object(&args));
+        replace(paths, &mut store, &receipt, &args).unwrap();
+        assert_eq!(
+            policy_file(paths),
+            json!({"version": 2, "projects": {PROJECT: {"paused": true}}})
+        );
+        let shown = policy_get(paths, &store).unwrap();
+        assert_eq!(shown["policy"]["projects"][PROJECT]["paused"], true);
+        assert_eq!(shown["policy"]["kinds"], shown["release_kinds"]);
+    }
+
+    /// The core ended between the two steps of a save, and an update came before the next start.
+    #[test]
+    fn a_save_that_an_earlier_release_began_is_finished() {
+        let fixture = crate::usage::fixture::Fixture::new();
+        fixture.project(PROJECT, 0, false);
+        let paths = fixture.service.platform.paths.as_ref();
+        let handle = fixture.service.store_handle().unwrap();
+        let mut store = handle.lock().unwrap();
+        let shown = policy_get(paths, &store).unwrap();
+        let mut whole = shown["policy"].clone();
+        whole["projects"][PROJECT] = json!({"paused": true});
+        whole["kinds"] =
+            serde_json::from_str(include_str!("../../pick/version-1-tables.json")).unwrap();
+        let next = ActivePolicy::parse(whole.to_string().as_bytes()).unwrap();
+        let plan = object(json!({
+            "expected": shown["revision"], "policy": whole, "revision": next.revision(),
+        }));
+        let receipt = replacement_receipt(&plan);
+        let admitted = receipt.admit(&mut store, &progress(Some(plan)), &[]);
+        assert!(admitted.unwrap().is_none());
+        let mut operations = store.operations_for_recovery().unwrap().into_iter();
+        let unfinished = operations.find(|operation| operation.finished.is_none());
+        recover_policy(&fixture.service, &mut store, unfinished.unwrap()).unwrap();
+        let reply = receipt.check(&*store).unwrap().unwrap();
+        assert_eq!(reply["revision"], json!(next.revision()));
+        let written = policy_file(paths);
+        assert_eq!(written["projects"][PROJECT]["paused"], true);
+        assert!(written.get("kinds").is_none(), "{written}");
     }
 
     #[test]
