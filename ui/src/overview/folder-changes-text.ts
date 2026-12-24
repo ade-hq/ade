@@ -46,6 +46,27 @@ const en = {
       "The folder was not fully created or removed. See the “Worktree” tab.",
     older: "adehq on the computer cannot show unsaved changes yet. Update it.",
   },
+  commits: {
+    title: "New commits",
+    notIn: (target: string) =>
+      `These changes are in Git but not in ${target} yet.`,
+    afterHandIn:
+      "The agent made these changes after the hand-in, and the task does not have them yet.",
+    withHandedIn:
+      "Changes already handed in are shown too: another branch was merged in after the hand-in.",
+    lastCommit:
+      "There is nothing to compare with, so only the last commit is shown.",
+    allHandedIn: "All commits are handed in. See “Task changes”.",
+    none: "No new commits.",
+    noFiles: "Together these commits change nothing.",
+    noneYet: "No commits yet.",
+    detached:
+      "There is no branch right now. During a rebase only the commits already moved are shown.",
+    count: (commits: number) => `Commits: ${number(commits)}`,
+    comparedWith: (id: string) => `compared with ${id}`,
+    loading: "Reading commits…",
+    slow: "The commits could not be read in 10 seconds. Try again.",
+  },
 };
 
 const ru: typeof en = {
@@ -91,6 +112,24 @@ const ru: typeof en = {
       "Папка создана или удалена не до конца. Подробности на вкладке «Worktree».",
     older:
       "adehq на компьютере ещё не умеет показывать несохранённые правки. Обновите его.",
+  },
+  commits: {
+    title: "Новые коммиты",
+    notIn: (target) => `Эти правки уже в Git, но в ${target} их ещё нет.`,
+    afterHandIn: "Эти правки агент сделал после сдачи, в задаче их ещё нет.",
+    withHandedIn:
+      "Здесь видны и уже сданные правки: после сдачи в ветку вливали другую.",
+    lastCommit: "Сравнить не с чем, поэтому показан только последний коммит.",
+    allHandedIn: "Все коммиты сданы. Они в «Изменениях по задаче».",
+    none: "Новых коммитов нет.",
+    noFiles: "Вместе эти коммиты ничего не меняют.",
+    noneYet: "Коммитов ещё нет.",
+    detached:
+      "Ветки сейчас нет. Если идёт rebase, видны только уже перенесённые коммиты.",
+    count: (commits) => `Коммитов: ${number(commits)}`,
+    comparedWith: (id) => `сравнение с ${id}`,
+    loading: "Читаем коммиты…",
+    slow: "За 10 секунд прочитать коммиты не удалось. Попробуйте ещё раз.",
   },
 };
 

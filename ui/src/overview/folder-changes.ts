@@ -5,7 +5,6 @@ import { CoreError, type CoreClient } from "../ipc/client";
 import type {
   Common_Terminal,
   Common_WorktreeChange,
-  Common_worktree_changes_args,
   Common_worktree_changes_result,
 } from "../ipc/wire.generated";
 import { issueOf, type Issue } from "./task-changes";
@@ -32,6 +31,11 @@ export function folderAccess(
   if (!client.welcome.features.includes("worktree_changes")) return "older";
   if (!allows(client, project, "worktree.changes")) return "denied";
 }
+
+/** Whether the commits that are not handed in can be asked for as well. */
+export const readsCommits = (client: CoreClient | undefined, project: string) =>
+  !!client?.welcome.features.includes("worktree_commits") &&
+  allows(client, project, "worktree.commits");
 
 const movedDuringRead = (error: unknown) =>
   error instanceof CoreError &&
@@ -71,13 +75,11 @@ export function folderIssue(error: unknown): FolderIssue {
  * One look at the folder. The agent may commit while the core reads; then the
  * core says so and the read is repeated once, without the person.
  */
-export async function readFolder(
-  request: (
-    args: Common_worktree_changes_args,
-  ) => Promise<Common_worktree_changes_result>,
+export async function readFolder<Look>(
+  request: (args: { worktree_id: string }) => Promise<Look>,
   worktree: string,
   current: () => boolean,
-): Promise<Common_worktree_changes_result> {
+): Promise<Look> {
   const args = { worktree_id: worktree };
   try {
     return await request(args);
