@@ -2206,6 +2206,108 @@ for (const width of [390, 1440]) {
   });
 }
 
+/** Probe, not for merging: the numbers behind the mark in one long line. */
+test("measures the mark in one long line", async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const measure = (field: HTMLTextAreaElement, when: string) => {
+      const style = getComputedStyle(field);
+      const width = (text: string) => {
+        const span = document.createElement("span");
+        span.style.font = style.font;
+        span.style.whiteSpace = "pre";
+        span.style.position = "absolute";
+        span.textContent = text;
+        document.body.append(span);
+        const found = span.getBoundingClientRect().width;
+        span.remove();
+        return found;
+      };
+      const [left = 0] = style.backgroundPosition
+        .split(" ")
+        .map(Number.parseFloat);
+      const padding = Number.parseFloat(style.paddingLeft);
+      const column = Number(style.getPropertyValue("--place-column"));
+      const real = padding + width(field.value.slice(0, column));
+      const { scrollLeft, scrollWidth, clientWidth } = field;
+      const seen = (at: number) =>
+        at >= scrollLeft && at < scrollLeft + clientWidth;
+      return {
+        when,
+        at: Math.round(performance.now()),
+        font: style.font,
+        loaded: document.fonts.check('16px "JetBrains Mono"'),
+        fonts: document.fonts.status,
+        length: field.value.length,
+        column,
+        ch: (left - padding) / column,
+        zero: width("0".repeat(1000)) / 1000,
+        character: (real - padding) / column,
+        left,
+        real,
+        scrollLeft,
+        scrollWidth,
+        clientWidth,
+        markSeen: seen(left),
+        characterSeen: seen(real),
+      };
+    };
+    const notes: unknown[] = [];
+    Object.assign(window, { markNotes: notes, measureMark: measure });
+    const scrollTo = Reflect.get(Element.prototype, "scrollTo") as (
+      this: Element,
+      left: number,
+      top: number,
+    ) => void;
+    HTMLTextAreaElement.prototype.scrollTo = function (
+      this: HTMLTextAreaElement,
+      ...args: unknown[]
+    ) {
+      notes.push(measure(this, "before the scroll"));
+      scrollTo.call(this, args[0] as number, args[1] as number);
+      notes.push({ asked: args[0], ...measure(this, "after the scroll") });
+    };
+  });
+  const rules = Object.fromEntries(
+    Array.from({ length: 40 }, (_, index) => [
+      `01a254bc-f780-7001-8001-5eed000001${String(index).padStart(2, "0")}`,
+      { reserve_pct: 5 },
+    ]),
+  );
+  const line = JSON.stringify({ version: 2, account_rules: rules });
+  const editor = await open(page, "en", "invalid", {
+    policy: defaultPolicy,
+    damaged: {
+      path: policyPath,
+      pointer: "",
+      reason: "malformed_json",
+      text: `${line.slice(0, -1)},}`,
+    },
+  });
+  const field = editor.getByRole("textbox", { name: labels.en.document });
+  await expect(field).toHaveAttribute("data-place", "");
+  const notes = await field.evaluate(async (element: HTMLTextAreaElement) => {
+    const measure = Reflect.get(window, "measureMark") as (
+      field: HTMLTextAreaElement,
+      when: string,
+    ) => { left: number; real: number; clientWidth: number };
+    const found = Reflect.get(window, "markNotes") as unknown[];
+    found.push(measure(element, "as the case saw it"));
+    await document.fonts.load('16px "JetBrains Mono"');
+    await document.fonts.ready;
+    await new Promise((done) => requestAnimationFrame(done));
+    const settled = measure(element, "with the font, not scrolled again");
+    found.push(settled);
+    element.scrollLeft = settled.left - settled.clientWidth / 2;
+    found.push(measure(element, "scrolled again by ch"));
+    element.scrollLeft = settled.real - settled.clientWidth / 2;
+    found.push(measure(element, "scrolled again by the characters"));
+    return found;
+  });
+  for (const note of notes)
+    process.stdout.write(`MARK ${info.project.name} ${JSON.stringify(note)}\n`);
+  await capture(page, info, "en-long-line", field);
+});
+
 test("a file in one long line is scrolled to its error", async ({ page }) => {
   const rules = Object.fromEntries(
     Array.from({ length: 40 }, (_, index) => [
