@@ -7225,6 +7225,10 @@ export const ru: typeof en = {
       correctionsPath: "Файл поправок",
       rereadHint: "Подействует после перезапуска роли.",
       rereadSaved: "Настройки перечитывания сохранены.",
+      rereadMissed: (time: string) =>
+        `${capitalized(at(time))} после сжатия контекста агент не получил свои файлы. Проверьте, что они на месте, и попросите агента их прочитать.`,
+      rereadPartial: (time: string, settings: string) =>
+        `${capitalized(at(time))} после сжатия контекста агент получил файлы не целиком: какого-то нет на месте или все не поместились. Проверьте их в меню роли, «${settings}».`,
     },
     projectCompaction: {
       intro:

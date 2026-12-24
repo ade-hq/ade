@@ -23,6 +23,7 @@ use crate::{
     },
 };
 
+mod compaction;
 mod raised;
 mod warnings;
 

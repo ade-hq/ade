@@ -228,7 +228,7 @@ wire_struct!(CompactionEvidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     observed_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reread: Option<CompactionStatus>,
+    reread: Option<CompactionReread>,
 });
 
 impl ControlRole {
@@ -416,6 +416,22 @@ wire_enum!(CompactionStatus {
     Partial,
     Unavailable
 });
+// How a role's last compaction went: what the hook's answer said, or `missed` when none was given.
+wire_enum!(CompactionReread {
+    Prepared,
+    Partial,
+    Unavailable,
+    Missed
+});
+impl From<CompactionStatus> for CompactionReread {
+    fn from(status: CompactionStatus) -> Self {
+        match status {
+            CompactionStatus::Prepared => Self::Prepared,
+            CompactionStatus::Partial => Self::Partial,
+            CompactionStatus::Unavailable => Self::Unavailable,
+        }
+    }
+}
 wire_enum!(CompactionTrigger { Auto, Manual });
 wire_enum!(CompactionSource { Compact });
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

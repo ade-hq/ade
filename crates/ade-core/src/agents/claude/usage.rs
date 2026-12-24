@@ -23,6 +23,12 @@ pub struct UsageRecord {
     pub tokens: AdapterTokens,
 }
 
+/// What the core takes from one line of a transcript.
+enum Row {
+    Usage(UsageRecord),
+    Compaction,
+}
+
 pub struct Transcript {
     pub path: PathBuf,
     pub session_id: String,
@@ -30,6 +36,8 @@ pub struct Transcript {
 
 pub struct Batch {
     pub records: Vec<UsageRecord>,
+    /// How many times Claude Code recorded a compaction here (control.md 7.4).
+    pub compactions: u32,
     pub read_bytes: u64,
     pub unreadable: bool,
     pub more: bool,
@@ -343,14 +351,17 @@ impl Transcript {
         model: Option<&str>,
         at: i64,
     ) -> io::Result<Batch> {
-        self.batch_with(start, end, |line| match client {
-            AccountClient::ClaudeCode => decode(line, model, at),
-            AccountClient::Codex => {
-                crate::agents::codex::usage::decode(line, &self.session_id, model, at)
-            }
-            AccountClient::QwenCode => crate::agents::qwen::decode(line, model, at),
-            AccountClient::Antigravity => crate::agents::antigravity::decode(line, model, at),
-            AccountClient::OpenCode2 => Ok(None),
+        self.batch_with(start, end, |line| {
+            let record = match client {
+                AccountClient::ClaudeCode => return decode(line, model, at),
+                AccountClient::Codex => {
+                    crate::agents::codex::usage::decode(line, &self.session_id, model, at)
+                }
+                AccountClient::QwenCode => crate::agents::qwen::decode(line, model, at),
+                AccountClient::Antigravity => crate::agents::antigravity::decode(line, model, at),
+                AccountClient::OpenCode2 => Ok(None),
+            }?;
+            Ok(record.map(Row::Usage))
         })
     }
 
@@ -358,7 +369,7 @@ impl Transcript {
         &self,
         start: u64,
         end: Option<u64>,
-        decode: impl Fn(&[u8]) -> Result<Option<UsageRecord>, ()>,
+        decode: impl Fn(&[u8]) -> Result<Option<Row>, ()>,
     ) -> io::Result<Batch> {
         let mut file = File::open(&self.path)?;
         let end = end.unwrap_or(file.metadata()?.len());
@@ -369,6 +380,7 @@ impl Transcript {
         let mut reader = BufReader::new(file.take(end - start));
         let mut batch = Batch {
             records: Vec::new(),
+            compactions: 0,
             read_bytes: start,
             unreadable: false,
             more: false,
@@ -387,7 +399,9 @@ impl Transcript {
                 return Ok(batch);
             }
             match decode(&line) {
-                Ok(record) => batch.records.extend(record),
+                Ok(Some(Row::Usage(record))) => batch.records.push(record),
+                Ok(Some(Row::Compaction)) => batch.compactions += 1,
+                Ok(None) => {}
                 Err(()) => {
                     batch.unreadable = true;
                     return Ok(batch);
@@ -400,13 +414,16 @@ impl Transcript {
     }
 }
 
-fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<UsageRecord>, ()> {
+fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Row>, ()> {
     if line.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
     let row: Value = serde_json::from_slice(line).map_err(|_| ())?;
     if !row.is_object() {
         return Err(());
+    }
+    if row["type"] == "system" && row["subtype"] == "compact_boundary" {
+        return Ok(Some(Row::Compaction));
     }
     if row["type"] != "assistant" {
         return Ok(None);
@@ -437,7 +454,7 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Usa
         .as_str()
         .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
         .map_or(at, |date| date.timestamp_millis());
-    Ok(Some(UsageRecord {
+    Ok(Some(Row::Usage(UsageRecord {
         id: message["id"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -447,5 +464,5 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Usa
         hour: millis.div_euclid(3_600_000) * 3_600_000,
         at: millis,
         tokens,
-    }))
+    })))
 }
