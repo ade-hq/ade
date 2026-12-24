@@ -1,3 +1,4 @@
+// Probe only: this file runs in the quick of the probe branch.
 // ADE-82: a screen shows what is already known at once and refreshes it in
 // the background. The Worktree tab shows the list the core published while Git
 // is still being read; «Агенты» lists the core's live roles; a sign-in that

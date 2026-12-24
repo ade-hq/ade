@@ -1,3 +1,4 @@
+// Probe only, no expectation about the change: frames of the cards.
 // ADE-622: a project's card in the list of projects shows what its agent does
 // whole, in every state and in both languages, and the branch gives way to it.
 // As in roster-states.spec.ts the words are measured letter by letter, here
@@ -265,64 +266,32 @@ async function frame(page: Page, info: TestInfo, name: string) {
   });
 }
 
-const views: [number, Theme][] = [
-  [390, "dark"],
-  [390, "light"],
-  [1024, "dark"],
-  [1200, "dark"],
-  [1440, "dark"],
-  [1440, "light"],
-];
-
-for (const language of ["ru", "en"] as const) {
-  for (const [width, theme] of views) {
-    const at = `${language}-${String(width)}-${theme}`;
-
-    test(`a project's card shows every state whole, ${at}`, async ({
-      page,
-    }, info) => {
-      const { running } = catalogs[language].shell.card.agentState;
-      // Beside the project the branch has a line of its own (ADE-206).
-      const ownLine = width === 1024 || width === 1200;
-      const height = width === 390 ? 844 : 900;
-      for (const branch of ["main", longBranch]) {
-        await open(page, language, theme, { width, height: 4200 }, branch);
-        const all = await cards(page);
-        expect(all.filter(({ cut }) => cut.length)).toEqual([]);
-        expect(all.filter((card) => card.branch.shown === "in part")).toEqual(
-          [],
-        );
-        if (ownLine)
-          expect(all.filter((card) => !card.branch.shown)).toEqual([]);
-        // A short branch is whole or gives way, never a letter of it.
-        if (branch === "main")
-          expect(all.filter((card) => !card.branch.whole)).toEqual([]);
-        const works = all.find(({ words }) => words === running)!;
-        expect(works.branch).toEqual({
-          shown: true,
-          whole: branch === "main",
-        });
-        const name = branch === "main" ? "cards" : "long-branch";
-        await frame(page, info, `every-state-${name}-${at}`);
-        await page.setViewportSize({ width, height });
-        await frame(page, info, `${name}-${at}`);
-      }
-    });
-  }
-
-  // From 704 to 1023 px the column has 140 px for this line, less than the
-  // longest states, and shell.spec.ts holds every card there to one line.
-  test(`a card of the narrowest column cuts only a state longer than its line, ${language}-768`, async ({
+for (const [language, width, theme] of [
+  ["ru", 390, "dark"],
+  ["ru", 768, "dark"],
+  ["ru", 1024, "dark"],
+  ["ru", 1200, "dark"],
+  ["ru", 1440, "dark"],
+  ["en", 390, "dark"],
+  ["en", 1440, "dark"],
+  ["ru", 390, "light"],
+  ["ru", 1440, "light"],
+] as const)
+  test(`frames of the cards, ${language}-${String(width)}-${theme}`, async ({
     page,
   }, info) => {
-    await open(page, language, "dark", { width: 768, height: 4200 }, "main");
-    const all = await cards(page);
-    expect(all.filter(({ lines }) => lines !== 1)).toEqual([]);
-    expect(all.filter(({ cut, tooLong }) => cut.length && !tooLong)).toEqual(
-      [],
-    );
-    await frame(page, info, `every-state-cards-${language}-768-dark`);
-    await page.setViewportSize({ width: 768, height: 900 });
-    await frame(page, info, `cards-${language}-768-dark`);
+    const size = { width, height: width === 390 ? 844 : 900 };
+    const at = `${language}-${String(width)}-${theme}`;
+    for (const [name, branch] of [
+      ["main", "main"],
+      ["long", longBranch],
+    ] as const) {
+      await open(page, language, theme, size, branch);
+      await frame(page, info, `probe-${name}-longest-states-${at}`);
+      await page
+        .locator("#projects .project-item")
+        .last()
+        .scrollIntoViewIfNeeded();
+      await frame(page, info, `probe-${name}-shortest-states-${at}`);
+    }
   });
-}

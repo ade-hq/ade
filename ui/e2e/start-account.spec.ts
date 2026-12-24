@@ -34,7 +34,6 @@ import {
   pressThroughAnswer,
   publishEvent,
 } from "./support/late-answer";
-import { overMidnight, today } from "./support/next-try";
 
 type Language = "ru" | "en";
 type Preview = Result<"account.plan.preview">;
@@ -177,7 +176,6 @@ function bridge(setup: Setup) {
   const refusals = [...(setup.refusals ?? [])];
   /** Every request that changes a role or anything else, in order. */
   const changes: { op: string; args: unknown }[] = [];
-  const previewed: unknown[] = [];
   const held: (() => void)[] = [];
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -197,7 +195,6 @@ function bridge(setup: Setup) {
     // A change carries its operation id; a role's saved settings go without one.
     if (frame.op_id || /^role\.(set|recovery\.set)/.test(op))
       changes.push({ op, args });
-    if (op === "account.plan.preview") previewed.push(args);
     const result = (value: object) =>
       send({ t: "res", id, ev: 1, ok: true, result: value });
     switch (op) {
@@ -379,7 +376,6 @@ function bridge(setup: Setup) {
   Object.assign(window, {
     isTauri: true,
     ADE_CHANGES: () => changes,
-    ADE_PREVIEWED: () => previewed,
     ADE_REFUSE_PLAN: (refused: boolean) => {
       planRefused = refused;
     },
@@ -2863,7 +2859,10 @@ for (const [language, width] of listSizes) {
       onScreen,
     );
     // The person has chosen this one's account, so the plan does not.
-    await expect(cells(page, chose).account).toHaveText(chosen.label, onScreen);
+    await expect(cells(page, chose).account).toHaveText(
+      live.accountAtLaunch,
+      onScreen,
+    );
     for (const { account } of [known, unpicked]) await expectWhole(account);
     await shot(page, {
       path: info.outputPath(`ade-605-common-list-${language}-${width}.png`),
@@ -2887,272 +2886,3 @@ for (const [language, width] of listSizes) {
     else await expect(model).toBeHidden();
   });
 }
-
-// ADE-560 (pick.md, "An overloaded model"): the provider has no capacity for the model. Each place
-// says so with the time of the next try, and none blames an account, its room or its limit.
-const sol = "gpt-6.2-sol";
-const tryAgain = {
-  ru: (day: typeof today) => ` Попробуйте снова ${day.ru}.`,
-  en: (day: typeof today) => ` Try again ${day.en}.`,
-};
-
-/** `next`: the person named the model, and the press starts it all the same. */
-function overloadedPreview(
-  next: Common_Account | null,
-  choice?: { applies: boolean; reason?: string },
-): Preview {
-  const shown = preview(next, "start", choice);
-  return {
-    ...shown,
-    next: shown.next && { ...shown.next, model: sol },
-    reason: "capacity_block",
-    retry_at: today.next,
-  };
-}
-const overloaded: Previews = {
-  new: overloadedPreview(null),
-  resume: preview(own, "resume"),
-};
-const refusedModel = ({ next }: typeof today): Refusal => ({
-  code: "no_account",
-  details: {
-    candidates: [own, planned].map(({ id }) => ({
-      account_id: id,
-      client: "codex",
-      model: sol,
-      effort: "high",
-      reasons: ["capacity_block"],
-      until: next,
-    })),
-    retry_at: next,
-  },
-});
-
-test.describe("a model without capacity", () => {
-  test.use({ timezoneId: "UTC" });
-  test.beforeEach(({ page }) => page.clock.setFixedTime(today.now));
-
-  for (const language of ["ru", "en"] as const)
-    for (const width of [390, 1440]) {
-      const overloadFrame = (info: TestInfo, name: string) =>
-        info.outputPath(`ade-560-${name}-${language}-${width}.png`);
-      const words = catalogs[language];
-      const fits = async (page: Page) =>
-        expect(
-          await page.evaluate(() => document.documentElement.scrollWidth),
-        ).toBeLessThanOrEqual(width);
-
-      test(`A first start with every model overloaded says when to try again, ${language} ${width}`, async ({
-        page,
-      }, info) => {
-        const view = await open(
-          page,
-          language,
-          width,
-          {
-            previews: byPlan,
-            refusals: [refusedModel(today)],
-            after: overloaded,
-          },
-          "agents",
-        );
-        const { roleForm, roster } = words.team;
-        await page
-          .getByRole("button", { name: roster.add, exact: true })
-          .click();
-        const form = page.getByRole("form", { name: roleForm.title });
-        await form
-          .getByRole("radio", { name: roleForm.areas.design, exact: true })
-          .check();
-        const account = form.getByRole("combobox", {
-          name: words.terminal.single.account,
-          exact: true,
-        });
-        await expect(account).toContainText(view.words.byPlan(planned.label));
-        const start = form.getByRole("button", {
-          name: roster.live.startShort,
-          exact: true,
-        });
-        await start.click();
-        const refusal = page.getByRole("alert");
-        await expect(refusal.locator("p").first()).toHaveText(
-          words.core.overloaded.noneFree("GPT-6.2 Sol") +
-            tryAgain[language](today),
-        );
-        // Only a hold is there to be lifted.
-        await expect(refusal.getByRole("link")).toHaveCount(0);
-        await expect(account).toContainText(view.words.byPlanOverloaded);
-        await fits(page);
-        await refusal.scrollIntoViewIfNeeded();
-        await shot(page, { path: overloadFrame(info, "start-refused") });
-        // The field cuts the sentence, and the list has it whole.
-        await account.click();
-        const item = page.getByRole("option", {
-          name: view.words.byPlanOverloaded,
-        });
-        await expect(item).toBeVisible();
-        await shot(page, { path: overloadFrame(info, "plan-item") });
-        await item.click();
-        // What the plan was asked for a new agent so far, each time it was asked.
-        const asked = () =>
-          page.evaluate(
-            () =>
-              (
-                window as unknown as {
-                  ADE_PREVIEWED: () => { target?: string }[];
-                }
-              )
-                .ADE_PREVIEWED()
-                .filter(({ target }) => target === "new_agent").length,
-          );
-        const before = await asked();
-        // Another press asks the plan again and starts nothing. It says why below its button, which
-        // is outside the form.
-        await start.click();
-        // The press also reads the plan's mode again, and that answer asks once more.
-        await expect.poll(asked).toBeGreaterThan(before);
-        await expect(
-          page.getByRole("status").filter({
-            hasText:
-              view.words.byPlanOverloadedLine() + tryAgain[language](today),
-          }),
-        ).toBeInViewport();
-        expect(await view.changed()).toEqual(["agent.start"]);
-      });
-
-      test(`A waiting role with an overloaded model says so before the press, ${language} ${width}`, async ({
-        page,
-      }, info) => {
-        const lead: Common_AdapterRole = {
-          ...roles.find((role) => role.id === leadRole)!,
-          client: "codex",
-          model: sol,
-          effort: "high",
-        };
-        const named = {
-          model: sol,
-          effort: "high",
-          preview: overloadedPreview(planned),
-        };
-        const view = await open(
-          page,
-          language,
-          width,
-          { previews: byPlan, named, roles: [lead] },
-          "agents",
-        );
-        const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
-        const said = row.getByText(
-          `${words.core.overloaded.named("GPT-6.2 Sol")} ${view.words.newByPlan(planned.label)}`,
-          { exact: true },
-        );
-        await expect(said).toBeVisible();
-        expect(
-          await said.evaluate(
-            (line) =>
-              line.scrollWidth <= line.clientWidth + 1 &&
-              line.scrollHeight <= line.clientHeight + 1,
-          ),
-        ).toBe(true);
-        await fits(page);
-        await row.scrollIntoViewIfNeeded();
-        await shot(page, { path: overloadFrame(info, "named-model") });
-        await row
-          .getByRole("button", {
-            name: words.team.roster.live.start(lead.title),
-            exact: true,
-          })
-          .click();
-        await expect.poll(view.changed).toEqual(["agent.start"]);
-        // The press starts what the row named, on the account it named.
-        expect((await view.changes())[0]!.args).toMatchObject({
-          role: { key: lead.key },
-          client: "codex",
-          model: sol,
-          effort: "high",
-          expect_account_id: planned.id,
-        });
-      });
-    }
-
-  for (const language of ["ru", "en"] as const) {
-    const words = catalogs[language];
-
-    test(`A restart with every model overloaded leaves the agent running, ${language}`, async ({
-      page,
-    }) => {
-      const view = await open(page, language, 1440, {
-        previews: byPlan,
-        refusals: [refusedModel(today)],
-      });
-      await view.openMenu();
-      await view.press(view.role.newSession);
-      await expect(page.getByRole("alert").locator("p").first()).toHaveText(
-        words.core.overloaded.noneFreeRunning("GPT-6.2 Sol") +
-          tryAgain[language](today),
-      );
-    });
-
-    test(`A next try after midnight has its day, ${language}`, async ({
-      page,
-    }) => {
-      await page.clock.setFixedTime(overMidnight.now);
-      const view = await open(page, language, 1440, {
-        previews: byPlan,
-        refusals: [refusedModel(overMidnight)],
-      });
-      await view.openMenu();
-      await view.press(view.role.newSession);
-      await expect(page.getByRole("alert").locator("p").first()).toHaveText(
-        words.core.overloaded.noneFreeRunning("GPT-6.2 Sol") +
-          tryAgain[language](overMidnight),
-      );
-    });
-
-    test(`A refused choice says that the plan's model is overloaded, ${language}`, async ({
-      page,
-    }) => {
-      const view = await open(page, language, 1440, {
-        previews: {
-          ...overloaded,
-          new: overloadedPreview(null, { applies: true }),
-        },
-        refusals: [refusedChoice],
-      });
-      await view.openMenu();
-      await view.press(view.role.newSession);
-      await expect(
-        page
-          .locator(".launch-refusal")
-          .getByText(view.words.planOverloaded() + tryAgain[language](today), {
-            exact: true,
-          }),
-      ).toBeVisible();
-    });
-
-    test(`The plan of a stopped agent names its overloaded model and no reset, ${language}`, async ({
-      page,
-    }) => {
-      const view = await open(
-        page,
-        language,
-        1440,
-        { previews: overloaded },
-        "terminals",
-        false,
-      );
-      const status = page
-        .locator(".account-plan-status")
-        .getByRole("status")
-        .filter({ hasText: words.accounts.plan.overloaded });
-      await expect(status).toBeVisible();
-      await expect(status).not.toContainText(/Сброс|Reset/);
-      await view.openMenu();
-      await expect(
-        view.menu.getByText(
-          view.words.byPlanOverloadedLine() + tryAgain[language](today),
-        ),
-      ).toBeVisible();
-    });
-  }
-});

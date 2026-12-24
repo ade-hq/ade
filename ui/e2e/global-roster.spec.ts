@@ -1,3 +1,4 @@
+// Probe only: this file runs in the quick of the probe branch.
 // ADE-182: «Агенты» in the rail lists every project's roles, grouped by
 // project, with each role's client and model, account, state and task; a
 // row opens its project's «Агенты» on that role. It runs on the demo data

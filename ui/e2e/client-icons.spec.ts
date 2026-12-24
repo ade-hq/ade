@@ -1,3 +1,4 @@
+// Probe only: this file runs in the quick of the probe branch.
 // ADE-23e: every place that names an agent client shows its mark beside the
 // name, one size everywhere and smaller than ADE's own mark. The public build
 // ships neutral marks for Claude, Qwen and Antigravity and OpenAI's own mark

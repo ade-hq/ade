@@ -1,3 +1,4 @@
+// Probe only: this file runs in the quick of the probe branch.
 // ADE-484: the limit has reset and the agent stands (docs/contracts/recovery.md).
 // The row in «Обзор» opens the tab, whose header offers a restart with adehq's
 // line where the client can take one.

@@ -1,3 +1,4 @@
+// Probe only: this file runs in the quick of the probe branch.
 // ADE-477: what an agent waits for the owner with (docs/contracts/waiting.md).
 // The core says it on the tab, and «Обзор», the project's card, its overview
 // and the single agent's page all read that one field.
