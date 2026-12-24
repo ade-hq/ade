@@ -62,13 +62,23 @@ for (const [language, strings, name, task] of [
       await holdAnswers(page, "agent.start");
       await start.click();
       await answerIsLate(page);
-      const strip = page.locator('[data-core="connecting"]');
-      await line(page, false);
-      await expect(strip).toBeVisible({ timeout: 10_000 });
-      await line(page, true);
-      await expect(strip).toHaveCount(0, { timeout: 30_000 });
-
+      // A connection that cannot be opened again is said by the red strip.
+      const lost = page.locator('[data-core="failed"]');
       const said = panel.getByText(String(strings.core.errors.request_cut));
+      await line(page, false);
+      await expect(lost).toBeVisible({ timeout: 10_000 });
+      await expect(said).toBeVisible();
+      // One step, so no try of the page's own takes the button away before it.
+      await page.evaluate(() => {
+        (window as unknown as { ADE_LINE: (on: boolean) => void }).ADE_LINE(
+          true,
+        );
+        document
+          .querySelector<HTMLButtonElement>('[data-core="failed"] button')
+          ?.click();
+      });
+      await expect(lost).toHaveCount(0, { timeout: 10_000 });
+
       await expect(said).toBeVisible();
       await expect(start).toBeEnabled();
       await said.evaluate((element) =>
