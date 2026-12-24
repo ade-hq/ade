@@ -934,6 +934,110 @@ mod tests {
             .unwrap();
     }
 
+    /// Probe only.
+    fn all_stored(db: &Connection) -> Vec<String> {
+        let list = |sql: &str| -> Vec<String> {
+            let mut statement = db.prepare(sql).unwrap();
+            let columns = statement.column_count();
+            let rows = statement.query_map([], |row| {
+                Ok((0..columns)
+                    .map(|n| format!("{:?}", row.get_ref(n).unwrap()))
+                    .collect::<Vec<_>>()
+                    .join("|"))
+            });
+            rows.unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        let mut all =
+            list("SELECT type, name, tbl_name, rootpage, sql FROM sqlite_schema ORDER BY rowid");
+        for pragma in [
+            "user_version",
+            "application_id",
+            "page_count",
+            "foreign_keys",
+            "journal_mode",
+            "synchronous",
+        ] {
+            all.push(format!("{pragma} {:?}", list(&format!("PRAGMA {pragma}"))));
+        }
+        let mut tables = db
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+            .unwrap();
+        let tables: Vec<String> = tables
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for table in tables {
+            all.push(format!(
+                "{table} {:?}",
+                list(&format!("SELECT * FROM \"{table}\""))
+            ));
+        }
+        all
+    }
+
+    #[test]
+    fn probe_an_old_store_is_the_same_in_one_transaction() {
+        let later: [fn(&Connection) -> Result<(), StoreError>; 17] = [
+            install_v17,
+            install_v18,
+            install_v19,
+            install_v20,
+            install_v21,
+            install_v22,
+            install_v23,
+            install_v24,
+            install_v25,
+            install_v26,
+            install_v27,
+            install_v28,
+            install_v29,
+            install_v30,
+            install_v31,
+            install_v32,
+            install_v33,
+        ];
+        let versions: Vec<usize> = if cfg!(windows) {
+            vec![16, 27, 33]
+        } else {
+            (2..=33).collect()
+        };
+        for version in versions {
+            let more = &later[..version.saturating_sub(16)];
+            let root = tempfile::tempdir().unwrap();
+            let began = std::time::Instant::now();
+            let apart = Connection::open(root.path().join("apart")).unwrap();
+            super::task_store_fixture::legacy_schema_apart(&apart, version.min(16));
+            for install in more {
+                install(&apart).unwrap();
+            }
+            apart
+                .pragma_update(None, "user_version", version as i64)
+                .unwrap();
+            configure_connection(&apart).unwrap();
+            let one_by_one = began.elapsed();
+            let began = std::time::Instant::now();
+            let whole = Connection::open(root.path().join("whole")).unwrap();
+            super::task_store_fixture::legacy_schema(&whole, version.min(16));
+            let transaction = whole.unchecked_transaction().unwrap();
+            for install in more {
+                install(&transaction).unwrap();
+            }
+            transaction
+                .pragma_update(None, "user_version", version as i64)
+                .unwrap();
+            transaction.commit().unwrap();
+            configure_connection(&whole).unwrap();
+            println!(
+                "PROBE v{version}: {one_by_one:?} apart, {:?} in one",
+                began.elapsed()
+            );
+            let (apart, whole) = (all_stored(&apart), all_stored(&whole));
+            println!("PROBE v{version}: {} things compared", apart.len());
+            assert_eq!(apart, whole, "version {version}");
+        }
+    }
+
     fn seed_migration_store(
         paths: &dyn Paths,
         history: Option<u32>,
