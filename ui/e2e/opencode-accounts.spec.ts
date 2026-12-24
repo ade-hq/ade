@@ -428,7 +428,8 @@ for (const language of ["ru", "en"] as const)
               .map((call) => call.args),
           op,
         );
-      await page.setViewportSize({ width, height: 900 });
+      // The whole form fits, so no picture is taken of a page that has scrolled.
+      await page.setViewportSize({ width, height: 1600 });
       await addCoreBridge(page, coreBridge, { language });
       await page.goto("/?section=settings&settings=accounts");
       const card = page.locator(
@@ -438,7 +439,6 @@ for (const language of ["ru", "en"] as const)
       await card.getByRole("button", { name: text.add, exact: true }).click();
       await card.getByRole("radio", { name: text.key, exact: true }).check();
       await expect(card.getByText(text.keyNote, { exact: true })).toBeVisible();
-      await card.scrollIntoViewIfNeeded();
       await shot(card, {
         path: info.outputPath(`opencode-key-form-${language}-${width}.png`),
       });
