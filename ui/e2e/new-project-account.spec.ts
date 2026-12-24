@@ -10,6 +10,7 @@ import type {
   Common_Account,
   Common_AccountInstall,
   Common_account_create_args,
+  Common_account_register_args,
   Common_Project,
   Common_ProjectCreateDraftArgs,
   Common_ProjectCreatePlan,
@@ -20,6 +21,8 @@ import type {
 interface Scenario {
   installed: boolean;
   account: boolean;
+  /** The client is set up in its usual folder, and nobody added it yet. */
+  found?: boolean;
 }
 
 type Setup = FixtureBuild & { scenario: Scenario };
@@ -30,6 +33,8 @@ interface Stand {
   signedIn(): void;
   /** The vendor's installer has ended well. */
   installed(): void;
+  /** A second folder of the client turns up. */
+  foundMore(): void;
 }
 
 function coreBridge(setup: Setup) {
@@ -72,6 +77,7 @@ function coreBridge(setup: Setup) {
     projects_root: root,
   };
   let installed = setup.scenario.installed;
+  const found = setup.scenario.found ? ["/home/owner/.claude"] : [];
   const accounts: Common_Account[] = [];
   const projects: Common_Project[] = [];
   const calls: Stand["calls"] = [];
@@ -288,6 +294,9 @@ function coreBridge(setup: Setup) {
       installed = true;
       emit("account.install.updated", { install: install("succeeded") });
     },
+    foundMore() {
+      found.push("/home/owner/work/.claude");
+    },
   };
 
   function result(
@@ -323,11 +332,30 @@ function coreBridge(setup: Setup) {
       case "account.list":
         return { accounts };
       case "account.detect":
-        return { clients: detected(), candidates: [] };
+        return {
+          clients: detected(),
+          candidates: found.map((path, place) => ({
+            client: "claude_code",
+            path,
+            found_by: place === 0 ? "client_default" : "scan",
+            exists: true,
+            account_id: null,
+            generator: null,
+          })),
+        };
       case "account.create": {
         const account = add((args as Common_account_create_args).label);
         emit("account.added", { account });
         return { account, outcome: "created" };
+      }
+      case "account.register": {
+        // The check after it finds the sign-in that is in the folder.
+        const { label, path } = args as Common_account_register_args;
+        const account = add(label ?? "");
+        account.home = { ...account.home, path, canonical_path: path };
+        account.sign_in = { ...account.sign_in, state: "signed_in" };
+        emit("account.added", { account });
+        return { account, outcome: "registered" };
       }
       case "account.sign_in":
         return { terminal_id: id(7) };
@@ -430,7 +458,7 @@ async function openPlan(page: Page, width: number, scenario: Scenario) {
   return box;
 }
 
-const act = (page: Page, what: "signedIn" | "installed") =>
+const act = (page: Page, what: "signedIn" | "installed" | "foundMore") =>
   page.evaluate(
     (what) => (window as unknown as { ADE_STAND: Stand }).ADE_STAND[what](),
     what,
@@ -483,6 +511,9 @@ test("a first project without an account: added, signed in to and made without l
   // The plan has asked again by itself: the sign-in is what is left.
   await expect(problems).toContainText("В аккаунте не выполнен вход");
   await expect(accounts.getByText("Остался вход в аккаунт.")).toBeVisible();
+  // The problem's own button leads to the accounts and never closes them.
+  await problems.getByRole("button", { name: "Войти", exact: true }).click();
+  await expect(accounts).toBeFocused();
   await frame(page, info, "accounts");
   await accounts.getByRole("button", { name: "Войти", exact: true }).click();
   await expect.poll(() => asked(page, "account.sign_in")).toHaveLength(1);
@@ -500,5 +531,84 @@ test("a first project without an account: added, signed in to and made without l
   await expect(page.locator("#project-title")).toHaveText("Магазин");
   expect(await asked(page, "project.create")).toMatchObject([
     { args: { name: "Магазин", key: "magazin" } },
+  ]);
+});
+
+test("a client that is not installed is offered its install first, its sign-in after it", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "one browser installs the client");
+  const box = await openPlan(page, 390, { installed: false, account: true });
+  const problems = box.locator(".wizard-problems");
+  await expect(problems).toContainText("Клиент агента не установлен");
+  await problems.getByRole("button", { name: "Установить" }).click();
+  const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+  await expect(
+    accounts.getByRole("button", { name: "Установить", exact: true }),
+  ).toBeVisible();
+  const signIn = accounts.getByRole("button", { name: "Войти", exact: true });
+  await expect(signIn).toHaveCount(0);
+
+  await act(page, "installed");
+  await expect(problems).toContainText("В аккаунте не выполнен вход");
+  await expect(signIn).toBeVisible();
+});
+
+test("a client already set up in its usual folder is taken with one press", async ({
+  page,
+  browserName,
+}, info) => {
+  test.skip(browserName !== "chromium", "one browser takes the folder");
+  const box = await openPlan(page, 390, {
+    installed: true,
+    account: false,
+    found: true,
+  });
+  await box.getByRole("button", { name: "Добавить аккаунт" }).click();
+  const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+  const take = accounts.getByRole("button", {
+    name: "Добавить папку /home/owner/.claude",
+  });
+  await expect(take).toBeVisible();
+  // The found folder first, then a new account and another folder.
+  const shown = await accounts.getByRole("button").allTextContents();
+  expect(shown.map((text) => text.trim())).toEqual([
+    "Найдено: 1",
+    "Проверить вход",
+    "Добавить",
+    "Новый аккаунт",
+    "Добавить папку",
+    "Закрыть",
+  ]);
+  await expect(
+    accounts.getByRole("button", { name: "Добавить папку", exact: true }),
+  ).toHaveAccessibleDescription("Если клиент уже настроен в другой папке.");
+  await frame(page, info, "found");
+
+  // Another one is found when the person comes back: both stand in the list,
+  // and neither is taken without a press.
+  await act(page, "foundMore");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(
+    accounts.getByRole("button", {
+      name: "Добавить папку /home/owner/work/.claude",
+    }),
+  ).toBeVisible();
+  await expect(take).toBeVisible();
+  expect(await asked(page, "account.register")).toEqual([]);
+
+  await take.click();
+  await expect(box.getByText("Готово, план проверен заново.")).toBeVisible();
+  expect(await asked(page, "account.register")).toEqual([
+    {
+      client: "claude_code",
+      path: "/home/owner/.claude",
+      label: "Claude Code",
+      kind: "subscription",
+      overage: "unknown",
+      projection: "none",
+      make_default: true,
+    },
   ]);
 });

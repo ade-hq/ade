@@ -305,9 +305,10 @@ function AgentRow(props: {
               id={ids.add}
               type="button"
               class="ov-button wizard-add"
-              aria-expanded={setup() ? "true" : "false"}
-              aria-controls={ids.setup}
-              onClick={() => setSettingUp(setup() ? null : props.pick.client)}
+              onClick={() => {
+                setSettingUp(props.pick.client);
+                focusOn(ids.setup);
+              }}
             >
               {text.setup.add}
             </button>
@@ -832,9 +833,6 @@ function Problems(props: {
    * plans from its stored arguments, so «Изменить» on a step is left out.
    */
   editable: boolean;
-  /** The client whose accounts are open under the problems, and their id. */
-  setup: Common_AccountClient | null;
-  setupId: string;
   onAction: (action: ProblemAction) => void;
 }) {
   const title = createUniqueId();
@@ -869,16 +867,6 @@ function Problems(props: {
                         class="ov-button"
                         data-setup={
                           action.kind === "setup" ? action.client : undefined
-                        }
-                        aria-expanded={
-                          action.kind === "setup"
-                            ? props.setup === action.client
-                              ? "true"
-                              : "false"
-                            : undefined
-                        }
-                        aria-controls={
-                          action.kind === "setup" ? props.setupId : undefined
                         }
                         onClick={() => props.onAction(action)}
                       >
@@ -1388,9 +1376,11 @@ export function CorePlanStep(props: {
     else if (action.kind === "agent") {
       setSetup(null);
       props.onRole(action.role);
-    } else if (action.kind === "setup")
-      setSetup(setup() === action.client ? null : action.client);
-    else if (action.kind === "open_as_folder") {
+    } else if (action.kind === "setup") {
+      // Never closes them: the button that solves it stands in there.
+      setSetup(action.client);
+      focusOn(ids.setup);
+    } else if (action.kind === "open_as_folder") {
       changeDraft({ code: "existing", source: action.path });
       props.onStep("code");
     } else void openProject(action);
@@ -1573,8 +1563,6 @@ export function CorePlanStep(props: {
                   plan={shown().plan}
                   firstId={ids.problem}
                   editable={!bound()}
-                  setup={setup()}
-                  setupId={ids.setup}
                   onAction={onProblem}
                 />
               </Show>

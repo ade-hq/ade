@@ -2,18 +2,27 @@
 // the folders the core found, folded under «Найдено: N», and in the client's
 // «⋯» «Добавить папку» (the system folder dialog on the desktop, a typed path
 // on the phone) and a new empty folder, the last choice.
-import { Show, createMemo, createSignal } from "solid-js";
+import { Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import { ErrorMessage, Progress, createAction } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
   Common_Account,
   Common_AccountClient,
+  Common_AccountGenerator,
   Common_AccountHomeCandidate,
 } from "../ipc/wire.generated";
 import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
-import { AccountForm, type AccountFormMode } from "./AccountForm";
+import {
+  AccountForm,
+  firstAnswers,
+  registerArgs,
+  restoredNotice,
+  type AccountFormMode,
+} from "./AccountForm";
 import { FoundHomes } from "./FoundHomes";
 import { clientFacts } from "./clients";
+import { accountErrorText } from "./errors";
 import { canPickFolder, pickFolder } from "./folderPicker";
 
 const text = strings.accounts;
@@ -35,6 +44,8 @@ export function createAddAccount(props: {
   const [form, setForm] = createSignal<AccountFormMode | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [picking, setPicking] = createSignal(false);
+  const taking = createAction(props.core);
+  const folderHint = createUniqueId();
   // Found homes no live account holds; a detection older than the list
   // still names an account that was removed since.
   const found = createMemo(() =>
@@ -72,9 +83,32 @@ export function createAddAccount(props: {
     }
   }
 
-  const folder = () => (
+  /**
+   * A found folder taken with one press, on the answers the form starts with;
+   * the account's menu changes them later.
+   */
+  async function take(path: string, generator: Common_AccountGenerator | null) {
+    setNotice(null);
+    const answers = firstAnswers(
+      props.client,
+      props.accounts.length,
+      props.accounts.some((account) => account.is_default),
+      generator,
+    );
+    const done = await taking.run(async (track) => {
+      const { account, outcome } = await props.actions.register(
+        registerArgs(props.client, path, answers),
+        track,
+      );
+      if (outcome === "restored") setNotice(restoredNotice(account));
+    });
+    if (done) props.onChanged();
+  }
+
+  const folder = (describedBy?: string) => (
     <button
       type="button"
+      aria-describedby={describedBy}
       disabled={picking() || form()?.kind === "register"}
       onClick={() => void addFolder()}
     >
@@ -101,31 +135,27 @@ export function createAddAccount(props: {
     </Show>
   );
 
-  /** The same two in the open, where adding is what the person came for. */
-  const buttons = () => (
-    <Show when={!props.single}>
-      <div class="core-form-actions">
-        {fresh()}
-        {folder()}
-      </div>
+  const homes = (inPlace: boolean) => (
+    <Show when={found().length > 0}>
+      <FoundHomes
+        open={inPlace}
+        actions={props.actions}
+        client={props.client}
+        homes={found()}
+        home={props.home}
+        homeVariables={facts.homeVariables.map(({ name }) => name)}
+        disabled={
+          (props.single && props.accounts.length > 0) || taking.running()
+        }
+        onAdd={(path, generator, signedIn) => {
+          if (inPlace) void take(path, generator);
+          else open({ kind: "register", path, generator, signedIn });
+        }}
+      />
     </Show>
   );
-
-  const body = () => (
+  const answer = () => (
     <>
-      <Show when={found().length > 0}>
-        <FoundHomes
-          actions={props.actions}
-          client={props.client}
-          homes={found()}
-          home={props.home}
-          homeVariables={facts.homeVariables.map(({ name }) => name)}
-          disabled={props.single && props.accounts.length > 0}
-          onAdd={(path, generator, signedIn) =>
-            open({ kind: "register", path, generator, signedIn })
-          }
-        />
-      </Show>
       <Show when={notice()}>
         {(message) => (
           <p class="muted" role="status">
@@ -156,5 +186,35 @@ export function createAddAccount(props: {
     </>
   );
 
-  return { menu, buttons, body, addFolder };
+  const body = () => (
+    <>
+      {homes(false)}
+      {answer()}
+    </>
+  );
+
+  /** All of it in the open, where adding is what the person came for. */
+  const inPlace = () => (
+    <>
+      {homes(true)}
+      <Progress action={taking} what={text.form.registering} />
+      <Show when={taking.error()}>
+        {(error) => <ErrorMessage error={error()} texts={accountErrorText} />}
+      </Show>
+      <Show when={!props.single}>
+        <div class="core-form-actions accounts-add">
+          {fresh()}
+          <div>
+            {folder(folderHint)}
+            <p id={folderHint} class="muted">
+              {text.addHomeHint}
+            </p>
+          </div>
+        </div>
+      </Show>
+      {answer()}
+    </>
+  );
+
+  return { menu, body, inPlace, addFolder };
 }

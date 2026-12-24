@@ -441,6 +441,16 @@
   border-block-start: 0;
 }
 
+/* The hint stands under its own button. */
+.wizard-setup .accounts-add {
+  align-items: start;
+}
+
+.wizard-setup .accounts-add .muted {
+  margin-block: var(--space-1) 0;
+  font-size: var(--text-sm);
+}
+
 .wizard-setup > .muted,
 .wizard-solved,
 .wizard-resumed {
