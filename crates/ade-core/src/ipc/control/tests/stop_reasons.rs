@@ -677,9 +677,13 @@ async fn is_shown(window: &mut Client, reads: &mut Client, work: &Work, stop: &V
         assert!(event["data"]["event"].is_null(), "{event}");
         let task = json!({"task": {"task_id": work.task}});
         let read = reads.req("task.get", task).await;
-        let assignments = &ok(&read)["task"]["assignments"];
-        assert_eq!(assignments[0]["id"], work.assignment.as_str());
-        if assignments[0]["worker_ended"] == *stop {
+        // The lead holds the task too, by an assignment of its own.
+        let assignments = ok(&read)["task"]["assignments"].as_array().unwrap();
+        let given = assignments
+            .iter()
+            .find(|given| given["id"] == work.assignment.as_str())
+            .expect("the worker's assignment");
+        if given["worker_ended"] == *stop {
             return;
         }
     }
