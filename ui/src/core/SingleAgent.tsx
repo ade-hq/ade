@@ -899,7 +899,7 @@ export function createSingleStartSelection(
               setSelection({
                 again,
                 reason:
-                  error.payload.details.reason === "no_default"
+                  error.payload.details.reason === "default"
                     ? strings.core.noDefaultAccount
                     : text.limitsNoAccount(strings.accounts.clients[client]),
               });

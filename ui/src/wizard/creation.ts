@@ -342,7 +342,7 @@ export function problemText(problem: Common_ProjectCreateProblem): string {
   if (code === "invalid_argument" && problem.pointer === "/code/url")
     return text.problem.cloneUrl;
   if (code === "no_account") {
-    if (reason === "no_default") return strings.core.noDefaultAccount;
+    if (reason === "default") return strings.core.noDefaultAccount;
     const client = detailString(details, "client");
     if (client && client in strings.accounts.clients)
       return text.problem.noAccount(
