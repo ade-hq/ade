@@ -354,7 +354,6 @@ export function PlanGate(props: { value: Gate }) {
   );
 }
 
-/** A role header and its dialogue share the same projected, durable outcome. */
 /**
  * How the project picks accounts. `loading`: the core has not said yet, so no start may take an
  * account for granted. `unknown`: it could not say, and it picks the account itself.

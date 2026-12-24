@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { createCoreStore } from "./store";
 import { CoreHarness } from "./fake/harness";
@@ -309,6 +310,7 @@ it("keeps the last move of each role that ended, and none that still runs", asyn
     );
   await store.connect(client);
   const role = "01a254bc-f780-7003-8003-5eed00000005";
+  const neighbour = "01a254bc-f780-7003-8003-5eed00000006";
   let ev = 10;
   const told = (
     move_id: string,
@@ -341,20 +343,31 @@ it("keeps the last move of each role that ended, and none that still runs", asyn
       data: { move },
     });
   };
-  const [first, second, other] = [1, 2, 3].map(
+  // A write to a Solid signal is read once the batch is flushed.
+  const seen = (role_id: string, move_id: string) =>
+    vi.waitFor(() => {
+      flush();
+      expect(store.moveEnds().get(role_id)).toBe(move_id);
+    });
+  const [first, second, running, roleless, last] = [1, 2, 3, 4, 5].map(
     (n) => `01a254bc-f780-7012-8012-5eed0000000${String(n)}`,
-  ) as [string, string, string];
+  ) as [string, string, string, string, string];
 
-  told(first, "verifying");
-  expect(store.moveEnds().get(role)).toBeUndefined();
+  // The events come in order, so an end that is seen has the ones before it.
+  told(running, "verifying", neighbour);
+  told(running, "rolling_back", neighbour);
   told(first, "done");
-  expect(store.moveEnds().get(role)).toBe(first);
-  told(second, "rolling_back");
-  expect(store.moveEnds().get(role)).toBe(first);
-  told(second, "failed");
-  expect(store.moveEnds().get(role)).toBe(second);
+  await seen(role, first);
+  expect([...store.moveEnds()]).toEqual([[role, first]]);
+
   // A tab without a role has no plan to ask about.
-  told(other, "done", null);
+  told(roleless, "done", null);
+  told(second, "failed");
+  await seen(role, second);
   expect([...store.moveEnds()]).toEqual([[role, second]]);
+
+  told(last, "done", neighbour);
+  await seen(neighbour, last);
+  expect(store.moveEnds().get(role)).toBe(second);
   core.disconnect();
 });

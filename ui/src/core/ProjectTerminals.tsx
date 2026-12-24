@@ -1883,7 +1883,6 @@ export function ProjectTerminals(props: {
                   reread={props.controls.dialogueSnapshots}
                   managed={managed()}
                   ended={endedUnreported(current().agent)}
-                  outcome={accountPlan.outcome()}
                   nudge={() => {
                     const agent = current().agent;
                     return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${agent?.notes.includes("launch_shape")}:${props.controls.dialogueResync()}`;

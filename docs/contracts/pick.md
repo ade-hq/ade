@@ -857,7 +857,8 @@ account with its time.
 
 `active` is null for an agent that does not run, and the tab then says what the next start takes,
 with «этот аккаунт выбрали вы» (“the account you chose”) where it applies. The two never stand
-together. The dialogue shows the same line as the tab. A window asks again when the generation or
+together. The line of a switch stands in the tab's header alone, which every view of the agent has
+above it, also beside an open dialogue and on a phone. A window asks again when the generation or
 the state of the session changes, as before, and when `account.move.updated` ends a move: that end
 writes the person's choice, and a move that goes back changes nothing else in the tab.
 

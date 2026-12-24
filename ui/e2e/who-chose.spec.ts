@@ -34,6 +34,7 @@ const labels = {
     mark: "выбрали вы",
     next: "Продолжится на «Claude, ночной», этот аккаунт выбрали вы",
     back: "Перенос не удался, сессия вернулась на прежний аккаунт.",
+    dialogue: "Диалог",
   },
   en: {
     worker: "Developer",
@@ -42,6 +43,7 @@ const labels = {
     mark: "you chose it",
     next: "Continues on “Claude, ночной”, the account you chose",
     back: "The move failed and the session is back on the previous account.",
+    dialogue: "Dialogue",
   },
 } as const;
 type Language = keyof typeof labels;
@@ -224,6 +226,11 @@ for (const language of ["ru", "en"] as const)
       const line = page.locator("[data-launch-account]");
       await expect(line).toHaveText(text.next);
       await expect(line).toBeInViewport({ ratio: 1 });
+      // The answer has come, and it has no row of a current account.
+      await expect(page.locator(".account-plan-status p")).toHaveCount(1);
+      await expect(page.locator(".account-plan-status")).toContainText(
+        "Claude Opus 5.5",
+      );
       await expect(current(page, language)).toHaveCount(0);
       await frame(page, info, "stopped");
     });
@@ -240,17 +247,34 @@ for (const by of ["plan", undefined] as const)
     await expect(row).not.toContainText(labels.ru.mark);
   });
 
-test("a move that went back is told in a window that did not start it", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 950 });
-  await open(page, "ru", preview("person"));
-  await expect(current(page, "ru")).toContainText(labels.ru.chosen);
-  const line = page
-    .locator("p.role-tab-notice")
-    .filter({ hasText: labels.ru.back });
-  await expect(line).toHaveCount(0);
-  // Only the event tells of the end: the tab stands as it was.
-  await endMove(page);
-  await expect(line).toBeVisible();
-});
+for (const width of [390, 1440])
+  test(`a move that went back is told once, in a window that did not start it, ${String(width)}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+    await open(page, "ru", preview("person"));
+    await expect(current(page, "ru")).toContainText(labels.ru.chosen);
+    const line = page.getByText(labels.ru.back, { exact: true });
+    await expect(line).toHaveCount(0);
+    // Only the event tells of the end: the tab stands as it was.
+    await endMove(page);
+    const header = page.locator(".role-tab-header[data-folded]");
+    await expect(header.getByText(labels.ru.back)).toBeVisible();
+    await expect(line).toHaveCount(1);
+    // The dialogue stands beside the terminal, or takes its place on a phone.
+    const dialogue = page.locator(".role-view-dialogue");
+    if (width === 390) {
+      await expect(dialogue).toBeHidden();
+      await page
+        .locator(".role-views")
+        .getByRole("button", { name: labels.ru.dialogue, exact: true })
+        .click();
+    }
+    await expect(dialogue).toBeVisible();
+    await expect(line).toHaveCount(1);
+    await expect(header.getByText(labels.ru.back)).toBeInViewport({ ratio: 1 });
+    await shot(page, {
+      path: info.outputPath(`ade-557-went-back-ru-${String(width)}.png`),
+      animations: "disabled",
+    });
+  });
