@@ -10,7 +10,8 @@ use crate::{
     wire::agents::{AccountClient, ClientPrompts},
 };
 
-/// The settings one resume names. None holds a quote, which a Windows command file cannot take.
+/// The settings one resume names. None holds a double quote, which a Windows command file cannot
+/// take.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumeRights(Vec<String>);
 
@@ -36,8 +37,11 @@ pub(crate) fn resume_rights(settings: &Value, start: &Start<'_>) -> Option<Resum
     };
     let mut named = vec![format!("approval_policy={approval}")];
     named.extend(reviewer.map(|reviewer| format!("approvals_reviewer={reviewer}")));
-    // It changes nothing in the person's settings and has Codex take the sandbox from them.
-    named.push("sandbox_workspace_write={}".into());
+    // Any word on the sandbox has Codex take it from the person's settings, but only this one also
+    // replaces the folders saved in the session. With the saved ones Codex would not protect
+    // `.git` and the like in a folder set since, and one taken back since would stay writable.
+    let folders = folders(&settings["sandbox_workspace_write"]["writable_roots"])?;
+    named.push(format!("sandbox_workspace_write.writable_roots={folders}"));
     Some(ResumeRights(named))
 }
 
@@ -63,6 +67,25 @@ fn table(setting: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The person's own folders, which Codex says in full. None set is the same as an empty list.
+fn folders(setting: &Value) -> Option<String> {
+    let folders = match setting {
+        Value::Null => &[][..],
+        set => set.as_array()?.as_slice(),
+    };
+    let folders: Option<Vec<_>> = folders
+        .iter()
+        .map(|folder| literal(folder.as_str()?))
+        .collect();
+    Some(format!("[{}]", folders?.join(",")))
+}
+
+/// TOML that takes a path as it stands, a backslash and an apostrophe included.
+fn literal(path: &str) -> Option<String> {
+    let whole = !path.contains("'''") && !path.contains(char::is_control);
+    whole.then(|| format!("'''{path}'''"))
 }
 
 fn plain(word: &str) -> bool {
