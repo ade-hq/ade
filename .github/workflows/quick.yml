@@ -4,7 +4,7 @@ name: ADE quick
 # sign-in, with a fake model on localhost.
 on:
   push:
-    branches: ["DXVSI/probe-ade-505-overload"]
+    branches: ["DXVSI/probe-ade-705-idle"]
 
 permissions:
   contents: read
@@ -15,10 +15,14 @@ concurrency:
 
 jobs:
   claude:
-    name: Claude Code 2.1.357, an overloaded model
+    name: Claude Code ${{ matrix.version }}, idle beside a background command
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 17
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["2.1.357", "latest"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,8 +33,10 @@ jobs:
           package-manager-cache: false
       - name: Private-content check
         run: node scripts/check-public.mjs
-      - run: |
-          npm install --prefix "$RUNNER_TEMP/claude" --no-audit --no-fund "@anthropic-ai/claude-code@2.1.357"
+      - env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude" --no-audit --no-fund "@anthropic-ai/claude-code@$VERSION"
           "$RUNNER_TEMP/claude/node_modules/.bin/claude" --version
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q pyte==0.8.2
@@ -38,4 +44,4 @@ jobs:
       - run: |
           sudo unshare --net -- bash -c 'ip link set lo up && exec setpriv --reuid="$1" --regid="$2" --init-groups env HOME="$3" PATH="$4" timeout 780 "${@:5}"' _ \
             "$(id -u)" "$(id -g)" "$HOME" "$PATH" \
-            "$RUNNER_TEMP/venv/bin/python" scripts/probe/claude_overload.py "$RUNNER_TEMP/claude/node_modules/.bin/claude"
+            "$RUNNER_TEMP/venv/bin/python" scripts/probe/claude_idle.py "$RUNNER_TEMP/claude/node_modules/.bin/claude"
