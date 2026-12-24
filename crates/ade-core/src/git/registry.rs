@@ -385,7 +385,9 @@ fn may_be_renumbered(context: &GitContext<'_>, project: &ProjectRecord) -> bool 
 
 /// Whether every linked worktree of Git's list is the one its row records. In a folder that is gone,
 /// or has lost its `.git` file, Git cannot say so, and its own record in the common directory
-/// answers instead: one task folder deleted by hand must not close the whole project.
+/// answers instead: one task folder deleted by hand must not close the whole project. A path without
+/// a recorded directory was added since the last listing, or was gone when the project was added;
+/// if it is there, it only has to belong to this repository.
 fn linked_admins_match(
     context: &GitContext<'_>,
     project: &ProjectRecord,
@@ -395,22 +397,23 @@ fn linked_admins_match(
         .store()?
         .worktrees(&project.id)
         .map_err(store_error)?;
+    let worktrees = project.common_dir.as_path().join("worktrees");
     for item in listed.iter().skip(1) {
         let (Some(path), _) = listed_path(context, item)? else {
             return Ok(false);
         };
-        let Some((row, recorded)) = rows
+        let recorded = rows
             .iter()
             .find(|row| row.canonical_path.as_ref() == Some(&path))
-            .and_then(|row| Some((row, row.admin_dir.as_ref()?)))
-        else {
-            return Ok(false);
-        };
-        let matches = if super::cleanup::git_file_is_gone(path.as_path()) {
-            is_kept_at(project, row, recorded)
-        } else {
-            rev_path(context.runner, path.as_path(), "--git-dir")
-                .is_ok_and(|current| current == *recorded)
+            .and_then(|row| Some((row, row.admin_dir.as_ref()?)));
+        let gone = super::cleanup::git_file_is_gone(path.as_path());
+        let current = || rev_path(context.runner, path.as_path(), "--git-dir").ok();
+        let matches = match recorded {
+            Some((row, recorded)) if gone => is_kept_at(project, row, recorded),
+            Some((_, recorded)) => current().as_ref() == Some(recorded),
+            None => {
+                gone || current().is_some_and(|dir| dir.as_path().parent() == Some(&*worktrees))
+            }
         };
         if !matches {
             return Ok(false);
