@@ -20,8 +20,9 @@ import type {
 import { describeError } from "../core/errors";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
+import { firstMessage } from "../team/first-message";
 import { roleAreas, type RoleArea } from "../team/team-source";
-import type { AddedRole, AgentKey, Draft, Introduced } from "./draft";
+import type { AddedRole, AgentKey, Draft } from "./draft";
 import { folderFor } from "./folder";
 
 const text = strings.wizard.core;
@@ -102,32 +103,12 @@ export function addedKeys(added: readonly AddedRole[]): string[] {
 }
 
 /**
- * The introduction a kind of role starts from (projects.md 1.1), in the
- * interface's language. A role with a language of its own would choose its
- * catalog here. Without role control every `ade` command is refused, so there
- * is no introduction.
- */
-export function introduction(kind: Introduced, control: boolean): string {
-  return control ? strings.wizard.introductions[kind] : "";
-}
-
-/**
  * The introduction the single agent starts from (projects.md 1.2). Without
  * role control it leaves out the `ade` commands, which such a core refuses.
  */
 export function agentIntroduction(control: boolean): string {
   const { agent, agentPlain } = strings.wizard.introductions;
   return control ? agent : agentPlain;
-}
-
-/** A role's first message: the person's own text, else the introduction. */
-function firstMessage(
-  kind: Introduced,
-  prompt: string | null,
-  control: boolean,
-) {
-  const message = (prompt ?? introduction(kind, control)).trim();
-  return message ? { prompt: message } : {};
 }
 
 /** The single agent's introduction; the core refuses a blank one. */

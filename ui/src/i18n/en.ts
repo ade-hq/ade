@@ -3399,6 +3399,10 @@ export const en = {
             "This session is managed by a launcher outside adehq.",
         } as Record<string, string>,
         startNew: "Start a new role",
+        firstTaskNow:
+          "The agent reads this text right after the start and answers. This uses the account's limit. You can change or clear it.",
+        firstTaskNone:
+          "The agent starts without a message and waits for you to write.",
         launchUnavailable: (client: string) =>
           `Managed roles with ${client} are unavailable.`,
         enableTeam: "Switch to team mode and add a role",
