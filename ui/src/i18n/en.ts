@@ -669,6 +669,19 @@ export const en = {
       confirmRemove: "Yes, delete",
       cancel: "Cancel",
       removing: "Deleting worktree",
+      /** ADE-685: the folder is gone, and the core kept its branch. */
+      branchKept: {
+        not_merged: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: its commits are not in the main branch.`,
+        moved: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: it changed during the removal.`,
+        checked_out: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: it is open in another worktree.`,
+        git_failed: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: Git returned an error.`,
+        other: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: it could not be deleted.`,
+      },
       reconciling: "Checking the list against Git",
       createTitle: "New worktree",
       task: "Task folder",
@@ -6292,7 +6305,23 @@ export const en = {
       leftOut: "Items left with your Rulesync",
       stopFirst: `Before confirming, stop your Rulesync and any scheduled runs from updating the selected entries. ${appName} cannot stop them for you.`,
       confirm: `Only ${appName} will update the selected entries`,
-      saved: `Handover saved. ${appName} can update the selected entries when projection is available.`,
+      saved: {
+        written: `Handover saved. ${appName} has written the selected files and entries.`,
+        unwritten: "Handover saved, but the files are not written yet.",
+        unnamed: "Handover saved.",
+      },
+      /** What an account's row says until the files handed over are written. */
+      state: {
+        waiting: (client: string) =>
+          `The skills and rules are not written yet: ${client} is running with this account. Close it, and ${appName} will write them by itself.`,
+        failed: {
+          rulesync: `${appName} could not prepare the skills and rules for this folder. If Node and Rulesync were being downloaded, check the connection.`,
+          io: `${appName} could not write the skills and rules into this folder. Check that it can be written to and that the disk has room.`,
+          link: `${appName} did not write the skills and rules: a link stands in place of a file or folder, and ${appName} does not write through links. Remove it and try again.`,
+          other: `${appName} did not write the skills and rules into this folder.`,
+        },
+        changed: `The files that ${appName} updates were changed by something else. ${appName} has stopped writing there so as not to erase those changes.`,
+      },
       working: "Reading the setup…",
       changed: "The setup changed. Review the files again before confirming.",
       failed: `${appName} could not prepare this change.`,

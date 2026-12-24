@@ -734,6 +734,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       ].join("\n"),
     restoreProjection: (args) =>
       live().request("account.projection.resolve", args),
+    applyProjection: (args) => live().request("account.projection.apply", args),
     generatorOptions: (args) => live().request("account.generator.get", args),
     generatorPreview: (args) =>
       live().request("account.generator.preview", args),
@@ -1205,7 +1206,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       );
     },
     async removeWorktree(input, track) {
-      await perform(
+      const { branch } = await perform(
         "worktree.remove",
         {
           worktree_id: input.worktreeId,
@@ -1215,6 +1216,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         },
         track,
       );
+      return branch;
     },
     async cleanWorktree({ worktreeId, branch, head }, track) {
       await perform(

@@ -15,7 +15,10 @@ import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
-import type { Common_AccountClient } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_AdapterRole,
+} from "../ipc/wire.generated";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
@@ -58,6 +61,7 @@ import {
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
 import type { ErrorTexts } from "./errors";
+import { nextPress } from "./sent-role";
 import { StartError } from "./StartError";
 import { createAnswerView, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -113,6 +117,8 @@ export function CoreRoleForm(props: {
   hideOperation?: boolean;
   /** Kept by the page around the form; without it the choices go with the form. */
   draft?: RoleDraft;
+  /** The roles of the project, to know what became of the one sent from here. */
+  roles?: readonly Common_AdapterRole[];
   onClose: () => void;
 }) {
   const draft = untrack(() => props.draft) ?? createRoleDraft();
@@ -392,9 +398,16 @@ export function CoreRoleForm(props: {
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
-          const key = sentKey() ?? `role-${area}-${newOpId()}`;
-          setSentKey(key);
           const source = resume();
+          const { key, instead } = nextPress(
+            sentKey(),
+            // A session that is taken over brings a tab of its own.
+            source || props.single ? [] : (props.roles ?? []),
+            props.controls.terminals(),
+            () => `role-${area}-${newOpId()}`,
+          );
+          // Until the earlier role is removed, the form stays with its key.
+          if (!instead) setSentKey(key);
           if (source && !confirmed()) return;
           // A pause that came during the press is drawn after it.
           if (isPaused(launch.preview()) && !shownPaused()) return;
@@ -445,6 +458,11 @@ export function CoreRoleForm(props: {
                   }),
             },
             () => props.onClose(),
+            undefined,
+            false,
+            instead
+              ? { roleId: instead, removed: () => setSentKey(key) }
+              : undefined,
           );
         }}
       >

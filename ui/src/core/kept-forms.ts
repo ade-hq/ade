@@ -3,10 +3,6 @@
 // for that in `sessionStorage`, until the form is closed or an agent has started
 // (ADE-673). Another project has a key of its own and does not see it.
 import { createEffect, createSignal } from "solid-js";
-import type {
-  Common_AdapterRole,
-  Common_Terminal,
-} from "../ipc/wire.generated";
 import type { ClientPick } from "./launch-account";
 import {
   createRoleDraft,
@@ -43,25 +39,6 @@ function setIn(draft: StartDraft | RoleDraft) {
   return values.length
     ? (Object.fromEntries(values) as Record<string, unknown>)
     : undefined;
-}
-
-/**
- * Whether the role that a form sent under `key` has had its agent. The core also
- * has a role whose agent could not be started: its form stays with the person.
- */
-export function roleStarted(
-  key: string,
-  roles: readonly Pick<Common_AdapterRole, "id" | "key">[],
-  terminals: readonly Pick<Common_Terminal, "agent" | "state" | "exit">[],
-) {
-  const role = roles.find((each) => each.key === key);
-  return terminals.some(
-    ({ agent, state, exit }) =>
-      role !== undefined &&
-      agent?.role_id === role.id &&
-      state !== "starting" &&
-      exit?.reason !== "spawn_failed",
-  );
 }
 
 /** The forms of one project that start an agent, as they were left. */

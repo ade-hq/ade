@@ -16,10 +16,12 @@ import {
 import { folderName } from "../format";
 import { CoreError } from "../ipc/client";
 import { integer } from "../ipc/wire";
+import type { Worktrees_BranchOutcome } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { TabPanel } from "../overview/TabPanel";
 import { BranchIcon, FolderIcon, PlusIcon } from "../shell/icons";
 import { createdStillListed } from "./created-worktree";
+import { keptBranch, type KeptBranch } from "./kept-branch";
 import {
   ErrorMessage,
   Progress,
@@ -94,8 +96,17 @@ interface RowPeople {
   links: FolderLinks;
 }
 
+/** The row goes with its folder, so the tab says what became of the branch. */
+interface Removals {
+  onRemoving: () => void;
+  onRemoved: (
+    worktree: Worktree,
+    branch: Worktrees_BranchOutcome | undefined,
+  ) => void;
+}
+
 function WorktreeRow(
-  props: { core: CoreActions; worktree: Worktree } & RowPeople,
+  props: { core: CoreActions; worktree: Worktree } & RowPeople & Removals,
 ) {
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
@@ -127,19 +138,21 @@ function WorktreeRow(
 
   const remove = async (confirmed: RemovalConfirmation) => {
     setConfirmation(undefined);
-    const done = await action.run(
-      (track) =>
-        props.core.removeWorktree(
-          {
-            worktreeId: props.worktree.id,
-            confirmExternal: props.worktree.location === "external",
-            deleteBranch: confirmed.deleteBranch,
-            ignoredDigest: confirmed.ignored?.digest,
-          },
-          track,
-        ),
-      "shown",
-    );
+    // The row can be gone before the answer.
+    const { core, worktree, onRemoving, onRemoved } = props;
+    onRemoving();
+    const done = await action.run(async (track) => {
+      const branch = await core.removeWorktree(
+        {
+          worktreeId: worktree.id,
+          confirmExternal: worktree.location === "external",
+          deleteBranch: confirmed.deleteBranch,
+          ignoredDigest: confirmed.ignored?.digest,
+        },
+        track,
+      );
+      onRemoved(worktree, branch);
+    }, "shown");
     if (done) return;
     const ignored = ignoredFiles(action.error());
     if (ignored) {
@@ -297,7 +310,8 @@ function WorktreeList(
     projectId: string;
     /** The Git reading in the background; not an error, not a spinner. */
     refreshing: boolean;
-  } & RowPeople,
+  } & RowPeople &
+    Removals,
 ) {
   const worktrees = () => props.core.worktrees(props.projectId);
   return (
@@ -322,6 +336,8 @@ function WorktreeList(
                 worktree={worktree()}
                 people={props.people}
                 links={props.links}
+                onRemoving={props.onRemoving}
+                onRemoved={props.onRemoved}
               />
             )}
           </For>
@@ -504,6 +520,14 @@ export function CoreWorktreeTab(props: {
         }, "shown");
     },
   );
+  // ADE-685: until the next removal, or until the tab is left.
+  const [kept, setKept] = createSignal<KeptBranch | null>(null);
+  createEffect(
+    () => (props.open ? projectId() : null),
+    () => {
+      setKept(null);
+    },
+  );
   return (
     <TabPanel title={strings.overview.worktreeTab.title}>
       <Show when={connected(props.core) && reconcile.error()}>
@@ -515,12 +539,47 @@ export function CoreWorktreeTab(props: {
         listed={listed()}
         tasks={props.tasks}
       />
+      <Show when={kept()} keyed>
+        {(branch) => (
+          <div
+            class="wt-branch-kept"
+            role="status"
+            tabindex="-1"
+            // The row that was pressed is gone. Whoever went elsewhere stays there.
+            ref={(line) =>
+              queueMicrotask(() => {
+                if (document.activeElement === document.body) line.focus();
+              })
+            }
+          >
+            <p>{branch.line}</p>
+            <Show when={branch.detail}>
+              {(detail) => (
+                <p class="core-error-detail" translate="no">
+                  {detail()}
+                </p>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
       <WorktreeList
         core={props.core}
         projectId={props.project.id}
         refreshing={reconcile.running()}
         people={people}
         links={props.links}
+        onRemoving={() => setKept(null)}
+        onRemoved={(worktree, branch) => {
+          if (worktree.project_id === projectId())
+            setKept(
+              keptBranch(
+                branch,
+                worktree.branch,
+                props.project.default_branch !== null,
+              ),
+            );
+        }}
       />
       <Show when={!props.project.sandbox}>
         <div class="wt-create-bar">
