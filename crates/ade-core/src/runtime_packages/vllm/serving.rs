@@ -55,9 +55,12 @@ const CONNECT_BOUND: Duration = Duration::from_secs(5);
 const MODELS_BOUND: Duration = Duration::from_secs(5);
 /// How long and how often the free memory is read again after a server of this slot has ended. The
 /// driver gives the memory back later, buffer by buffer, and wipes it first (local-engines.md 5.1).
-/// Both are guesses until the first run on a real card.
+/// The share is final once this many readings in a row, one second, did not raise it: the wipe of a
+/// large buffer leaves the reading unchanged for a while. All three are guesses until the first run
+/// on a real card.
 const MEMORY_RETURN_BOUND: Duration = Duration::from_secs(5);
 const MEMORY_RETURN_POLL: Duration = Duration::from_millis(200);
+const MEMORY_SETTLED_READINGS: u32 = 5;
 /// The longest catalogue name the server is asked to serve.
 const MODEL_NAME_LIMIT: usize = 128;
 
@@ -351,7 +354,7 @@ impl VllmServing {
 
     /// The share of a launch, from the memory that is free now. No server of this slot runs any
     /// more. Soon after one has ended its memory is still coming back, so a shortage is read again,
-    /// and so is a share that grows: a smaller one would shorten the context for the whole run.
+    /// and so is a share until it stays: a smaller one would shorten the context for the whole run.
     async fn launch_memory(
         &self,
         settings: &VllmSettings,
@@ -359,12 +362,20 @@ impl VllmServing {
         let Some(needed) = settings.needed_per_card()? else {
             return Ok(None);
         };
-        let mut last = None;
+        let (mut largest, mut unchanged) = (None, 0);
         loop {
             let cards = (self.cards)().await;
             let share = launch_share(&settings.requested.devices, &cards, needed);
             let returning = match &share {
-                Ok(share) => last.replace(*share).is_none_or(|last| *share > last),
+                Ok(share) if largest.is_none_or(|largest| *share > largest) => {
+                    largest = Some(*share);
+                    unchanged = 0;
+                    true
+                }
+                Ok(_) => {
+                    unchanged += 1;
+                    unchanged < MEMORY_SETTLED_READINGS
+                }
                 Err(ServingError::GpuMemoryShortage {
                     required, total, ..
                 }) => required <= total,

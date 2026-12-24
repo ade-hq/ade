@@ -14,9 +14,11 @@ use crate::runtime_packages::serving::ServingError;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// What a launch leaves free on a card that has a screen, or may have one.
+/// What is kept free at the start on a card that has a screen, or may have one. After its warm-up
+/// vLLM lets PyTorch take from memory that is physically free, so a request can later use part of it
+/// (local-engines.md 5.1).
 const KEPT_WITH_SCREEN: u64 = 4 * GIB;
-/// What a launch leaves free on a card without a screen.
+/// What is kept free at the start on a card without a screen.
 const KEPT_WITHOUT_SCREEN: u64 = GIB;
 
 /// An estimate that the first run on a real card replaces: what vLLM needs beside the weights and
@@ -115,7 +117,7 @@ impl ModelMemory {
         })
     }
 
-    /// What a launch on `ranks` cards needs on each of them, without what stays free.
+    /// What a launch on `ranks` cards needs on each of them, without what is kept free.
     pub fn needed_per_card(self, ranks: u8) -> u64 {
         let ranks = u64::from(ranks.max(1));
         self.weights_bytes
@@ -137,7 +139,7 @@ pub struct MemoryShare(u64);
 impl MemoryShare {
     const WHOLE: u64 = 10_000;
 
-    /// Rounded down, so that rounding never takes from what stays free.
+    /// Rounded down, so that rounding never takes from what is kept free.
     fn of(card: &CardMemory, memory: GpuMemory) -> Self {
         let budget = memory
             .available_bytes
@@ -168,7 +170,7 @@ fn kept(card: &CardMemory) -> u64 {
 /// What must be free on one of the chosen cards before a launch that needs `needed` bytes on each
 /// of them. `smallest_total` is the total memory of the smallest one. vLLM itself never fills a card
 /// further than its own margin, `KV_CACHE_MARGIN_FLOOR_BYTES` in
-/// `vllm/v1/worker/extensible_kv_cache.py` (vLLM 0.34.0), so the larger of the two stays free.
+/// `vllm/v1/worker/extensible_kv_cache.py` (vLLM 0.34.0), so the larger of the two is kept free.
 pub fn required_free(needed: u64, card: &CardMemory, smallest_total: u64) -> u64 {
     let margin = match card.driver {
         CardDriver::Amdgpu => 3 * GIB,

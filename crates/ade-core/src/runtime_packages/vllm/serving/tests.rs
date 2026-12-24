@@ -491,7 +491,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 const LARGE_CARD: &str = "pci:0000:03:00.0";
 const SMALL_CARD: &str = "pci:0000:43:00.0";
 /// 1,024 bytes of weights, 4 bytes of cache for each of 4,096 tokens, 4 GiB to work and 4 GiB that
-/// stay free.
+/// are kept free.
 const TINY_REQUIRED: u64 = 1024 + 4 * 4096 + 8 * GIB;
 
 /// A Radeon with a screen.
@@ -670,7 +670,7 @@ async fn the_free_memory_is_read_after_the_stop_until_the_old_server_has_given_i
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_launch_after_a_stop_takes_its_share_once_the_free_memory_no_longer_grows() {
+async fn a_launch_after_a_stop_takes_its_share_once_the_free_memory_has_stayed_for_a_second() {
     let mut fixture = Fixture::new();
     fixture.install(FIRST).await;
     fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
@@ -678,11 +678,13 @@ async fn a_launch_after_a_stop_takes_its_share_once_the_free_memory_no_longer_gr
     fixture.serving.start(&settings).await.unwrap();
     fixture.serving.stop().unwrap();
 
-    // The memory comes back in steps, and the first of them is enough for a start.
+    // The memory comes back in steps, the first of them is enough for a start, and the last one
+    // comes after four readings without a change.
     let readings = AtomicUsize::new(0);
     fixture.read_cards(move || {
-        let step = readings.fetch_add(1, Ordering::Relaxed).min(2);
-        vec![card(LARGE_CARD, 24 * GIB, [12, 16, 20][step] * GIB)]
+        let step = readings.fetch_add(1, Ordering::Relaxed).min(6);
+        let free = [12, 16, 16, 16, 16, 16, 20][step] * GIB;
+        vec![card(LARGE_CARD, 24 * GIB, free)]
     });
     fixture.serving.start(&settings).await.unwrap();
     let args = fs::read_to_string(fixture.runtime().join("args")).unwrap();

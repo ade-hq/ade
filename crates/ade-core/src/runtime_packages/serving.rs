@@ -40,11 +40,11 @@ pub enum ServingError {
     Runtime {
         failure: Failure,
     },
-    /// A chosen card has too little memory for the model and what stays free on the card
+    /// A chosen card has too little memory for the model and what is kept free at the start
     /// (local-engines.md 5.1, Card memory).
     GpuMemoryShortage {
         device: String,
-        /// What must be free, with what stays free.
+        /// What must be free, with what is kept free at the start.
         required: u64,
         /// The words of the refusal say "about" before `required` while this is true.
         required_is_estimate: bool,
