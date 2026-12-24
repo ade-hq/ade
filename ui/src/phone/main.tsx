@@ -1,7 +1,7 @@
 import { render } from "@solidjs/web";
 import { createSignal } from "solid-js";
 import { guessDeviceName, refusesToken } from "../data/lan";
-import { CoreBye, CoreError } from "../ipc/client";
+import { CoreBye, CoreError, mark } from "../ipc/client";
 import { irohCarrier, loadWasm, type RemoteCore } from "../ipc/iroh";
 import { applyTheme } from "../shell/themes";
 import { strings } from "../strings";
@@ -24,6 +24,7 @@ import {
 import "../styles.css";
 
 function bootstrap() {
+  mark("page runs");
   const fragment = takeFragment();
   const root = document.getElementById("app");
   if (!root) throw new Error("Missing application root");

@@ -1,4 +1,5 @@
 import type { CarrierHandlers, HandoffCarrier } from "./carriers";
+import { mark } from "./client";
 import { PREFACE_LIMIT, utf8 } from "./wire";
 
 type PhoneStream = {
@@ -23,9 +24,11 @@ let wasm: Promise<PhoneWasm> | undefined;
 
 export function loadWasm(): Promise<PhoneWasm> {
   const glue = "/ade_phone.js";
+  if (!wasm) mark("wasm asked");
   return (wasm ??= import(/* @vite-ignore */ glue)
     .then(async (module: PhoneWasm) => {
       await module.default();
+      mark("wasm ready");
       return module;
     })
     .catch((error: unknown) => {
@@ -66,6 +69,7 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
     async open(receiver) {
       const module = await loadWasm();
       if (closed) return;
+      mark("dialled");
       const bound = await module.PhoneEndpoint.bind(core.relay, key);
       if (closed) {
         bound.close();
@@ -73,6 +77,7 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
       }
       endpoint = bound;
       const connection = await endpoint.connect(core.endpoint);
+      mark("stream open");
       if (closed) {
         connection.close();
         return;
