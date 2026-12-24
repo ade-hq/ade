@@ -67,11 +67,13 @@ export function proposedStep(approval: Common_ControlApproval): {
   const proposed = approval.subject.terms.strictness;
   if (!proposed) return null;
   const { steps, none, asProject } = text.strictness;
-  const { branch, from, step, after } = proposed;
+  const { branch, from, before, step, after } = proposed;
+  const project = (counts: typeof after) =>
+    asProject(counts ? steps[counts] : none);
   return {
     branch,
-    now: from ? steps[from] : none,
-    next: step ? steps[step] : asProject(after ? steps[after] : none),
+    now: from ? steps[from] : before ? project(before) : none,
+    next: step ? steps[step] : project(after),
     loose: after === "draft" || after === "fast",
   };
 }

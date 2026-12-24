@@ -21,7 +21,7 @@ const proposal = (
   from: Common_StrictnessStep | null,
   step: Common_StrictnessStep | null,
   words: string,
-  after = step,
+  project: Common_StrictnessStep | null = null,
 ): Common_ControlApproval => ({
   id: `01a254bc-f780-7005-8005-00000000069${String(serial)}`,
   project_id: teamId,
@@ -34,7 +34,15 @@ const proposal = (
   op: "strictness.set",
   reasons: ["strictness"],
   subject: {
-    terms: { strictness: { branch, from, step, after } },
+    terms: {
+      strictness: {
+        branch,
+        from,
+        before: from ?? project,
+        step,
+        after: step ?? project,
+      },
+    },
     branch,
     text: words,
     text_truncated: false,
@@ -48,9 +56,10 @@ const proposal = (
 const loose = proposal(
   1,
   "payments/test-server",
-  "usual",
+  null,
   "draft",
   "На тестовом сервере делайте сразу, там можно ломать.",
+  "usual",
 );
 const strict = proposal(
   2,
@@ -136,7 +145,7 @@ for (const width of [390, 1440])
       ).toBe(true);
 
       await row.click();
-      await expect(facts(loose)).toContainText("Обычно");
+      await expect(facts(loose)).toContainText("как у проекта (Обычно)");
       await expect(facts(loose)).toContainText("Черновик");
       await expect(card(loose)).toContainText(
         "На тестовом сервере делайте сразу, там можно ломать.",

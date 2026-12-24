@@ -8944,6 +8944,7 @@ export type Common_SandboxAuthority =
 export type Common_ControlStrictness = {
   branch: Common_BranchName;
   from: Common_StrictnessStep | null;
+  before: Common_StrictnessStep | null;
   step: Common_StrictnessStep | null;
   after: Common_StrictnessStep | null;
 };

@@ -105,12 +105,7 @@ pub(crate) fn propose(
     let mut said = why.chars();
     Ok(Proposal::Ask(Box::new(ControlApprovalSubject {
         terms: ControlTerms {
-            strictness: Some(ControlStrictness {
-                branch: branch.clone(),
-                from: step_at(store, project, branch).map_err(|_| internal())?,
-                step: args.step,
-                after: step_after(store, project, args.step).map_err(|_| internal())?,
-            }),
+            strictness: Some(proposed(store, project, branch, args.step).map_err(|_| internal())?),
             ..ControlTerms::default()
         },
         branch: Some(branch.clone()),
@@ -135,30 +130,23 @@ pub(crate) fn accepted(
     chosen(store, project, values, TaskActor::Owner, at).map(Some)
 }
 
-/// The step that counts for a task of its own that is merged into the branch.
-pub(crate) fn step_at(
+/// What a yes to this step changes on the branch, by what the branch and the project hold now.
+pub(crate) fn proposed(
     store: &Store,
     project: &str,
     branch: &str,
-) -> Result<Option<StrictnessStep>, StoreError> {
-    let held = match store.branch_strictness(project, branch)? {
-        Some(held) => Some(held),
-        None => store.project_strictness(project)?,
-    };
-    Ok(held.map(|held| held.step))
-}
-
-/// The step that counts on a branch once it holds `step`. None there: the project's.
-pub(crate) fn step_after(
-    store: &Store,
-    project: &str,
     step: Option<StrictnessStep>,
-) -> Result<Option<StrictnessStep>, StoreError> {
-    if step.is_some() {
-        return Ok(step);
-    }
-    let held = store.project_strictness(project)?;
-    Ok(held.map(|held| held.step))
+) -> Result<ControlStrictness, StoreError> {
+    let own = store.branch_strictness(project, branch)?;
+    let from = own.map(|held| held.step);
+    let everywhere = store.project_strictness(project)?.map(|held| held.step);
+    Ok(ControlStrictness {
+        branch: branch.into(),
+        from,
+        before: from.or(everywhere),
+        step,
+        after: step.or(everywhere),
+    })
 }
 
 /// A step with these values, or why the project cannot hold it now.

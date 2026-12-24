@@ -15,7 +15,7 @@ type Step = Common_StrictnessStep | null;
 const proposal = (
   from: Step,
   step: Step,
-  after: Step = step,
+  project: Step = null,
 ): Common_ControlApproval => ({
   id: "01a254bc-f780-7006-8006-5eed00000010",
   project_id: "01a254bc-f780-7006-8006-5eed00000001",
@@ -28,7 +28,15 @@ const proposal = (
   op: "strictness.set",
   reasons: ["strictness"],
   subject: {
-    terms: { strictness: { branch: "try", from, step, after } },
+    terms: {
+      strictness: {
+        branch: "try",
+        from,
+        before: from ?? project,
+        step,
+        after: step ?? project,
+      },
+    },
     branch: "try",
     text: "On the test server just do it.",
     text_truncated: false,
@@ -55,6 +63,10 @@ describe("a proposed step", () => {
       now: none,
       next: steps.careful,
     });
+    expect(proposedStep(proposal(null, "draft", "usual"))).toMatchObject({
+      now: asProject(steps.usual),
+      next: steps.draft,
+    });
     expect(proposedStep(proposal("fast", null))).toMatchObject({
       now: steps.fast,
       next: asProject(none),
@@ -72,7 +84,7 @@ describe("a proposed step", () => {
     expect(loose).toEqual(["draft", "fast"]);
     // A step taken away: the project's is the one that counts then.
     const left = (["draft", "fast", "usual", "careful", null] as const).filter(
-      (after) => proposedStep(proposal("maximum", null, after))?.loose,
+      (project) => proposedStep(proposal("maximum", null, project))?.loose,
     );
     expect(left).toEqual(["draft", "fast"]);
   });

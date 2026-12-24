@@ -8,7 +8,7 @@ mod same_maker;
 pub(crate) mod text;
 
 pub(crate) use chosen::{
-    Proposal, accepted, asks_for_checks, get, propose, save, set, shown, step_after, step_at, usual,
+    Proposal, accepted, asks_for_checks, get, propose, proposed, save, set, shown, usual,
 };
 pub(crate) use commits::{Commits, Offer, folder_target, strictest};
 pub(crate) use in_force::{InForce, Link, Steps, in_force, judge, merge_checks, risk, show};

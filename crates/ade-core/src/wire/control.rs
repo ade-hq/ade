@@ -279,9 +279,12 @@ wire_struct!(ControlSession {
 #[serde(deny_unknown_fields)]
 pub struct ControlStrictness {
     pub branch: String,
-    /// What counts there now. `null`: no step.
+    /// The branch's own step now. `null`: it goes by the project's.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub from: Option<StrictnessStep>,
+    /// What counts there now: `from`, else the project's. `null`: no step.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub before: Option<StrictnessStep>,
     /// `null`: the branch goes by the project's step again.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub step: Option<StrictnessStep>,

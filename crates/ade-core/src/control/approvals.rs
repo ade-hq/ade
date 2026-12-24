@@ -586,9 +586,8 @@ fn press(
     at: Millis,
 ) -> Result<ApprovalResult> {
     let branch = proposed.branch.as_str();
-    let now = strictness::step_at(store, project, branch).map_err(|_| internal())?;
-    let after = strictness::step_after(store, project, proposed.step).map_err(|_| internal())?;
-    if now != proposed.from || after != proposed.after {
+    let now = strictness::proposed(store, project, branch, proposed.step);
+    if now.map_err(|_| internal())? != *proposed {
         transition(service, entry, State::Expired, at);
         let changed = vec!["strictness".into()];
         return Err(invalid(

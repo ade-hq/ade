@@ -477,7 +477,7 @@ fn one_press_sets_the_step_that_a_pm_proposes() {
         assert_eq!(card["subject"]["text"], "Fast, not as a draft.");
         assert_eq!(
             card["subject"]["terms"]["strictness"],
-            json!({"branch":"try","from":"usual","step":"fast","after":"fast"})
+            json!({"branch":"try","from":null,"before":"usual","step":"fast","after":"fast"})
         );
         assert_eq!(shop.owner.read().await["name"], "strictness.updated");
         let fast = [project.clone(), (json!("try"), "fast".into(), false)];
@@ -527,7 +527,7 @@ fn a_step_taken_away_names_the_one_that_then_counts() {
         let card = shop.answer(&away(), "approve").unwrap();
         assert_eq!(
             card["subject"]["terms"]["strictness"],
-            json!({"branch":"try","from":"usual","step":null,"after":"fast"})
+            json!({"branch":"try","from":"usual","before":"usual","step":null,"after":"fast"})
         );
         assert_eq!(shop.places(&owner), [project]);
     });
