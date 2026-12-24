@@ -212,7 +212,11 @@ export function SingleAgent(props: {
         onFocusIn={noteFocus}
       >
         <div class="single-agent-card">
-          <Show when={client()}>
+          <Show
+            when={client()}
+            // ADE-651: a bare line stood here in the agent's place.
+            fallback={<NoData text={strings.usage.problems.offline} />}
+          >
             <Show
               when={props.controls.roleAvailable()}
               fallback={<p class="muted">{text.unavailable}</p>}

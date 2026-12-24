@@ -40,10 +40,22 @@ export function useCore(): CoreActions | undefined {
   return useContext(ProjectsSourceContext).core;
 }
 
-/** No core answers (ADE-549): what runs and who does what is unknown. */
+/**
+ * No core answers (ADE-549): what runs and who does what is unknown. That holds
+ * too while a page that was connected connects anew without a cause, as a
+ * phone's page does when it comes back from the background (ADE-651). Before
+ * the first snapshot nothing is shown that could be old, and nobody is away.
+ */
 export function useAway(): () => boolean {
   const core = useCore();
-  return () => Boolean(core && connectionProblem(core.connection()));
+  return () => {
+    if (!core) return false;
+    const connection = core.connection();
+    return (
+      connectionProblem(connection) !== null ||
+      (connection.state === "connecting" && core.cachedProjects() !== null)
+    );
+  };
 }
 
 export interface Action {
