@@ -14,7 +14,6 @@ import {
 } from "solid-js";
 import { dynamic } from "@solidjs/web";
 import { accountSettingsId } from "../accounts/AccountPlanStatus";
-import { currencyDigits } from "../accounts/spend-amount";
 import { ClientMark } from "../clients/ClientMark";
 import { Bar, usageTone } from "../overview/parts";
 import { followInApp, settingsHref } from "../shell/section-list";
@@ -290,13 +289,11 @@ function canExpand(account: LimitsAccount): boolean {
 }
 
 export function budgetText(cap: Common_AccountSpendCap): string {
-  const digits = currencyDigits(cap.currency);
   const format = new Intl.NumberFormat(language(), {
     style: "currency",
     currency: cap.currency,
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
   });
+  const digits = format.resolvedOptions().maximumFractionDigits ?? 0;
   const amount = BigInt(cap.amount_minor);
   const scale = 10n ** BigInt(digits);
   const minor = (amount % scale).toString().padStart(digits, "0");
