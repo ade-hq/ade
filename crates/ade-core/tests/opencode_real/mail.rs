@@ -135,3 +135,39 @@ fn a_letter_wakes_an_agent_beside_a_draft_that_stays_as_it_was() {
         "it went out as it was typed: {content}"
     );
 }
+
+/// Event: the person has begun a message to the lead and left the computer. A letter wakes the
+/// lead, it asks for something, they say no on the phone, and then the next letter comes.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_letter_after_a_no_on_the_phone_waits_ten_seconds_and_the_draft_stays() {
+    const DRAFT: &str = "BRAVO half a line";
+    const FIRST: &str = "You have 1 unread message";
+    const SECOND: &str = "You have 2 unread messages";
+    let mut bench = Bench::start(vec![
+        says("ALPHA", "the first answer", FEW),
+        calls(FIRST, "read", json!({"path": ".env"}), FEW),
+        says(SECOND, "the mail is read", FEW),
+    ]);
+    let project = lead(&mut bench, "ALPHA");
+    bench.presses(&project, &format!("\x15{DRAFT}"), DRAFT);
+    letter(&mut bench, &project);
+    let shown = bench.question(&project);
+    assert_eq!(shown["text"], ".env", "{shown}");
+
+    let refused = Instant::now();
+    bench.answered(&project, &shown, "reject");
+    letter(&mut bench, &project);
+    bench.until("the next letter wakes the agent", |bench| {
+        !bench.requests(SECOND).is_empty()
+    });
+    let after = refused.elapsed();
+    assert!(after >= Duration::from_secs(10), "after {after:?}");
+    bench.until("the client shows the answer", |bench| {
+        bench.shown(&project, "the mail is read") == 1
+    });
+    assert_eq!(bench.requests(SECOND).len(), 1);
+    assert_eq!(bench.requests(FIRST).len(), 1, "the no was a no");
+    assert_eq!(bench.shown(&project, DRAFT), 1, "it stands in the line");
+    assert!(bench.requests("BRAVO").is_empty(), "nobody sent it");
+}

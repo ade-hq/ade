@@ -13,7 +13,7 @@ use crate::{
         waits,
     },
     ipc::{error, internal},
-    supervisor::Service,
+    supervisor::{Service, now},
     wire::{
         agents::{AnswerArgs, AnswerResult, QuestionArgs, QuestionResult},
         common::{ErrorCode, Principal},
@@ -95,7 +95,10 @@ impl Manager {
         let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
         let monitor = monitor.as_ref().ok_or_else(answered)?;
         match monitor.answer(request, &args.choice) {
-            Ok(wait) => Ok(AnswerWait(wait)),
+            Ok(wait) => {
+                process.mail_wake.person_answered(now());
+                Ok(AnswerWait(wait))
+            }
             Err(NotSent::Gone) => Err(answered()),
             Err(NotSent::NoSuchChoice) => Err(error(
                 ErrorCode::InvalidArgument,

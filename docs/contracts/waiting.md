@@ -159,7 +159,7 @@ OpenCode tells of a settled request (`permission.replied`, `form.replied`, `form
 
 So the core sends no message to a session within one second after a refusal in it that it knows of, and one that is due then waits for the rest of that second. The core knows of a refusal from its own `agent.answer`, and from OpenCode's events `permission.replied` with `reply: "reject"` and `form.cancelled`, which come for a refusal at the computer too. A question that is dismissed ends the turn as a refused request does, by OpenCode's source. An answer to another open question is no message and does not wait. Event: something is due for the agent just as its person refuses, and it lies unread until the next message.
 
-Today nothing can meet it: a letter to an agent waits in its mailbox (tasks.md 3.3), and the only message that the core sends to OpenCode is the first one of a launch. The rule is for the first path that sends one to a running session.
+One path sends a message to a running session: the line that wakes an idle agent for its mail (tasks.md 3.3). It goes out ten seconds after the person's last answer at the earliest, wherever they gave it, so this second is always over by then. Both rules take the same two events for a refusal. A later path that waits less keeps to this second itself.
 
 ### 6.2 When a question has no buttons
 
