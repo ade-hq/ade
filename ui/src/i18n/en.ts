@@ -4037,6 +4037,8 @@ export const en = {
         "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
       agentIntroductionUnchecked:
         "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
+      agentIntroductionNotPassed:
+        "OpenCode does not get this introduction yet. Put anything important in your first message.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,

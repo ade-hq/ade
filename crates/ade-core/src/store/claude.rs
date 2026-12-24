@@ -1089,15 +1089,6 @@ impl Store {
             let _ = std::fs::remove_dir(dir.join(folder));
         }
         let _ = std::fs::remove_dir(dir);
-        // A newer launch of the tab can read what they share, so that goes with the last folder.
-        let used = std::fs::read_dir(&parent).is_ok_and(|mut entries| {
-            entries.any(|entry| entry.is_ok_and(|entry| entry.path().is_dir()))
-        });
-        if !used {
-            for file in crate::agents::opencode::SHARED_FILES {
-                let _ = std::fs::remove_file(parent.join(file));
-            }
-        }
         let _ = std::fs::remove_dir(parent);
     }
 }

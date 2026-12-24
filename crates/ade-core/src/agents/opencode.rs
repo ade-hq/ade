@@ -32,7 +32,6 @@ pub(crate) const SETTINGS: &str = "opencode-settings.json";
 pub(crate) const TOOL_PLUGIN_DIR: &str = "opencode-tool-environment";
 const TOOL_PLUGIN: &str = "opencode-tool-environment/index.ts";
 const LANGUAGE_RULE: &str = "opencode-language.md";
-const INTRODUCTION: &str = "opencode-introduction.md";
 const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
 const PASSWORD: &str = "OPENCODE_PASSWORD";
 const CONFIG: &str = "OPENCODE_CONFIG";
@@ -315,58 +314,31 @@ pub(crate) fn write_tool_plugin(platform: &Platform, dir: &Path) -> io::Result<(
     .map_err(|_| io::Error::other("could not write the OpenCode tool environment plugin"))
 }
 
+/// Name a rule file of this generation beside the owner's own instructions: OpenCode joins the
+/// lists of all its settings files, so nothing of the owner's is replaced.
 pub(crate) fn answer_in(plan: &mut LaunchPlan, language: &str) -> bool {
-    instruct(
-        plan,
-        LANGUAGE_RULE,
-        format!("Always answer in {language}.\n"),
-    )
-}
-
-/// The introduction of a project's one agent (adapters.md 4.6).
-pub(crate) fn introduce(plan: &mut LaunchPlan, text: &str) -> bool {
-    instruct(plan, INTRODUCTION, format!("{text}\n"))
-}
-
-/// Name a rule file beside the owner's own instructions: OpenCode joins the lists of all its
-/// settings files, so nothing of the owner's is replaced.
-///
-/// A session keeps each file by its path and text, and tells the model all of a file that moved.
-/// So the file is not in the generation's folder but beside it, where every launch of the tab
-/// has it at one path.
-fn instruct(plan: &mut LaunchPlan, name: &str, text: String) -> bool {
     let Some(rule) = plan
         .spec
         .env
         .get(OsStr::new(CONFIG))
-        .and_then(|settings| Path::new(settings).parent()?.parent())
-        .map(|tab| tab.join(name))
+        .map(|settings| Path::new(settings).with_file_name(LANGUAGE_RULE))
     else {
         return false;
     };
-    let Some(rules) = plan
-        .settings
-        .as_mut()
-        .and_then(Value::as_object_mut)
-        .and_then(|settings| {
-            let rules = settings.entry("instructions").or_insert_with(|| json!([]));
-            rules.as_array_mut()
-        })
-    else {
+    let Some(settings) = plan.settings.as_mut().and_then(Value::as_object_mut) else {
         return false;
     };
-    rules.push(json!(rule));
-    plan.texts.push((rule, text));
+    settings.insert("instructions".into(), json!([rule]));
+    plan.texts.push((
+        LANGUAGE_RULE.into(),
+        format!("Always answer in {language}.\n"),
+    ));
     true
 }
 
-/// What lies in a generation's folder. The language rule did before ADE-635.
 pub(crate) fn generated_files() -> [PathBuf; 3] {
     [SETTINGS, TOOL_PLUGIN, LANGUAGE_RULE].map(PathBuf::from)
 }
-
-/// The rules that all launches of a tab share, beside the folders of its generations.
-pub(crate) const SHARED_FILES: [&str; 2] = [LANGUAGE_RULE, INTRODUCTION];
 
 #[cfg(test)]
 mod tests {
