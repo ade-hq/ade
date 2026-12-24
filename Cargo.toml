@@ -13,3 +13,15 @@ opt-level = "z"
 lto = true
 panic = "abort"
 codegen-units = 1
+
+[profile.dev.package.ade-snapshot-probe]
+opt-level = 3
+
+[profile.dev.package.vt100]
+opt-level = 3
+
+[profile.dev.package.vte]
+opt-level = 3
+
+[profile.dev.package.unicode-width]
+opt-level = 3
