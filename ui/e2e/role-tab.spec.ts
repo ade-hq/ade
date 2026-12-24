@@ -2976,6 +2976,7 @@ test.describe("account move", () => {
 
   for (const [language, width] of [
     ["ru", 390],
+    ["ru", 1440],
     ["en", 1440],
   ] as const) {
     test(`a move whose billing changed is refused in words, and a press under the warning sends it, ${language} ${width}px`, async ({
@@ -3010,6 +3011,11 @@ test.describe("account move", () => {
         width,
         false,
       );
+      await expect(move).toBeEnabled();
+      await shot(page, {
+        path: info.outputPath(`ade-591-warning-${language}-${width}.png`),
+        animations: "disabled",
+      });
       await answerWith(page, "account.move.get", {
         move: {
           move_id: "01a254bc-f780-7006-8006-5eed00000006",
