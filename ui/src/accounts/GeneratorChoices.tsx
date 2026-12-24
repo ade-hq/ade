@@ -227,7 +227,7 @@ export function GeneratorChoices(props: {
             <>
               {/* Why another tool counted as the writer: past once it is handed over. */}
               <Show when={!saved.line() && found().evidence.length}>
-                <ul class="accounts-hints">
+                <ul class="accounts-hints accounts-signs">
                   <For each={signLines(found())}>
                     {(line) => <li translate="no">{line}</li>}
                   </For>

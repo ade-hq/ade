@@ -309,6 +309,12 @@
   overflow-wrap: anywhere;
 }
 
+/* The signs of another program are sentences, not text to copy. */
+.accounts-signs {
+  font-family: inherit;
+  font-size: var(--text-sm);
+}
+
 .accounts-ordered {
   display: grid;
   gap: var(--space-1);
