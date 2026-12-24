@@ -1058,6 +1058,7 @@ impl Manager {
             last_task_report: std::sync::atomic::AtomicI64::new(0),
             turn_processes: Default::default(),
             open_wait: Mutex::default(),
+            mail_wake: Default::default(),
             gate_pending: false.into(),
             sign_in_account,
         });
@@ -2367,6 +2368,7 @@ fn update_adapter(
         crate::tasks::mail::flush(service, &store);
     }
     observe_task_turn(service, &mut store, session, process, &adapter, now())?;
+    super::mail_wake::tick(service, &store, session, process, &adapter, now());
     let (known, grown) = {
         let mut dialogue = process.dialogue.lock().expect("PTY dialogue poisoned");
         (dialogue.known(), dialogue.grown(&adapter, now()))

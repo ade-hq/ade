@@ -43,6 +43,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "opencode_real/mail.rs"]
+mod mail;
+
 /// One answer of the core. A start waits for the client's private server.
 const IPC_BOUND: Duration = Duration::from_secs(60);
 /// One step of the client: a turn, a dialog, an exit.

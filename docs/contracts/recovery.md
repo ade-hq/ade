@@ -129,7 +129,7 @@ Only Claude Code has a dialogue of adehq's.
 | Claude Code, dialogue | Stands: `-p` runs, which the dialogue is, are not offered the wait (same page) |
 | Codex 0.180.0 | Stands. Queued messages go out right after the error, not at the reset ([source](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/chatwidget/turn_runtime.rs#L552-L605)) |
 | Qwen Code 0.31.0 | Stands: `insufficient_quota` fails at once ([source](https://github.com/QwenLM/qwen-code/blob/v0.31.0/packages/core/src/utils/retryErrorClassification.ts#L549)) |
-| OpenCode 2.6.7 | Stands once the turn has failed. A throttled call is first retried up to 10 times, at most 15 minutes apart ([source](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/model-retry.ts#L12-L33)). adehq starts no OpenCode role |
+| OpenCode 2.6.7 | Stands once the turn has failed. A throttled call is first retried up to 10 times, at most 15 minutes apart ([source](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/model-retry.ts#L12-L33)). adehq itself starts 2.4.1 and 2.5.1, on Linux |
 | Antigravity CLI | Not known |
 
 ### When the core acts
