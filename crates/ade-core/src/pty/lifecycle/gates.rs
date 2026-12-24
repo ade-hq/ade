@@ -8,11 +8,16 @@ use std::{
 };
 
 use crate::{
-    accounts::gate,
+    accounts::{gate, moves::metered_refusal},
+    agents::turn_end::holds_until,
     notifications::Stopped,
     pty::same_codex_binding,
+    store::AccountRecord,
     tasks::ended::{AfterStop, after_stop},
-    wire::agents::{AccountClient, AdapterSession},
+    wire::{
+        accounts::LimitGateState,
+        agents::{AccountClient, AdapterSession},
+    },
 };
 
 use super::*;
@@ -131,7 +136,35 @@ enum Decision {
     Clear,
     Unknown(&'static str),
     Pending(&'static str),
-    Stop(Option<gate::Check>, Option<String>, bool),
+    /// The last flag: a command of the agent's own still ran when its hour was over.
+    Stop(Option<gate::Check>, Option<String>, bool, bool),
+}
+
+/// Whether an agent over these bounds may have another turn, to read what its command brought.
+/// Every bound here is a part of a subscription. One that is set in money belongs on the other side,
+/// and so does the vendor's own limit, where no turn can run.
+fn allows_a_turn(checks: &[gate::Check]) -> bool {
+    use gate::GateKind::{Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, VendorLimit};
+    checks
+        .iter()
+        .filter(|check| check.gate.state == LimitGateState::At)
+        .all(|check| match check.kind {
+            Ceiling | ProjectShare | FiveHourShare | OverflowMaximum => true,
+            VendorLimit => false,
+        })
+}
+
+/// Since when a command of the agent's own runs that a stop or a return of the core's may wait for:
+/// each wait ends with another turn, so only on an account where that costs no money.
+fn free_command(
+    service: &Service,
+    process: &Running,
+    adapter: &crate::claude::Generation,
+    terminal: &str,
+    account: Option<&AccountRecord>,
+) -> Option<i64> {
+    account.filter(|account| metered_refusal(account).is_none())?;
+    process.work_since(service, adapter, terminal)
 }
 
 impl Manager {
@@ -442,9 +475,11 @@ impl Manager {
             .gate_pending
             .store(false, std::sync::atomic::Ordering::Release);
         if session.moving().is_some() {
+            process.show_command_wait(None);
             return Ok(());
         }
         let last_write = process.writer.last_write();
+        let mut held = None;
         let decision = {
             // The store stays locked from the gates through the input fence,
             // so an edit of a limit or a project's settings lands either
@@ -467,6 +502,7 @@ impl Manager {
                     .map_err(store_failure)?
                     .is_some()
             {
+                process.show_command_wait(None);
                 return Ok(());
             }
             let plan = super::managed_plan::read(&store, &target.project)?;
@@ -487,10 +523,13 @@ impl Manager {
                 Vec::new()
             };
             if checks.is_empty() && plan.is_none() {
+                process.end_command_wait();
                 return Ok(());
             }
             // An unknown gate never stops a running generation (accounts.md 4.4).
             let unknown = checks.iter().find_map(gate::Check::reason);
+            // Taking the account out of the plan is the person's own act and waits for nothing.
+            let waits = !removed && allows_a_turn(&checks);
             match (removed, gate::stopping(checks)) {
                 (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
                 (removed, check) => {
@@ -520,10 +559,21 @@ impl Manager {
                         .max(session.ring.last_output())
                         .map(|at| at.saturating_add(QUIET_MS))
                         .filter(|quiet_at| *quiet_at > now());
+                    let command = adapter
+                        .as_ref()
+                        .filter(|_| waits && turn_ended && quiet_at.is_none())
+                        .and_then(|adapter| {
+                            let account = account.as_ref();
+                            free_command(service, &process, adapter, &session.id, account)
+                        });
+                    held = command.and_then(|since| process.command_holds(since, now()));
                     if !turn_ended {
                         Decision::Pending(reason)
                     } else if let Some(quiet_at) = quiet_at {
                         self.gates_due(&target.account, quiet_at);
+                        Decision::Pending(reason)
+                    } else if let Some(until) = held {
+                        self.gates_due(&target.account, until);
                         Decision::Pending(reason)
                     } else if !process.writer.stop_if_unchanged(last_write) {
                         // Input that reached the tab since the check starts a new turn.
@@ -551,11 +601,13 @@ impl Manager {
                             check,
                             account.map(|row| row.account.label),
                             plan.is_some_and(|plan| plan.plan.auto_move),
+                            command.is_some(),
                         )
                     }
                 }
             }
         };
+        process.show_command_wait(held);
         let trace = |reason: &str, stage: &'static str| {
             let tag = json!({
                 "account_id": target.account,
@@ -570,20 +622,21 @@ impl Manager {
         match decision {
             Decision::Clear => {
                 trace("clear", "account.gate_clear");
+                process.end_command_wait();
                 drop(_fence);
                 drop(_order);
                 self.failback(service, store, &target, session, origin)?;
             }
             Decision::Unknown(reason) => trace(reason, "account.gate_unknown"),
-            // The stop waits for the end of the turn and a quiet tab; the next
-            // check tries again.
+            // The stop waits for the end of the turn, a quiet tab and a command of the
+            // agent's own; the next check tries again.
             Decision::Pending(reason) => {
                 process
                     .gate_pending
                     .store(true, std::sync::atomic::Ordering::Release);
                 trace(reason, "account.gate_pending");
             }
-            Decision::Stop(check, label, switching) => {
+            Decision::Stop(check, label, switching, cut) => {
                 trace(
                     check
                         .as_ref()
@@ -617,7 +670,8 @@ impl Manager {
                     let why = check.map_or(Stopped::Removed(label), |check| {
                         Stopped::Gate(check.kind, check.limit, label.unwrap_or_default())
                     });
-                    agent.gate_stopped(service, &why, &after);
+                    let with_command = Stopped::WithCommand(&why);
+                    agent.gate_stopped(service, if cut { &with_command } else { &why }, &after);
                 }
             }
         }
@@ -799,6 +853,14 @@ impl Manager {
             else {
                 return Ok(());
             };
+            // Nobody asked for this return, so it waits for a command as a ceiling does.
+            let here = db.account(account).map_err(store_failure)?;
+            if free_command(service, &process, &adapter, &session.id, here.as_ref())
+                .and_then(|since| holds_until(since, now()))
+                .is_some()
+            {
+                return Ok(());
+            }
             let role = super::roles::live_role(&db, &adapter.binding.role_id)?;
             let left = (source.as_str(), generation);
             if super::managed_plan::failback_waits(&db, &plan, &role, account, left)? {

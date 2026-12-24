@@ -1017,6 +1017,10 @@ impl Manager {
                         && adapter.binding.client == AccountClient::ClaudeCode
                         && running.writer.line_stands();
                     terminal.deaf = terminal.state == State::Running && running.deaf(adapter);
+                    terminal.gate_waits_until = running
+                        .command_wait_until(adapter)
+                        .filter(|_| terminal.state == State::Running)
+                        .map(crate::supervisor::timestamp);
                 } else if terminal.state == State::Running
                     && let Some(monitor) = &running.hand_session
                 {

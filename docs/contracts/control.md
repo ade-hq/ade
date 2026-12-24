@@ -581,7 +581,7 @@ A running generation of a role tab is at rest when nothing is queued, reserved o
 | Codex | None: never at rest. |
 | Qwen Code, Antigravity | None (adapters 6.4, 6.5): never at rest. |
 
-What runs in the background does not hold this report back. Recorded with 2.1.357 and 2.1.358 alike, in a terminal against a local stand-in for the model: `idle_prompt` came 60.0 s after the `Stop` in a session with nothing in the background, in one with an open `ade event wait`, and in one where `sleep 300` still ran, and again after the next turn. So a role that keeps its wait open (tasks 3.3) comes to rest like any other. The report does not say that nothing runs: a build in the background is not seen here. After a turn that a used-up limit ended with `StopFailure`, it did not come: not in 150 s, and not in 312 s in a scene with a letter.
+What runs in the background does not hold this report back. Recorded with 2.1.357 and 2.1.358 alike, in a terminal against a local stand-in for the model: `idle_prompt` came 60.0 s after the `Stop` in a session with nothing in the background, in one with an open `ade event wait`, and in one where `sleep 300` still ran, and again after the next turn. So a role that keeps its wait open (tasks 3.3) comes to rest like any other. The report does not say that nothing runs: a build in the background is not seen here. Two paths therefore ask one thing more: reap by name (section 8) and the stop at an account's ceiling or share, with the return to the account that the agent left (accounts.md 4.4, pick.md "Failback"). A command, subagent or monitor of the agent's own that still runs holds them back for 60 minutes from when the client first named it, and then no longer counts. Each has its own hour, so the latest decides. Where the client names none, a process that a turn left running counts from the end of that turn (tasks 2.4, point 3), and processes that cannot be read hold nothing back. The wait for its mail that a role keeps open never counts, and neither does a wake-up, which has no start. Event: a worker has pushed and waits for its checks in the background, and the lead removes it as idle. Second event: a worker leaves a development server running, and after an hour it can be removed like any other. After a turn that a used-up limit ended with `StopFailure`, it did not come: not in 150 s, and not in 312 s in a scene with a letter.
 
 Text typed or pasted into a Claude Code tab is a possible unsent draft from its first byte, whether a turn runs or not, until Enter sends it and the `UserPromptSubmit` report of a person's prompt follows. A list of suggestions takes an Enter too, so Enter alone does not settle it. The rules, each recorded with 2.1.357 unless it says otherwise:
 
@@ -735,13 +735,14 @@ Result: `{reaped, kept, more}`. `reaped` has `role_id`, `key`, `worktree_id` and
 | `working`, `draft_possible`, `needs_owner` | not at rest (7.1) |
 | `no_source` | the client gives no evidence of rest and the generation still runs |
 | `waiting` | the role has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open; unnamed and automatic only. The wait for its mail that a role in Claude Code's terminal keeps open does not count: it stands open also when the work is over (tasks 3.3) |
+| `background` | named only: a command of the agent's own still runs (7.1); `command_since`, and `until` when it stops counting. `ade role reap` prints both, and `ade role stop` as the way to end the agent on purpose |
 | `busy` | a handover or a move runs |
 | `failed` | the stop failed; `error` |
 | `gone` | the role was already removed |
 
 A running Codex, Qwen Code or Antigravity role is therefore kept with `no_source`. The lead that has its report ends it on purpose with `ade role stop <role>` and then reaps it by name.
 
-`dry_run` returns the same without removing. `more` is true when the limit of 20 left roles out. Repeating the call is safe. `role.keep` protects a role until a time or until it is taken back. Event: a worker waits for a long build in a background shell and looks finished. It stops `role.reap` only; `agent.stop` and `role.remove` still work.
+`dry_run` returns the same without removing. `more` is true when the limit of 20 left roles out. Repeating the call is safe. `role.keep` protects a role until a time or until it is taken back. Event: a worker waits for a build that takes longer than the hour of 7.1 and looks finished. It stops `role.reap` only; `agent.stop` and `role.remove` still work.
 
 `ade role reap --remove-worktree` then calls `worktree.remove` for each reaped role's worktree that no other role holds and prints the refusals; a worktree with unsaved, unmerged or ignored files stays (core-ipc 4.4.5), and so does one the person pinned (core-ipc 4.4.9).
 

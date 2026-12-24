@@ -91,6 +91,7 @@ wire_enum!(ControlKeepReason {
     NeedsOwner,
     NoSource,
     Waiting,
+    Background,
     Busy,
     Failed,
     Gone
@@ -505,6 +506,8 @@ wire_struct!(ControlKept {
     role_id: Uuid7, key: String, reason: ControlKeepReason,
     #[serde(skip_serializing_if = "Option::is_none")]
     until: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_since: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Error>,
 });

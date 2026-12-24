@@ -6379,6 +6379,9 @@ export const en = {
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
+      /** ADE-710: the stop waits for a command that the agent left running. */
+      waitsForCommand: (until: string) =>
+        `The agent is waiting for its background command; ${appName} will stop it by ${moment(until)}.`,
       used: (percent: number, limit: number | null) =>
         limit == null
           ? `${percent}% of the account's limits`
