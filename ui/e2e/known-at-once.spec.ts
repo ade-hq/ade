@@ -1013,12 +1013,16 @@ for (const width of [390, 1440]) {
   });
 }
 
-test("«Агенты» says so when no role runs", async ({ page }) => {
-  await open(page, 1440, `/?project=${projectId}&tab=agents`, {
-    terminals: [],
-  });
-  await expect(page.getByText("Работающих ролей нет")).toBeVisible();
-});
+test(
+  "«Агенты» says so when no role runs",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, 1440, `/?project=${projectId}&tab=agents`, {
+      terminals: [],
+    });
+    await expect(page.getByText("Работающих ролей нет")).toBeVisible();
+  },
+);
 
 const unusable = [
   {
@@ -1044,22 +1048,26 @@ async function refusedSignIn(page: Page, reason: string) {
 }
 
 for (const { reason, text } of unusable) {
-  test(`a sign-in that cannot run says why: ${reason}`, async ({ page }) => {
-    const row = await refusedSignIn(page, reason);
-    const problem = row.getByRole("alert");
-    await expect(problem).toContainText(text);
-    await expect(problem).not.toContainText("Аккаунт сейчас недоступен");
-    if (reason === "client_not_installed") {
-      const link = row.getByRole("link", { name: "Как установить клиент" });
-      await expect(link).toBeVisible();
-      await expect(link).toHaveAttribute(
-        "href",
-        "https://code.claude.com/docs/en/setup",
-      );
-    }
-    if (reason !== "home_missing" && reason !== "client_not_installed")
-      await expect(row.locator(".account-fix")).toHaveCount(0);
-  });
+  test(
+    `a sign-in that cannot run says why: ${reason}`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const row = await refusedSignIn(page, reason);
+      const problem = row.getByRole("alert");
+      await expect(problem).toContainText(text);
+      await expect(problem).not.toContainText("Аккаунт сейчас недоступен");
+      if (reason === "client_not_installed") {
+        const link = row.getByRole("link", { name: "Как установить клиент" });
+        await expect(link).toBeVisible();
+        await expect(link).toHaveAttribute(
+          "href",
+          "https://code.claude.com/docs/en/setup",
+        );
+      }
+      if (reason !== "home_missing" && reason !== "client_not_installed")
+        await expect(row.locator(".account-fix")).toHaveCount(0);
+    },
+  );
 }
 
 test("a missing account folder can be added where it moved to", async ({
@@ -1089,106 +1097,120 @@ test("a missing account folder can be added where it moved to", async ({
   await expect(client.locator("form")).toHaveCount(0);
 });
 
-test("a missing account folder's entry can be removed", async ({ page }) => {
-  const row = await refusedSignIn(page, "home_missing");
-  await row.getByRole("button", { name: "Убрать эту запись" }).click();
-  await row.getByRole("button", { name: "Да, убрать" }).click();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          (window as unknown as { ADE_BRIDGE: { removed: unknown[] } })
-            .ADE_BRIDGE.removed,
-      ),
-    )
-    .toMatchObject([{ account_id: claudeId }]);
-});
+test(
+  "a missing account folder's entry can be removed",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const row = await refusedSignIn(page, "home_missing");
+    await row.getByRole("button", { name: "Убрать эту запись" }).click();
+    await row.getByRole("button", { name: "Да, убрать" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { ADE_BRIDGE: { removed: unknown[] } })
+              .ADE_BRIDGE.removed,
+        ),
+      )
+      .toMatchObject([{ account_id: claudeId }]);
+  },
+);
 
-test("kept project accounts are read-only until the core has answered", async ({
-  page,
-}) => {
-  await open(page, 1440, `/?project=${projectId}&tab=settings`);
-  const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
-  const block = page.getByRole("region", { name: "Аккаунты проекта" });
-  // ADE-167: the share is a select; its closed list holds the same text.
-  const share = block.getByRole("combobox", { name: "Доля проекта" });
-  await expect(share).toHaveText("Все лимиты");
-  await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled();
-  await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
-  // The next reading is held: the kept policy shows, and cannot be edited.
-  await page.evaluate(() => {
-    (
-      window as unknown as { ADE_BRIDGE: { projectGetDelayMs: number } }
-    ).ADE_BRIDGE.projectGetDelayMs = 2500;
-  });
-  await tabs.getByRole("tab", { name: "Настройки", exact: true }).click();
-  await expect(share).toHaveText("Все лимиты", { timeout: 1000 });
-  await expect(block.getByRole("button", { name: "Изменить" })).toBeDisabled();
-  await expect(share).toBeDisabled();
-  await expect(block.getByText(/пока менять их нельзя/)).toBeVisible();
-  await expect(block.getByText("Загружаем аккаунты проекта…")).toHaveCount(0);
-  await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled({
-    timeout: 5000,
-  });
-  await expect(share).toBeEnabled();
-  await expect(block.getByText(/пока менять их нельзя/)).toHaveCount(0);
-});
+test(
+  "kept project accounts are read-only until the core has answered",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, 1440, `/?project=${projectId}&tab=settings`);
+    const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
+    const block = page.getByRole("region", { name: "Аккаунты проекта" });
+    // ADE-167: the share is a select; its closed list holds the same text.
+    const share = block.getByRole("combobox", { name: "Доля проекта" });
+    await expect(share).toHaveText("Все лимиты");
+    await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled();
+    await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
+    // The next reading is held: the kept policy shows, and cannot be edited.
+    await page.evaluate(() => {
+      (
+        window as unknown as { ADE_BRIDGE: { projectGetDelayMs: number } }
+      ).ADE_BRIDGE.projectGetDelayMs = 2500;
+    });
+    await tabs.getByRole("tab", { name: "Настройки", exact: true }).click();
+    await expect(share).toHaveText("Все лимиты", { timeout: 1000 });
+    await expect(
+      block.getByRole("button", { name: "Изменить" }),
+    ).toBeDisabled();
+    await expect(share).toBeDisabled();
+    await expect(block.getByText(/пока менять их нельзя/)).toBeVisible();
+    await expect(block.getByText("Загружаем аккаунты проекта…")).toHaveCount(0);
+    await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled({
+      timeout: 5000,
+    });
+    await expect(share).toBeEnabled();
+    await expect(block.getByText(/пока менять их нельзя/)).toHaveCount(0);
+  },
+);
 
-test("a start line is not kept across an accounts event", async ({ page }) => {
-  await open(page, 1440, `/?project=${projectId}&tab=terminals`);
-  const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
-  const panel = page.getByRole("tabpanel", { name: "Терминалы" });
-  const menu = panel.getByRole("button", { name: "Терминал с агентом" });
-  await menu.click();
-  const line = panel.locator(".terminal-launch-hint");
-  await expect(line.first()).toContainText("Claude рабочий");
-  await menu.click();
-  await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
-  // The registry changes while the next answer is held.
-  await page.evaluate(
-    ({ account }) => {
-      const bridge = (
-        window as unknown as {
-          ADE_BRIDGE: {
-            resolveDelayMs: number;
-            emit(name: string, data: object): void;
-          };
-        }
-      ).ADE_BRIDGE;
-      bridge.resolveDelayMs = 2500;
-      bridge.emit("account.updated", {
-        account: { ...account, label: "Claude переименован" },
-      });
-    },
-    { account: accounts[0] },
-  );
-  await tabs.getByRole("tab", { name: "Терминалы", exact: true }).click();
-  await menu.click();
-  // The old name is not shown for an account the registry has changed.
-  await expect(line.first()).not.toContainText("Claude рабочий");
-  await expect(line.first()).toContainText("Claude переименован", {
-    timeout: 5000,
-  });
-});
+test(
+  "a start line is not kept across an accounts event",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, 1440, `/?project=${projectId}&tab=terminals`);
+    const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
+    const panel = page.getByRole("tabpanel", { name: "Терминалы" });
+    const menu = panel.getByRole("button", { name: "Терминал с агентом" });
+    await menu.click();
+    const line = panel.locator(".terminal-launch-hint");
+    await expect(line.first()).toContainText("Claude рабочий");
+    await menu.click();
+    await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
+    // The registry changes while the next answer is held.
+    await page.evaluate(
+      ({ account }) => {
+        const bridge = (
+          window as unknown as {
+            ADE_BRIDGE: {
+              resolveDelayMs: number;
+              emit(name: string, data: object): void;
+            };
+          }
+        ).ADE_BRIDGE;
+        bridge.resolveDelayMs = 2500;
+        bridge.emit("account.updated", {
+          account: { ...account, label: "Claude переименован" },
+        });
+      },
+      { account: accounts[0] },
+    );
+    await tabs.getByRole("tab", { name: "Терминалы", exact: true }).click();
+    await menu.click();
+    // The old name is not shown for an account the registry has changed.
+    await expect(line.first()).not.toContainText("Claude рабочий");
+    await expect(line.first()).toContainText("Claude переименован", {
+      timeout: 5000,
+    });
+  },
+);
 
-test("«Агенты» keeps a role's account label when the core is lost", async ({
-  page,
-}) => {
-  await open(page, 1440, `/?project=${projectId}&tab=agents`);
-  const list = page
-    .getByRole("tabpanel", { name: "Агенты" })
-    .getByRole("list", { name: "Агенты", exact: true });
-  const lead = list.getByRole("button", { name: /Лид разработки/ });
-  await expect(lead).toContainText("Claude рабочий");
-  await page.evaluate(() =>
-    (
-      window as unknown as { ADE_BRIDGE: { disconnect(): void } }
-    ).ADE_BRIDGE.disconnect(),
-  );
-  await expect(page.getByText("Ядро: работает")).toHaveCount(0);
-  await expect(lead).toContainText("Claude рабочий");
-  await expect(lead).not.toContainText("нет аккаунта");
-});
+test(
+  "«Агенты» keeps a role's account label when the core is lost",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, 1440, `/?project=${projectId}&tab=agents`);
+    const list = page
+      .getByRole("tabpanel", { name: "Агенты" })
+      .getByRole("list", { name: "Агенты", exact: true });
+    const lead = list.getByRole("button", { name: /Лид разработки/ });
+    await expect(lead).toContainText("Claude рабочий");
+    await page.evaluate(() =>
+      (
+        window as unknown as { ADE_BRIDGE: { disconnect(): void } }
+      ).ADE_BRIDGE.disconnect(),
+    );
+    await expect(page.getByText("Ядро: работает")).toHaveCount(0);
+    await expect(lead).toContainText("Claude рабочий");
+    await expect(lead).not.toContainText("нет аккаунта");
+  },
+);
 
 for (const width of [1024, 1440]) {
   test(`the project's tabs are all reachable at ${width}px`, async ({
