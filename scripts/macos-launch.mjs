@@ -17,6 +17,11 @@
 //   terminal  ⌘K opens a project and ⌘T a terminal in it, and the result of a
 //             command typed into the window can be read in the window;
 //   shot      window.png, the picture it was read from, is whole;
+//   app menu  «New Terminal» in the File menu of the menu bar opens a terminal
+//             in the window that is open, and «Command Palette…» in the View
+//             menu, chosen while the window is closed in the Dock, opens the
+//             window with the palette in it (platform.md 8); menu-window.png
+//             and menu-dock.png show each result;
 //   keep      the red button closes the window while the app, the core and the
 //             terminal go on, a click on the Dock icon opens the window again,
 //             and ⌘Q ends the app but neither the core nor the terminal;
@@ -718,6 +723,23 @@ function quitFromDock() {
   );
 }
 
+/** Chooses an item of a menu in the menu bar while the app is in front. */
+function chooseFromMenuBar(pid, menu, item) {
+  return type(
+    pid,
+    `click menu item "${item}" of menu "${menu}" of menu bar item "${menu}" of menu bar 1 of adehq`,
+  );
+}
+
+/** Keeps a picture of the app's window in the output directory. */
+async function keepPicture(pid, name) {
+  const [window] = await windowsOf(pid);
+  if (!window) throw new Error("the app has no window");
+  const picture = join(output, name);
+  await run("/usr/sbin/screencapture", ["-x", "-o", `-l${window.id}`, picture]);
+  return picture;
+}
+
 /** Clicks the app's icon in the Dock. */
 function clickDock() {
   return systemEvents(
@@ -1202,6 +1224,48 @@ try {
     if (width < 360 || height < 320)
       throw new Error(`window.png is only ${width} by ${height} pixels`);
     say(`window.png is ${width} by ${height} pixels`);
+  });
+
+  // The items of the menu bar run the page's own actions, with the window
+  // open and from the Dock (platform.md 8).
+  await step("app menu", async () => {
+    await core.request("core.set_close_behavior", { behavior: "keep" });
+    const attached = async () =>
+      (
+        await core.request("terminal.list", {
+          project_id: terminal.project_id,
+        })
+      ).terminals.find(
+        (each) =>
+          each.id !== terminal.id &&
+          each.state === "running" &&
+          each.attached > 0,
+      );
+    await chooseFromMenuBar(pid, "File", "New Terminal");
+    await until("«New Terminal» opened no terminal", TERMINAL_BOUND, attached);
+    await sleep(PAGE_READY);
+    await keepPicture(pid, "menu-window.png");
+    await pressClose(pid);
+    await closedIntoDock(pid);
+    await chooseFromMenuBar(pid, "View", "Command Palette…");
+    const opened = await openWindow();
+    if (opened.pid !== pid) throw new Error("the menu started another app");
+    let read = [];
+    try {
+      await until(
+        "the window opened from the menu shows no command palette",
+        READING_BOUND,
+        async () => {
+          await sleep(500);
+          read = await textIn(await keepPicture(pid, "menu-dock.png"));
+          return read.some((line) => line.includes("Command palette"));
+        },
+      );
+    } finally {
+      say(`text in the window: ${JSON.stringify(read)}`);
+    }
+    await type(pid, "key code 53");
+    await stillRuns(core, terminal);
   });
 
   // The rest closes, reopens and quits the app under each choice of «When
