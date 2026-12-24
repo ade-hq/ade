@@ -2,7 +2,9 @@
 //! bar is the header, and its buttons and drags reach the window through Tauri's window API here.
 //! Resizing needs no code: for an undecorated resizable window on Linux, tauri-runtime-wry 2.13
 //! starts the compositor's resize from a 5 px inset at every edge and corner
-//! (`undecorated_resizing.rs`, `attach_resize_handler`).
+//! (`undecorated_resizing.rs`, `attach_resize_handler`). On macOS (ADE-199) the top bar is the
+//! header too, but the window keeps its frame: the title bar is hidden over the page, the traffic
+//! lights stay the system's, and the header only drags and zooms the window through this file.
 //!
 //! The window also tells the interface the system locale before the page loads
 //! (`ade_platform::interface_locale`), and the system's colour scheme then and on each change
@@ -10,7 +12,8 @@
 //! chose, and the frame takes it (ADE-608).
 
 use ade_platform::{
-    EDITOR_SUPPORTED, OWN_WINDOW_FRAME, SchemeUnread, SystemScheme, interface_locale, system_scheme,
+    EDITOR_SUPPORTED, OWN_WINDOW_FRAME, SchemeUnread, SystemScheme, TRAFFIC_LIGHTS,
+    interface_locale, system_scheme,
 };
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -45,6 +48,7 @@ struct DesktopWindow {
     locale: Option<String>,
     own_frame: bool,
     editor_supported: bool,
+    traffic_lights: bool,
     /// Absent where only the window's theme tells it, which exists once the window does, and where
     /// the system has not answered yet; the page's media query stands in until then.
     color_scheme: Option<SystemScheme>,
@@ -69,8 +73,9 @@ fn once_more_if_busy(
     }
 }
 
-/// Opens the window `tauri.conf.json` describes there with `create: false`: without the system
-/// frame where ADE draws its own, and with the desktop facts the interface reads first.
+/// Opens the window `tauri.conf.json` describes there with `create: false`: with the system frame
+/// this OS keeps (`ade_platform::system_window_frame!`), and with the desktop facts the interface
+/// reads first.
 fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let config = app
         .config()
@@ -82,6 +87,7 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         locale: interface_locale(),
         own_frame: OWN_WINDOW_FRAME,
         editor_supported: EDITOR_SUPPORTED,
+        traffic_lights: TRAFFIC_LIGHTS,
         color_scheme: tauri::async_runtime::block_on(system_scheme())
             .ok()
             .flatten(),
@@ -93,7 +99,7 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     // The terminal pastes and copies from script here (ADE-459): WebKitGTK has no Ctrl+Shift+V
     // outside a Latin layout. This window shows only the bundled interface; the consoles with
     // vendor pages build their own windows and do not get this.
-    let mut builder = WebviewWindowBuilder::from_config(app, config)?
+    let builder = WebviewWindowBuilder::from_config(app, config)?
         .initialization_script(script)
         .enable_clipboard_access()
         .on_page_load(|window, payload| {
@@ -101,10 +107,7 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
                 tell_scheme(window.app_handle());
             }
         });
-    if OWN_WINDOW_FRAME {
-        builder = builder.decorations(false);
-    }
-    builder.build()?;
+    ade_platform::system_window_frame!(builder).build()?;
     Ok(())
 }
 
