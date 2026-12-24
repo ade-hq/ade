@@ -1220,6 +1220,121 @@ mod tests {
         server.abort();
     }
 
+    /// Event: the agent asks right after a look, and its person hears of it seconds later. A
+    /// subagent asks in a session of its own.
+    #[tokio::test]
+    async fn a_new_request_or_question_is_seen_before_the_next_scheduled_look() {
+        let mut helpers = pending()["read"].clone();
+        helpers["sessionID"] = json!("ses_helper");
+        for (kind, asked) in [
+            ("permission.asked", pending()["read"].clone()),
+            ("permission.asked", helpers),
+            ("form.created", pending()["question"].clone()),
+        ] {
+            let form = kind == "form.created";
+            let root = tempfile::tempdir().unwrap();
+            let cwd = root.path().canonicalize().unwrap();
+            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let endpoint = Endpoint::fixture(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                cwd.clone(),
+            );
+            let id = asked["id"].as_str().unwrap().to_owned();
+            let (told, tells) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let frame = |event: Value| {
+                    let line = format!("data: {event}\n\n");
+                    format!("{:x}\r\n{line}\r\n", line.len())
+                };
+                let mut told = Some(told);
+                let mut events = None;
+                let mut answered = 0;
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut stream = BufReader::new(stream);
+                    let mut line = String::new();
+                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                    let route = line.split_ascii_whitespace().nth(1).unwrap();
+                    let route = route.split('?').next().unwrap().to_owned();
+                    while line != "\r\n" {
+                        line.clear();
+                        assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                    }
+                    let mut stream = stream.into_inner();
+                    if route == "/api/event" {
+                        let ready = frame(json!({"type": "server.connected", "data": {}}));
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{ready}"
+                        );
+                        stream.write_all(response.as_bytes()).await.unwrap();
+                        events = Some(stream);
+                        continue;
+                    }
+                    let data = match route.as_str() {
+                        "/api/session/ses_fixture" => {
+                            json!({"id": "ses_fixture", "location": {"directory": cwd}, "time": {}})
+                        }
+                        "/api/session/active" => json!({"ses_fixture": {}}),
+                        "/api/session/ses_fixture/message" => json!([]),
+                        "/api/permission/request" if told.is_none() && !form => json!([asked]),
+                        "/api/form" if told.is_none() && form => json!([asked]),
+                        "/api/permission/request" | "/api/form" => json!([]),
+                        _ => panic!("unexpected OpenCode request: {route}"),
+                    };
+                    let body = json!({"data": data}).to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                    answered += 1;
+                    // The first look has read everything and found nothing open.
+                    if answered == 5 {
+                        let event = json!({
+                            "id": "evt_asked",
+                            "created": 2000,
+                            "type": kind,
+                            "location": {"directory": cwd},
+                            "data": if form { json!({"form": asked}) } else { asked.clone() },
+                        });
+                        let events: &mut tokio::net::TcpStream = events.as_mut().unwrap();
+                        events.write_all(frame(event).as_bytes()).await.unwrap();
+                        told.take().unwrap().send(()).unwrap();
+                    }
+                }
+            });
+            let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+            let (ready, _startup) = mpsc::sync_channel(1);
+            let (_drain, drainage) = tokio::sync::mpsc::unbounded_channel();
+            let client = tokio::spawn(follow(
+                endpoint,
+                "ses_fixture".into(),
+                Arc::clone(&snapshot),
+                1000,
+                ready,
+                drainage,
+            ));
+            tokio::time::timeout(CONNECT_BOUND, tells)
+                .await
+                .unwrap()
+                .unwrap();
+            let seen = tokio::time::timeout(RECONCILE_EVERY / 2, async {
+                loop {
+                    if let Some(open) = snapshot.lock().unwrap().unanswered.clone() {
+                        break open.id;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            client.abort();
+            server.abort();
+            assert_eq!(seen.as_ref().ok(), Some(&Some(id)), "{kind}");
+        }
+    }
+
     fn pending() -> Value {
         serde_json::from_str(include_str!(
             "../../../tests/fixtures/opencode/v2/pending.json"
