@@ -1,3 +1,4 @@
+// ADE-465, a probe that does not merge: this line has the quick run the case.
 // ADE-462: a terminal somebody left and came back to. The page draws the
 // snapshot that the core's own case holds to its bytes
 // (crates/ade-core/src/pty/screen.rs), so the two cannot part.
