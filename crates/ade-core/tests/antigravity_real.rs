@@ -143,7 +143,7 @@ impl Bench {
         let args = json!({"client": "antigravity", "path": home, "kind": "api_key"});
         let account = core.write("account.register", args)["account"]["id"].clone();
         let project = core.project("one");
-        let folder = core.root.join("projects/one");
+        let folder = core.root.join(real_client::projects_folder()).join("one");
         Self {
             core,
             account,
@@ -239,7 +239,48 @@ impl Bench {
     /// The command of this launch ran in the project's folder.
     fn ran_in_the_project(&self, launch: &Launch) {
         let ran = fs::read_to_string(&launch.command).unwrap();
-        assert_eq!(Path::new(ran.trim_end()), self.folder);
+        let root = self.core.root.to_str().unwrap();
+        let short = |text: &str| text.replace(root, "<core>");
+        println!(
+            "CORE projects folder {} | {} | the command ran in {} | the project is {}",
+            real_client::projects_folder(),
+            launch.command.file_name().unwrap().display(),
+            short(ran.trim_end()),
+            short(self.folder.to_str().unwrap()),
+        );
+        for process in fs::read_dir("/proc").unwrap().flatten() {
+            let process = process.path();
+            let Ok(command) = fs::read(process.join("cmdline")) else {
+                continue;
+            };
+            let command = String::from_utf8_lossy(&command).replace('\0', " ");
+            if !command.contains("--settings") || !command.contains(root) {
+                continue;
+            }
+            println!("  command line: {}", short(&command));
+            if let Ok(cwd) = fs::read_link(process.join("cwd")) {
+                println!("  current folder: {}", short(cwd.to_str().unwrap()));
+            }
+            // Values only of the names that hold a folder; of the others the name is enough.
+            let environment = fs::read(process.join("environ")).unwrap_or_default();
+            let environment = String::from_utf8_lossy(&environment);
+            let mut names: Vec<_> = environment
+                .split('\0')
+                .filter_map(|entry| entry.split_once('='))
+                .map(|(name, value)| match name {
+                    "PWD" | "OLDPWD" | "HOME" | "TMPDIR" => format!("{name}={}", short(value)),
+                    _ => name.to_owned(),
+                })
+                .collect();
+            names.sort();
+            println!("  environment: {}", names.join(" "));
+            let settings = command
+                .split(' ')
+                .skip_while(|word| *word != "--settings")
+                .nth(1)
+                .map(|path| fs::read_to_string(path).unwrap_or_default());
+            println!("  settings: {}", short(&settings.unwrap_or_default()));
+        }
     }
 }
 

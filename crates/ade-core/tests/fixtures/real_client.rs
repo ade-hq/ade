@@ -97,6 +97,11 @@ impl Link {
     }
 }
 
+/// Probe: the one thing that differs between the two runs of a version.
+pub fn projects_folder() -> String {
+    std::env::var("PROBE_PROJECTS").unwrap()
+}
+
 /// The core of a scratch home. It stops with this value.
 pub struct Core {
     child: Child,
@@ -118,10 +123,11 @@ impl Core {
             ..PlatformConfig::default()
         })
         .unwrap();
-        for dir in ["home", "xdg", "bin", "config", "projects"] {
+        let folder = projects_folder();
+        for dir in ["home", "xdg", "bin", "config", folder.as_str()] {
             platform.paths.ensure_private_dir(&root.join(dir)).unwrap();
         }
-        let projects = json!(root.join("projects"));
+        let projects = json!(root.join(&folder));
         let config = format!("config_version = 1\nprojects_root = {projects}\n");
         fs::write(root.join("config/config.toml"), config).unwrap();
         let (home, bin) = (root.join("home"), root.join("bin"));
@@ -175,7 +181,7 @@ impl Core {
 
     /// A Git project of the person's with one commit. Returns its id.
     pub fn project(&mut self, name: &str) -> Value {
-        let path = self.root.join("projects").join(name);
+        let path = self.root.join(projects_folder()).join(name);
         fs::create_dir(&path).unwrap();
         let who = [
             "-c",
