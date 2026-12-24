@@ -161,7 +161,19 @@ async function open(page: Page, language: Language, tab: Common_Terminal) {
     consents: [],
     waiting: { ...waiting, terminals: [tab] },
     terminals: [tab],
-    roles: [{ ...role, title: labels[language].worker, state: "ended" }],
+    roles: [
+      {
+        ...role,
+        title: labels[language].worker,
+        state: "ended",
+        // It has worked, so nothing about its launch stands in the tab.
+        control: {
+          ...role.control!,
+          started_by: { kind: "owner" },
+          launch: null,
+        },
+      },
+    ],
   });
   await page.goto("/?section=overview");
   await expect(page.locator("html")).toHaveAttribute("lang", language);
