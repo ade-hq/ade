@@ -70,11 +70,13 @@ export function WorktreePin(props: { core: CoreActions; worktree: Worktree }) {
     let done = false;
     if (client && !sending) {
       sending = true;
-      done = await action.run(() =>
-        client.request("worktree.pin", {
-          worktree_id: props.worktree.id,
-          pinned,
-        }),
+      done = await action.run(
+        () =>
+          client.request("worktree.pin", {
+            worktree_id: props.worktree.id,
+            pinned,
+          }),
+        "shown",
       );
       sending = false;
     }
@@ -577,7 +579,7 @@ function History(props: {
         ...page.entries,
       ]);
       setNext(page.next);
-    });
+    }, "shown");
   createEffect(
     () => {
       const client = open() ? props.core.terminalClient() : undefined;

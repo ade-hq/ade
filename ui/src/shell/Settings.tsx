@@ -194,7 +194,7 @@ function FolderTrust(props: { core: CoreActions }) {
             props.core.terminalClient()?.welcome.principal.kind !== "owner"
           }
           onChange={(checked) =>
-            void action.run(() => props.core.setFolderTrust(checked))
+            void action.run(() => props.core.setFolderTrust(checked), "shown")
           }
         />
         <ActionError action={action} plain />
@@ -243,7 +243,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
     value: Parameters<typeof savePreference>[2],
   ) => {
     answer.pressed(id);
-    void action.run(() => savePreference(core, id, value));
+    void action.run(() => savePreference(core, id, value), "shown");
   };
   const rows: Record<string, () => JSX.Element> = {
     language: () => (

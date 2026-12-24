@@ -504,14 +504,19 @@ function AccountItem(props: {
 
   async function makeDefault() {
     setActivity("settingDefault");
-    await action.run(() => props.actions.setDefault(account().id));
+    await action.run(() => props.actions.setDefault(account().id), "shown");
   }
 
   async function remove() {
     setConfirming(false);
     answer.pressed();
     setActivity("removing");
-    if (await action.run((track) => props.actions.remove(account().id, track)))
+    if (
+      await action.run(
+        (track) => props.actions.remove(account().id, track),
+        "shown",
+      )
+    )
       props.onChanged();
   }
 
@@ -535,7 +540,7 @@ function AccountItem(props: {
 
   function checkSignIn() {
     setActivity("checkingSignIn");
-    void action.run(() => props.actions.checkSignIn(account().id));
+    void action.run(() => props.actions.checkSignIn(account().id), "shown");
   }
 
   function askRemoval() {
@@ -550,7 +555,7 @@ function AccountItem(props: {
     const taken = await action.run(async () => {
       const row = await props.actions.sameAccount(account().id);
       signedOut = row.sign_in.state === "signed_out";
-    });
+    }, "shown");
     if (!taken) {
       // The button lost the focus while it was disabled.
       onSettled(() => {

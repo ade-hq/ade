@@ -69,7 +69,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
       await props.core.setNewRolesPermission(permission);
       // Turning it off offers nothing: the owner lowers the roles with the button.
       if (permission === "full") await ask(permission, true);
-    });
+    }, "shown");
   };
   const apply = () => {
     const asked = offer();
@@ -133,7 +133,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
                 if (action.running()) return;
                 answer.pressed();
                 setDone(undefined);
-                void action.run(() => ask(permission()));
+                void action.run(() => ask(permission()), "shown");
               }}
             >
               {text.apply}

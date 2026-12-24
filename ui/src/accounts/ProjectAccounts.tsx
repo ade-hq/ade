@@ -295,7 +295,7 @@ export function ProjectAccounts(props: {
       });
       setSaved(next);
       notice.say(text.shareChanged(shareLabel(shareValue(next))));
-    });
+    }, "shown");
 
   const setAutoMove = (
     settings: Common_AccountProjectSettings,
@@ -309,7 +309,7 @@ export function ProjectAccounts(props: {
         auto_move: enabled,
       });
       setSaved(next);
-    });
+    }, "shown");
 
   return (
     <section

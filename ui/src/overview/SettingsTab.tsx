@@ -110,8 +110,10 @@ export function SettingsTab(props: {
                   props.project.id,
                 ).hidden.includes("deploy");
                 answer.pressed("deploy");
-                void action.run(() =>
-                  saveDeployPreference(props.core, props.project.id, visible),
+                void action.run(
+                  () =>
+                    saveDeployPreference(props.core, props.project.id, visible),
+                  "shown",
                 );
               }}
             />

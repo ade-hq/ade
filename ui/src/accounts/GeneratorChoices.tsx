@@ -49,7 +49,7 @@ export function GeneratorChoices(props: {
           ...(path ? { source: path } : {}),
         }),
       );
-    });
+    }, "shown");
   }
 
   async function changeLayer(disable: boolean) {
@@ -94,7 +94,7 @@ export function GeneratorChoices(props: {
           action: "check",
         }),
       );
-    });
+    }, "shown");
   }
 
   async function readPreview() {
@@ -109,7 +109,7 @@ export function GeneratorChoices(props: {
           source: dir,
         }),
       );
-    });
+    }, "shown");
   }
 
   async function commit() {
@@ -214,11 +214,13 @@ export function GeneratorChoices(props: {
                       disabled={action.running()}
                       onClick={() => {
                         answer.pressed("keep");
-                        void action.run(() =>
-                          props.actions.update({
-                            account_id: props.account.id,
-                            projection: "external",
-                          }),
+                        void action.run(
+                          () =>
+                            props.actions.update({
+                              account_id: props.account.id,
+                              projection: "external",
+                            }),
+                          "shown",
                         );
                       }}
                     >

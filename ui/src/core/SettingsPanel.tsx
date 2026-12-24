@@ -29,7 +29,7 @@ export function CreateSandbox(props: {
             void action.run(async (track) => {
               const project = await props.core.createSandbox(track);
               props.onCreated(project.id);
-            });
+            }, "shown");
           }}
         >
           {sandbox.create}
@@ -53,10 +53,12 @@ export function CoreProjectRemoval(props: {
 
   const remove = async () => {
     setConfirming(false);
-    const removed = await action.run((track) =>
-      props.project.sandbox
-        ? props.core.removeSandbox(props.project, track)
-        : props.core.removeProject(props.project.id, track),
+    const removed = await action.run(
+      (track) =>
+        props.project.sandbox
+          ? props.core.removeSandbox(props.project, track)
+          : props.core.removeProject(props.project.id, track),
+      "shown",
     );
     if (removed) props.onRemoved();
   };

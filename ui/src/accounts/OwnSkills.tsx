@@ -197,7 +197,7 @@ export function OwnSkills(props: {
     setTried(folder ?? state()?.folder ?? "");
     await action.run(async () => {
       setReview(await props.actions.previewOwnSkills(folder ? { folder } : {}));
-    });
+    }, "shown");
     arrive();
   }
 
@@ -803,13 +803,13 @@ function AccountState(props: {
       } finally {
         await props.onRestored();
       }
-    });
+    }, "shown");
     if (done) setAsked(null);
     arrive();
   }
 
   async function retry() {
-    await action.run(() => props.onRetry());
+    await action.run(() => props.onRetry(), "shown");
     arrive();
   }
 

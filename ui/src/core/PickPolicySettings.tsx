@@ -1071,7 +1071,7 @@ function HoldsEditor(props: { core: CoreActions; press: Press }) {
           ? selected
           : (list.projects[0]?.id ?? ""),
       );
-    });
+    }, "shown");
   }
 
   onSettled(() => {

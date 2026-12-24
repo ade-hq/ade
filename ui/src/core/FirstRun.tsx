@@ -52,8 +52,9 @@ function Candidate(props: { core: CoreActions; repository: Repository }) {
         aria-label={text.addLabel(props.repository.name)}
         disabled={action.running()}
         onClick={() =>
-          void action.run((track) =>
-            props.core.registerProject(props.repository.path, track),
+          void action.run(
+            (track) => props.core.registerProject(props.repository.path, track),
+            "shown",
           )
         }
       >

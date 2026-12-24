@@ -104,7 +104,7 @@ export function createAddAccount(props: {
         track,
       );
       if (outcome === "restored") setNotice(restoredNotice(account));
-    });
+    }, "shown");
     if (done) props.onChanged();
   }
 
