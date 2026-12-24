@@ -90,7 +90,7 @@ jobs:
       matrix:
         include:
           - suite: stores
-            name: Probe the four cases at one second
+            name: Probe three cases with their own mistakes
     env:
       LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
@@ -143,17 +143,16 @@ jobs:
         run: |
           cargo test --locked -p ade-core --features ade-core/sandbox --lib --no-run
           set +e
-          at=ipc::control::tests::account_plan::standing
+          at=ipc::control::tests
           run() {
             cargo test --locked -p ade-core --features ade-core/sandbox --lib -- --exact "$at::$3" > "$RUNNER_TEMP/$1-$2.log" 2>&1
             grep -E "^test result|^error" "$RUNNER_TEMP/$1-$2.log" | sed "s/^/PROBE $1 $2 $3 /"
             grep -A4 "panicked at" "$RUNNER_TEMP/$1-$2.log" | cut -c1-500 | sed "s/^/WHY $1 $2 /"
           }
           all() {
-            "$1" notice-again a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_says_so &
-            "$1" confirm-from-sent the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own &
-            "$1" told-again stopped_work::an_agent_that_stands_after_its_reset_or_after_its_restart_is_told_each_time_once &
-            "$1" writer-launches restart::a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_through &
+            "$1" seen-at-end account_plan::standing::restart::a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_through &
+            "$1" writer-launches matrix::an_assigned_duty_recovers_only_through_the_recovery_admission &
+            "$1" writer-moves-check matrix::overlapping_duty_requests_start_one_resume_and_cancel_nothing &
             wait
           }
           wrong() { ADE_PROBE="$1" run "$1" "mistake-$turn" "$2"; }

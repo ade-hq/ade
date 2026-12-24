@@ -923,7 +923,12 @@ fn schedule_wait(
     episode.wait_reason = Some(reason.into());
     episode.wait_due_at = until;
     // What the attempt saw, not when it ended: a reading can come in between.
-    episode.checked_at = Some(seen.unwrap_or(began));
+    // Probe only: as before, the time at which the attempt ended.
+    episode.checked_at = Some(if crate::probe("seen-at-end") {
+        at
+    } else {
+        seen.unwrap_or(began)
+    });
     if account.is_some() {
         episode.account_id = account;
     }
