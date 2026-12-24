@@ -27,6 +27,7 @@ import {
 } from "./board";
 import { AgentsIcon } from "./icons";
 import { Badge, holderProblem, stepPosition, taskTone } from "./parts";
+import { createStopClock } from "./stop";
 import type { TeamSession } from "./session";
 import {
   SprintCompletion,
@@ -141,7 +142,8 @@ function TaskCard(props: {
         ? text.agentWorking
         : strings.team.taskStatus[props.task.status];
   const pr = () => safePullRequest(props.task.board?.pull_request_url);
-  const problem = () => holderProblem(props.session, props.task);
+  const now = createStopClock(() => props.task.holderStop);
+  const problem = () => holderProblem(props.session, props.task, now());
   const done = () =>
     props.childrenTasks.filter((task) => boardStatus(task) === "done").length;
   const index = () =>
@@ -327,7 +329,11 @@ function TaskCard(props: {
                 <Badge tone={taskTone[props.task.status]}>{status()}</Badge>
               }
             >
-              {(label) => <Badge tone="danger">{label()}</Badge>}
+              {(label) => (
+                <Badge tone="danger" wraps>
+                  {label()}
+                </Badge>
+              )}
             </Show>
           </div>
         </Show>

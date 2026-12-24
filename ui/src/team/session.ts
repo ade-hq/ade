@@ -487,6 +487,7 @@ export function createTeamSession(
         draft.step = given ? previousStep(given.step) : draft.step;
         draft.status = "waiting";
         draft.holderEnded = null;
+        draft.holderStop = null;
         draft.updatedMinutes = 0;
       });
     },
@@ -811,7 +812,7 @@ function rowFields(task: Task): Partial<Task> {
     // Known only from a journal row or a read; a row without it keeps it.
     ...(task.holderEnded === undefined
       ? {}
-      : { holderEnded: task.holderEnded }),
+      : { holderEnded: task.holderEnded, holderStop: task.holderStop }),
   };
 }
 

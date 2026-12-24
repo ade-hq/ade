@@ -450,7 +450,7 @@ impl Manager {
         others: Vec<crate::wire::accounts::AccountMoveSkip>,
     ) -> Result<()> {
         use super::super::managed_plan::{held_skip, wait_for_hold};
-        let store = store.lock().expect("store poisoned");
+        let mut store = store.lock().expect("store poisoned");
         let Some(account) = store
             .claude_account(&episode.terminal_id, episode.current_generation)
             .map_err(store_failure)?
@@ -461,10 +461,11 @@ impl Manager {
             .into_iter()
             .collect();
         skipped.extend(others);
+        let role = live_role(&store, &episode.role_id)?;
         wait_for_hold(
             service,
-            &store,
-            &live_role(&store, &episode.role_id)?,
+            &mut store,
+            &role,
             episode.current_generation,
             &account.account_id,
             None,

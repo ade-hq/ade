@@ -39,6 +39,7 @@ mod owner_pages;
 mod project_run;
 mod prompt_context;
 mod return_dispatch;
+mod stop_reasons;
 mod turn_end;
 mod waits;
 mod worktree_changes;

@@ -188,7 +188,15 @@ wire_enum!(TaskWorkerEndedReason {
     TurnEnded,
     Exited,
     AtLimit,
-    NeedsApproval
+    NeedsApproval,
+    NeedsAnswer,
+    LimitReset,
+    NoAccount,
+    ResumedIdle,
+    StartUnconfirmed,
+    SignedOut,
+    TurnFailed,
+    Refused
 });
 
 wire_enum!(TaskWorkerEndedEvidence {
@@ -196,7 +204,8 @@ wire_enum!(TaskWorkerEndedEvidence {
     TurnReport,
     Quiet,
     ProcessExit,
-    AdapterState
+    AdapterState,
+    TurnError
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +213,21 @@ pub struct TaskWorkerEnded {
     pub reason: TaskWorkerEndedReason,
     pub evidence: TaskWorkerEndedEvidence,
     pub at: Timestamp,
+    /// `quiet`: the last sign of work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+    /// The id of the tab's wait it stands on (waiting.md 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<String>,
+    /// The reset of the limit, or the end of the hold, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+    /// `at_limit` and `exited`: the agent goes on without anybody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goes_on: Option<bool>,
+    /// The client's own code of a failed turn, never its message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 wire_enum!(TaskContinuesCause {
@@ -642,6 +666,9 @@ pub struct TaskEventData {
     pub to: Option<TaskHolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<TaskText>,
+    /// `worker_ended`: a copy of the record as it was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_ended: Option<TaskWorkerEnded>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

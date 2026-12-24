@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
+import { createStopClock, stopLine } from "../team/stop";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -121,6 +122,7 @@ import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { LiftHoldLink } from "./parts";
+import type { RoleTask } from "./CoreRoster";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
@@ -287,6 +289,8 @@ export function RoleTabHeader(props: {
   stoppedStartMount?: HTMLDivElement;
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
   onScreen?: () => void;
+  /** The task the role holds, for the line that says why it stopped. */
+  task?: RoleTask | null;
   /**
    * The header sits in the same card as the project's terminal tabs.
    * The selected tab names the agent, and the line holds only its client,
@@ -1443,9 +1447,22 @@ export function RoleTabHeader(props: {
   );
   /** A wait of the tab itself comes first (docs/contracts/tasks.md 9.2). */
   const deaf = () => props.terminal.deaf && !props.terminal.waits;
+  /** Why the role left its task, unless the tab shows its own wait. */
+  const taskStop = () => (props.terminal.waits ? null : props.task?.ended);
+  const stopClock = createStopClock(() => taskStop()?.why);
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
+      <Show when={taskStop()}>
+        {(ended) => (
+          <p class="role-tab-notice" role="status">
+            <span class="roster-task-key" translate="no">
+              {props.task?.key}
+            </span>{" "}
+            {stopLine(ended(), stopClock())}
+          </p>
+        )}
+      </Show>
       {/* At a limit a message only meets the limit again. */}
       <Show when={deaf() && agent().state !== "at_limit"}>
         <p class="role-tab-notice">{text.deafAdvice}</p>

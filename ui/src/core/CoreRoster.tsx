@@ -23,6 +23,7 @@ import type {
 import { createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
+import { createStopClock, stopLine, type Stopped } from "../team/stop";
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
 import { namedArgs } from "./launch-account";
@@ -485,14 +486,15 @@ export type CoreProjectRoster = ReturnType<typeof createCoreRoster>;
 export interface RoleTask {
   key: string;
   title: string;
-  /** The role ended its turn without returning it: local time. */
-  ended: string | null;
+  /** The role stopped and did not return it. */
+  ended: Stopped | null;
   /** Other open tasks it holds, as a lead or PM does. */
   more: number;
 }
 
 /** Under a role's row: its task, and when it stopped without returning it. */
 function RoleTaskLine(props: { task: RoleTask }) {
+  const now = createStopClock(() => props.task.ended?.why);
   return (
     <p class="roster-task" data-ended={props.task.ended ? "" : undefined}>
       <span class="roster-task-key" translate="no">
@@ -505,9 +507,9 @@ function RoleTaskLine(props: { task: RoleTask }) {
         <span class="muted"> {text.roster.moreTasks(props.task.more)}</span>
       </Show>
       <Show when={props.task.ended}>
-        {(at) => (
+        {(stopped) => (
           <span class="roster-task-ended" role="status">
-            {text.workerEnded} · {at()}
+            {stopLine(stopped(), now())}
           </span>
         )}
       </Show>

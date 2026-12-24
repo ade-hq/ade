@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, ToSql, params};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    BootId, Change, FileId, GenerationRecord, Lock, ProjectRecord, Store, StoreError,
+    AfterExit, BootId, Change, FileId, GenerationRecord, Lock, ProjectRecord, Store, StoreError,
     TerminalRecord, Uuid, WorktreeRecord,
 };
 use crate::wire::{
@@ -301,6 +301,16 @@ impl Store {
     }
 }
 
+fn write_generation(
+    connection: &Connection,
+    record: &GenerationRecord,
+    after: AfterExit,
+) -> Result<(), StoreError> {
+    super::tasks::end_generation(connection, record, after)?;
+    put_generation(connection, record)?;
+    super::pick::follow_generation(connection, record)
+}
+
 pub(super) fn apply_changes(
     connection: &Connection,
     changes: &[Change<'_>],
@@ -381,9 +391,16 @@ pub(super) fn apply_changes(
                 super::accounts::set_terminal_accounts(connection, terminal, bindings)?;
             }
             Change::PutGeneration(record) => {
-                super::tasks::end_generation(connection, record)?;
-                put_generation(connection, record)?;
-                super::pick::follow_generation(connection, record)?;
+                write_generation(connection, record, AfterExit::Stays)?;
+            }
+            Change::EndGeneration(record, after) => {
+                write_generation(connection, record, *after)?;
+            }
+            Change::StaysStopped { role, at } => {
+                super::tasks::stays_stopped(connection, role, *at)?;
+            }
+            Change::RepeatNotices { role, within } => {
+                super::tasks::repeat_notices(connection, role, *within)?;
             }
             Change::PutRole(role, at) => {
                 let control = role

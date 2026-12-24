@@ -31,11 +31,11 @@ pub use journal::TaskMutation;
 pub(crate) use journal::{Notice, TaskWrite, millis};
 pub(super) use journal::{
     apply as apply_mutation, end_generation, move_mail, observe_head, observe_vendor,
-    observe_worktree, remove_holders,
+    observe_worktree, remove_holders, stays_stopped,
 };
 pub(crate) use mail::Inbox;
 pub use mail::NewMail;
-pub(super) use mail::{WATCH as MAIL_WATCH, fail_removed_mail, insert_mail};
+pub(super) use mail::{WATCH as MAIL_WATCH, fail_removed_mail, insert_mail, repeat_notices};
 
 const PAGE_LIMIT: u64 = 100;
 
@@ -924,6 +924,11 @@ pub(crate) struct CloseEvidence {
 }
 
 impl Store {
+    /// The round that a running review of the task will have (5.2).
+    pub(crate) fn task_review_round(&self, task: &str) -> Result<u64, StoreError> {
+        journal::review_round(&self.connection, task)
+    }
+
     pub(crate) fn task_used_review_rounds(&self, task: &TaskRecord) -> Result<u64, StoreError> {
         unsigned(self.connection.query_row(
             "SELECT count(*) FROM review_receipts WHERE task_id = ?1 AND at >= ?2",

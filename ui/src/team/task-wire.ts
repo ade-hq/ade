@@ -718,6 +718,7 @@ export function detailTask(
     },
     close: closeOf(detail.close, keys),
     holderEnded: open?.worker_ended ? at(open.worker_ended.at) : null,
+    holderStop: open?.worker_ended ?? null,
     partial: false,
   };
 }

@@ -214,6 +214,12 @@
   white-space: nowrap;
 }
 
+/* The words of a stop take the lines they need: on one line they would push
+   the card past its column. */
+.board-card .team-badge[data-wraps] {
+  white-space: normal;
+}
+
 .board-branch {
   display: block;
   max-inline-size: 100%;

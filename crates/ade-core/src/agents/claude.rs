@@ -433,6 +433,37 @@ impl Generation {
         self.before_notice.is_some()
     }
 
+    /// A turn that the client began itself runs, or has just failed, at a limit the session stood
+    /// at before: nothing is known yet that would end that stand (tasks.md 2.4).
+    pub(crate) fn keeps_limit(&self) -> bool {
+        self.notice_limit.is_some()
+            && matches!(
+                self.binding.state,
+                AdapterState::Running | AdapterState::AtLimit
+            )
+    }
+
+    /// The last input in the tab, as a report or the core's look has it.
+    pub(crate) fn last_input(&self) -> Option<i64> {
+        self.last_input
+    }
+
+    /// The end of the last turn that ended by itself. What reached the idle agent before it is in
+    /// the conversation (tasks.md 3.2). A turn cut by a limit or an error does not count.
+    pub(crate) fn read_through(&self) -> Option<i64> {
+        if matches!(
+            self.binding.client,
+            AccountClient::ClaudeCode | AccountClient::QwenCode
+        ) {
+            return self.last_stop;
+        }
+        self.turn
+            .end
+            .as_ref()
+            .filter(|end| matches!(end.outcome, TurnOutcome::Done | TurnOutcome::Over))
+            .map(|end| end.at)
+    }
+
     /// Whether the client reported a message or a turn of this generation. Codex reports its
     /// start only with the first message.
     pub(crate) fn began_turn(&self) -> bool {

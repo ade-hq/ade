@@ -2466,7 +2466,32 @@ export const en = {
     at: (iso: string) => moment(iso),
     ago,
     /** tasks.md 2.4: the holder stopped and did not return the task. */
-    workerEnded: "ended its turn without returning the task",
+    stop: {
+      turnEnded: "turn ended, the task is not handed in",
+      silent: (minutes: number) =>
+        `no sign of work for ${numbers.format(minutes)} min`,
+      exited: "the agent has exited, the task is not handed in",
+      exitedGoesOn: `the agent has exited, ${appName} will start it again`,
+      needsAnswer: "waits for your answer",
+      needsApproval: "waits for your permission",
+      limit: "limit used up",
+      limitUntil: (time: string) => `limit used up until ${time}`,
+      limitGoesOn: (time: string) =>
+        `limit used up, goes on by itself after ${time}`,
+      limitReset: "the limit has reset, but the agent did not go on",
+      noAccount: "limit used up, no other account",
+      noAccountUntil: (time: string) => `no free account until ${time}`,
+      resumedIdle: "session resumed, but the agent did not go on",
+      startUnconfirmed: "start not confirmed",
+      signedOut: "the account needs a new sign-in",
+      turnFailed: "the answer broke off with an error",
+      refused: "the model refused to answer because of the request's content",
+      refusedReview:
+        "review not finished: the model refused to answer because of the content",
+      refusedNote: (role: string | null) =>
+        `${appName} does not repeat such a request.${role ? ` ${role} decides what to do next.` : ""}`,
+      unknown: "agent stopped working",
+    },
 
     cards: {
       loading: "Loading…",
