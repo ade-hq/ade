@@ -124,6 +124,10 @@ describe("a move whose billing changed", () => {
     },
   });
 
+  // A millisecond before and after the move's own id, with tails that order the other way.
+  const earlier = { id: "01a254bc-f77f-7fff-bfff-5eedffffffff" };
+  const later = { id: "01a254bc-f781-7000-8000-5eed00000000" };
+
   test("is refused in its own words, for its account", () => {
     expect(moveErrorText("conflict", details)).toBe(
       strings.terminal.role.moveBillingChanged,
@@ -140,8 +144,12 @@ describe("a move whose billing changed", () => {
     expect(returnedForBilling(returned)).toBe(true);
     expect(ownMoveSpeaks(returned, null)).toBe(true);
     expect(ownMoveSpeaks(returned, { id: returned.move_id })).toBe(true);
-    // A later switch is the plan's to tell.
-    expect(ownMoveSpeaks(returned, { id: "later" })).toBe(false);
+  });
+
+  test("gives way only to a later switch in the plan's word", () => {
+    // The plan can still name the switch before this one.
+    expect(ownMoveSpeaks(returned, earlier)).toBe(true);
+    expect(ownMoveSpeaks(returned, later)).toBe(false);
   });
 
   test("leaves every other ended move to the plan's word", () => {
@@ -151,7 +159,8 @@ describe("a move whose billing changed", () => {
     expect(ownMoveSpeaks(move({ state: "done", outcome: "moved" }), null)).toBe(
       false,
     );
-    expect(ownMoveSpeaks(move(), { id: "earlier" })).toBe(true);
+    // One that still runs has the line whatever the plan names.
+    expect(ownMoveSpeaks(move(), later)).toBe(true);
   });
 });
 

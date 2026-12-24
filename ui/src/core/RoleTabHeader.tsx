@@ -132,6 +132,16 @@ const text = strings.terminal.role;
 /** How long a new billing warning stands before a press under it counts. */
 const WARNING_STANDS_MS = 500;
 
+/**
+ * A held Enter is one press: its repeats can meet a warning, or a control, that
+ * came after the key went down. Taken on the way in, before any control reads it.
+ */
+const dropRepeatedEnter = (event: KeyboardEvent) => {
+  if (event.key !== "Enter" || !event.repeat) return;
+  event.preventDefault();
+  event.stopPropagation();
+};
+
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
 
@@ -477,9 +487,9 @@ export function RoleTabHeader(props: {
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
-  // The second of two quick presses can come together with the warning, by mouse, finger or a
-  // held key: one counts only when the warning has stood for a moment. A memo, so that another
-  // target's answer under the same warning does not start it again.
+  // The second of two quick presses can come together with the warning: one counts only when
+  // the warning has stood for a moment. A memo, so that another target's answer under the same
+  // warning does not start it again.
   const warningDrawn = createMemo(() => moving() && billingUnverified());
   const [warningStood, setWarningStood] = createSignal(false);
   createEffect(warningDrawn, (drawn) => {
@@ -2237,7 +2247,10 @@ export function RoleTabHeader(props: {
               <form
                 class="core-form role-tab-settings"
                 aria-label={text.moveAction}
-                ref={(element) => (optionsForm = element)}
+                ref={(element) => {
+                  optionsForm = element;
+                  element.addEventListener("keydown", dropRepeatedEnter, true);
+                }}
                 onPointerDown={press.begin}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape" || event.defaultPrevented) return;

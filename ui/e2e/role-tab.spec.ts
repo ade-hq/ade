@@ -3113,6 +3113,91 @@ test.describe("account move", () => {
     expect(await asked()).toEqual([relied, pressed]);
   });
 
+  /**
+   * Keeps Enter down, as its repeats come, until some have met the button free
+   * to be pressed more than a second after the key went down.
+   */
+  const holdEnter = async (page: Page, move: Locator) => {
+    await move.focus();
+    await move.evaluate((button) => {
+      const held = { since: 0, late: 0 };
+      Object.assign(window, { ADE_HELD: held });
+      window.addEventListener(
+        "keydown",
+        (event) => {
+          if (event.key !== "Enter") return;
+          if (!event.repeat) held.since = event.timeStamp;
+          else if (
+            event.timeStamp - held.since > 1000 &&
+            button.matches(":enabled:not([aria-disabled])")
+          )
+            held.late += 1;
+        },
+        true,
+      );
+    });
+    await page.keyboard.down("Enter");
+    return async () => {
+      await expect
+        .poll(
+          async () => {
+            // Down again without an up is the browser's own repeat.
+            await page.keyboard.down("Enter");
+            return page.evaluate(
+              () => (Reflect.get(window, "ADE_HELD") as { late: number }).late,
+            );
+          },
+          { intervals: [30], timeout: 10_000 },
+        )
+        .toBeGreaterThan(5);
+      await page.keyboard.up("Enter");
+    };
+  };
+
+  test("a held Enter that is refused sends one request", async ({ page }) => {
+    const { words, move, picker, refusal, line, asked } = await openBillingMove(
+      page,
+      "ru",
+      390,
+      true,
+    );
+    const untilLate = await holdEnter(page, move);
+    await expect(refusal).toBeVisible();
+    await untilLate();
+    expect(await asked()).toEqual([relied]);
+    // Nor did the repeats press what the refusal gave the focus to.
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+
+    await move.press("Enter");
+    await expect(line(words.moved)).toBeVisible({ timeout: 5000 });
+    expect(await asked()).toEqual([relied, pressed]);
+  });
+
+  test("a held Enter does not move under a warning that came while it was down", async ({
+    page,
+  }) => {
+    const { warning, move, picker, asked } = await openBillingMove(
+      page,
+      "ru",
+      390,
+      true,
+    );
+    await holdAnswers(page, movePreview);
+    await answerWith(page, movePreview, { billing_route_verified: false });
+    await picker.click();
+    await page.getByRole("option", { name: third.label }).click();
+    await answerIsLate(page);
+    const untilLate = await holdEnter(page, move);
+    await releaseAnswers(page);
+    await expect(warning).toBeVisible();
+    await untilLate();
+    await expect(move).toBeFocused();
+    expect(await asked()).toEqual([]);
+
+    await page.keyboard.press("Enter");
+    await expect.poll(asked).toEqual([{ ...pressed, to_account_id: third.id }]);
+  });
+
   test("the question about a running agent ends when another target is picked", async ({
     page,
   }) => {

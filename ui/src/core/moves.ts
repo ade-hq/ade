@@ -161,14 +161,15 @@ export const returnedForBilling = (move: Common_AccountMove): boolean =>
 
 /**
  * Whether the role's own move has the line, not the plan's word of the last
- * switch: while it runs, and when only it says why it went back.
+ * switch: while it runs, and when only it says why it went back, until a later
+ * switch. The core makes both ids, UUIDv7, so their order is that of time.
  */
 export const ownMoveSpeaks = (
   move: Common_AccountMove,
   planned: { id: string } | null | undefined,
 ): boolean =>
   !settled(move) ||
-  (returnedForBilling(move) && (!planned || planned.id === move.move_id));
+  (returnedForBilling(move) && (!planned || planned.id <= move.move_id));
 
 /** The refusal of the owner's target says why that account was refused. */
 export const moveErrorText: ErrorTexts = (code, details) => {
