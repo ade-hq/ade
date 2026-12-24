@@ -1,19 +1,11 @@
 name: ADE quick
 
-# The quick lane for a push to a work branch: the quick checks, the check, the
-# unit tests and the browser files that the branch adds or changes, on Linux
-# only. It has no job named `gate`, and
-# gate.yml has no branch-push trigger: GitHub counts a skipped required check as
-# passing, so a quick run must leave the required `gate` check missing, and
-# scripts/check-policy.mjs enforces that. The full gate of a branch is a push of
-# its head to a full/queue-N/<branch> ref; scripts/ci/full-gate.mjs does
-# it. The rules of gate.yml hold here too: GitHub-hosted runners, and only in
-# ade-hq/ade.
+# ADE-697, a probe branch only, never merged: the official Claude Code in plain tabs of the real
+# core, at 41 and 100 columns, with a stand-in for the model on loopback and a made-up sign-in. It
+# records the bytes the client writes. No account, no key, nothing to pay.
 on:
-  # Every branch but main, full/** and real/**, no tags. A real/** branch only
-  # starts its own workflow; the quick run of its head is the work branch's.
   push:
-    branches: ["**", "!main", "!full/**", "!real/**"]
+    branches: ["DXVSI/probe-ade-697-rows"]
 
 permissions:
   contents: read
@@ -27,315 +19,77 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  # Decide before installing dependencies. A green full gate on this SHA
-  # already ran the checks. Concept captures run on the lead's full/ push.
-  plan:
-    name: Plan and quick checks
+  rows:
+    name: Claude Code 2.1.358, long paths and addresses
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-      issues: read
-      pull-requests: read
-    outputs:
-      lane: ${{ steps.lane.outputs.lane }}
-      browser: ${{ steps.browser.outputs.browser }}
-      browser-jobs: ${{ steps.browser.outputs.browser-jobs }}
+    timeout-minutes: 40
+    env:
+      VERSION: "2.1.358"
+      # The digest of linux-x64 in the manifest.json of the vendor's own release.
+      SHA256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - &setup-node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
 
-      # First, before any step that can print source (see gate.yml).
       - name: Private-content check
         run: node scripts/check-public.mjs
 
-      - name: Choose the lane
-        id: lane
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-        run: node scripts/ci/lane.mjs >> "$GITHUB_OUTPUT"
-
-      - name: Install pinned Bun
-        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun
-
-      - name: Restore the Bun download cache
-        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: &bun-cache
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-
-      - name: Install locked dependencies
-        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: bun install --frozen-lockfile
-
-      - name: Choose the browser files that differ from main
-        id: browser
-        if: steps.lane.outputs.lane == 'quick'
+      - name: Download the official build and check its hash
         run: |
-          node --test scripts/ci/fixtures/quick-browser.fixture.mjs
-          node scripts/ci/quick-browser.mjs
+          mkdir "$RUNNER_TEMP/claude"
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+            "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude" -o "$RUNNER_TEMP/claude/claude"
+          echo "$SHA256  $RUNNER_TEMP/claude/claude" | sha256sum --check --strict
+          chmod 755 "$RUNNER_TEMP/claude/claude"
 
-      # The script only reports: what it finds never fails this job.
-      - name: Report the new browser cases without a reason
-        if: steps.lane.outputs.lane == 'quick'
-        run: |
-          node --test scripts/check-browser-cases.fixture.mjs
-          node scripts/check-browser-cases.mjs
-
-      # whisper.yml runs only on full/** and at night, too late to find a mistake in it.
-      - name: Prove when the Whisper transcription runs and what its red says
-        if: steps.lane.outputs.lane == 'quick'
-        run: node --test scripts/ci/fixtures/whisper.fixture.mjs
-
-      # real-engines.yml runs only on full/** and by hand.
-      - name: Prove when the real model engines run and what their red says
-        if: steps.lane.outputs.lane == 'quick'
-        run: node --test scripts/ci/fixtures/real-engines.fixture.mjs
-
-      - name: Format, lint, types and the policy checks
-        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: |
-          bun run format:check
-          bun run lint
-          bun run types
-          node scripts/check-policy.mjs
-          node --test scripts/ci/fixtures/package-cache.fixture.mjs
-
-      # The same fixtures as in gate.yml's plan; scripts/check-policy.mjs keeps the two equal.
-      - name: Prove the gate path map and required job results
-        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
-
-  unit:
-    name: ${{ matrix.name }}
-    needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 27
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: core-library
-            name: Unit tests (core library)
-          - suite: workspace
-            name: Unit tests
-          - suite: core-control
-            name: Unit tests (core library control)
-          - suite: loopback-library
-            name: Unit tests (core library, loopback)
-          - suite: loopback-tasks
-            name: Unit tests (core library tasks, loopback)
-          - suite: features
-            name: Unit tests (loopback and desktop)
-    env:
-      LINUX_PACKAGES: build keyring user-bus sandbox
-    steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - *setup-node
       # Restored here and saved only by gate.yml on main (see there).
-      - &name-packages
-        name: Name the package cache entry
+      - name: Name the package cache entry
         id: packages
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
-      - &restore-packages
-        name: Restore the Ubuntu packages
+        run: bash scripts/ci/hosted-setup.sh package-key build user-bus
+
+      - name: Restore the Ubuntu packages
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ade-packages
           key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
           restore-keys: ${{ steps.packages.outputs.list }}-
-      - name: Install pinned Bun, the build libraries, the keyring and a user bus
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
-      - &restore-bun
-        name: Restore the Bun download cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: *bun-cache
-      - &install
-        name: Install locked dependencies
-        run: bun install --frozen-lockfile
-      - &restore-cargo
-        name: Restore the Cargo download cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Run Vitest
-        if: matrix.suite == 'workspace'
-        timeout-minutes: 1
-        run: bun run test:ui
-      - name: Build web assets
-        run: bun run build
-      # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them. The
-      # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
-      - name: Run the core library's Rust tests
-        if: matrix.suite == 'core-library'
-        timeout-minutes: 18
-        run: bun run test:rust:library
-      - name: Run the core library's Rust tests of control
-        if: matrix.suite == 'core-control'
-        timeout-minutes: 15
-        run: bun run test:rust:library:control
-      - name: Run the other Rust workspace tests
-        if: matrix.suite == 'workspace'
-        timeout-minutes: 17
-        run: bun run test:rust:rest
-      - name: Run the core library's Rust loopback tests
-        if: matrix.suite == 'loopback-library'
-        timeout-minutes: 20
-        run: bun run test:rust:loopback:library
-      - name: Run the core library's Rust loopback tests of tasks
-        if: matrix.suite == 'loopback-tasks'
-        timeout-minutes: 13
-        run: bun run test:rust:loopback:tasks
-      - name: Run the other Rust loopback tests and the desktop tests
-        if: matrix.suite == 'features'
-        timeout-minutes: 20
-        run: |
-          bun run test:rust:loopback:rest
-          bun run test:rust:desktop-e2e
-      # ADE-86: with a marker file in a temporary HOME and CI unset, as on the owner's workstation,
-      # every test entry point refuses, and the escape lets through one named script or spec.
-      - name: Prove the local-test guard
-        if: matrix.suite == 'workspace'
-        timeout-minutes: 1
-        run: bash scripts/ci/check-local-test-guard.sh
 
-  # `npm run check` is check:source and check:targets; the quick lane runs
-  # check:source and the stand bundle check, and leaves the targets to the gate.
-  check:
-    name: Check
-    needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LINUX_PACKAGES: build
-    steps:
-      - *checkout
-      - *setup-node
-      - *name-packages
-      - *restore-packages
-      - name: Install pinned Bun and the build libraries
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
-      - *restore-bun
-      - *install
-      - *restore-cargo
-      - name: Run the source checks, the web build and Clippy
-        run: bun run check:source
-      - name: Check the built UI as a stand publication would
-        run: bash scripts/publish-stand.sh --check-bundle
+      - name: Install pinned Bun, the build libraries and a user bus
+        run: bash scripts/ci/hosted-setup.sh bun build user-bus
 
-  # The spec files under ui/e2e that are new or changed against the merge base
-  # with main, so that a case does not run for the first time in the full gate.
-  # scripts/ci/quick-browser.mjs chooses and splits them. The steps are those of
-  # gate.yml's browser jobs, and scripts/check-policy.mjs holds them to that.
-  browser:
-    name: Changed browser files (${{ matrix.name }})
-    needs: plan
-    if: >-
-      github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick' &&
-      needs.plan.outputs.browser == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.browser-jobs) }}
-    env:
-      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-    steps:
-      - *checkout
-      - *setup-node
-      - name: Install pinned Bun
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun
-      - *restore-bun
-      - *install
-      - name: Build web assets
-        run: bun run build
-      - name: Pull pinned Playwright image
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run browser e2e
-        timeout-minutes: 9
-        shell: bash
-        env:
-          FILES: ${{ matrix.files }}
-          ADE_BROWSER_TIMINGS: "1"
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - name: Install locked dependencies and build the web assets
         run: |
-          read -ra files <<< "$FILES"
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${files[@]}"
-      - name: Upload browser screenshots and timings
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-browser-${{ matrix.engine }}${{ matrix.part }}-attempt-${{ github.run_attempt }}
-          path: artifacts/
-          if-no-files-found: ignore
-          retention-days: 7
+          bun install --frozen-lockfile
+          bun run build
 
-  # The quick lane's own result. It is not the gate and carries no such name.
-  quick:
-    name: quick
-    needs: [plan, check, unit, browser]
-    if: >-
-      ${{ always() && github.repository == 'ade-hq/ade' &&
-      needs.plan.outputs.lane != 'green' && needs.plan.outputs.lane != 'shots' &&
-      needs.plan.outputs.lane != 'shots-webkit' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require the quick lane to pass
-        shell: bash
-        env:
-          LANE: ${{ needs.plan.outputs.lane }}
-          PLAN: ${{ needs.plan.result }}
-          CHECK: ${{ needs.check.result }}
-          UNIT: ${{ needs.unit.result }}
-          BROWSER_FILES: ${{ needs.plan.outputs.browser }}
-          BROWSER: ${{ needs.browser.result }}
+      - name: Build the core and the recording
         run: |
-          echo "lane: $LANE; plan: $PLAN; check: $CHECK; unit: $UNIT; browser: $BROWSER"
-          echo "This is not the gate. The full gate runs on demand (scripts/ci/full-gate.mjs)."
-          [[ $PLAN == success ]]
-          case $LANE in
-            quick)
-              [[ $CHECK == success && $UNIT == success ]]
-              case $BROWSER_FILES in
-                true) [[ $BROWSER == success ]] ;;
-                false) [[ $BROWSER == skipped ]] ;;
-                *) exit 1 ;;
-              esac
-              ;;
-            docs) [[ $CHECK == skipped && $UNIT == skipped && $BROWSER == skipped ]] ;;
-            *) exit 1 ;;
-          esac
+          cargo test --locked -p ade-core --features test-loopback --test claude_rows --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cases=$(jq -r 'select(.target.name? == "claude_rows" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          [[ -x $cases ]]
+          echo "CASES=$cases" >> "$GITHUB_ENV"
+
+      # Only loopback inside: neither the client nor a made-up sign-in reaches a real service. The
+      # core needs a delegated unit of the user's systemd to be ready.
+      - name: Record without a network
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/scratch"
+          runtime="/run/user/$(id -u)"
+          cd crates/ade-core
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
+            HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" \
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+            RUST_BACKTRACE=1 ADE_CLAUDE="$RUNNER_TEMP/claude/claude" \
+            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+            "$CASES" --ignored --nocapture --test-threads=1
