@@ -123,11 +123,46 @@ describe("a limit window", () => {
     expect(rowWindow(reading([first, second]))?.name).toBe("a");
   });
 
-  test("two windows of one class are told apart by the client's name", () => {
+  test("two windows of one class are told apart in words", () => {
     const week = window({ name: "seven_day", class: "week" });
     const own = window({ name: "seven_day_scoped.1", class: "week" });
     expect(windowName(week, [week])).toBe(limits.classes.week);
-    expect(windowName(own, [week, own])).toContain("seven_day_scoped.1");
+    expect(windowName(own, [week, own])).toContain(limits.separateLimit(null));
+  });
+
+  test("no window shows the client's inner name, and no two read alike", () => {
+    const week = (name: string, model?: string) =>
+      window({
+        name,
+        class: "week",
+        window_minutes: 10_080,
+        ...(model === undefined ? {} : { model }),
+      });
+    const other = (name: string, window_minutes: number | null) =>
+      window({ name, class: "other", window_minutes });
+    const beside = [week("seven_day"), week("seven_day_scoped.1", "Opus")];
+    const accounts = [
+      beside,
+      [week("seven_day"), week("seven_day_scoped.1")],
+      [
+        week("seven_day"),
+        week("seven_day_scoped.1"),
+        week("seven_day_scoped.2"),
+        week("seven_day_scoped.3", "Opus"),
+      ],
+      [week("codex.secondary"), week("codex_mini.secondary")],
+      [other("codex.primary", 1_440), other("codex.secondary", 43_200)],
+      [other("codex.primary", null), other("codex_mini.primary", null)],
+    ];
+    for (const windows of accounts) {
+      const names = windows.map((item) => windowName(item, windows));
+      expect(new Set(names).size).toBe(windows.length);
+      for (const name of names) expect(name).not.toMatch(/_|codex|primary/);
+    }
+    expect(beside.map((item) => windowName(item, beside))).toEqual([
+      `${limits.classes.week} (${limits.mainLimit})`,
+      `${limits.classes.week} (Opus)`,
+    ]);
   });
 });
 
@@ -167,7 +202,7 @@ describe("a ceiling and a share", () => {
   test("name the percent only when it was observed or reached", () => {
     const now = strings.percentOf(34);
     expect(shareText("share", share({}, { percent: 34 }), codex)).toBe(
-      limits.share(strings.percentOf(50), limits.now(now)),
+      limits.share(strings.percentOf(50), limits.counted(now)),
     );
     expect(
       shareText(
@@ -175,10 +210,26 @@ describe("a ceiling and a share", () => {
         share({ limit_percent: null }, { percent: 34 }),
         codex,
       ),
-    ).toBe(limits.share(null, limits.noLimit(now)));
+    ).toBeNull();
     expect(
       shareText("share", share({ basis: "reached" }, { percent: 34 }), codex),
-    ).toBe(limits.share(strings.percentOf(50), limits.windowReachedShare(now)));
+    ).toBe(limits.share(strings.percentOf(50), limits.counted(now)));
+  });
+
+  test("a project's limit is used up at the limit, not with the account's window", () => {
+    for (const basis of ["observed", "reached"] as const)
+      expect(
+        shareText(
+          "share",
+          share({ basis }, { state: "at", percent: 60 }),
+          codex,
+        ),
+      ).toBe(
+        limits.shareReached(
+          strings.percentOf(50),
+          limits.counted(strings.percentOf(60)),
+        ),
+      );
   });
 
   test("a share of windows that were reset has its limit's percent alone, named so", () => {
@@ -187,9 +238,7 @@ describe("a ceiling and a share", () => {
       share({ basis: "no_current_window" }, { percent: 0 }),
       codex,
     );
-    expect(said).toBe(
-      limits.shareLimit(strings.percentOf(50), limits.noCurrentWindow),
-    );
+    expect(said).toBe(limits.share(strings.percentOf(50), limits.shareReset));
   });
 
   test("a gate that holds says until when, and whether that is inferred", () => {
@@ -215,10 +264,10 @@ describe("a ceiling and a share", () => {
       shareText("ceiling", share({ basis: "reached" }, { state: "at" }), qwen),
     ).toBe(limits.ceiling(strings.percentOf(50), limits.quotaReachedCeiling));
     expect(shareText("share", share({ basis: "unknown" }), qwen)).toBe(
-      limits.shareLimit(strings.percentOf(50), limits.qwenShare),
+      limits.share(strings.percentOf(50), limits.qwenShare),
     );
     expect(shareText("share", share({ basis: "unknown" }), codex)).toBe(
-      limits.shareLimit(strings.percentOf(50), limits.unknown),
+      limits.share(strings.percentOf(50), limits.unknown),
     );
     expect(
       shareText(
@@ -226,7 +275,7 @@ describe("a ceiling and a share", () => {
         share({ basis: "unknown", limit_percent: null }),
         codex,
       ),
-    ).toBe(limits.share(null, limits.unknown));
+    ).toBeNull();
   });
 });
 

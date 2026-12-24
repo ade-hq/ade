@@ -108,7 +108,7 @@ describe("the room for new agents", () => {
 
 describe("why an account is slowed down", () => {
   test("names the window as the lines above it do", () => {
-    const { classes } = strings.usage.limits;
+    const { classes, mainLimit, names } = strings.usage.limits;
     const said = paceText(reason(), [week()]);
     expect(said).toBe(
       words.no_room(
@@ -119,8 +119,10 @@ describe("why an account is slowed down", () => {
       ),
     );
     const two = [week(), week({ name: "seven_day_scoped.1" })];
-    expect(paceText(reason(), two)).toContain(`${classes.week} (seven_day)`);
-    expect(paceText(reason({ window: "gone" }), two)).toMatch(/^gone: /);
+    expect(paceText(reason(), two)).toContain(`${classes.week} (${mainLimit})`);
+    expect(paceText(reason({ window: "gone" }), two)).toContain(
+      `${names.other}: `,
+    );
   });
 
   test("names the group and its models for a window of one group", () => {

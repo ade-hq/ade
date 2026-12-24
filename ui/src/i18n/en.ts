@@ -5246,7 +5246,16 @@ export const en = {
         "Gemini Models": "Gemini",
         "Claude and GPT models": "Claude and GPT",
       } as Partial<Record<string, string>>,
-      names: { quota: "Quota", spend_limit: "Spend limit", month: "Month" },
+      names: {
+        quota: "Quota",
+        spend_limit: "Spend limit",
+        month: "Month",
+        other: "Other window",
+      },
+      /** Beside the length, where another window is as long. */
+      mainLimit: "main limit",
+      separateLimit: (place: number | null) =>
+        place === null ? "separate limit" : `separate limit ${place}`,
       resets: (time: string) => `resets ${moment(time)}`,
       notLater: (time: string) => `resets by ${moment(time)}`,
       wasReset: (time: string) => `window reset ${at(time)}, no new data`,
@@ -5267,19 +5276,18 @@ export const en = {
       ceiling: (limit: string, state: string) =>
         `adehq ceiling ${limit}: ${state}`,
       ceilingZero: `adehq ceiling ${percentOf(0)}: roles do not start on this account`,
-      share: (limit: string | null, state: string) =>
-        limit === null
-          ? `Project share: ${state}`
-          : `Project share ${limit}: ${state}`,
-      /** The limit alone, where nothing was observed against it. */
-      shareLimit: (limit: string, state: string) =>
-        `Project share, limit set to ${limit}: ${state}`,
-      shareZero: `Project share ${percentOf(0)}: the project's roles do not start on this account`,
+      share: (limit: string, state: string) =>
+        `Project limit ${limit}: ${state}`,
+      shareReached: (limit: string, state: string) =>
+        `Project limit ${limit} used up: ${state}`,
+      shareReset: "the limit has reset, no new data",
+      shareZero: `Project limit ${percentOf(0)}: the project's roles do not start on this account`,
+      /** Under the projects, where one of them has a limit. */
+      shareNote:
+        "The account's use is divided between projects by what adehq recorded. If nothing was recorded in this period, each project is counted all of it.",
       now: (value: string) => `now ${value}`,
-      noLimit: (value: string) => `${value}, no limit set`,
+      counted: (value: string) => `${value} counted`,
       windowReached: "window used up",
-      windowReachedShare: (value: string) =>
-        `window used up, ${value} by the project`,
       quotaReachedCeiling: "quota used up, reset time unknown",
       noCurrentWindow: "windows have reset, no new data",
       unknown: "no data",
