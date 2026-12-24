@@ -142,7 +142,7 @@ fn raise_unread(
         return Ok(());
     }
     let reader = role(&first.to);
-    if at < oldest
+    if at < oldest + HOLD - HOLD
         && let Some(reader) = reader
     {
         match at_rest_since(store, reader, oldest)? {
