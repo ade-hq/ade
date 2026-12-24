@@ -34,6 +34,7 @@ mod recovery;
 mod restoration;
 pub(crate) mod search;
 mod sprints;
+mod strictness;
 pub mod tasks;
 mod usage;
 pub(crate) mod window_close;
@@ -511,6 +512,12 @@ pub enum Change<'a> {
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),
     PutTaskPolicy(&'a str, &'a crate::wire::tasks::TaskPolicy),
+    /// The step of a project, or of one of its branches (strictness.md 8). None takes it away.
+    SetStrictness {
+        project: &'a str,
+        branch: Option<&'a str>,
+        strictness: Option<&'a crate::wire::strictness::Strictness>,
+    },
     InsertTask(&'a tasks::TaskRecord, u64, &'a tasks::TaskJournalEntry),
     UpdateTask(&'a tasks::TaskRecord, &'a tasks::TaskJournalEntry),
     PutSprint(

@@ -17,7 +17,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 35;
+pub(super) const SCHEMA_VERSION: u64 = 36;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -371,6 +371,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v33(&transaction)?;
     install_v34(&transaction)?;
     install_v35(&transaction)?;
+    install_v36(&transaction)?;
     check_foreign_keys(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
@@ -482,6 +483,7 @@ fn migrate_transaction(
         32 => install_v33(&transaction)?,
         33 => install_v34(&transaction)?,
         34 => install_v35(&transaction)?,
+        35 => install_v36(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -724,6 +726,11 @@ fn install_v34(connection: &Connection) -> Result<(), StoreError> {
 /// What the returns of a task left out (strictness.md 6).
 fn install_v35(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("ALTER TABLE tasks ADD COLUMN not_done TEXT;")?;
+    Ok(())
+}
+
+fn install_v36(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v36.sql"))?;
     Ok(())
 }
 
@@ -1977,6 +1984,47 @@ mod tests {
             let steps: Vec<_> = (from..35).map(|version| (version, version + 1)).collect();
             assert_migration_backups(&store, &steps);
         }
+    }
+
+    #[test]
+    fn a_filled_v34_store_keeps_every_row_and_gains_empty_places_for_the_steps() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let old = {
+            let connection = populated_profile_store(paths, 34);
+            connection
+                .execute_batch(
+                    "UPDATE projects SET task_policy = '{\"prefix\":\"SHOP\"}';
+                     INSERT INTO tasks (id,project_id,key,title,kind,state,last_step,created_by,
+                         created_at,opened_at,updated_at)
+                     VALUES ('task','p','SHOP-1','Keep it','critical','open','worker','{}',3,3,4);
+                     INSERT INTO task_assignments (id,task_id,role_id,purpose,attempt,by_actor,started_at)
+                     VALUES ('assignment','task','r','work',1,'{}',3);
+                     INSERT INTO task_events (task_id,project_id,kind,by_actor,at)
+                     VALUES ('task','p','created','{}',3);",
+                )
+                .unwrap();
+            table_rows(&connection)
+        };
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_table_rows(&store.connection, SCHEMA_VERSION, &old);
+        for (table, column) in [
+            ("projects", "strictness"),
+            ("tasks", "not_done"),
+            ("tasks", "strictness"),
+            ("tasks", "target"),
+            ("task_assignments", "strictness"),
+        ] {
+            assert_eq!(
+                profile_rows(&store.connection, &format!("SELECT {column} FROM {table}")),
+                [[rusqlite::types::Value::Null]],
+                "{table}.{column}"
+            );
+        }
+        assert!(store.strict_branches("p").unwrap().is_empty());
+        check_foreign_keys(&store.connection).unwrap();
     }
 
     #[test]

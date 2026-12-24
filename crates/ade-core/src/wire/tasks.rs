@@ -6,6 +6,7 @@ use super::{
     accounts::{AccountClient, LimitGateKind},
     common::{Timestamp, Topic, Uuid7},
     present_nullable,
+    strictness::StrictnessInForce,
 };
 
 pub const FEATURE: &str = "tasks";
@@ -529,6 +530,12 @@ pub struct TaskSummary {
     pub outcome: Option<TaskOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_done: Option<TaskNotDone>,
+    /// Where the task is merged when it or a parent says so. Absent: the policy's target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<TaskTarget>,
+    /// The step that counts for the task (strictness.md 3). Absent: none does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strictness: Option<StrictnessInForce>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -1198,6 +1205,9 @@ pub struct TaskMergeMember {
     pub items: Vec<TaskMergeCheckItem>,
     pub covered_by: Vec<TaskMergeMemberCoveredByItem>,
     pub commits: Vec<String>,
+    /// The step the member was measured by. Absent: none counted, and on older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strictness: Option<StrictnessInForce>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<TaskClose>,
 }

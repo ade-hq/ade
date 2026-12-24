@@ -1,0 +1,236 @@
+//! The steps a project and its branches hold (strictness.md 8). A task keeps its own in its row.
+
+use rusqlite::{Connection, params};
+
+use super::{
+    Store, StoreError,
+    entities::{from_json, optional_json, read_many, read_one, to_json, to_optional_json},
+};
+use crate::wire::strictness::Strictness;
+
+impl Store {
+    /// None also when the project does not exist.
+    pub fn project_strictness(&self, project: &str) -> Result<Option<Strictness>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT strictness FROM projects WHERE id = ?1",
+            [project],
+            |row| optional_json(row, "strictness"),
+        )?
+        .flatten())
+    }
+
+    pub fn branch_strictness(
+        &self,
+        project: &str,
+        branch: &str,
+    ) -> Result<Option<Strictness>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT strictness FROM branch_strictness WHERE project_id = ?1 AND branch = ?2",
+            [project, branch],
+            |row| from_json(row, "strictness"),
+        )
+    }
+
+    /// Every branch of a project that holds a step, by name.
+    pub fn strict_branches(&self, project: &str) -> Result<Vec<(String, Strictness)>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT branch, strictness FROM branch_strictness WHERE project_id = ?1 ORDER BY branch",
+            [project],
+            |row| Ok((row.get("branch")?, from_json(row, "strictness")?)),
+        )
+    }
+}
+
+/// `branch` none: the project's own step. `strictness` none takes the step away.
+pub(super) fn put(
+    connection: &Connection,
+    project: &str,
+    branch: Option<&str>,
+    strictness: Option<&Strictness>,
+) -> Result<(), StoreError> {
+    match (branch, strictness) {
+        (None, strictness) => connection.execute(
+            "UPDATE projects SET strictness = ?2 WHERE id = ?1",
+            params![project, to_optional_json(strictness)?],
+        )?,
+        (Some(branch), Some(strictness)) => connection.execute(
+            "INSERT INTO branch_strictness (project_id, branch, strictness) VALUES (?1, ?2, ?3)
+             ON CONFLICT (project_id, branch) DO UPDATE SET strictness = excluded.strictness",
+            params![project, branch, to_json(strictness)?],
+        )?,
+        (Some(branch), None) => connection.execute(
+            "DELETE FROM branch_strictness WHERE project_id = ?1 AND branch = ?2",
+            [project, branch],
+        )?,
+    };
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ade_platform::fake::{self, FakeConfig};
+
+    use super::*;
+    use crate::{
+        store::{
+            Change,
+            tasks::{TaskJournalEntry, TaskRecord},
+        },
+        wire::{
+            strictness::{
+                StrictnessCare, StrictnessCi, StrictnessReview, StrictnessStep, StrictnessTests,
+                StrictnessValues,
+            },
+            tasks::{TaskActor, TaskEventData, TaskEventKind, TaskRef, TaskTarget},
+        },
+    };
+
+    fn chosen(step: StrictnessStep) -> Strictness {
+        Strictness {
+            step,
+            own: None,
+            by: TaskActor::Owner,
+            at: "2026-01-02T03:04:05.000Z".into(),
+        }
+    }
+
+    fn with_store(check: impl FnOnce(&mut Store)) {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        store
+            .connection
+            .execute_batch(
+                "INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,
+                     common_dir_file_id,state,added_at,updated_at)
+                 VALUES ('p','shop','Shop','/shop','/shop','11:1','/shop/.git','11:2','ok',1,1),
+                        ('q','blog','Blog','/blog','/blog','12:1','/blog/.git','12:2','ok',1,1);
+                 INSERT INTO tasks (id,project_id,key,title,kind,state,last_step,created_by,
+                     created_at,opened_at,updated_at)
+                 VALUES ('t','p','SHOP-1','Page the journal','implementation','open','pm',
+                     '{\"kind\":\"owner\"}',1,1,1);",
+            )
+            .unwrap();
+        check(&mut store);
+    }
+
+    fn set(
+        store: &mut Store,
+        project: &str,
+        branch: Option<&str>,
+        strictness: Option<&Strictness>,
+    ) {
+        store
+            .apply(&[Change::SetStrictness {
+                project,
+                branch,
+                strictness,
+            }])
+            .unwrap();
+    }
+
+    fn task(store: &Store, id: &str) -> TaskRecord {
+        store
+            .task(&TaskRef::Id { task_id: id.into() })
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_project_and_each_branch_keep_their_own_step() {
+        with_store(|store| {
+            assert_eq!(store.project_strictness("p").unwrap(), None);
+            assert!(store.strict_branches("p").unwrap().is_empty());
+
+            let usual = chosen(StrictnessStep::Usual);
+            let fast = chosen(StrictnessStep::Fast);
+            let own = Strictness {
+                own: Some(StrictnessValues {
+                    tests: StrictnessTests::OwnChange,
+                    review: StrictnessReview::Session,
+                    rounds: 3,
+                    care: StrictnessCare::Look,
+                    ci: StrictnessCi::Skip,
+                }),
+                ..chosen(StrictnessStep::Own)
+            };
+            set(store, "p", None, Some(&usual));
+            set(store, "p", Some("try"), Some(&fast));
+            set(store, "p", Some("feature/journal"), Some(&usual));
+            set(store, "p", Some("try"), Some(&own));
+            assert_eq!(store.project_strictness("p").unwrap(), Some(usual.clone()));
+            assert_eq!(
+                store.strict_branches("p").unwrap(),
+                [
+                    ("feature/journal".to_owned(), usual.clone()),
+                    ("try".to_owned(), own.clone())
+                ]
+            );
+            // Another project and another spelling are other places.
+            assert_eq!(store.project_strictness("q").unwrap(), None);
+            assert_eq!(store.branch_strictness("q", "try").unwrap(), None);
+            assert_eq!(store.branch_strictness("p", "Try").unwrap(), None);
+
+            set(store, "p", None, None);
+            assert_eq!(store.project_strictness("p").unwrap(), None);
+            assert_eq!(store.branch_strictness("p", "try").unwrap(), Some(own));
+            set(store, "p", Some("try"), None);
+            assert_eq!(
+                store.strict_branches("p").unwrap(),
+                [("feature/journal".to_owned(), usual)]
+            );
+        });
+    }
+
+    #[test]
+    fn a_task_keeps_its_own_target_and_step() {
+        with_store(|store| {
+            let entry = |kind| TaskJournalEntry {
+                kind,
+                by: TaskActor::Owner,
+                at: 2,
+                data: TaskEventData::default(),
+            };
+            let mut old = task(store, "t");
+            assert_eq!((&old.own_target, &old.own_strictness), (&None, &None));
+
+            let target = TaskTarget {
+                branch: "try".into(),
+                remote: None,
+            };
+            let mut new = old.clone();
+            new.summary.id = "u".into();
+            new.summary.key = "SHOP-2".into();
+            new.own_target = Some(target.clone());
+            new.own_strictness = Some(chosen(StrictnessStep::Fast));
+            store
+                .apply(&[Change::InsertTask(&new, 3, &entry(TaskEventKind::Created))])
+                .unwrap();
+            let created = task(store, "u");
+            assert_eq!(created.own_target, Some(target.clone()));
+            assert_eq!(created.own_strictness, new.own_strictness);
+            assert_eq!(task(store, "t").own_target, None);
+
+            old.own_target = Some(target.clone());
+            old.own_strictness = Some(chosen(StrictnessStep::Careful));
+            store
+                .apply(&[Change::UpdateTask(&old, &entry(TaskEventKind::Updated))])
+                .unwrap();
+            let kept = task(store, "t");
+            assert_eq!(kept.own_target, Some(target));
+            assert_eq!(kept.own_strictness, old.own_strictness);
+
+            old.own_target = None;
+            old.own_strictness = None;
+            store
+                .apply(&[Change::UpdateTask(&old, &entry(TaskEventKind::Updated))])
+                .unwrap();
+            let cleared = task(store, "t");
+            assert_eq!((cleared.own_target, cleared.own_strictness), (None, None));
+        });
+    }
+}

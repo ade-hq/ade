@@ -5679,6 +5679,8 @@
       "ci_told": { "description": "While CI is failed or stalled: the roles its notice goes to beside the lead or plan holder, that is the author and the PM (tasks.md 5.3). Empty when neither exists, absent otherwise.", "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/Uuid7" } },
       "outcome": { "oneOf": [{ "$ref": "#/$defs/TaskOutcome" }, { "type": "null" }] },
       "not_done": { "description": "What the ready returns left out (strictness.md 6). Absent while nothing was handed in, and for a hand-in from before this field.", "$ref": "#/$defs/TaskNotDone" },
+      "target": { "description": "Where the task is merged when it or a parent says so. Absent: the policy's target.", "$ref": "#/$defs/TaskTarget" },
+      "strictness": { "description": "The step that counts for the task. Absent: none does.", "$ref": "#/$defs/StrictnessInForce" },
       "created_at": { "$ref": "#/$defs/Timestamp" }, "updated_at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskNotDoneItem": { "description": "One line, \"what: why\".", "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\u0000-\\u0020\\u007f-\\u009f\\u2028\\u2029][^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$" },
     "TaskNotDone": { "type": "object", "required": ["items", "assignment_id", "at"], "properties": { "items": { "description": "Empty when everything was done; null when the newest return of work did not say.", "oneOf": [{ "type": "array", "items": { "$ref": "#/$defs/TaskNotDoneItem" } }, { "type": "null" }] }, "assignment_id": { "description": "The return that last changed the list.", "$ref": "#/$defs/Uuid7" }, "at": { "$ref": "#/$defs/Timestamp" }, "seen_at": { "description": "When the person took note of the items.", "$ref": "#/$defs/Timestamp" } } },
@@ -5800,6 +5802,7 @@
       "task_id": { "$ref": "#/$defs/Uuid7" }, "subject": { "$ref": "#/$defs/TaskSubject" }, "items": { "description": "head_is_tip, worktree_clean, review_approved, review_independent, findings_settled, files_named, no_attribution.", "type": "array", "minItems": 7, "maxItems": 7, "items": { "$ref": "#/$defs/TaskMergeCheckItem" } },
       "covered_by": { "description": "The review, then the verifications after it; how says whether it is for this subject or was carried over a rebase or a merge.", "type": "array", "maxItems": 50, "items": { "type": "object", "required": ["receipt_id", "kind", "how"], "properties": { "receipt_id": { "$ref": "#/$defs/Uuid7" }, "kind": { "enum": ["review", "fix_verification"] }, "how": { "description": "same: base and head are the reviewed ones. carried: rule 2 of tasks.md 5.2.", "enum": ["same", "carried"] } } } },
       "commits": { "description": "Its commits on the target, oldest first; empty before the merge.", "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/CommitId" } },
+      "strictness": { "description": "The step the member was measured by. Absent: none counted, and on older receipts.", "$ref": "#/$defs/StrictnessInForce" },
       "close": { "description": "Task close as recorded in this merge. Absent before recording and on older receipts.", "$ref": "#/$defs/TaskClose" } } },
     "TaskMergeCheck": { "type": "object", "required": ["project_id", "target", "target_head", "integration_head", "ready", "items", "members", "at"], "properties": {
       "project_id": { "$ref": "#/$defs/Uuid7" }, "target": { "type": ["string", "null"], "maxLength": 255 }, "target_head": { "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] }, "integration_head": { "description": "The commit that goes to the target and that CI ran on: the last member's head. null for a report.", "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
@@ -5818,13 +5821,27 @@
       "refs": { "description": "Branch names; a trailing /* matches every branch under the prefix.", "type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 255 } },
       "runner": { "type": "object", "minProperties": 1, "properties": { "hosted": { "description": "GitHub's own machine: the group GitHub Actions and a name of the form GitHub Actions <number>.", "const": true }, "labels": { "description": "Exactly these.", "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "maxLength": 255 } } }, "additionalProperties": false } }, "additionalProperties": false },
     "TaskCiChecks": { "oneOf": [{ "type": "object", "required": ["mode"], "properties": { "mode": { "enum": ["none", "all"] } }, "additionalProperties": false }, { "type": "object", "required": ["mode", "required"], "properties": { "mode": { "const": "required" }, "required": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/TaskCiRequirement" } } }, "additionalProperties": false }] },
+    "TaskTarget": { "type": "object", "required": ["branch", "remote"], "properties": { "branch": { "type": "string", "minLength": 1, "maxLength": 255 }, "remote": { "description": "null: the local branch is the target.", "type": ["string", "null"], "minLength": 1, "maxLength": 100 } }, "additionalProperties": false },
     "TaskPolicy": { "description": "Per project, changed by the owner only (tasks.md 5.6).", "type": "object", "required": ["prefix", "target", "independence", "max_review_rounds", "handin", "ci", "refuse_attribution", "require_files_named"], "properties": {
       "prefix": { "$ref": "#/$defs/TaskPrefix" },
-      "target": { "type": "object", "required": ["branch", "remote"], "properties": { "branch": { "type": "string", "minLength": 1, "maxLength": 255 }, "remote": { "description": "null: the local branch is the target.", "type": ["string", "null"], "minLength": 1, "maxLength": 100 } }, "additionalProperties": false },
+      "target": { "$ref": "#/$defs/TaskTarget" },
       "independence": { "enum": ["vendor", "role", "none"] }, "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 },
       "handin": { "description": "What a ready return needs (tasks.md 2.2).", "type": "object", "required": ["pushed", "ci"], "properties": { "pushed": { "type": "boolean" }, "ci": { "$ref": "#/$defs/TaskCiChecks" } }, "additionalProperties": false },
       "ci": { "description": "On the commit that is merged (tasks.md 5.3).", "$ref": "#/$defs/TaskCiChecks" },
       "refuse_attribution": { "type": "boolean" }, "require_files_named": { "type": "boolean" } }, "additionalProperties": false },
+    "StrictnessStep": { "description": "How strictly agents work (strictness.md 2).", "enum": ["draft", "fast", "usual", "careful", "maximum", "own"] },
+    "StrictnessValues": { "description": "What a step asks for (strictness.md 2). Each list runs from loose to strict.", "type": "object", "required": ["tests", "review", "rounds", "care", "ci"], "properties": {
+      "tests": { "enum": ["none", "write", "own_change", "all", "first"] }, "review": { "enum": ["none", "session", "vendor", "several"] },
+      "rounds": { "description": "The most reviews per opening of a task.", "type": "integer", "minimum": 1, "maximum": 10 },
+      "care": { "description": "The order, money, questions and deleting data.", "enum": ["go", "look", "ask", "plan", "full"] }, "ci": { "enum": ["skip", "project", "all"] } }, "additionalProperties": false },
+    "Strictness": { "description": "The step a project, a branch or a task was given, by whom and when.", "type": "object", "required": ["step", "by", "at"], "properties": {
+      "step": { "$ref": "#/$defs/StrictnessStep" }, "own": { "description": "The values of own; absent for a named step.", "$ref": "#/$defs/StrictnessValues" },
+      "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
+    "StrictnessInForce": { "description": "The step that counts for a task (strictness.md 3).", "type": "object", "required": ["step", "source", "values", "by", "at"], "properties": {
+      "step": { "$ref": "#/$defs/StrictnessStep" },
+      "source": { "description": "mixed: some values are the parent's and some those of the place the task is merged into.", "enum": ["task", "parent", "branch", "project", "mixed"] },
+      "values": { "$ref": "#/$defs/StrictnessValues" },
+      "by": { "description": "Of a mixed step, by and at are those of the later choice.", "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskWaitFor": { "description": "tasks.md 4.1.", "oneOf": [
       { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "mail" } }, "additionalProperties": false },
       { "type": "object", "required": ["kind", "task_id"], "properties": { "kind": { "const": "task" }, "task_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },

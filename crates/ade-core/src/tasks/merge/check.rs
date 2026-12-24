@@ -395,6 +395,7 @@ impl Member {
                 items,
                 covered_by,
                 commits: Vec::new(),
+                strictness: None,
                 close: None,
             },
             moved,

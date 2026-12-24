@@ -5835,6 +5835,8 @@ export type Common_TaskSummary = {
   ci_told?: Common_Uuid7[];
   outcome: Common_TaskOutcome | null;
   not_done?: Common_TaskNotDone;
+  target?: Common_TaskTarget;
+  strictness?: Common_StrictnessInForce;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
 };
@@ -6029,10 +6031,7 @@ export type Common_TaskOutcome =
 
 export type Common_TaskPolicy = {
   prefix: Common_TaskPrefix;
-  target: {
-    branch: string;
-    remote: string | null;
-  };
+  target: Common_TaskTarget;
   independence: "vendor" | "role" | "none";
   max_review_rounds: number;
   handin: {
@@ -7839,6 +7838,19 @@ export type Common_TaskNotDone = {
   seen_at?: Common_Timestamp;
 };
 
+export type Common_TaskTarget = {
+  branch: string;
+  remote: string | null;
+};
+
+export type Common_StrictnessInForce = {
+  step: Common_StrictnessStep;
+  source: "task" | "parent" | "branch" | "project" | "mixed";
+  values: Common_StrictnessValues;
+  by: Common_TaskActor;
+  at: Common_Timestamp;
+};
+
 export type Common_TaskActor =
   | {
       kind: "owner" | "core";
@@ -8187,6 +8199,7 @@ export type Common_TaskMergeMember = {
     how: "same" | "carried";
   }[];
   commits: Common_CommitId[];
+  strictness?: Common_StrictnessInForce;
   close?: Common_TaskClose;
 };
 
@@ -8640,6 +8653,17 @@ export type Common_ControlIgnored = {
   truncated: boolean;
 };
 
+export type Common_StrictnessStep =
+  "draft" | "fast" | "usual" | "careful" | "maximum" | "own";
+
+export type Common_StrictnessValues = {
+  tests: "none" | "write" | "own_change" | "all" | "first";
+  review: "none" | "session" | "vendor" | "several";
+  rounds: number;
+  care: "go" | "look" | "ask" | "plan" | "full";
+  ci: "skip" | "project" | "all";
+};
+
 export type Common_TaskSubject =
   | {
       kind: "commit";
@@ -8944,6 +8968,13 @@ export type Common_ControlApprovalInvalidReason =
 
 export type Common_ControlNotIdleReason =
   "working" | "draft_possible" | "needs_owner" | "no_source";
+
+export type Common_Strictness = {
+  step: Common_StrictnessStep;
+  own?: Common_StrictnessValues;
+  by: Common_TaskActor;
+  at: Common_Timestamp;
+};
 
 export type Common_TaskErrorCode =
   | "future_time"
