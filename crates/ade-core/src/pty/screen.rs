@@ -20,9 +20,15 @@ struct Callbacks {
     /// only keeps it for the answer to the question below.
     synchronized: bool,
     codex_hook_review: Option<bool>,
+    /// Rows the history has dropped at its start.
+    dropped: usize,
 }
 
 impl vt100::Callbacks for Callbacks {
+    fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate_screen: bool) {
+        self.dropped += usize::from(!alternate_screen);
+    }
+
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         self.title = Some(String::from_utf8_lossy(title).chars().take(200).collect());
     }
@@ -79,10 +85,15 @@ pub(super) struct Screen {
     /// Lines of terminal history: what the emulator keeps, the most a
     /// snapshot carries and what a view keeps (core-ipc 5.1, ADE-39).
     history: usize,
+    /// Rows that had left the screen when it last got wider. Rows after them
+    /// are not stored narrower than the screen.
+    narrower: usize,
     scan: u64,
     cut: u64,
     boundary: Boundary,
     pending: Vec<u8>,
+    /// The number in the sequence that is being read.
+    parameter: u8,
 }
 
 impl Screen {
@@ -91,10 +102,12 @@ impl Screen {
         Self {
             parser: vt100::Parser::new_with_callbacks(rows, cols, history, Callbacks::default()),
             history,
+            narrower: 0,
             scan: 0,
             cut: 0,
             boundary: Boundary::Ground,
             pending: Vec::new(),
+            parameter: 0,
         }
     }
 
@@ -117,8 +130,11 @@ impl Screen {
     }
 
     pub fn resize(&mut self, size: Size) {
-        let (rows, cols) = dimensions(size);
-        self.parser.set_size(rows, cols);
+        let (_, cols) = self.parser.screen().size();
+        super::reflow::resize(&mut self.parser, size);
+        if size.cols > cols.get() {
+            self.narrower = self.left();
+        }
     }
 
     pub fn render(&mut self, base: u64, head: u64, bytes: &[u8], size: Size) -> bool {
@@ -127,16 +143,44 @@ impl Screen {
             self.new_generation(base, size);
         }
         let mut end = 0;
+        let mut done = 0;
         for (index, &byte) in bytes.iter().enumerate() {
-            self.boundary = self.boundary.advance(byte);
+            // Most of the output is text, which changes nothing here.
+            if self.boundary == Boundary::Ground && matches!(byte, b' '..=b'~') {
+                end = index + 1;
+                continue;
+            }
+            let before = self.boundary;
+            self.boundary = before.advance(byte);
             if self.boundary == Boundary::Ground {
                 end = index + 1;
             }
+            match (before, byte) {
+                (Boundary::Escape, b'[') => self.parameter = 0,
+                (Boundary::Csi, b'0'..=b'9') => {
+                    self.parameter = self
+                        .parameter
+                        .saturating_mul(10)
+                        .saturating_add(byte - b'0');
+                }
+                (Boundary::Ground, b'\n' | 0x0b | 0x0c) => {
+                    self.feed(&bytes[done..index]);
+                    done = index;
+                    self.end_line(0);
+                }
+                (Boundary::Csi, b'J' | b'K') => {
+                    self.feed(&bytes[done..end]);
+                    done = end;
+                    let column = self.parser.screen().cursor_position().1;
+                    if self.parameter == 0 && column == 0 || self.parameter == 2 && byte == b'K' {
+                        self.end_line(1);
+                    }
+                }
+                _ => {}
+            }
         }
         if end != 0 {
-            self.parser.process(&self.pending);
-            self.parser.process(&bytes[..end]);
-            self.pending.clear();
+            self.feed(&bytes[done..end]);
             self.cut = self.scan + end as u64;
         }
         self.pending.extend_from_slice(&bytes[end..]);
@@ -144,6 +188,58 @@ impl Screen {
         // With an overwritten partial sequence, resume from the first retained
         // byte. A snapshot is taken only when the new parser is back in ground.
         overrun
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        self.parser.process(&self.pending);
+        self.pending.clear();
+        self.parser.process(bytes);
+    }
+
+    /// Ends a line in the row `above` the cursor, or in its own, so that the
+    /// row below starts another.
+    ///
+    /// vt100 keeps the mark of a wrap with the upper row and leaves it there
+    /// when a program that draws in place moves up and writes other lines.
+    /// xterm takes it off at a line feed into the lower row and when that row
+    /// is erased from its start.
+    fn end_line(&mut self, above: u16) {
+        let screen = self.parser.screen();
+        let (at, column) = screen.cursor_position();
+        let (_, cols) = screen.size();
+        let Some(row) = at.checked_sub(above).filter(|&row| {
+            // A full-screen program's lines never wrap again.
+            screen.row_wrapped(row) && !screen.alternate_screen()
+        }) else {
+            return;
+        };
+        let mut text = String::new();
+        // Deleting characters behind the last column takes only the mark. The
+        // cursor gets there by writing the last character once more.
+        if above > 0 || column < cols.get() {
+            let last = cols.get() - 1;
+            let wide = screen
+                .cell(row, last)
+                .is_some_and(vt100::Cell::is_wide_continuation);
+            let last = last - u16::from(wide);
+            write!(text, "\x1b[{}d\x1b[{}G\x1b[m", row + 1, last + 1)
+                .expect("writing to a String cannot fail");
+            if let Some(cell) = screen.cell(row, last) {
+                Style::of(cell).follow(&mut Style::default(), &mut text);
+                text.push_str(cell.contents());
+            }
+            write!(
+                text,
+                "\x1b[P\x1b[{}d\x1b[{}G{}",
+                at + 1,
+                column + 1,
+                screen.attributes_formatted()
+            )
+            .expect("writing to a String cannot fail");
+        } else {
+            text.push_str("\x1b[P");
+        }
+        self.parser.process(text.as_bytes());
     }
 
     pub fn take_replies(&mut self) -> VecDeque<Vec<u8>> {
@@ -160,11 +256,24 @@ impl Screen {
     }
 
     pub fn plain_lines(
-        &self,
+        &mut self,
         lines: usize,
     ) -> (crate::wire::control::ControlScreen, Vec<String>, bool) {
-        // A copy, for the reason given at `HistoryRow`.
-        super::read::plain_lines(&mut self.parser.screen().clone(), lines)
+        let wide = self.left().saturating_sub(self.narrower);
+        let screen = self.parser.screen_mut();
+        let whole = screen.alternate_screen() || wide >= screen.scrollback_len();
+        let read = super::read::newest_lines(screen, lines, wide);
+        if whole || read.1.len() == lines || read.2 {
+            return read;
+        }
+        // Looking at rows from a narrower time drops their wrap marks, so
+        // older rows are read from a copy: see `HistoryRow`.
+        super::read::plain_lines(&mut screen.clone(), lines)
+    }
+
+    /// Rows that have left the screen, those the history dropped included.
+    fn left(&self) -> usize {
+        self.parser.callbacks().dropped + self.parser.screen().scrollback_len()
     }
 
     pub fn snapshot(&self, lines: usize, limit: usize) -> Vec<u8> {
@@ -274,7 +383,7 @@ const HOME: &str = "\x1b[H";
 /// How vt100 starts the contents of a screen.
 const CLEAR: &str = "\x1b[H\x1b[J";
 /// Wraps to the next row and leaves it empty, with the cursor at its start.
-const CONTINUED: &str = " \x08\x1b[X";
+pub(super) const CONTINUED: &str = " \x08\x1b[X";
 /// Ends a line that has a background: a terminal that wraps in a background
 /// fills the whole new row with it, so the rest of the last row is cleared.
 const LINE_END: &str = "\x1b[K\r\n";
@@ -360,7 +469,7 @@ impl HistoryRow {
 
 /// Everything vt100 keeps of how a cell looks.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Style {
+pub(super) struct Style {
     foreground: vt100::Color,
     background: vt100::Color,
     bold: bool,
@@ -371,7 +480,7 @@ struct Style {
 }
 
 impl Style {
-    fn of(cell: &vt100::Cell) -> Self {
+    pub fn of(cell: &vt100::Cell) -> Self {
         Self {
             foreground: cell.fgcolor(),
             background: cell.bgcolor(),
@@ -384,7 +493,7 @@ impl Style {
     }
 
     /// Writes what changes from `last`, the style the text is in so far.
-    fn follow(self, last: &mut Self, text: &mut String) {
+    pub fn follow(self, last: &mut Self, text: &mut String) {
         let from = std::mem::replace(last, self);
         if self == from {
             return;
@@ -638,6 +747,12 @@ mod tests {
         lines
     }
 
+    /// The same without the blanks at the end, which can have a colour.
+    fn texts(screen: &vt100::Screen) -> Vec<String> {
+        let lines = lines(screen.clone()).into_iter();
+        lines.map(|line| line.trim_end().to_owned()).collect()
+    }
+
     /// Rows that hold every style, a tab and a cursor move over untouched
     /// cells, a background up to the edge, wide characters and a wrapped line.
     const STYLED: &str = concat!(
@@ -722,7 +837,6 @@ mod tests {
         );
 
         // A wider terminal, whose history an agent has read before the return.
-        // Of the lines on the screen vt100 itself drops the wraps at a resize.
         let wide = Size {
             cols: 100,
             rows: NARROW.rows,
@@ -730,9 +844,189 @@ mod tests {
         screen.resize(wide);
         screen.plain_lines(1_000);
         assert_eq!(
-            lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), wide))[..2],
-            expected[..2]
+            lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), wide)),
+            expected
         );
+    }
+
+    /// ui/src/terminal/resized.test.ts takes the page's terminal through the
+    /// same steps.
+    #[test]
+    fn a_resize_moves_lines_and_the_cursor_as_the_page_does() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/terminal/resized.json"))
+                .unwrap();
+        for case in &cases {
+            let mut size: Size = serde_json::from_value(case["size"].clone()).unwrap();
+            let mut screen = Screen::new(size, MAX_HISTORY);
+            for (index, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+                if let Ok(new) = serde_json::from_value(step["size"].clone()) {
+                    size = new;
+                    screen.resize(size);
+                }
+                if let Some(output) = step["output"].as_str() {
+                    let head = screen.scan() + output.len() as u64;
+                    screen.render(0, head, output.as_bytes(), size);
+                }
+                let returned = view(&screen.snapshot(MAX_HISTORY, LIMIT), size);
+                for (place, shown) in [
+                    ("the core", screen.parser.screen().clone()),
+                    ("a return", returned.clone()),
+                ] {
+                    let shows = serde_json::json!({
+                        "lines": lines(returned.clone()),
+                        "screen": shown
+                            .rows(0, size.cols)
+                            .map(|row| row.trim_end().to_owned())
+                            .collect::<Vec<_>>(),
+                        "cursor": shown.cursor_position(),
+                    });
+                    assert_eq!(
+                        shows, step["shows"],
+                        "{}, step {index}, {place}",
+                        case["name"]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_keeps_its_looks_through_a_narrower_screen() {
+        let size = Size { cols: 40, rows: 4 };
+        let mut screen = printed(
+            size,
+            "\x1b[32mdone\x1b[m in \x1b[1;34mthree\x1b[m steps,\x1b[3C\x1b[41mall of them\x1b[m \x1b[2;4mread\x1b[m\r\n$ ",
+        );
+        let before = rows(screen.parser.screen().clone());
+        screen.resize(Size { cols: 10, rows: 4 });
+        assert_ne!(rows(screen.parser.screen().clone()), before);
+        screen.resize(size);
+        assert_eq!(rows(screen.parser.screen().clone()), before);
+    }
+
+    #[test]
+    fn a_row_erased_under_a_wrap_ends_the_line_above_it() {
+        // The last character of the upper row is a wide one.
+        let size = Size { cols: 8, rows: 4 };
+        let line = "\u{4f60}\u{597d}\u{4f60}\u{597d}";
+        let mut screen = printed(size, &format!("\x1b[31m{line}\u{4f60}\x1b[2K\x1b[Gnew"));
+        assert_eq!(texts(screen.parser.screen()), [line, "new"]);
+        screen.resize(Size { cols: 20, rows: 4 });
+        let shown = screen.parser.screen();
+        assert_eq!(texts(shown), [line, "new"]);
+        assert_eq!(shown.cursor_position(), (1, 3));
+        for (row, column) in [(0, 0), (0, 6), (1, 0), (1, 2)] {
+            let cell = shown.cell(row, column).unwrap();
+            assert_eq!(cell.fgcolor(), vt100::Color::Idx(1), "{row}, {column}");
+        }
+    }
+
+    #[test]
+    fn a_line_longer_than_a_resize_goes_through_loses_nothing() {
+        let line: String = ('a'..='z').cycle().take(36_000).collect();
+        let mut screen = printed(NARROW, &format!("{line}\r\nend"));
+        for cols in [48, 20, 200] {
+            let size = Size { cols, rows: 9 };
+            screen.resize(size);
+            let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size));
+            assert_eq!(returned.concat(), format!("{line}end"), "{cols} columns");
+        }
+    }
+
+    #[test]
+    fn a_line_the_cursor_is_on_stays_whole_in_the_history() {
+        // An answer without a line end and the prompt right behind it. Neither
+        // the page nor the core wraps this line again: what is on the screen
+        // is cut in both, and what has left it is not, also when it comes back
+        // down and when the prompt has gone on below it. Rows of two widths
+        // can have blanks between them.
+        let answer: String = ('a'..='z').cycle().take(400).collect();
+        for sizes in [
+            [(10, 4), (40, 4), (100, 4), (40, 8)],
+            [(10, 8), (10, 4), (12, 20), (30, 4)],
+            [(11, 4), (11, 9), (11, 4), (7, 20)],
+        ] {
+            let mut screen = printed(Size { cols: 40, rows: 4 }, &format!("{answer}$ "));
+            for after in ["", "\r\n$ "] {
+                let (rows, cols) = screen.parser.screen().size();
+                let size = Size {
+                    cols: cols.get(),
+                    rows: rows.get(),
+                };
+                let head = screen.scan() + after.len() as u64;
+                screen.render(0, head, after.as_bytes(), size);
+                for (cols, rows) in sizes {
+                    let size = Size { cols, rows };
+                    screen.resize(size);
+                    let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size));
+                    let text = returned.concat().replace(' ', "");
+                    assert!(
+                        text.starts_with(&answer[..280]),
+                        "{cols} by {rows} in {sizes:?} after {after:?}: {text}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_character_that_comes_back_down_is_not_divided() {
+        let mut screen = printed(Size { cols: 6, rows: 2 }, "a\u{754c}bcdEFGHIJKL$");
+        for (cols, rows) in [(4, 3), (6, 2)] {
+            let size = Size { cols, rows };
+            screen.resize(size);
+            let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size));
+            let text = returned.concat().replace(' ', "");
+            assert!(text.starts_with("a\u{754c}bcd"), "{cols} by {rows}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_size_cuts_no_line_above_the_cursor() {
+        // To a phone, narrower and taller at once. Its keyboard opens and
+        // closes, it is turned, and the terminal is wide again.
+        let line = |row: usize| {
+            let text = if row.is_multiple_of(3) {
+                ADDRESS
+            } else {
+                "a line of the build log"
+            };
+            format!("{row} {text}")
+        };
+        let mut expected: Vec<String> = (0..20).map(line).collect();
+        let mut screen = printed(
+            Size { cols: 40, rows: 4 },
+            &format!("{}\r\n$", expected.join("\r\n")),
+        );
+        expected.push("$".into());
+        for (cols, rows) in [(12, 10), (12, 5), (12, 14), (30, 5), (12, 30), (40, 4)] {
+            let size = Size { cols, rows };
+            screen.resize(size);
+            let returned = view(&screen.snapshot(MAX_HISTORY, LIMIT), size);
+            assert_eq!(lines(returned), expected, "{cols} by {rows}");
+        }
+    }
+
+    #[test]
+    fn a_plain_read_leaves_older_lines_whole() {
+        let mut screen = printed(NARROW, &format!("{ADDRESS}\r\n{STYLED}{STYLED}"));
+        let size = Size { cols: 100, rows: 4 };
+        screen.resize(size);
+        let output: String = (0..40).map(|row| format!("row {row}\r\n")).collect();
+        let head = screen.scan() + output.len() as u64;
+        screen.render(0, head, output.as_bytes(), size);
+        // Few lines are read in place and many from a copy, to the same end.
+        for limit in [1, 5, 30, 1_000] {
+            let mut copy = screen.parser.screen().clone();
+            assert_eq!(
+                screen.plain_lines(limit).1,
+                super::super::read::plain_lines(&mut copy, limit).1,
+                "{limit} lines"
+            );
+        }
+        let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size));
+        assert_eq!(returned[0], ADDRESS);
     }
 
     #[test]

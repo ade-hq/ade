@@ -56,6 +56,15 @@ pub(super) fn plain_lines(
     screen: &mut vt100::Screen,
     limit: usize,
 ) -> (ControlScreen, Vec<String>, bool) {
+    newest_lines(screen, limit, usize::MAX)
+}
+
+/// The same, from no more than the newest `history` rows of the history.
+pub(super) fn newest_lines(
+    screen: &mut vt100::Screen,
+    limit: usize,
+    history: usize,
+) -> (ControlScreen, Vec<String>, bool) {
     let alternate = screen.alternate_screen();
     let kind = if alternate {
         ControlScreen::Alternate
@@ -66,7 +75,7 @@ pub(super) fn plain_lines(
     let history = if alternate {
         0
     } else {
-        screen.scrollback_len()
+        screen.scrollback_len().min(history)
     };
     let height = usize::from(height.get());
     let mut tail = Tail {
