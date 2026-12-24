@@ -21,8 +21,8 @@ import type {
 interface Scenario {
   installed: boolean;
   account: boolean;
-  /** The client is set up in its usual folder, and nobody added it yet. */
-  found?: boolean;
+  /** The client is set up in its usual folder, signed in there this way. */
+  found?: "claude.ai" | "api_key";
 }
 
 type Setup = FixtureBuild & { scenario: Scenario };
@@ -348,12 +348,29 @@ function coreBridge(setup: Setup) {
         emit("account.added", { account });
         return { account, outcome: "created" };
       }
+      case "account.probe_home":
+        return {
+          sign_in: {
+            state: "signed_in",
+            source: "vendor_status",
+            method: setup.scenario.found ?? null,
+            checked_at: at,
+            identity: null,
+            plan: null,
+            expires_at: null,
+          },
+        };
       case "account.register": {
         // The check after it finds the sign-in that is in the folder.
-        const { label, path } = args as Common_account_register_args;
+        const { label, path, kind } = args as Common_account_register_args;
         const account = add(label ?? "");
+        account.kind = kind;
         account.home = { ...account.home, path, canonical_path: path };
-        account.sign_in = { ...account.sign_in, state: "signed_in" };
+        account.sign_in = {
+          ...account.sign_in,
+          state: "signed_in",
+          method: setup.scenario.found ?? null,
+        };
         emit("account.added", { account });
         return { account, outcome: "registered" };
       }
@@ -563,7 +580,7 @@ test("a client already set up in its usual folder is taken with one press", asyn
   const box = await openPlan(page, 390, {
     installed: true,
     account: false,
-    found: true,
+    found: "claude.ai",
   });
   await box.getByRole("button", { name: "Добавить аккаунт" }).click();
   const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
@@ -598,6 +615,8 @@ test("a client already set up in its usual folder is taken with one press", asyn
   await expect(take).toBeVisible();
   expect(await asked(page, "account.register")).toEqual([]);
 
+  // Nobody was asked who is signed in there before the press.
+  expect(await asked(page, "account.probe_home")).toEqual([]);
   await take.click();
   await expect(box.getByText("Готово, план проверен заново.")).toBeVisible();
   expect(await asked(page, "account.register")).toEqual([
@@ -610,5 +629,42 @@ test("a client already set up in its usual folder is taken with one press", asyn
       projection: "none",
       make_default: true,
     },
+  ]);
+});
+
+test("a found folder on an API key is taken only once the person has seen how it is paid", async ({
+  page,
+  browserName,
+}, info) => {
+  test.skip(browserName !== "chromium", "one browser takes the folder");
+  const box = await openPlan(page, 390, {
+    installed: true,
+    account: false,
+    found: "api_key",
+  });
+  await box.getByRole("button", { name: "Добавить аккаунт" }).click();
+  const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+  const take = accounts.getByRole("button", {
+    name: "Добавить папку /home/owner/.claude",
+  });
+  const key = accounts.getByRole("radio", {
+    name: "Ключ API, оплата по использованию",
+  });
+  await take.click();
+  await expect(key).toBeChecked();
+  await frame(page, info, "found-key");
+  expect(await asked(page, "account.register")).toEqual([]);
+
+  // Put aside and taken up again: the row has the client's answer already.
+  await accounts.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(key).toHaveCount(0);
+  await take.click();
+  await expect(key).toBeChecked();
+  expect(await asked(page, "account.probe_home")).toHaveLength(1);
+
+  await accounts.getByRole("button", { name: "Добавить", exact: true }).click();
+  await expect(box.getByText("Готово, план проверен заново.")).toBeVisible();
+  expect(await asked(page, "account.register")).toMatchObject([
+    { path: "/home/owner/.claude", kind: "api_key" },
   ]);
 });

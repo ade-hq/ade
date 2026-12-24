@@ -4,6 +4,7 @@
 // again.
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { reportedKind } from "../accounts/clients";
 import type {
   Common_Account,
   Common_AccountClient,
@@ -138,6 +139,15 @@ test("a client is set up once its account is signed in, not once the plan is cle
   expect(isSetUp(clean, "codex", [account("new", "configured")])).toBe(true);
   const stopped = { ...clean, problems: [problem("no_account")] };
   expect(isSetUp(stopped, "codex", [account("new", "signed_in")])).toBe(false);
+});
+
+test("a found folder that is paid by use is proposed as one, any other is a subscription", () => {
+  for (const method of ["api_key", "apiKey", "api_key_helper", "third_party"])
+    expect(reportedKind({ method }), method).toBe("api_key");
+  // Signed in to a plan, signed out, and a client that gave no answer.
+  for (const method of ["claude.ai", "oauth_token", "chatgpt", "none", null])
+    expect(reportedKind({ method }), String(method)).toBe("subscription");
+  expect(reportedKind(null)).toBe("subscription");
 });
 
 test("an account removed since it was chosen is not sent", () => {

@@ -21,7 +21,7 @@ import {
   type AccountFormMode,
 } from "./AccountForm";
 import { FoundHomes } from "./FoundHomes";
-import { clientFacts } from "./clients";
+import { clientFacts, reportedKind } from "./clients";
 import { accountErrorText } from "./errors";
 import { canPickFolder, pickFolder } from "./folderPicker";
 
@@ -138,7 +138,7 @@ export function createAddAccount(props: {
   const homes = (inPlace: boolean) => (
     <Show when={found().length > 0}>
       <FoundHomes
-        open={inPlace}
+        inPlace={inPlace}
         actions={props.actions}
         client={props.client}
         homes={found()}
@@ -147,9 +147,18 @@ export function createAddAccount(props: {
         disabled={
           (props.single && props.accounts.length > 0) || taking.running()
         }
-        onAdd={(path, generator, signedIn) => {
-          if (inPlace) void take(path, generator);
-          else open({ kind: "register", path, generator, signedIn });
+        onAdd={(path, generator, signIn) => {
+          const proposed = inPlace ? reportedKind(signIn) : undefined;
+          // Only a folder that is paid by use needs the person's word.
+          if (proposed === "subscription") void take(path, generator);
+          else
+            open({
+              kind: "register",
+              path,
+              generator,
+              signedIn: signIn?.state === "signed_in",
+              proposed,
+            });
         }}
       />
     </Show>
@@ -201,6 +210,7 @@ export function createAddAccount(props: {
       <Show when={taking.error()}>
         {(error) => <ErrorMessage error={error()} texts={accountErrorText} />}
       </Show>
+      {answer()}
       <Show when={!props.single}>
         <div class="core-form-actions accounts-add">
           {fresh()}
@@ -212,7 +222,6 @@ export function createAddAccount(props: {
           </div>
         </div>
       </Show>
-      {answer()}
     </>
   );
 

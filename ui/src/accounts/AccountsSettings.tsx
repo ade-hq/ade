@@ -34,7 +34,13 @@ import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { createInstallClient } from "./InstallClient";
 import { OwnSkills } from "./OwnSkills";
-import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
+import {
+  accountClients,
+  clientAccounts,
+  clientFacts,
+  inHome,
+  reportedKind,
+} from "./clients";
 import { accountErrorText, homeMissing, installFix } from "./errors";
 import { ceilingText } from "./gates";
 import { userHome } from "./homePath";
@@ -417,9 +423,7 @@ function AccountItem(props: {
       account().client === "codex" ||
       account().client === "qwen_code") &&
       account().kind === "subscription" &&
-      !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
-        account().sign_in.method ?? "",
-      ));
+      reportedKind(account().sign_in) === "subscription");
   const showInlineSignIn = () =>
     openedFromLink() &&
     details() &&

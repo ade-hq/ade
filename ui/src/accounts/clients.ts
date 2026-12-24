@@ -4,6 +4,8 @@
 import type {
   Common_Account,
   Common_AccountClient,
+  Common_AccountKind,
+  Common_AccountSignIn,
 } from "../ipc/wire.generated";
 
 export const accountClients = [
@@ -13,6 +15,23 @@ export const accountClients = [
   "antigravity",
   "open_code2",
 ] as const satisfies readonly Common_AccountClient[];
+
+/** The ways of a sign-in that is paid by use, as the clients name them (1.4). */
+const keyMethods: readonly string[] = [
+  "apiKey",
+  "api_key",
+  "api_key_helper",
+  "third_party",
+];
+
+/**
+ * How an account is paid by what its client reports (accounts.md 1.4). Without
+ * an answer it is a subscription, as the form starts.
+ */
+export const reportedKind = (
+  signIn: Pick<Common_AccountSignIn, "method"> | null,
+): Common_AccountKind =>
+  keyMethods.includes(signIn?.method ?? "") ? "api_key" : "subscription";
 
 /**
  * Variables that outrank a Claude home's own sign-in; removed for a

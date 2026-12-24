@@ -34,6 +34,8 @@ export type AccountFormMode =
       generator: Common_AccountGenerator | null;
       /** The client already said a sign-in is there: nothing to sign in to. */
       signedIn?: boolean;
+      /** How it is paid by what the client reports; the person confirms it. */
+      proposed?: Common_AccountKind;
     }
   | { kind: "create" }
   | {
@@ -57,11 +59,12 @@ export function firstAnswers(
   count: number,
   hasDefault: boolean,
   generator: Common_AccountGenerator | null,
+  kind: Common_AccountKind = "subscription",
 ): Answers {
   const name = text.clients[client];
   return {
     label: count === 0 ? name : `${name} ${count + 1}`,
-    kind: "subscription",
+    kind,
     overage: "unknown",
     projection: generator ? "external" : "none",
     // 1.6: the first account becomes the default. The core counts removed
@@ -172,6 +175,7 @@ export function AccountForm(props: {
     props.count,
     props.hasDefault,
     mode.kind === "register" ? mode.generator : null,
+    mode.kind === "register" ? mode.proposed : undefined,
   );
   const [label, setLabel] = createSignal(existing?.label ?? first.label);
   const [kind, setKind] = createSignal<Common_AccountKind>(
