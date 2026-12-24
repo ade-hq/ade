@@ -544,22 +544,26 @@ test.describe("CI block at 1440x900", () => {
     await expect(page).toHaveURL(/[?&]tab=ci(&|$)/);
   });
 
-  test("«Все прогоны» lists every run going now in the CI tab", async ({
-    page,
-  }) => {
-    const ci = page.getByRole("region", { name: "CI", exact: true });
-    await openOverview(page, payments);
-    await opener(page, "CI").click();
-    await expect(ci.locator(".ov-live-runs > li")).toHaveCount(5);
-    await ci.getByRole("link", { name: "Все прогоны" }).click();
-    const going = page
-      .getByRole("tabpanel", { name: "CI", exact: true })
-      .getByRole("list", { name: "Идут сейчас", exact: true })
-      .getByRole("listitem");
-    await expect(going, "every run going now, on every branch").toHaveCount(7);
-    await expect(going.first()).toContainText("#4829");
-    await expect(going.last()).toContainText("#4823");
-  });
+  test(
+    "«Все прогоны» lists every run going now in the CI tab",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const ci = page.getByRole("region", { name: "CI", exact: true });
+      await openOverview(page, payments);
+      await opener(page, "CI").click();
+      await expect(ci.locator(".ov-live-runs > li")).toHaveCount(5);
+      await ci.getByRole("link", { name: "Все прогоны" }).click();
+      const going = page
+        .getByRole("tabpanel", { name: "CI", exact: true })
+        .getByRole("list", { name: "Идут сейчас", exact: true })
+        .getByRole("listitem");
+      await expect(going, "every run going now, on every branch").toHaveCount(
+        7,
+      );
+      await expect(going.first()).toContainText("#4829");
+      await expect(going.last()).toContainText("#4823");
+    },
+  );
 
   test("an open CI block keeps its stages and runs whole", async ({
     page,
