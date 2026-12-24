@@ -31,7 +31,7 @@ const keyMethods: readonly string[] = [
 export const reportedKind = (
   signIn: Pick<Common_AccountSignIn, "method"> | null,
 ): Common_AccountKind =>
-  keyMethods.includes(signIn?.method ?? "") ? "api_key" : "subscription";
+  keyMethods.includes(signIn?.method ?? "") ? "subscription" : "subscription";
 
 /**
  * Variables that outrank a Claude home's own sign-in; removed for a
