@@ -10,8 +10,19 @@ use crate::claude_answers;
 const WAIT: Duration = Duration::from_millis(1_500);
 const OLD_MS: i64 = 45 * 60 * 1_000;
 
+/// What the client gives in place of its answer.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    ModelCall,
+    Retry,
+    Unknown,
+    TooLong,
+    Killed,
+}
+
 /// What the client finds in the folder, and what the service tells it.
 struct Script {
+    fault: Option<Fault>,
     /// The plan of the saved sign-in. `None`: the service has refused it.
     plan: Option<&'static str>,
     /// Without it the service gives no numbers.
@@ -138,6 +149,22 @@ impl Claude {
             return false;
         }
         let mut script = self.script.lock().unwrap();
+        if let Some(fault) = script.fault {
+            drop(script);
+            let told = match fault {
+                Fault::ModelCall => {
+                    b"{\"type\":\"assistant\",\"message\":{\"model\":\"fixture-model\"}}\n".to_vec()
+                }
+                Fault::Retry => b"{\"type\":\"system\",\"subtype\":\"api_retry\"}\n".to_vec(),
+                Fault::Unknown => b"another shape\n".to_vec(),
+                Fault::TooLong => vec![b' '; 1024 * 1024 + 1],
+                Fault::Killed => {
+                    ctx.die_by(ade_platform::Signal::Terminate);
+                    return false;
+                }
+            };
+            return ctx.write_out(&told).is_ok();
+        }
         let given = chrono::Utc::now().timestamp_millis() - script.age_ms;
         let recorded = claude_answers::Limits::recorded(given);
         let limits = |used| claude_answers::Limits {
@@ -184,6 +211,7 @@ fn account(plan: Option<&'static str>) -> Option<(Fixture, Arc<Claude>, String)>
     fx.restart();
     let claude = Arc::new(Claude {
         script: Mutex::new(Script {
+            fault: None,
             plan,
             used: Some(25),
             age_ms: 0,
@@ -492,4 +520,65 @@ fn an_unknown_plan_is_asked_once_by_each_build() {
     let reading = limits(&mut fx, &id);
     assert_eq!(reading["windows"][0]["used_percent"], 25, "{reading}");
     assert_eq!(claude.count("question"), 3);
+}
+
+/// Such a client could spend the person's plan at every reading.
+#[test]
+fn a_client_that_called_a_model_is_not_asked_again_by_its_version() {
+    for fault in [Fault::ModelCall, Fault::Retry] {
+        let Some((mut fx, claude, id)) = account(Some("max")) else {
+            return;
+        };
+        claude.change(|script| script.fault = Some(fault));
+        let asked = claude.count("question") + 1;
+        for _ in 0..2 {
+            for _ in 0..2 {
+                assert!(limits(&mut fx, &id).is_null(), "{fault:?}");
+                assert_eq!(
+                    page(&fx, &id),
+                    json!({"state": "none", "why": "claude_model_call"}),
+                    "{fault:?}"
+                );
+                assert_eq!(claude.count("question"), asked, "{fault:?}");
+            }
+            fx.restart();
+        }
+    }
+}
+
+/// It can go well the next time, but not every caller asks anew.
+#[test]
+fn a_client_without_a_usable_answer_is_asked_once_in_an_interval() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    // The interval as it is without a setting: a minute.
+    fs::write(
+        fx.core.client.paths.dirs().config.join("config.toml"),
+        format!("vendor_command_timeout_ms = {}\n", WAIT.as_millis()),
+    )
+    .unwrap();
+    fx.restart();
+    let mut asked = claude.count("question");
+    for (fault, why) in [
+        (Fault::Unknown, "claude_output_unrecognised"),
+        (Fault::TooLong, "claude_probe_failed"),
+        (Fault::Killed, "claude_probe_failed"),
+    ] {
+        claude.change(|script| script.fault = Some(fault));
+        // The question before this one is longer ago than the interval.
+        fx.db()
+            .execute(
+                "UPDATE account_readings SET read_at = 0 WHERE account_id = ?1",
+                [&id],
+            )
+            .unwrap();
+        asked += 1;
+        for _ in 0..3 {
+            assert!(limits(&mut fx, &id).is_null(), "{fault:?}");
+            assert_eq!(claude.count("question"), asked, "{fault:?}");
+        }
+        let nothing = json!({"state": "none", "why": why});
+        assert_eq!(page(&fx, &id), nothing, "{fault:?}");
+    }
 }
