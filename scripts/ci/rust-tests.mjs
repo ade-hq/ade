@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
-// unit tests of the ade-core library, and everything else. With the loopback, the library's own
-// tests are two parts.
-//   node scripts/ci/rust-tests.mjs library|rest|loopback-library|loopback-tasks|loopback-rest
+// unit tests of the ade-core library, which are two parts themselves, and everything else.
+//   node scripts/ci/rust-tests.mjs library|library-control|rest
+//   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-rest
 // The targets come from Cargo's metadata, so a new test file or crate needs no entry here.
 import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -10,10 +10,23 @@ import { pathToFileURL } from "node:url";
 const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
 const otherKinds = new Set(["bin", "test", "example", "bench", "custom-build"]);
-// Every test whose path contains one of these is in loopback-tasks and every other one in
-// loopback-library, so a new test needs no entry. `ipc::control` is there for its time alone:
-// with it each part takes about half.
-const tasksPart = ["tasks::", "ipc::control"];
+// The library's tests in two parts, without the loopback and with it: every test whose path contains
+// one of `paths` is in the part `chosen` and every other one in the part `others`, so a new test
+// needs no entry. The paths are there for their time alone: with them each part takes about half.
+const libraryParts = [
+  { others: "library", chosen: "library-control", paths: ["ipc::control"] },
+  {
+    others: "loopback-library",
+    chosen: "loopback-tasks",
+    paths: ["tasks::", "ipc::control"],
+  },
+];
+const splitLibrary = ({ others, chosen, paths }, args) => ({
+  [others]: [
+    [...args, "--lib", "--", ...paths.flatMap((path) => ["--skip", path])],
+  ],
+  [chosen]: [[...args, "--lib", "--", ...paths]],
+});
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");
@@ -38,10 +51,14 @@ export function rustTestCommands({ packages }) {
   const libraries = others.filter(({ targets }) => targets.some(isLibrary));
   const withoutLibrary = others.filter((one) => !libraries.includes(one));
   const loopback = [...select([core]), ...loopbackFeatures];
+  const [plainParts, loopbackParts] = libraryParts;
   return {
     // The packages without a library add no tests: they give the dependencies the features they
     // have in the whole workspace.
-    library: [[...select([core, ...withoutLibrary]), ...features, "--lib"]],
+    ...splitLibrary(plainParts, [
+      ...select([core, ...withoutLibrary]),
+      ...features,
+    ]),
     rest: [
       [
         "--workspace",
@@ -56,15 +73,7 @@ export function rustTestCommands({ packages }) {
       // `--workspace --lib` would run the ade-core library here too.
       [...select(libraries), "--lib"],
     ],
-    "loopback-library": [
-      [
-        ...loopback,
-        "--lib",
-        "--",
-        ...tasksPart.flatMap((path) => ["--skip", path]),
-      ],
-    ],
-    "loopback-tasks": [[...loopback, "--lib", "--", ...tasksPart]],
+    ...splitLibrary(loopbackParts, loopback),
     "loopback-rest": [
       [...loopback, ...named(core.targets)],
       [...loopback, "--doc"],
@@ -106,16 +115,13 @@ function listed(args) {
     .map((line) => line.slice(0, -": test".length));
 }
 
-// Both parts of the loopback library against the list without a filter, from the binary that is
-// about to run.
-function requireWholeLoopbackLibrary(commands) {
+// Both parts of the library against the list without a filter, from the binary that is about to
+// run.
+function requireWholeLibrary(commands, { others, chosen }) {
   const parts = Object.fromEntries(
-    ["loopback-library", "loopback-tasks"].map((part) => [
-      part,
-      listed(commands[part][0]),
-    ]),
+    [others, chosen].map((part) => [part, listed(commands[part][0])]),
   );
-  const [library] = commands["loopback-library"];
+  const [library] = commands[others];
   const whole = listed(library.slice(0, library.indexOf("--")));
   const counts = Object.entries(parts).map(
     ([part, tests]) => `${tests.length} in ${part}`,
@@ -139,8 +145,10 @@ if (
     console.error(`usage: rust-tests.mjs ${Object.keys(parts).join("|")}`);
     process.exit(64);
   }
-  if (part === "loopback-library" || part === "loopback-tasks")
-    requireWholeLoopbackLibrary(parts);
+  const split = libraryParts.find(({ others, chosen }) =>
+    [others, chosen].includes(part),
+  );
+  if (split) requireWholeLibrary(parts, split);
   for (const args of parts[part]) {
     console.log(`cargo test --locked ${args.join(" ")}`);
     const { status } = spawnSync("cargo", ["test", "--locked", ...args], {

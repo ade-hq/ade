@@ -1076,6 +1076,7 @@ function checkBrowserShardGate(file, jobs) {
 // for an intended skip. So the rows, their names and the tests each of them runs are fixed here.
 const unitSuites = {
   "core-library": ["bun run test:rust:library"],
+  "core-control": ["bun run test:rust:library:control"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
   "loopback-library": ["bun run test:rust:loopback:library"],
   "loopback-tasks": ["bun run test:rust:loopback:tasks"],
@@ -1144,7 +1145,12 @@ function checkUnitSuites(file, jobs, aggregate) {
       /the unit jobs must be named/,
     ],
   ];
-  for (const suite of ["core-library", "loopback-library", "loopback-tasks"]) {
+  for (const suite of [
+    "core-library",
+    "core-control",
+    "loopback-library",
+    "loopback-tasks",
+  ]) {
     const own = (step) => step.run === unitSuites[suite][0];
     const lost = new RegExp(`suite ${suite} must run exactly its own tests`);
     changes.push(

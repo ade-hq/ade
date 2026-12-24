@@ -9,6 +9,10 @@ const requiredSteps = {
     "Build web assets",
     "Run the core library's Rust tests",
   ],
+  "Unit tests (core library control)": [
+    "Build web assets",
+    "Run the core library's Rust tests of control",
+  ],
   "Unit tests": [
     "Run Vitest",
     "Build web assets",
