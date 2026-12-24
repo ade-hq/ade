@@ -6,7 +6,8 @@
 //!
 //! The window also tells the interface the system locale before the page loads
 //! (`ade_platform::interface_locale`), and the system's colour scheme then and on each change
-//! (ADE-204).
+//! (ADE-204). Where the system draws the frame, the page tells the window the theme the person
+//! chose, and the frame takes it (ADE-608).
 
 use ade_platform::{
     EDITOR_SUPPORTED, OWN_WINDOW_FRAME, SchemeUnread, SystemScheme, interface_locale, system_scheme,
@@ -115,7 +116,11 @@ pub struct SchemeReads(Mutex<Reads>);
 #[derive(Default)]
 struct Reads {
     begun: u64,
+    /// The last read that has told its answer, or that a choice of the theme has made void.
     told: u64,
+    /// The person chose the window's theme. The window then answers with that choice and not with
+    /// the system's theme (tao 0.38: `current_theme` on Windows and on macOS), so none is read.
+    chosen: bool,
 }
 
 impl SchemeReads {
@@ -123,16 +128,20 @@ impl SchemeReads {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn begin(&self) -> u64 {
+    /// A new read; none while the person's choice stands in for the system's theme.
+    fn begin(&self) -> Option<u64> {
         let mut reads = self.reads();
+        if reads.chosen {
+            return None;
+        }
         reads.begun += 1;
-        reads.begun
+        Some(reads.begun)
     }
 
     /// Another try of `read`; none once a later read has begun, which makes tries of its own.
     fn again(&self, read: u64) -> Option<u64> {
         let mut reads = self.reads();
-        if reads.begun != read {
+        if reads.chosen || reads.begun != read {
             return None;
         }
         reads.begun += 1;
@@ -148,6 +157,44 @@ impl SchemeReads {
             tell();
         }
     }
+
+    /// Notes whether the person chose the theme. A read under way may have asked the window on
+    /// either side of the change, so it tells nothing.
+    fn choose(&self, chosen: bool) {
+        let mut reads = self.reads();
+        reads.chosen = chosen;
+        reads.told = reads.begun;
+    }
+}
+
+/// The choice of «Тема» in «Настройки» (`ui/src/shell/themes.ts`).
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    Dark,
+    Light,
+    System,
+}
+
+/// Gives the frame that the system draws the chosen theme, or the system's own again. On Linux
+/// the page draws the frame itself and does not ask.
+#[tauri::command]
+pub fn window_theme(window: WebviewWindow, choice: ThemeChoice) -> Result<(), String> {
+    let theme = match choice {
+        ThemeChoice::Dark => Some(Theme::Dark),
+        ThemeChoice::Light => Some(Theme::Light),
+        ThemeChoice::System => None,
+    };
+    let reads = window.state::<SchemeReads>();
+    // Until the choice is off the window again, its theme is not the system's.
+    reads.choose(true);
+    window.set_theme(theme).map_err(|error| error.to_string())?;
+    if theme.is_none() {
+        reads.choose(false);
+        // macOS sends no event for this change.
+        tell_scheme(window.app_handle());
+    }
+    Ok(())
 }
 
 /// Tells the interface the system's colour scheme once the system answers;
@@ -178,7 +225,9 @@ async fn read_scheme<R, W>(
     R: Future<Output = Result<SystemScheme, SchemeUnread>>,
     W: Future<Output = ()>,
 {
-    let mut number = reads.begin();
+    let Some(mut number) = reads.begin() else {
+        return;
+    };
     let mut waits = SCHEME_WAITS.into_iter();
     loop {
         if let Ok(scheme) = read().await {
@@ -405,6 +454,36 @@ mod tests {
             }
         );
         assert_eq!(*told.borrow(), [SystemScheme::Light]);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_theme_is_never_told_as_the_systems() {
+        let reads = SchemeReads::default();
+        let tries = Cell::new(0);
+        let told = RefCell::new(Vec::new());
+        let read = async |choose: bool| {
+            read_scheme(
+                &reads,
+                || {
+                    tries.set(tries.get() + 1);
+                    if choose {
+                        reads.choose(true);
+                    }
+                    ready(Ok(SystemScheme::Dark))
+                },
+                |_| ready(()),
+                |scheme| told.borrow_mut().push(scheme),
+            )
+            .await;
+        };
+        // The choice comes while the window's theme is read.
+        read(true).await;
+        assert_eq!((tries.get(), told.borrow().len()), (1, 0));
+        read(false).await;
+        assert_eq!(tries.get(), 1, "nothing is read under a choice");
+        reads.choose(false);
+        read(false).await;
+        assert_eq!(*told.borrow(), [SystemScheme::Dark]);
     }
 
     #[tokio::test]

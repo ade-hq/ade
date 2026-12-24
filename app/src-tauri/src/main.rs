@@ -106,6 +106,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_theme,
         opens::window_watch_opens,
         opens::window_badge,
     ]
@@ -129,6 +130,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_theme,
         opens::window_watch_opens,
         opens::window_badge,
         e2e::e2e_log,
