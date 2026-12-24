@@ -1952,6 +1952,468 @@ fn a_question_of_the_model_waits_for_the_person_with_full_access_too() {
     }
 }
 
+/// The private server the core started for a tab, asked beside the tab's own client.
+struct Private {
+    port: u16,
+    user: String,
+    directory: String,
+}
+
+impl Private {
+    fn of(bench: &mut Bench, project: &Project) -> Self {
+        let password = bench.environment(project, "OPENCODE_PASSWORD");
+        let directory = project.path.canonicalize().unwrap();
+        Self {
+            port: bench.port(project),
+            user: format!("opencode:{password}"),
+            directory: directory.to_str().unwrap().to_owned(),
+        }
+    }
+
+    /// The status and the body of the answer.
+    fn call(&self, method: &str, route: &str, body: Option<&Value>) -> (u16, String) {
+        let mut curl = Command::new("curl");
+        curl.args(["--silent", "--max-time", "10", "--request", method])
+            .args(["--user", &self.user])
+            .args(["--write-out", "\n%{http_code}"]);
+        if let Some(body) = body {
+            curl.args(["--header", "Content-Type: application/json"])
+                .args(["--data", &body.to_string()]);
+        }
+        curl.arg(format!("http://127.0.0.1:{}{route}", self.port));
+        let output = curl.output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let (body, status) = text.rsplit_once('\n').unwrap();
+        (status.parse().unwrap(), body.to_owned())
+    }
+
+    /// What is open now: `permission/request` or `form`.
+    fn open(&self, kind: &str) -> Vec<Value> {
+        let route = format!("/api/{kind}?location%5Bdirectory%5D={}", self.directory);
+        let (status, body) = self.call("GET", &route, None);
+        assert_eq!(status, 200, "{kind}: {body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        body["data"].as_array().unwrap().clone()
+    }
+
+    fn reply(&self, label: &str, route: &str, body: &Value) -> u16 {
+        let (status, answer) = self.call("POST", route, Some(body));
+        tell(&format!("PROBE {label}: {body} gives {status} {answer}"));
+        status
+    }
+
+    /// The same reply over `count` connections. Each has sent all but its last byte before the
+    /// first of them ends, so the server takes them as closely together as they can come.
+    fn at_once(&self, route: &str, body: &Value, count: usize) -> Vec<u16> {
+        let user = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            self.user.as_bytes(),
+        );
+        let body = body.to_string();
+        let whole = format!(
+            "POST {route} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Basic {user}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.port,
+            body.len()
+        );
+        let (most, last) = whole.as_bytes().split_at(whole.len() - 1);
+        let mut links = Vec::new();
+        for _ in 0..count {
+            let mut link = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+            link.set_nodelay(true).unwrap();
+            link.set_read_timeout(Some(SETTLED)).unwrap();
+            link.write_all(most).unwrap();
+            links.push(link);
+        }
+        thread::sleep(Duration::from_millis(300));
+        for link in &mut links {
+            link.write_all(last).unwrap();
+        }
+        let mut statuses = Vec::new();
+        for mut link in links {
+            let mut answer = Vec::new();
+            let _ = io::Read::read_to_end(&mut link, &mut answer);
+            let answer = String::from_utf8_lossy(&answer).into_owned();
+            let status = answer.split(' ').nth(1).unwrap_or("0");
+            statuses.push(status.parse().unwrap());
+        }
+        statuses
+    }
+}
+
+fn permission_route(request: &Value) -> String {
+    let (session, id) = (&request["sessionID"], &request["id"]);
+    let (session, id) = (session.as_str().unwrap(), id.as_str().unwrap());
+    format!("/api/session/{session}/permission/{id}/reply")
+}
+
+fn form_route(form: &Value) -> String {
+    let (session, id) = (&form["sessionID"], &form["id"]);
+    let (session, id) = (session.as_str().unwrap(), id.as_str().unwrap());
+    format!("/api/session/{session}/form/{id}")
+}
+
+const DIALOG: &str = "Permission required";
+const FORM: &str = "Type your own answer";
+
+impl Bench {
+    /// Waits until the tab waits for the person, `count` requests are open and `dialog` is drawn.
+    fn asks(&mut self, project: &Project, kind: &str, count: usize, dialog: &str) -> Vec<Value> {
+        self.until("the tab waits for the person", |bench| {
+            bench.state(project) == "waiting_approval"
+        });
+        let server = Private::of(self, project);
+        self.until("the server has the requests open", |_| {
+            server.open(kind).len() == count
+        });
+        self.until("the client shows its dialog", |bench| {
+            bench.shown(project, dialog) > 0
+        });
+        let open = server.open(kind);
+        for request in &open {
+            tell(&format!("PROBE open {kind}: {request}"));
+        }
+        let waits = self.tab(project)["waits"].clone();
+        tell(&format!("PROBE the tab's wait: {waits}"));
+        self.draws(project, "with the dialog");
+        open
+    }
+
+    fn draws(&mut self, project: &Project, label: &str) {
+        let tab = self.tab(project);
+        let mut rows = screen(&self.core.platform, &tab);
+        rows.retain(|row| !row.trim().is_empty());
+        tell(&format!("PROBE screen {label}:\n{}", rows.join("\n")));
+    }
+
+    /// How long after `since` the dialog is gone from the screen and the tab waits no more.
+    fn closes(&mut self, project: &Project, since: Instant, dialog: &str) {
+        let (mut gone, mut told) = (None, None);
+        while (gone.is_none() || told.is_none()) && since.elapsed() < 2 * SETTLED {
+            if gone.is_none() && self.shown(project, dialog) == 0 {
+                gone = Some(since.elapsed());
+            }
+            if told.is_none() && self.state(project) != "waiting_approval" {
+                told = Some(since.elapsed());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        tell(&format!(
+            "PROBE {dialog:?}: gone from the screen after {gone:?}, the core's wait over after {told:?}"
+        ));
+        assert!(gone.is_some() && told.is_some(), "{}", self.picture());
+    }
+
+    fn says_agent(&mut self, project: &Project, label: &str) {
+        let agent = self.tab(project)["agent"].clone();
+        tell(&format!(
+            "PROBE agent {label}: state {}, last_error {}, idle {}",
+            agent["state"], agent["last_error"], agent["idle_confirmed_at"]
+        ));
+    }
+
+    /// What the model was told of its calls in the newest request of this message.
+    fn told_the_model(&self, prompt: &str) -> String {
+        let request = self.requests(prompt).pop().unwrap();
+        let mut told = String::new();
+        for message in request["messages"].as_array().unwrap() {
+            if message["role"] == "tool" {
+                tell(&format!("PROBE {prompt}, a tool's result: {message}"));
+                told += &message["content"].to_string();
+            }
+        }
+        told
+    }
+}
+
+/// Probe for ADE-723, not for main: one yes, then two late answers.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_a_permission_takes_one_reply() {
+    let mut bench = Bench::start(vec![
+        calls("ALPHA", "read", json!({"path": ".env"}), FEW),
+        says("ALPHA", "read with a yes", FEW),
+    ]);
+    let project = bench.project("one");
+    bench.launch(&project, "ALPHA read the settings", json!({}));
+    let open = bench.asks(&project, "permission/request", 1, DIALOG);
+    let server = Private::of(&mut bench, &project);
+    let route = permission_route(&open[0]);
+
+    let since = Instant::now();
+    assert_eq!(
+        server.reply("first", &route, &json!({"decision": "once"})),
+        204
+    );
+    bench.closes(&project, since, DIALOG);
+    assert_eq!(
+        server.reply("second", &route, &json!({"decision": "once"})),
+        404
+    );
+    assert_eq!(
+        server.reply("third", &route, &json!({"decision": "reject"})),
+        404
+    );
+    bench.finished(&project, "ALPHA", 2);
+    bench.told_the_model("ALPHA");
+    assert!(bench.newest_request("ALPHA").contains("COLOUR=green"));
+    bench.draws(&project, "after the turn");
+}
+
+/// Probe for ADE-723, not for main: two requests of one message, and a no to the second of them.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_a_reject_closes_the_other_requests_of_the_message() {
+    let mut bench = Bench::start(vec![two_reads("ALPHA"), says("BRAVO", "going on", FEW)]);
+    let project = bench.project("one");
+    fs::write(project.path.join(".env.local"), "SHAPE=round\n").unwrap();
+    bench.launch(&project, "ALPHA read both", json!({}));
+    let open = bench.asks(&project, "permission/request", 2, DIALOG);
+    let server = Private::of(&mut bench, &project);
+
+    let since = Instant::now();
+    let no = json!({"decision": "reject"});
+    assert_eq!(
+        server.reply("no to the second", &permission_route(&open[1]), &no),
+        204
+    );
+    let left = server.open("permission/request");
+    tell(&format!("PROBE open after the no: {left:?}"));
+    assert!(left.is_empty());
+    let late = json!({"decision": "once"});
+    assert_eq!(
+        server.reply("late yes to the first", &permission_route(&open[0]), &late),
+        404
+    );
+    bench.closes(&project, since, DIALOG);
+    thread::sleep(SETTLED);
+    bench.says_agent(&project, "after the no");
+    tell(&format!(
+        "PROBE model requests: {}",
+        bench.requests("ALPHA").len()
+    ));
+    bench.draws(&project, "after the no");
+    bench.sends(&project, "BRAVO go on");
+    bench.told_the_model("BRAVO");
+    bench.until("the next turn is over", |bench| {
+        bench.state(&project) == "waiting_input"
+    });
+    bench.says_agent(&project, "after the next message");
+}
+
+/// Probe for ADE-723, not for main: a yes to the request that is not on the screen, then the
+/// person's Enter on the one that is, then late answers to that one.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_a_yes_leaves_the_other_request_and_the_computer_comes_first() {
+    let mut bench = Bench::start(vec![two_reads("ALPHA"), says("ALPHA", "read both", FEW)]);
+    let project = bench.project("one");
+    fs::write(project.path.join(".env.local"), "SHAPE=round\n").unwrap();
+    bench.launch(&project, "ALPHA read both", json!({}));
+    let open = bench.asks(&project, "permission/request", 2, DIALOG);
+    let server = Private::of(&mut bench, &project);
+
+    let yes = json!({"decision": "once"});
+    assert_eq!(
+        server.reply("yes to the second", &permission_route(&open[1]), &yes),
+        204
+    );
+    let left = server.open("permission/request");
+    assert_eq!(left, open[..1], "the other one stays open");
+    thread::sleep(SETTLED);
+    let waits = bench.tab(&project)["waits"].clone();
+    tell(&format!("PROBE the tab's wait after the yes: {waits}"));
+    bench.draws(&project, "after the yes to the second");
+
+    bench.confirms(&project);
+    let route = permission_route(&open[0]);
+    assert_eq!(server.reply("a yes after the computer", &route, &yes), 404);
+    let no = json!({"decision": "reject"});
+    assert_eq!(server.reply("a no after the computer", &route, &no), 404);
+    bench.finished(&project, "ALPHA", 2);
+    let request = bench.newest_request("ALPHA");
+    assert!(request.contains("COLOUR=green") && request.contains("SHAPE=round"));
+}
+
+/// Probe for ADE-723, not for main: a question takes one reply, by the name of its option.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_a_form_takes_one_reply() {
+    let mut bench = Bench::start(vec![colour("ALPHA"), says("ALPHA", "red it is", FEW)]);
+    let project = bench.project("one");
+    bench.launch(&project, "ALPHA ask me", json!({}));
+    let open = bench.asks(&project, "form", 1, FORM);
+    let server = Private::of(&mut bench, &project);
+    let route = form_route(&open[0]);
+    let reply = format!("{route}/reply");
+
+    assert_eq!(
+        server.reply("no such field", &reply, &json!({"answer": {"no": "Red"}})),
+        400
+    );
+    assert_eq!(server.open("form"), open, "still open");
+    let since = Instant::now();
+    assert_eq!(
+        server.reply("first", &reply, &json!({"answer": {"q0": "Red"}})),
+        204
+    );
+    bench.closes(&project, since, FORM);
+    assert_eq!(
+        server.reply("second", &reply, &json!({"answer": {"q0": "Blue"}})),
+        409
+    );
+    let (status, answer) = server.call("DELETE", &route, None);
+    tell(&format!("PROBE a late dismissal gives {status} {answer}"));
+    bench.finished(&project, "ALPHA", 2);
+    let told = bench.told_the_model("ALPHA");
+    assert!(told.contains("Red") && !told.contains("Blue"), "{told}");
+}
+
+/// Probe for ADE-723, not for main: the person answered the question at the computer.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_a_form_answered_at_the_computer_takes_no_reply() {
+    let mut bench = Bench::start(vec![colour("ALPHA"), says("ALPHA", "blue it is", FEW)]);
+    let project = bench.project("one");
+    bench.launch(&project, "ALPHA ask me", json!({}));
+    let open = bench.asks(&project, "form", 1, FORM);
+    let server = Private::of(&mut bench, &project);
+    bench.confirms(&project);
+    let reply = format!("{}/reply", form_route(&open[0]));
+    let status = server.reply(
+        "after the computer",
+        &reply,
+        &json!({"answer": {"q0": "Red"}}),
+    );
+    assert_eq!(status, 409);
+    bench.finished(&project, "ALPHA", 2);
+    let told = bench.told_the_model("ALPHA");
+    assert!(told.contains("Blue") && !told.contains("Red"), "{told}");
+}
+
+/// Probe for ADE-723, not for main: how many of eight replies in the same moment are taken.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_replies_in_the_same_moment() {
+    let env = json!({"path": ".env"});
+    let mut bench = Bench::start(vec![
+        calls("ALPHA", "read", env.clone(), FEW),
+        says("ALPHA", "one", FEW),
+        colour("BRAVO"),
+        says("BRAVO", "two", FEW),
+        calls("CHARLIE", "read", env, FEW),
+        says("CHARLIE", "three", FEW),
+        colour("DELTA"),
+        says("DELTA", "four", FEW),
+    ]);
+    let project = bench.project("one");
+    let mut taken = Vec::new();
+    for prompt in ["ALPHA", "BRAVO", "CHARLIE", "DELTA"] {
+        if prompt == "ALPHA" {
+            bench.launch(&project, "ALPHA go", json!({}));
+        } else {
+            bench.sends(&project, &format!("{prompt} go"));
+        }
+        let permission = matches!(prompt, "ALPHA" | "CHARLIE");
+        let (kind, dialog) = if permission {
+            ("permission/request", DIALOG)
+        } else {
+            ("form", FORM)
+        };
+        let open = bench.asks(&project, kind, 1, dialog);
+        let server = Private::of(&mut bench, &project);
+        let (route, body) = if permission {
+            (permission_route(&open[0]), json!({"decision": "once"}))
+        } else {
+            let route = format!("{}/reply", form_route(&open[0]));
+            (route, json!({"answer": {"q0": "Red"}}))
+        };
+        let statuses = server.at_once(&route, &body, 8);
+        tell(&format!(
+            "PROBE {prompt}, {kind}, eight at once: {statuses:?}"
+        ));
+        taken.push(statuses.iter().filter(|status| **status == 204).count());
+        bench.finished(&project, prompt, 2);
+    }
+    tell(&format!("PROBE taken of eight, each time: {taken:?}"));
+    assert_eq!(taken, [1, 1, 1, 1]);
+}
+
+/// Probe for ADE-723, not for main: what a request says of a command, and what the call says.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_what_a_request_says_of_a_command() {
+    let command = "echo one > one.txt && echo two; ls /etc/apt | head -1";
+    let mut bench = Bench::start(vec![
+        calls("ALPHA", "shell", json!({"command": command}), FEW),
+        says("ALPHA", "ran", FEW),
+    ]);
+    bench.settings(|settings| {
+        settings["permissions"] = json!([{"action": "shell", "resource": "*", "effect": "ask"}]);
+    });
+    let project = bench.project("one");
+    bench.launch(&project, "ALPHA run it", json!({}));
+    for _ in 0..2 {
+        let open = bench.asks(&project, "permission/request", 1, DIALOG);
+        let server = Private::of(&mut bench, &project);
+        let (session, message) = (&open[0]["sessionID"], &open[0]["source"]["messageID"]);
+        let (session, message) = (session.as_str().unwrap(), message.as_str().unwrap());
+        let (status, body) = server.call(
+            "GET",
+            &format!("/api/session/{session}/message/{message}"),
+            None,
+        );
+        let end = body
+            .char_indices()
+            .nth(6000)
+            .map_or(body.len(), |(end, _)| end);
+        tell(&format!(
+            "PROBE the message of the call gives {status} {}",
+            &body[..end]
+        ));
+        let since = Instant::now();
+        let route = permission_route(&open[0]);
+        assert_eq!(
+            server.reply("yes", &route, &json!({"decision": "once"})),
+            204
+        );
+        if open[0]["action"] == "shell" {
+            bench.closes(&project, since, DIALOG);
+            break;
+        }
+        bench.until("the next request is open", |_| {
+            let next = server.open("permission/request");
+            next.len() == 1 && next[0]["id"] != open[0]["id"]
+        });
+        // The tab's reading and the screen follow.
+        thread::sleep(SETTLED);
+    }
+    bench.finished(&project, "ALPHA", 2);
+    bench.told_the_model("ALPHA");
+}
+
+fn two_reads(prompt: &str) -> Value {
+    let read = |path: &str| json!({"name": "read", "arguments": json!({"path": path}).to_string()});
+    json!({
+        "match": {"userMessage": prompt, "hasToolResult": false},
+        "response": {
+            "toolCalls": [read(".env"), read(".env.local")],
+            "usage": provider_usage(FEW),
+        },
+    })
+}
+
+fn colour(prompt: &str) -> Value {
+    let question = json!({"questions": [{
+        "question": "Which colour?", "header": "Colour",
+        "options": [
+            {"label": "Blue", "description": "The first one"},
+            {"label": "Red", "description": "The second one"},
+        ],
+    }]});
+    calls(prompt, "question", question, FEW)
+}
+
 /// 2.5.1 lets an organization keep a request from `--auto`. 2.4.1 has no such policy.
 #[test]
 #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
