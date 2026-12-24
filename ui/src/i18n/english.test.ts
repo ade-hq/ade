@@ -143,3 +143,14 @@ test("new-roles-permission: what applying the setting changes", () => {
   expect(newRoles.changed(3)).toBe("Permissions changed for 3 roles.");
   expect(en.core.errors.conflict).toBe("The state changed. Try again.");
 });
+
+test("palette: a project's Run and its editor", () => {
+  expect(en.actions.reasons.checkingRun).toBe(
+    "Checking which command Run is bound to.",
+  );
+  expect(en.actions.labels.projectRunStop("Build")).toBe("Stop: Build");
+  expect(en.editor.choose).toBe("Choose an editor");
+  expect(en.actions.reasons.computerOnly).toBe("Opens only on the computer.");
+  // The word that finds «Open in IDE», which does not have it.
+  expect(en.actions.keywords.editor).toContain("editor");
+});
