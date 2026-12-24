@@ -95,11 +95,16 @@ impl<'a> Team<'a> {
 
     /// The keys of the tasks with something the person has not seen.
     fn listed(&self) -> Vec<Value> {
+        let args = json!({"project_id":self.project,"state":"all","not_done":true});
         let page = self
-            .call(
+            .core
+            .service
+            .dispatch_task_on(
                 &Caller::Owner,
-                "task.list",
-                json!({"project_id":self.project,"state":"all","not_done":true}),
+                &self.principal,
+                // A read has no op_id.
+                json!({"t":"req","id":1,"op":"task.list","args":args}),
+                true,
             )
             .unwrap();
         let tasks = page["tasks"].as_array().unwrap();
