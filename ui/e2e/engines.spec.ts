@@ -868,6 +868,37 @@ test("a row not verified on a GPU and without a CPU path says when it can be ins
   );
 });
 
+test("vLLM without a CPU path waits for a check on a GPU, as Strata does (ADE-652)", async ({
+  page,
+}) => {
+  const engines = linuxRows().map((item) =>
+    item.engine === "vllm" ? { ...item, cpu_fallback: false } : item,
+  );
+  await addCoreBridge(page, bridge, {
+    reviewedCatalogue,
+    scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
+  });
+  for (const viewport of [sizes[0], sizes[3]]) {
+    await page.setViewportSize(viewport);
+    const body = await visit(page, "linux");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    for (const name of ["Strata", "vLLM"]) {
+      const waiting = engineRow(block, name);
+      await expect(waiting.locator("[data-gpu-wait]")).toHaveText(
+        words.ru.gpuWait,
+      );
+      await expect(waiting.locator("[data-gpu-wait]")).toBeVisible();
+      await expect(waiting.getByRole("button")).toHaveCount(0);
+    }
+    await wordsIntact(block);
+    await capture(page, "gpu-wait");
+    await captureBlock(block, "gpu-wait");
+  }
+});
+
 test("Ollama shows once: its row is inside its own block", async ({ page }) => {
   const { body } = await block390(page, "linux");
   const simple = await openSimple(body);
