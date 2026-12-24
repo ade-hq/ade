@@ -149,7 +149,7 @@ Each runs under the task's lock, in one transaction with its journal row, its re
 | `task.reassign` | the holder named in `from`, the PM, the owner | the receiver is live and its set fits the purpose | Gives open `plan` and `lead` assignments, the unread mail of `from`, and the open questions of the workers under them (3.6), read or not, to another role or session. The assignments keep their id, and nothing under them changes. Event: the lead itself moves into ADE, and six tasks are in progress under its session. |
 | `task.close`, `task.reopen` | 2.6 | 2.6 | 2.6 |
 
-`task.return` has three results. `ready`: the work is done. `blocked`: it cannot go on without a decision, which `summary` names. `declined`: the role should not have this task, for example because it is another role's. `summary` is at most 2,000 characters; `report` is the full text, at most 256 KiB, stored by the core, so a report does not depend on a file that a worktree's removal deletes. Not built yet: `not_done` names what was asked and left out, and with a step in force a `ready` return needs it, empty when all was done ([strictness.md](strictness.md) 6).
+`task.return` has three results. `ready`: the work is done. `blocked`: it cannot go on without a decision, which `summary` names. `declined`: the role should not have this task, for example because it is another role's. `summary` is at most 2,000 characters; `report` is the full text, at most 256 KiB, stored by the core, so a report does not depend on a file that a worktree's removal deletes. Not built yet: `not_done` names what was asked and left out, empty when all was done. A `ready` return needs it, with or without a step, unless the client is older ([strictness.md](strictness.md) 6).
 
 Checks for `ready` on a `work` assignment whose task has a worktree:
 
@@ -191,8 +191,9 @@ A role started with `task` gets this prompt in one piece with the values filled 
 You are <role title> in project <project name>. Your task is <KEY>: <title>.
 Read it first: ade task show <KEY>
 [You take over from <role title>, which stopped: <cause>. The folder is as it left it.]
+[The person's own words[, for the whole order this task is a part of]: "<words>"]   (not built yet, strictness.md 5)
 [<note>]
-[<how strict to work on this task: strictness.md 5, not built yet>]
+<the lines for every step>[<the lines of the step in force>]   (not built yet, strictness.md 5)
 Work in this folder. When you are done, commit.
 [Push your branch.]
 [Wait for the quick checks: ade event wait --ci <commit> --handin]
@@ -922,7 +923,7 @@ One per project, changed with `task.policy.set` by the owner only, whatever the 
 
 The defaults are computed when the policy is first read and are stored then, so a later change of accounts does not change a rule silently. A change applies to the next check; receipts stay as they are.
 
-**The step over the policy** ([strictness.md](strictness.md), not built yet). The owner chooses how strictly agents work, for the project, for a branch that tasks are merged into, or for one task. The step then decides `independence`, `max_review_rounds` and whether `ci` and `handin.ci` are waited for. It is stored apart, with who chose it and when, and laid over the policy at each read, for the task that is judged. This record keeps what the owner set by hand. Without a step, as in every project that exists when it is built, the policy holds alone. `task.policy.get` shows the policy with the project's step laid over; `task.policy.set` stores only what differs from that, and a change of one of these fields makes the project's step `own`. A task can name its own `target`; without one it is the policy's.
+**The step over the policy** ([strictness.md](strictness.md), not built yet). The owner chooses how strictly agents work, for the project, for a branch that tasks are merged into, or for one task. The step then decides `independence`, `max_review_rounds` and whether `ci` and `handin.ci` are waited for. It is stored apart, with who chose it and when, and laid over the policy at each read, for the task that is judged. This record keeps what the owner set by hand. Without a step, as in every project that exists when it is built, the policy holds alone. `task.policy.get` shows the policy with the project's step laid over; `task.policy.set` stores only what differs from that, and a change of one of these fields makes the project's step `own`. A task can name its own `target`; without one it is the parent task's, else the policy's. An inherited step never loosens another branch that a part is merged into (strictness.md 3).
 
 This repository's own policy, as an example:
 
@@ -1212,7 +1213,7 @@ CREATE TABLE task_dispatch_queue (
 CREATE UNIQUE INDEX task_dispatch_queue_active ON task_dispatch_queue(task_id) WHERE state = 'queued';
 ```
 
-The columns and tables of the steps come with a migration of their own (strictness.md 8).
+`not_done` and the steps come with a migration each (strictness.md 8).
 
 `superseded_at` is set when a valid replacement dispatch supersedes the queued request. The queue index is independent of the assignment indexes. Holder lookup, assignment attempt counts and `role_busy` read the same assignment rows as before.
 
@@ -1307,7 +1308,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | `review.resolve`, `review.verify_fix`, `review.allow_same_maker`, `merge.approve`, `merge.record` | H | H | no | no | no | no | no |
 | `task.policy.set` | no | no | no | no | no | no | no |
 | `strictness.get` (not built yet) | P | P | P | P | P | P | all |
-| `strictness.set` (not built yet) | P, ask | P, ask | no | no | no | no | no |
+| `strictness.set` (not built yet) | P, ask, a branch only | no | no | no | no | no | no |
 | `task.not_done.seen` (not built yet) | no | no | no | no | no | no | no |
 | `strictness.conflict` (not built yet) | P | P | P | P | P | P | no |
 
@@ -1318,7 +1319,7 @@ In single-agent projects, the mailbox operations reach project-run failure messa
 - `ade` outside without a session may read and may not write: it has the first row of the table, in every project, and every other operation gives `permission_denied` with `owner_only`. The owner is not asked, because a task needs a holder that can be told about its return.
 - `task.reopen`: for a closed task, H is the last chain.
 - S for `task.reassign` means that `from` is the caller.
-- The policy is the owner's: `task.policy.set` gives every role and session `permission_denied` with `owner_only`. So is the step: a PM or lead can only ask for another one, stricter or looser (strictness.md 4).
+- The policy is the owner's: `task.policy.set` gives every role and session `permission_denied` with `owner_only`. So is the step: a PM can only ask for a branch's, in the person's words (strictness.md 4).
 - Operations that start a generation, including `agent.start` with `task` and `task.dispatch` on the return and resume path, keep every approval and consent of control 5. Other task operations ask no approval. Merging is the lead's decision once the receipts are there.
 - The owner's window and phone may call everything except `mail.inbox` and the waits for `mail` and `task`, which need a mailbox.
 

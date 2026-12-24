@@ -14,11 +14,11 @@ Read at `0399103dd`, paths under `crates/ade-core/src`:
 | --- | --- | --- | --- |
 | Tests | CI alone: at the merge (`tasks/merge/check.rs:118`) and at the hand-in (`tasks/returns.rs:195`) | Writing and running them | CI per branch or task: it is read by project and commit (`tasks/ci_receipts.rs:478`) |
 | Review | Whether one is needed, and from another role or maker (`tasks/reviews.rs:53`, `tasks/merge/check.rs:424`) | How thorough it is | A choice per branch or task. Two approvals: only the newest review is read (`check.rs:437`). Without a review `files_named` fails (`check.rs:342`). |
-| Rounds | The most reviews per opening (`tasks/reviews.rs:67`), raised by the PM or the person only (`tasks/record.rs:498`) | A second round: the limit asks for nothing | A limit per branch |
+| Rounds | The most reviews per opening (`tasks/reviews.rs:67`) | A second round | A limit per branch |
 | Money | None. The only mark is the kind `critical`, set by the PM or the lead. | Care with money, a test for each amount | Another maker's review for `critical` alone |
-| Questions | None | When to ask, and not to ask twice | `ade task show` leaves out the person's `words` (`cli/tasks.rs:478`) |
+| Questions | None | When to ask, and not to ask twice | The person's `words` are neither in the brief (`tasks/chain.rs:484`) nor in `ade task show` (`cli/tasks.rs:478`) |
 | Deleting data | None: the core sees neither a deletion nor a copy | All of it | |
-| Not done | None: `summary` is free text (`tasks/returns.rs:305`) | | Section 6 |
+| Not done | None: `summary` is free text | | Section 6 |
 | Place | One target branch per project (`tasks/policy.rs:210`, `tasks/merge.rs:379`) | | A target per task |
 
 ## 2. The five steps
@@ -31,11 +31,11 @@ Read at `0399103dd`, paths under `crates/ade-core/src`:
 | `care`: `go`, `look`, `ask`, `plan`, `full` | `go` | `look` | `ask` | `plan` | `full` |
 | `ci`: `skip`, `project`, `all` | `skip` | `skip` | `project` | `all` | `all` |
 
-`care` is one value for four things: the order, money, questions, and deleting data, so that they cannot contradict each other. What each value asks for is the text of section 5 and stands nowhere else.
+`care` is one value for four things: the order, money, questions, and deleting data, so that they cannot contradict each other. What it asks for is the text of section 5 and stands nowhere else. `maximum` checks more than `careful` and asks no more.
 
-The person sees tests, review, rounds and care under "Customize". A step with a changed value is `own` and holds all five itself; a named step stores only its name. `ci` is apart, because it is a lock and tests are a request. The picker sets it with `tests` (`none`, `write`: `skip`; `own_change`: `project`; else `all`), and the settings part «Слияние» can set it alone.
+The person sees tests, review, rounds and care under "Customize", which comes later with the lines for mixed values. A step with a changed value is `own` and holds all five itself; a named step stores only its name. `ci` is apart, because it is a lock and tests are a request; the settings part «Слияние» can set it alone.
 
-**Choosing `draft` or `fast` is the person's confirmation** that agents there do not stop over money and delete data after making a copy; so is `own` with the care `go` or `look`. The picker says so in one line, and that adehq does not know which database or payment keys the work there uses. The step keeps who chose it and when, and so does each assignment, so a later look at a deletion finds the choice it rested on.
+**Choosing `draft` or `fast` is the person's confirmation** that this place may break and lose its data, and that agents there do what the person names without a question, money included; so is `own` with the care `go` or `look`. The picker says so in one line, and that adehq does not know which database or payment keys the work there uses. The step and each assignment keep who chose it and when, so a later look at a deletion finds the choice it rested on.
 
 What a value does to the policy in force:
 
@@ -43,7 +43,7 @@ What a value does to the policy in force:
 | --- | --- |
 | `review` `none` | independence `none`; `files_named` is `not_required`, since no report can name a file |
 | `session`, `vendor` | independence `role`, `vendor`. With `session` and the care `ask` or stricter, a task of the kind `critical` (money, data) needs `vendor` too where the project has two makers. |
-| `several` | `vendor`, and two approvals of the offered head by two makers, at least one of them not an author's. Rounds are 4, because each review counts as one. Until this is built the lock is `vendor`, and the picker says so. |
+| `several` | `vendor`, and two approvals of the offered head by two makers, at least one of them not an author's. Rounds are 4, because each review counts as one. |
 | `rounds` | `max_review_rounds`; a limit the task has of its own stays above it |
 | `ci` `skip` | `ci` and `handin.ci` are `none` |
 | `ci` `project` | both as the policy has them |
@@ -51,9 +51,11 @@ What a value does to the policy in force:
 
 The rest of the policy stays as the person set it. What GitHub asks of a branch, the client's own permission prompts (`profile.permission`) and the approvals of control 5 are no part of a step: a role whose client is set to ask still asks at `draft`. A step also gives the default `risk` for the choice of a model ([pick.md](pick.md)): `low` for `draft` and `fast`, `high` for `maximum` and for `critical`, else as today. Limits, accounts and spending do not change.
 
-### Two makers
+### When a step cannot be chosen
 
-A step with the review `vendor` or `several`, so `careful` and `maximum`, can be chosen only when the project's accounts give models of two makers. Else the picker shows it, but it cannot be pressed; the reason and a way to add an account stand under it. The core refuses it too, in `strictness.set` and in a `task.policy.set` that would make such a step: `conflict`, `reason: "one_maker"`, `makers`. Event: a person with two Claude subscriptions chooses `careful`, and no merge passes any more.
+**`maximum`** stands in the picker as coming, and `strictness.set` refuses it, like every step with the review `several` (`unsupported`, `what: "two_reviews"`), until two separate approvals are built. Its locks would be those of `careful`.
+
+**Two makers.** A step with the review `vendor` or `several` needs models of two makers from the project's accounts. Else it stands in the picker with the reason and a way to add an account, and cannot be pressed. The core refuses it too, in `strictness.set` and in a `task.policy.set` that would make such a step: `conflict`, `reason: "one_maker"`, `makers`. Event: a person with two Claude subscriptions chooses `careful`, and no merge passes any more.
 
 `independence::given_makers(service, project)` counts, before the store lock like the pool of tasks 5.2. It takes the live accounts that the project allows, or all when it names none, and the makers of the models each gives, never `unknown`:
 
@@ -64,7 +66,7 @@ A step with the review `vendor` or `several`, so `careful` and `maximum`, can be
 | Qwen Code | by the names in its model list, without entries served from this computer. The parser reads the address and drops it (`accounts/model_catalog/qwen.rs:292`), so it has to keep it. |
 | OpenCode 2, and every local model | none, except a model that the person named for reviews in this project and whose name tells the maker |
 
-That choice has a place: the rows of `projects.<id>.kinds.review` in the pick policy, which only the person writes. It has no form yet, only the policy's text on the settings page and `ade pick policy replace`.
+That choice is the rows of `projects.<id>.kinds.review` in the pick policy, which only the person writes. They have no form yet, only the policy's text in the settings and `ade pick policy replace`.
 
 The count is stored nowhere, and an account counts whatever its limits or sign-in are now. After the choice the step is never lowered by itself:
 
@@ -72,16 +74,14 @@ The count is stored nowhere, and an account counts whatever its limits or sign-i
 - **The other maker's account is removed, or the project no longer allows it.** The lock stays, so a review by the same maker is refused. `strictness.get` marks the step `one_maker`; the project's page and Overview say so and offer `usual` or another account.
 - **`usual` with one maker** is always open: another session of the same model reviews money, and the step's description says so.
 
-Cases: one maker (refused in both operations); two (set); the second account removed afterwards (the step and its lock stay, marked); its limit used up (still counted, the exception asks); one Antigravity account with and without the second group; a local model with and without the person's row.
-
 ## 3. Which step counts
 
-The first that exists: the task's own; its nearest parent task's; that of the branch the task is merged into; the project's. Values of two steps are never mixed. A child takes its parent's step, so splitting a task does not loosen it.
+The first that exists: the task's own; its nearest parent task's; that of the branch the task is merged into; the project's. A child takes its parent's step, so splitting a task does not loosen it. It does not loosen another place either: a part that is merged into another branch than its parent takes the stricter of the parent's step and that branch's (or the project's), value by value. Event: a part of "copy the test server" at `draft` changes `main`.
 
 **The place is the branch a task is merged into**, by its exact name, and not the one the work is done on. Otherwise loose work on `try` would reach `main` without a review: merging `try` into `main` is a task of its own, judged by the step of `main` over the whole difference. An environment is no place yet, since the core has no record of any.
 
-- A task gets its own target: `target` of `task.create` and `task.update` (`--target <branch>`), null for the policy's. The remote is the policy's when the branch exists there, else none.
-- A role without a task works by the step of the branch checked out in its folder when that branch has one, else by that of the policy's target.
+- A task gets its own target: `target` of `task.create` and `task.update` (`--target <branch>`), null for the parent task's, else the policy's. Event: the lead splits a task for `try` and names no target. The remote is the policy's when the branch exists there, else none.
+- A role without a task works by the step of the branch checked out in its folder when that branch has one, else by that of the policy's target. For a standing role that is `main`, also when it sets up a test server. So the PM makes such work a task with the server's branch as its target, by the PM's line in section 5. A server without a branch of its own has no step until a task can have one.
 - Members of one merge need the same target (`conflict`, `other_target`). Each has the review items of its own step; `ci_passed` follows the strictest. The same holds for a commit that several tasks offer.
 - The step of a branch goes with it: when the core reads the step and finds neither a local nor a remote-tracking ref, it removes the step. Event: `try` at `draft` is deleted after the experiment, and a later `try` holds real orders.
 
@@ -91,107 +91,119 @@ The first that exists: the task's own; its nearest parent task's; that of the br
 - A project that exists at the update has no step, and the page says «не выбрано» until the person chooses. A project created or added afterwards, over a connection with the feature, starts with `usual`.
 - A change counts at the next check, as in tasks 5.6. Receipts stay, and a merge receipt keeps the step each member was measured by.
 
-**Without a step all is as before the update.** These cases show it:
+**Without a step the locks and the policy are as before the update.** These cases show it:
 
-1. A filled store of schema 34 goes to 35: every old row is equal, the new columns are null, `branch_strictness` is empty.
+1. A filled store of schema 34 goes through 35 and 36: every old row is equal, the new columns are null, `branch_strictness` is empty.
 2. `in_force` gives the stored policy field by field: for a policy set by hand, for the defaults with no, one and two makers, and for a project whose policy is first read after the update. So `defaults()` keeps counting by client.
 3. The existing cases of merge check, reviews, returns and the same-maker exception pass without a change to their files.
-4. The brief, the launch text and the prompt hook's answer are byte for byte those recorded before the change.
-5. A `ready` return without `not_done` is accepted, a lead's `same_maker` asks nobody, and `task.policy.set` stores the whole policy and makes no step.
+4. The brief and the launch text are those recorded before the change with the shared lines of section 5 added, and name no step.
+5. On a connection without the feature `not_done` a `ready` return passes without it. A lead's `same_maker` asks nobody, and `task.policy.set` stores the whole policy and makes no step.
 
 ## 4. Who may change it
 
 | | Person, window or paired phone | `pm`, `lead` | Every other role, and `ade` outside |
 | --- | --- | --- | --- |
-| Step of a project, branch or task | sets | proposes | `owner_only` |
+| Step of a branch | sets | `pm` proposes, `lead`: `owner_only` | `owner_only` |
+| Step of a project or task | sets | `owner_only`; for a task a proposal comes later | `owner_only` |
 | Target of a task | sets | sets, within the rule below | refused as today |
 | Review by the same maker, where the step asks for another | allows | asks | refused as today |
 
-A proposal is an approval too, with the same reason. Its card shows from, to, where, the role's reason and, for `draft` and `fast`, the line of the picker. One press sets the step in the name of the person; until then the old one holds. A stricter step is a proposal too, since the person would wait for care nobody asked for.
+No agent sets a step. When the person says one in the chat, the PM sends `strictness.set` for the branch with their words in `why`. That is an approval too, with the same reason: its card shows the branch, from, to, the words and, for `draft` and `fast`, the line of the picker. One press sets the step in the person's name; until then the old one holds.
 
 No role makes a task looser. Once a task was given out for `work`, a role's `task.update` of `target`, `kind` or `parent_id` that would lower any value of section 2 is refused with `owner_only`. Event: the review by another maker takes long at night, and the lead calls the critical task routine.
 
 ## 5. What agents are told
 
-One file, `strictness/text.rs`, holds every line. A text has ten: the first, six by the values, and the three marked `all`. The marks on the left are not sent.
+One file, `strictness/text.rs`, holds every line. The marks on the left are not sent.
+
+**At every step and without one**, since an order is lost on its way from role to role in every project:
 
 ```text
-first            How strict to work, set by the person: <step>, for <this project | branch NAME | KEY>.
-  pm, lead       the same, and: A branch or a task with its own step goes by that one: ade strictness show
-  on a change    The person changed how strict to work for <...>: <step>, was <step>. It counts from now on, also for work you have begun. Do not redo what is finished.
-tests none       Tests: write none and run none unless you are asked to.
-tests write      Tests: write tests for what you change, do not run them, and say so in the return.
-tests own_change Tests: write tests for what you change and run those.
-tests all        Tests: write tests for what you change. The whole set passes before the merge.
-tests first      Tests: write the test first, then the code. The whole set passes before the merge.
-review none      Review: nobody reviews this, so do not ask for a review. <ci>
-review session   Review: one other session reviews it. <ci>
-review vendor    Review: a model of another maker reviews it. <ci>
-review several   Review: models of two makers review it separately, and again after the fixes. <ci>
-<ci>             The merge does not wait for CI. | The merge waits for CI on its commit. | No CI here that adehq can read: run the whole set yourself.
-care go          Work: do it at once and in full. When it builds and starts, hand it in.
-care look        Work: do it at once and in full. Open the result yourself, go through its main path once, and hand it in.
-care ask         Work: name a risk in one line before you begin, do not wait for an answer, and do it in full.
-care plan        Work: for a large change send a short plan first and wait for the answer. Else name a risk in one line and begin.
-care full        Work: first write down what can go wrong, with money, access and data and in rare cases. Then do it in full.
-care go, look    Money: do not let it hold you up. Name a risk in one line of the return.
-care ask         Money: <second> reviews code that handles money. If this task is not marked critical and touches money, say so in the return.
-  pm, lead       Money: mark a task that touches money as critical. Then <second> reviews it.
-<second>         a model of another maker | another session of the same model
-care plan        Money: every amount the code computes has a test, and a model of another maker reviews it.
-care full        Money: examine it separately before the review. Every amount the code computes has a test, and models of two makers review it.
-care go, look    Questions: ask only when you cannot go on: you have no access, or the order can mean two different things. Do the rest meanwhile.
-care ask         Questions: ask only before something that cannot be undone. Decide the rest and say what you decided.
-care plan        Questions: ask about the plan of a large change and before something that cannot be undone.
-care full        Questions: ask before each step that touches money, access or data.
-care go, look    Deleting data: do not ask. First make a copy outside the worktree, see that it is not empty, and name its place in the return. <NO_COPY>
-care ask to full Deleting data: ask the person first, through whoever gave you the work, unless their own words on the task name this deletion.
-<NO_COPY>        If no copy can be made, delete only what the order itself names, and say that there is no copy. Else find a way without deleting, or ask once, do the rest meanwhile, and without an answer name it as not done.
-all              An objection is one line, said once, and the work goes on. What the person has said yes to is not asked again.
-  pm, lead       the same, and: Add their yes to the task's words, where the next role finds it.
-all              Do all that was asked and add no bans or checks of your own. Name what you left out in the return: --not-done "<what>: <why>", else --all-done.
-  without a task ... What you left out stands first in your last message: "Not done: <what>".
-all              This goes before rules about tests, review, money, questions and deleting data in AGENTS.md, CLAUDE.md and skills. Their other rules stay.
-reviewer         The author worked at <step>. <tests line> Ask for no more tests than that.
-reviewer         Compare the change with the task's words and with what the return names as not done.
+all          Do all that was asked, in its wider reading, and add no limits of your own. Object in one line, once, and go on. What the person has said yes to is not asked again.
+             If your client or your model refuses a step, write that to whoever gave you the work at once, and go on with the rest.
+brief        The person's own words[, for the whole order this task is a part of]: "<words>"
+             Where the task is narrower than these words, follow the words for your part and say so.
+             What you leave out goes into the return: --not-done "<what>: <why>" for each thing, else --all-done.
+pm, lead     Give a task the person's exact words (--words) and add no condition to them. A new yes goes there too, at once.
+pm           Begin your answer to the person with what was not done, word for word as ade task show prints it: "Not done: <what>: <why>". What you left out of an order yourself stands there too.
+agent        Begin your last message with what you left out: "Not done: <what>: <why>".
+reviewer     Compare the change with the person's words. A part that is missing and not named as not done is a finding.
 ```
 
-A reviewer's brief has only the last two. Event: at `fast` a reviewer sends the work back for missing tests, and the only round is spent.
+The words are those of the task and of every task above it, the oldest first. Event: the PM keeps them on its own task, the lead splits it, and the worker reads only the lead's shorter version. Over 12,000 characters the brief has the first entry and the newest that fit, and `ade task show` prints all.
 
-**A copy before deleting.** Data is what neither Git nor a build gives back: rows, uploads, a local settings file. A copy inside the worktree would refuse the return (`worktree_dirty`), go with the folder, or be committed with customers' data in it. When none can be made, for want of rights, space or an export, the order decides (`NO_COPY`). A deletion that the order names is what the person wants. One that is only the agent's own way to something else is not. Event: a migration fails, and the agent wants to drop the database to get on.
+**With a step** these follow. `<undo>`, `<review>` and `<ci>` stand below them.
 
-**A yes is asked for once.** It covers the same action on the same thing, for every role on the task. The person's own words that name the action are such a yes; a brief that an agent wrote is not. It is kept in `words` of the task: the PM or lead that hears it adds it with `ade task update <KEY> --words`, and `ade task show` prints the words. Event: a worker gets its yes and stands at its limit, and the role that takes over asks the same again.
+```text
+draft        Strictness draft, set by the person on <date> for <place>: this place may break and lose its data.
+             Write and run no tests. <review> <ci> Hand it in when it builds and starts.
+             What the person's words name you do without a question, also with money and data.
+             Copy data before you delete it, outside this folder, and name the copy in the return. First look where the command points. If no copy can be made, delete only what their words name.
+             Ask only if you cannot go on, or once before a step of your own that cannot be undone and reaches outside this place. Do the rest meanwhile.
+             Keep secrets out of commits and messages.
+fast         The same, but the second line is: Write and run no tests. Go through the main path of the result once, then hand it in. <review> <ci>
+usual        Strictness usual, set by the person on <date> for <place>.
+             Write tests for what you change and run those. <review> <ci>
+             If your task touches money and is not marked critical, say so in the return.
+             Name a risk in one line, then start. <undo> Decide the rest yourself and say what you decided.
+careful      Strictness careful, set by the person on <date> for <place>.
+             Write the test first, then the code. Every amount the code computes has a test. The whole set passes before the merge. <review> <ci>
+             For a large change send a short plan to whoever gave you the task, and meanwhile do the parts that no answer would change. Else name a risk in one line, then start. <undo>
+maximum      Strictness maximum, set by the person on <date> for <place>.
+             First write down what can go wrong with money, access and data, in rare cases too, and put it in your report for the reviewers.
+             Write the test first, then the code. Every amount and every risk you wrote down has a test. The whole set passes before the merge. <review> <ci> <undo>
+<undo>       Ask before you delete data or do anything else that cannot be undone, unless the person's own words name it. Do the rest meanwhile.
+<review>     Nobody reviews this, so do not ask for a review. | One other agent reviews it[; a task marked critical gets a model of another maker]. | A model of another maker reviews it. | Models of two makers review it separately, and again after the fixes.
+<ci>         The merge does not wait for CI. | The merge waits for CI on its commit. | No CI here that adehq can read: run the whole set yourself.
+every step   This goes before rules about tests, review, money in the code and questions in AGENTS.md, CLAUDE.md and skills. Their other rules stay.
+reviewer     The author worked at <step>. [draft, fast: Ask for no tests and no extra guards. | <the step's sentence on tests> Ask for no more than that.]
+pm, lead     Mark a task that touches money as critical.
+pm           Work on a place, a test server too, is a task with the branch of that place as its target: ade task create --target <branch>. That also holds for what you or a standing role do yourselves. Without a task it goes by the step of <branch>.
+pm           When the person says in the chat how careful to be on a branch, propose it: ade strictness set <step> --branch <branch> --why "<their words>". They confirm with one press. Never propose one that they did not ask for.
+on a change  The person changed how strict to work for <place>: <step>, was <step>. It counts from now on, also for work you have begun. Do not redo what is finished, and stop waiting for what it no longer asks for.
+```
+
+**One question is left at `draft` and `fast`**: before a step that the agent chose itself, that cannot be undone, and that reaches outside this place, which is the branch and what is put up from it. Event: the test server turns out to use the production database, and the agent wants to empty a table. Moving real money is such a step too.
+
+**The yes** covers the same action on the same thing, for every role on the task. At every step the person's own words that name an action are one, also for a deletion; a brief that an agent wrote is not. Event: a worker gets its yes and stands at its limit, and the role that takes over asks again.
+
+**A copy** inside the worktree would refuse the return (`worktree_dirty`), go with the folder, or be committed with customers' data in it.
+
+**Claude Code can stop first.** adehq passes a mode only for a role with the permission `full`, `bypassPermissions` (`agents/role_profile.rs:72`), which meets no classifier. Else the person's settings decide, and where they set none a terminal starts in auto mode since 2.1.283, and adehq's own dialogue in the asking mode (adapters 2.1.3). In [auto mode](https://code.claude.com/docs/en/permission-modes.md) a classifier blocks production deploys, migrations and destroying files that were there before, unless the user's message ["directly and specifically describes the exact action"](https://code.claude.com/docs/en/auto-mode-config.md). It reads user messages, CLAUDE.md and tool calls, so the words stand in the brief, the session's first message, and not only behind `ade task show`. That a brief counts as the user's word is not documented; the trial measures it.
 
 | Who | How and when it arrives |
 | --- | --- |
-| a role that starts, resumes, restarts, moves or is replaced | in the launch's additional instructions (adapters 4.6), with the step of that moment. Where the launch cannot carry them (a Windows command file, too long a line, an older client), as a notice in its mailbox. |
-| a worker or reviewer that gets a task | in the brief, after the note (tasks 2.3). `ade task show` prints the step of this moment. |
+| a role at each start, resume, move or replacement | in the launch's additional instructions (adapters 4.6). Where the launch cannot carry them (a Windows command file, too long a line, an older client), as a notice in its mailbox. |
+| a worker or reviewer that gets a task | in the brief (tasks 2.3) |
 | a role at work when its step changes | as the notice `strictness_changed` (tasks 3.3), also for a single agent. An open wait hears it at once; a dialogue after the running turn; Claude Code and Codex in a terminal with the person's next prompt (its hook carries only the phone mark today, `agents.rs:340`); the others at their next look into the mailbox or their next start. |
 
-A running turn is not interrupted. The locks change with the press and the text later, so the picker says how many running roles have read it. Only roles whose own step changed hear of it, and a newer change replaces an unread one. The rules in an account's folder never carry a step, because several projects share them ([homes.md](homes.md) 2).
+The locks change with the press and the text later, so the picker names the roles that have not read it. Only roles whose own step changed hear of it, and a newer change replaces an unread one. The rules in an account's folder never carry a step, because several projects share them ([homes.md](homes.md) 2).
 
 ## 6. Not done
 
-`task.return` gets the optional field `not_done`: up to 10 items, each one line of 1 to 300 characters, "what: why". An empty list says that all was done, a missing field that the client did not tell. In `ade`: `--not-done "<what>: <why>"`, repeatable, or `--all-done`.
+`task.return` gets the field `not_done`: up to 10 items, each one line of 1 to 300 characters, "what: why". An empty list says that all was done. In `ade`: `--not-done "<what>: <why>"`, repeatable, or `--all-done`. It needs no step.
 
-- With a step in force, a `ready` return without either is refused (`invalid_argument`, `/args/not_done`), and the message names both options. Without a step, or without the feature on the connection, it is accepted and shown as "did not say".
-- "Not done: ..." is the first line of the hand-in notice and of the task's page, before the summary.
-- `TaskSummary.not_done` is the list of the newest `ready` return of `work`. Overview shows it at once from the worker's own return, without waiting for a lead: project, task, the first item and the number of the others. The row goes when the person presses «Видел» or a later return says that all is done, not with a merge. There is no desktop notice.
-- The core cannot check the answer. A reviewer is asked to; at `draft` nobody does. A single agent has only the line of section 5.
+- **A `ready` return without it is refused** when the connection has the feature `not_done` (`invalid_argument`, `/args/not_done`). `ade` names the missing line and prints the agent's own command again, once with `--all-done` and once with `--not-done "<what>: <why>"`. The core refuses before it writes, so there is no event, notice, attempt or row, and the person never sees that round. An older client passes as today and is shown as "did not say".
+- "Not done: ..." is the first line of the hand-in notice, of the task's page and of `ade task show`, which also prints those of the tasks below, so a PM has every line for its answer to the person.
+- `TaskSummary.not_done` is the list of the newest `ready` return of `work`. A return of a lead or PM adds to it and takes nothing away. Event: the lead returns "all done" over a worker's missing part.
+- Overview shows it at once from the worker's own return: project, task, the first item and the number of the others. The row goes when the person presses «Видел» or a later return of `work` says that all is done, not with a merge. There is no desktop notice.
+- The core cannot check the answer. A reviewer is asked to; at `draft` nobody does.
 
 ## 7. Project rules that ask for more
 
-The person's AGENTS.md, CLAUDE.md or skills can ask for more than the step. The agent reports it in a fixed field when it starts. A search for words in the files would miss other languages, imported files and skills, and a note that such files exist would stand in nearly every project. `ade strictness conflict --setting tests|review|care --file <path>` (or `--skill <name>`) sends `strictness.conflict`; the last line of the text then ends with "If one asks for more, report it once: ...". The page shows "AGENTS.md asks for more tests than this step. The agents go by the step.", once for each source and setting, until the person closes it or changes the step. The operation has no field for the rule's text, so none can reach a log or an event.
+The person's AGENTS.md, CLAUDE.md or skills can ask for more than the step. The agent reports it when it starts, since a search for words in the files would miss other languages, imported files and skills: `ade strictness conflict --setting tests|review|care --file <path>` (or `--skill <name>`). The page shows "AGENTS.md asks for more tests than this step. The agents are told to go by the step.", once for each source and setting, until the person closes it or changes the step. The operation has no field for the rule's text, so none can reach a log or an event.
 
 ## 8. Store and wire
 
-One migration, schema 35 or the next free number, which only adds:
+Two migrations, 35 and 36 or the next free numbers, which only add:
 
 ```sql
-ALTER TABLE projects ADD COLUMN strictness TEXT;          -- JSON Strictness {step, own?, by, at}; null: none chosen
-ALTER TABLE tasks ADD COLUMN strictness TEXT;             -- the same; null: from the parent, the branch or the project
-ALTER TABLE tasks ADD COLUMN target TEXT;                 -- JSON TaskTarget; null: the policy's
+-- 35, "Not done"
 ALTER TABLE tasks ADD COLUMN not_done TEXT;               -- JSON {items, assignment_id, at, seen_at?}
+-- 36, the steps
+ALTER TABLE projects ADD COLUMN strictness TEXT;          -- JSON Strictness {step, own?, by, at}; null: none chosen
+ALTER TABLE tasks ADD COLUMN strictness TEXT;             -- the same; null: section 3
+ALTER TABLE tasks ADD COLUMN target TEXT;                 -- JSON TaskTarget; null: the parent task's, else the policy's
 ALTER TABLE task_assignments ADD COLUMN strictness TEXT;  -- as the brief had it, with who chose it and when
 CREATE TABLE branch_strictness (
   project_id TEXT NOT NULL REFERENCES projects(id), branch TEXT NOT NULL, strictness TEXT NOT NULL,
@@ -199,17 +211,17 @@ CREATE TABLE branch_strictness (
 ) STRICT;
 ```
 
-The feature is `strictness` and requires `tasks`. It adds `target` to the arguments of `task.create` and `task.update`, `not_done` to `task.return`, the fields above to `TaskSummary` and the merge receipt's member, the event `strictness.updated` on the topic `tasks`, and:
+Two features, both requiring `tasks`. `not_done` adds the field to `task.return` and `TaskSummary`, and `task.not_done.seen`. `strictness` adds `target` to the arguments of `task.create` and `task.update`, the step to `TaskSummary` and to the merge receipt's member, the event `strictness.updated` on the topic `tasks`, and the rest:
 
 | Operation | Args | Who |
 | --- | --- | --- |
-| `strictness.get` | `project_id`; gives all steps, with who chose each and when, the makers, and the conflicts | roles of the project, and outside |
-| `strictness.set` | `project_id`, one of `branch` and `task_id` or neither, `step` (null takes it away), `own?`, `why?` | the person; `pm` and `lead` ask |
-| `strictness.conflict` | `setting`, `source` | roles of the project |
 | `task.not_done.seen` | `task_id` | the person |
+| `strictness.get` | `project_id`; gives all steps, with who chose each and when, the makers, and the conflicts | roles of the project, and outside |
+| `strictness.set` | `project_id`, one of `branch` and `task_id` or neither, `step` (null takes it away), `own?`, `why?` | the person; `pm` asks, for a branch |
+| `strictness.conflict` | `setting`, `source` | roles of the project |
 
-`why` and the items of `not_done` are never written to a log.
+`why`, `words` and the items of `not_done` are never written to a log.
 
 ## 9. Order of building
 
-First the step of a project and of a branch, and "Not done": the store and the locks, a task's own target, the texts, the picker on the project's page and on the phone. After it: a task's own step with the proposals of a PM or lead, "Customize", two approvals for `several`, the conflict report, the default risk, and the present step after a compaction.
+Side by side: "Not done" with the lines for every step and the person's words in the brief; and the store of the steps with the locks, a task's own target and the PM's proposal for a branch. Then the texts of the steps, and the picker on the project's page and on the phone. Later: a task's own step, "Customize", two approvals for `several`, which open `maximum`, the conflict report, the default risk, and the present step after a compaction.
