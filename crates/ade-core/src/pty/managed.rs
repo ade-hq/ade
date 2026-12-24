@@ -77,6 +77,7 @@ pub(super) fn prepare_inherited(
 /// The same for a move that adehq makes by itself to an account of this client, before its locks
 /// and before it stops the agent. A package that is there is left alone: another start that looks
 /// at it would make this one fail.
+#[allow(dead_code)]
 pub(super) fn fetch_missing(
     service: &Service,
     store: &Mutex<Store>,

@@ -581,15 +581,8 @@ impl Manager {
             {
                 return Ok(false);
             }
-            // Without the package an agent that still runs stays where it is.
-            let client = pick.selected.tuple.client;
-            let tab = (terminal_id, generation);
-            if crate::pty::managed::fetch_missing(service, store, client, tab).is_err() {
-                excluded.insert(candidate.clone());
-                continue;
-            }
             let same = binding.resumable
-                && client == binding.client
+                && pick.selected.tuple.client == binding.client
                 && service
                     .admit_managed_move_target(&TargetRequest {
                         role_key: &role.id,
