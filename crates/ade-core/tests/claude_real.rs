@@ -655,3 +655,51 @@ fn a_version_shows_what_it_answers_and_keeps() {
         );
     }
 }
+
+/// The probe: what becomes of a sign-in that has run out at one reading of the core, by the age of
+/// the copy that the client keeps and by the time that the renewal takes.
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn a_reading_shows_what_becomes_of_the_sign_in() {
+    let service = stand_in();
+    let mut core = core();
+    for seconds in [4, 12] {
+        for (copy, minutes) in [
+            ("none", None),
+            ("now", Some(0)),
+            ("45min", Some(45)),
+            ("2h", Some(120)),
+        ] {
+            let word = format!("{copy}-{seconds}");
+            let (id, home) = account(&mut core, &word);
+            let text = fs::read_to_string(home.join(".claude.json")).unwrap();
+            let state: Value = serde_json::from_str(&text).unwrap();
+            let had = state[KEPT][GIVEN].as_i64();
+            change_kept(&home, |kept| match (minutes, had) {
+                (Some(minutes), Some(had)) => kept[GIVEN] = json!(had - minutes * 60_000),
+                _ => *kept = Value::Null,
+            });
+            runs_out(&home, &word);
+            service.treat(&word, renews_after(seconds));
+            let since = Instant::now();
+            let reading = limits(&mut core, &id);
+            let answered = since.elapsed();
+            let folder = format!("CLAUDE_CONFIG_DIR={}\0", home.display());
+            while !processes("claude", &folder).is_empty()
+                && since.elapsed() < Duration::from_secs(60)
+            {
+                thread::sleep(Duration::from_millis(100));
+            }
+            let gone = since.elapsed();
+            thread::sleep(Duration::from_secs(1));
+            println!(
+                "RESULT copy {copy} (had one: {}), renewal {seconds} s: the core has {} after \
+                 {answered:.1?}, no client after {gone:.1?}, renewed {}, the sign-in is {}",
+                had.is_some(),
+                reading["windows"][0]["used_percent"],
+                service.renewed(&word),
+                if holds(&home, &word) { "whole" } else { "LOST" },
+            );
+        }
+    }
+}
