@@ -237,7 +237,11 @@ export function AnswerForm(props: {
   const fieldId = createUniqueId();
   const sending = () => answers.sending(props.questionId);
   // Another field of the question shows the refusal too: only the one that sent it scrolls.
-  const answer = createAnswerView(() => answers.failure(props.questionId));
+  const answer = createAnswerView(
+    () => answers.failure(props.questionId),
+    sending,
+    { marked: true },
+  );
   let field: HTMLTextAreaElement | undefined;
   onSettled(() => {
     if (props.focus) field?.focus();

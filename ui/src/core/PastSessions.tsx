@@ -334,6 +334,7 @@ export function TerminalSessionDialog(props: {
   const answer = createAnswerView(
     () => refused() && props.controls.action.error(),
     () => props.controls.action.running(),
+    { error: () => props.controls.action.error() },
   );
   let dialog: HTMLDialogElement | undefined;
 

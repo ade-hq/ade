@@ -1095,8 +1095,10 @@ export function RoleTabHeader(props: {
     sessionReason() === undefined &&
     (agent().client === "claude_code" || agent().client === "codex") &&
     !agent().notes.includes("managed_dialogue");
-  const goOnAnswer = createAnswerView(() =>
-    props.controls.goOnRefusal(agent().role_id),
+  const goOnAnswer = createAnswerView(
+    () => props.controls.goOnRefusal(agent().role_id),
+    () => props.controls.action.running(),
+    { marked: true },
   );
   const packageAnswer = createAnswerView(
     () =>

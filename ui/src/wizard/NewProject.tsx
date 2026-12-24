@@ -145,7 +145,9 @@ export function NewProject(props: {
   const press = createPress();
   // The core's refusal stands over the button.
   const joinError = press.hold(join.error);
-  const answer = createAnswerView(joinError, join.running);
+  const answer = createAnswerView(joinError, join.running, {
+    error: join.error,
+  });
 
   const change = (patch: Partial<Draft>) => changeDraft(patch);
 

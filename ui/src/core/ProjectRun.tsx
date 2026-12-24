@@ -661,7 +661,11 @@ export function ProjectRunButton(props: {
 
 export function ProjectRunSettings(props: { run: Controller }) {
   // The run's own buttons share the action, so the form marks its presses.
-  const answer = createAnswerView(() => props.run.action.error());
+  const answer = createAnswerView(
+    () => props.run.action.error(),
+    () => props.run.action.running(),
+    { marked: true },
+  );
   const binding = () => props.run.state()?.binding;
   const [label, setLabel] = createSignal("");
   const [command, setCommand] = createSignal("");

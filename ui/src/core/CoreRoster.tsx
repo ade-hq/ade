@@ -684,6 +684,7 @@ export function CoreRoster(props: {
                 const answer = createAnswerView(
                   () => refusal() ?? removal(),
                   () => !props.adding && controls.action.running(),
+                  { error: () => controls.action.error() },
                 );
                 return (
                   <li class="roster-item">

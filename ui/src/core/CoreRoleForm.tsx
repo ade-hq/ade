@@ -316,7 +316,11 @@ export function CoreRoleForm(props: {
   onSettled(() => heading?.focus());
   // The project's other operations run on the same action, so only this form's
   // own press counts.
-  const answer = createAnswerView(() => props.controls.action.error());
+  const answer = createAnswerView(
+    () => props.controls.action.error(),
+    () => props.controls.action.running(),
+    { marked: true },
+  );
 
   return (
     <div class="core-role-form" onPointerDown={press.begin}>

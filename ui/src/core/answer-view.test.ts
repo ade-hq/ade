@@ -23,14 +23,14 @@ afterEach(() => {
 });
 
 /** A form whose answer has a place, and how often the page went to it. */
-function form() {
+function form(options?: Parameters<typeof createAnswerView>[2]) {
   const scrollIntoView = vi.fn();
   const made = createRoot((dispose) => {
     const [error, setError] = createSignal<string>();
     const [busy, setBusy] = createSignal(false);
-    const view = createAnswerView(error, busy);
+    const view = createAnswerView(error, busy, options);
     view.place({ scrollIntoView } as unknown as HTMLElement);
-    return { dispose, setError, setBusy, scrollIntoView };
+    return { dispose, setError, setBusy, scrollIntoView, view };
   });
   flush();
   return made;
@@ -75,5 +75,25 @@ test("a person who moved on since the press is not held at the answer", () => {
   // Brought there once: no frame asks again.
   expect(scrollIntoView).toHaveBeenCalledTimes(1);
   expect(requestAnimationFrame).not.toHaveBeenCalled();
+  dispose();
+});
+
+test("a press whose run ended well does not take a later refusal", () => {
+  const { dispose, setError, setBusy, scrollIntoView, view } = form({
+    marked: true,
+  });
+  view.pressed("save");
+  setBusy(true);
+  flush();
+  setBusy(false);
+  flush();
+  // Another control runs the same action and is refused.
+  setBusy(true);
+  flush();
+  setError("Refused");
+  setBusy(false);
+  flush();
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  expect(view.at("save")).toBe(false);
   dispose();
 });

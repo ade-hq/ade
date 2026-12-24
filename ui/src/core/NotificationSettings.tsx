@@ -27,7 +27,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
   const [status, setStatus] = createSignal<Status>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown }>();
-  const answer = createAnswerView(error);
+  const answer = createAnswerView(error, busy, { marked: true });
   const waiting = () => {
     const pairing = status()?.pairing;
     return pairing?.state === "waiting" ? pairing : undefined;

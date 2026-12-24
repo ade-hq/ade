@@ -372,6 +372,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   const answer = createAnswerView(
     actionError,
     () => action.running() && base() !== undefined,
+    { error: action.error },
   );
   const working = hold(action.running);
   const [advanced, setAdvanced] = createSignal(false);
@@ -1024,6 +1025,7 @@ function HoldsEditor(props: { core: CoreActions; press: Press }) {
   const answer = createAnswerView(
     actionError,
     () => action.running() && holds() !== undefined,
+    { error: action.error },
   );
   const working = held(action.running);
   const [projects, setProjects] = createSignal<{ id: string; name: string }[]>(

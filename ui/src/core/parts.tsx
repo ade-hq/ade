@@ -6,6 +6,7 @@ import {
   createEffect,
   createSignal,
   onCleanup,
+  untrack,
   useContext,
   type Accessor,
 } from "solid-js";
@@ -243,13 +244,20 @@ function keepInView(element: HTMLElement) {
  * here moves nothing, nor does one that already stood on the page. A person who has moved on
  * since the press is brought to the answer once and is not held there.
  *
- * `running` is for a place that answers every run of an action: each run then counts as a press.
+ * Each run of the action counts as a press. Where controls elsewhere run it as well, the view is
+ * `marked`: only `pressed` counts. A run that ends well ends its press, so that a later refusal is
+ * not taken for its answer. `error` says how the run ended where the answer is drawn later than
+ * that: a form holds what it shows while a finger is down.
  * The answer stands right under what was pressed. Where several controls share one, `pressed`
  * takes the name of the control, and the place that draws the answer asks `at` for it.
  */
 export function createAnswerView(
   answer: () => unknown,
-  running: () => boolean = () => false,
+  running: () => boolean,
+  {
+    marked = false,
+    error = answer,
+  }: { marked?: boolean; error?: () => unknown } = {},
 ) {
   /** The press that has no answer yet. */
   let press: { moved: boolean } | undefined;
@@ -266,10 +274,21 @@ export function createAnswerView(
   };
   onCleanup(() => forget());
   createEffect(running, (now) => {
-    if (now) listen();
+    if (now) {
+      if (!marked) listen();
+    } else if (press && !untrack(error)) {
+      press = undefined;
+      forget();
+      setControl(undefined);
+    }
   });
   createEffect(answer, (shown) => {
-    if (!shown || !press) return;
+    if (!shown) return;
+    if (!press) {
+      // Nobody pressed for this one, so it is not the last control's.
+      setControl(undefined);
+      return;
+    }
     const { moved } = press;
     press = undefined;
     forget();

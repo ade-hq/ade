@@ -404,7 +404,7 @@ export function LocalModelsPage(props: { title: string }) {
     /** What was pressed; none for the page's own reading. */
     control: string | undefined;
   }>();
-  const answer = createAnswerView(actionFailure);
+  const answer = createAnswerView(actionFailure, pending, { marked: true });
   const [pollFailure, setPollFailure] = createSignal<{ cause: unknown }>();
   const [store, setStore] = createSignal("");
   const [selected, select] = createSignal<string>();
