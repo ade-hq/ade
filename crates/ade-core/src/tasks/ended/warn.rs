@@ -73,11 +73,15 @@ pub(super) fn observe(
     } else {
         look.silent_since(store, at).map_err(|_| internal())?
     };
+    let over = look.adapter.turn.end.is_some();
+    let settled = warnings.turn(tab, &assignment.id, over);
     let changed = match silent {
         Some(since) => {
             let case = Case::Silent(since);
             let Some(hidden) = warnings.stands_again(tab, &assignment.id, &case) else {
-                let command = look.adapter.turn.command_since();
+                let left = look.adapter.turn.command_since();
+                let running = warnings.command_since(tab);
+                let command = left.into_iter().chain(running).min();
                 let warning = record(Kind::Silent, since, at, None, command);
                 let what = match command {
                     Some(since) => What::LongCommand { since },
@@ -90,18 +94,23 @@ pub(super) fn observe(
         }
         None => warnings.heard(tab, &assignment.id),
     };
-    if changed {
+    if changed || settled {
         show(service, store, &task.summary.id);
     }
-    let Some(refused) = warnings.refusals(tab, &assignment.id, look.started) else {
-        return Ok(false);
-    };
-    if look.held(store).map_err(|_| internal())? {
+    let repeats = warnings.repeats(tab, &assignment.id, look.started);
+    let refused = warnings.refusals(tab, &assignment.id, look.started);
+    if repeats.is_none() && refused.is_none() || look.held(store).map_err(|_| internal())? {
         return Ok(false);
     }
-    let warning = record(Kind::Refusals, refused.since, at, Some(refused.count), None);
-    let case = (refused.case(), warning, What::Refusals(&refused));
-    tell(service, store, of, tab, case, at)?;
+    if let Some(case) = repeats {
+        let warning = record(Kind::Repeating, case.since, at, Some(case.count), None);
+        let case = (case.case(), warning, What::Repeating(&case));
+        tell(service, store, of, tab, case, at)?;
+    } else if let Some(case) = refused {
+        let warning = record(Kind::Refusals, case.since, at, Some(case.count), None);
+        let case = (case.case(), warning, What::Refusals(&case));
+        tell(service, store, of, tab, case, at)?;
+    }
     Ok(true)
 }
 

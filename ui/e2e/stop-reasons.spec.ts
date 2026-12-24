@@ -983,8 +983,8 @@ for (const [language, width] of [
   test(`an agent that runs but looks wrong is named in amber, ${at}`, async ({
     page,
   }, info) => {
-    const height = width === 390 ? 1500 : 1000;
-    await open(page, language, width, height, "agents", warnings);
+    // Tall enough for the four lines in one frame.
+    await open(page, language, width, 1500, "agents", warnings);
     for (const [n, stop] of warnings.entries()) {
       const line = rosterLine(page, n);
       await expect(line).toHaveText(pattern(stop.words[language]));

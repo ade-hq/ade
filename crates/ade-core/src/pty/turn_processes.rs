@@ -140,7 +140,7 @@ impl Running {
         }
         let left = self.left_by_turns(&[]);
         // Nothing tells when a turn of OpenCode begins, so its end stands by itself (tasks.md 2.4).
-        note(Some(left).filter(|_| adapter.binding.client != AccountClient::OpenCode2));
+        note((adapter.binding.client != AccountClient::OpenCode2).then_some(left));
         let left = left.own_work();
         let mut store = store.lock().expect("store poisoned");
         if let Some(mut adapter) = read(&store)?

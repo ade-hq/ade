@@ -144,6 +144,34 @@ pub(super) fn any(
     }
 }
 
+/// Hands on every whole line from `from`, until `bytes` were read. Where the next line begins, and
+/// whether it may be there already. A file that is shorter now is being written anew, and what was
+/// read of it is not read again.
+pub(super) fn lines(
+    path: &Path,
+    from: u64,
+    bytes: u64,
+    mut each: impl FnMut(&[u8]),
+) -> io::Result<(u64, bool)> {
+    let options = ReadOptions::default();
+    let mut file = open(path, options)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut reader = BufReader::with_capacity(CHUNK as usize, file);
+    let mut line = Vec::new();
+    let mut position = from;
+    while position - from < bytes {
+        let (consumed, kept) = read_line(&mut reader, &mut line, options)?;
+        if consumed == 0 || kept && line.last() != Some(&b'\n') {
+            return Ok((position, false));
+        }
+        if kept {
+            each(&line);
+        }
+        position += consumed;
+    }
+    Ok((position, true))
+}
+
 /// Lines from `from` on, oldest first: the follow direction.
 #[cfg(test)]
 pub(super) fn after(

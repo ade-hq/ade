@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::{
     agents::turn_end::Left,
+    dialogue::calls::{self, Call, Digest, Step},
     store::Millis,
     wire::{
         agents::{AdapterReportSource, ReportArgs},
@@ -19,6 +20,8 @@ use crate::{
 
 /// `silent`: so long without a sign of life.
 pub(crate) const SILENT: Millis = 30 * 60_000;
+/// `repeating`: one call of a tool with the same input so often in one turn.
+pub(crate) const REPEATED: u64 = 20;
 /// `refusals`: the same request refused so often, with none accepted between.
 pub(crate) const REFUSED_IN_A_ROW: u64 = 3;
 /// `refusals`: and so often in the whole generation.
@@ -35,6 +38,7 @@ struct Tab {
     life: Option<Millis>,
     status: Option<Status>,
     left: Option<Left>,
+    calls: Calls,
     refused: Vec<Refused>,
     told: Vec<Told>,
 }
@@ -70,6 +74,75 @@ impl Status {
     }
 }
 
+/// The calls of the turn that runs.
+#[derive(Default)]
+struct Calls {
+    /// Which turn of the generation it is.
+    turn: u64,
+    /// How often each call was made, and first when.
+    made: HashMap<Digest, (u64, Millis)>,
+    /// The commands without a result, by the ids of their calls.
+    running: HashMap<String, Millis>,
+    reached: Option<Repeats>,
+}
+
+/// One case of `repeating`, as it was when it reached its bound. A turn has one at most, whatever
+/// else it repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Repeats {
+    turn: u64,
+    pub(crate) count: u64,
+    pub(crate) since: Millis,
+    at: Millis,
+}
+
+impl Repeats {
+    pub(crate) fn case(&self) -> Case {
+        Case::Repeating(self.turn)
+    }
+}
+
+impl Calls {
+    /// The next turn begins with nothing.
+    fn turn_over(&mut self) {
+        if !self.made.is_empty() || !self.running.is_empty() {
+            *self = Self {
+                turn: self.turn + 1,
+                ..Self::default()
+            };
+        }
+    }
+
+    fn step(&mut self, step: Step) {
+        match step {
+            Step::Turn => self.turn_over(),
+            Step::Result(id) => {
+                self.running.remove(&id);
+            }
+            Step::Call(call) => self.made(call),
+        }
+    }
+
+    fn made(&mut self, call: Call) {
+        if let Some(id) = call.id.filter(|_| call.command) {
+            self.running.insert(id, call.at);
+        }
+        let Some(digest) = call.digest else {
+            return;
+        };
+        let (count, since) = self.made.entry(digest).or_insert((0, call.at));
+        *count += 1;
+        if *count >= REPEATED && self.reached.is_none() {
+            self.reached = Some(Repeats {
+                turn: self.turn,
+                count: *count,
+                since: *since,
+                at: call.at,
+            });
+        }
+    }
+}
+
 /// The refusals of one operation with one reason in this generation.
 struct Refused {
     op: String,
@@ -98,6 +171,8 @@ pub(crate) struct Refusals {
 pub(crate) enum Case {
     /// By the last sign of life.
     Silent(Millis),
+    /// By the turn.
+    Repeating(u64),
     /// By operation and reason.
     Refusals(String, String),
 }
@@ -151,7 +226,55 @@ impl Registry {
                 tab.status = Some(status);
             }
             tab.life = tab.life.max(Some(at));
+            if let Some(step) = calls::reported(report, at) {
+                tab.calls.step(step);
+            }
         });
+    }
+
+    /// What the record of the tab's session has got.
+    pub(crate) fn recorded(&self, (terminal, generation): (&str, u64), steps: Vec<Step>) {
+        self.tab(terminal, generation, |tab| {
+            for step in steps {
+                tab.calls.step(step);
+            }
+        });
+    }
+
+    /// The client reported the end of its turn. Whether a warning about one that is over stood.
+    pub(crate) fn turn(&self, tab: (&str, u64), assignment: &str, over: bool) -> bool {
+        self.tab(tab.0, tab.1, |tab| {
+            if over {
+                tab.calls.turn_over();
+            }
+            let now = Case::Repeating(tab.calls.turn);
+            tab.hide(assignment, |case| {
+                matches!(case, Case::Repeating(_)) && *case != now
+            })
+        })
+        .unwrap_or_default()
+    }
+
+    /// Since when a command of the running turn has no result, the oldest of several.
+    pub(crate) fn command_since(&self, tab: (&str, u64)) -> Option<Millis> {
+        self.tab(tab.0, tab.1, |tab| {
+            tab.calls.running.values().min().copied()
+        })?
+    }
+
+    /// The call that the running turn repeats, when nobody was told under this assignment.
+    pub(crate) fn repeats(
+        &self,
+        tab: (&str, u64),
+        assignment: &str,
+        started: Millis,
+    ) -> Option<Repeats> {
+        self.tab(tab.0, tab.1, |tab| {
+            tab.calls
+                .reached
+                .filter(|case| case.at >= started)
+                .filter(|case| tab.said(assignment, &case.case()).is_none())
+        })?
     }
 
     /// What the last look at the tab's processes found. `None`: nobody has to ask them now.
@@ -249,13 +372,7 @@ impl Registry {
     /// The silence is over, or something else explains it. Whether one stood.
     pub(crate) fn heard(&self, tab: (&str, u64), assignment: &str) -> bool {
         self.tab(tab.0, tab.1, |tab| {
-            let mut stood = false;
-            for told in &mut tab.told {
-                if told.assignment == assignment && matches!(told.case, Case::Silent(_)) {
-                    stood |= std::mem::take(&mut told.stands);
-                }
-            }
-            stood
+            tab.hide(assignment, |case| matches!(case, Case::Silent(_)))
         })
         .unwrap_or_default()
     }
@@ -298,6 +415,17 @@ impl Tab {
         self.told
             .iter()
             .position(|told| told.assignment == assignment && told.case == *case)
+    }
+
+    /// The cases that `over` names do not stand any more. Whether one did.
+    fn hide(&mut self, assignment: &str, over: impl Fn(&Case) -> bool) -> bool {
+        let mut stood = false;
+        for told in &mut self.told {
+            if told.assignment == assignment && over(&told.case) {
+                stood |= std::mem::take(&mut told.stands);
+            }
+        }
+        stood
     }
 
     fn refuse(&mut self, op: &str, reason: &str, at: Millis) {

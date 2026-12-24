@@ -308,7 +308,7 @@ ADE does nothing about it by itself. Claude Code repeats a refused request once 
 | `worker_warning` | The case | Its bound | It ends with |
 | --- | --- | --- | --- |
 | `silent` | A turn runs, or one of points 1 to 3 above cannot be shown, and the client gave no sign of life: no report, no record in its session file, no part of an answer, no request to ADE, no input. What the terminal draws does not count where the client gives such signs, because a waiting screen redraws itself while the command behind it hangs. Not while the tab waits, stands at a limit or has an `event.wait` or a question open, and not before a wake-up that the client named | 30 minutes | the next sign of life |
-| `repeating` | The same tool was called with the same input again and again in one turn, also with other calls between. ADE's own wait does not count | 20 times | the end of the turn |
+| `repeating` | The same tool was called with the same input again and again in one turn, also with other calls between. A call that only waits, as ADE's own wait does, does not count | 20 times | the end of the turn |
 | `refusals` | The same request was refused again and again: by ADE with one reason for one operation (control 6.3), or by the client's own rule where it reports that | three in a row, or 20 in the generation | the generation; the same refusal is not told twice in it |
 
 Claude Code ends a command in front after ten minutes at most by default ([tools reference](https://code.claude.com/docs/en/tools-reference#timeout-and-output-limits)), so half an hour without any sign is no ordinary command there. The bound is an estimate; a command that really takes longer costs the lead one look.
@@ -327,9 +327,13 @@ A sign of life is what the client itself gives, noted as it comes:
 
 The output of the terminal counts only in a tab whose session is not verified.
 
-For `refusals` ADE counts its own refusals (control 6.3) by operation and reason. A request that changes something and that ADE accepts ends the row, whatever it asked for. An accepted look-up ends only the row of the same operation, because the `ade` command looks up a name before each order. Which refusals of its own a client reports is said below; none of them counts yet.
+For `refusals` ADE counts its own refusals (control 6.3) by operation and reason. A request that changes something and that ADE accepts ends the row, whatever it asked for. An accepted look-up ends only the row of the same operation, because the `ade` command looks up a name before each order. Which refusals of its own a client reports is said below.
 
-For `repeating` ADE counts the calls of the turn by a digest of tool and input, in memory only, and never keeps the input. Event: an agent looks for the same file and asks for the same status in turn, twenty times each. A client whose calls ADE cannot read gives no `repeating`: Claude Code, Qwen Code and Antigravity CLI report the tool after its use, Codex writes it into its record, and no recording shows a loop. Claude Code reports denials of its automatic mode only ([PermissionDenied](https://code.claude.com/docs/en/hooks#permissiondenied)), and ADE does not listen to that yet.
+For `repeating` ADE counts the calls of the turn by a digest of tool and input, in memory only, and never keeps the input. Event: an agent looks for the same file and asks for the same status in turn, twenty times each. That is one case: a turn gives one notice, whatever else it repeats. The digest leaves out the caption that the model words anew for each call: `description` of a shell command, Codex's `justification`, Antigravity's `toolSummary`. The calls that only wait are `ade event wait` and Codex's `wait`, `wait_agent`, `sleep` and `write_stdin` without `chars`, which is how it waits for a command that runs ([source](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs)).
+
+ADE takes the calls from where each of them stands, a failed one too: for Claude Code, Codex and Qwen Code from the verified session's record, for Antigravity CLI from its `PreToolUse`. Claude Code's `PostToolUse` could miss the missing file, since it comes [after a successful call and only some failed ones](https://code.claude.com/docs/en/hooks#posttooluse). A helper's own calls are not counted, and in a resumed session the count begins with what the record gets after the start. OpenCode gives no `repeating`: ADE cannot read its calls. No recording shows a real loop.
+
+No client's own refusals count for `refusals` yet. Claude Code reports denials of its automatic mode only ([PermissionDenied](https://code.claude.com/docs/en/hooks#permissiondenied)), and ADE does not listen to that yet.
 
 Events: a test hangs on a lock, and the screen shows a running clock until the morning. An agent asks for the same missing file for an hour. A worker tries to start helpers, which its set does not allow, and rewords the command each time.
 

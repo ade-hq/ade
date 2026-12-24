@@ -143,6 +143,103 @@ fn a_refusal_is_told_once_and_not_to_a_later_assignment() {
     assert_eq!(registry.standing("work"), Some(warning(kind)));
 }
 
+/// The same call `times`, one in each millisecond from `from`.
+fn call(registry: &Registry, input: u8, times: u64, from: Millis) {
+    let calls = (from..).take(times as usize).map(|at| {
+        Step::Call(Call {
+            id: None,
+            digest: Some([input; 32]),
+            command: false,
+            at,
+        })
+    });
+    registry.recorded(TAB, calls.collect());
+}
+
+/// The count and the beginning of the case that would be told now.
+fn repeated(registry: &Registry) -> Option<(u64, Millis)> {
+    let case = registry.repeats(TAB, "work", 0)?;
+    Some((case.count, case.since))
+}
+
+/// An agent looks for the same file and asks for the same status in turn.
+#[test]
+fn twenty_equal_calls_in_one_turn_are_a_case_also_with_others_between() {
+    let registry = Registry::default();
+    for at in 1..REPEATED as Millis {
+        call(&registry, 1, 1, at);
+        call(&registry, 2, 1, at);
+        call(&registry, 100 + at as u8, 1, at);
+    }
+    assert_eq!(repeated(&registry), None);
+    call(&registry, 1, 1, 50);
+    assert_eq!(repeated(&registry), Some((20, 1)));
+    // One notice for the turn: the other call belongs to the same loop.
+    call(&registry, 2, 5, 60);
+    assert_eq!(repeated(&registry), Some((20, 1)));
+}
+
+#[test]
+fn a_new_turn_counts_from_nothing_and_a_call_that_waits_is_not_counted() {
+    let registry = Registry::default();
+    call(&registry, 1, REPEATED - 1, 1);
+    registry.recorded(TAB, vec![Step::Turn]);
+    call(&registry, 1, REPEATED - 1, 30);
+    // The client reports the end of the turn, whatever its record says.
+    assert!(!registry.turn(TAB, "work", true));
+    call(&registry, 1, REPEATED - 1, 60);
+    let wait = Step::Call(Call {
+        id: Some("wait".into()),
+        digest: None,
+        command: false,
+        at: 90,
+    });
+    registry.recorded(TAB, vec![wait; 2 * REPEATED as usize]);
+    assert_eq!(repeated(&registry), None);
+}
+
+#[test]
+fn a_loop_is_told_once_in_its_turn_and_stands_until_the_turn_ends() {
+    let registry = Registry::default();
+    let kind = TaskWorkerWarningKind::Repeating;
+    call(&registry, 1, REPEATED, 10);
+    assert_eq!(registry.repeats(TAB, "later", 40), None);
+    let case = registry.repeats(TAB, "work", 10).unwrap();
+    registry.told(TAB, ("task", "work"), case.case(), warning(kind));
+    call(&registry, 1, REPEATED, 40);
+    call(&registry, 2, REPEATED, 40);
+    assert_eq!(registry.repeats(TAB, "work", 10), None);
+    assert!(!registry.turn(TAB, "work", false));
+    assert_eq!(registry.standing("work"), Some(warning(kind)));
+
+    assert!(registry.turn(TAB, "work", true));
+    assert!(!registry.turn(TAB, "work", true), "it was hidden before");
+    assert_eq!(registry.standing("work"), None);
+    // The next turn is a case of its own.
+    call(&registry, 1, REPEATED, 80);
+    assert!(registry.repeats(TAB, "work", 10).is_some());
+}
+
+#[test]
+fn the_oldest_command_without_a_result_is_the_one_that_runs() {
+    let registry = Registry::default();
+    let command = |id: &str, at| {
+        Step::Call(Call {
+            id: Some(id.into()),
+            digest: Some([1; 32]),
+            command: true,
+            at,
+        })
+    };
+    let result = |id: &str| Step::Result(id.into());
+    registry.recorded(TAB, vec![command("a", 1), command("b", 2), command("c", 3)]);
+    assert_eq!(registry.command_since(TAB), Some(1));
+    registry.recorded(TAB, vec![result("a"), result("unknown")]);
+    assert_eq!(registry.command_since(TAB), Some(2));
+    registry.recorded(TAB, vec![Step::Turn]);
+    assert_eq!(registry.command_since(TAB), None);
+}
+
 #[test]
 fn the_first_kind_of_the_table_is_shown_and_a_silence_ends() {
     let registry = Registry::default();
@@ -188,6 +285,8 @@ fn everything_ends_with_its_generation() {
     // The next one starts from nothing, and a late word of the last one is not taken for its own.
     registry.alive("tab", 2, 10);
     registry.looked("tab", 2, Some(Left::Nothing));
+    call(&registry, 1, REPEATED, 1);
+    assert!(registry.repeats(("tab", 2), "work", 0).is_none());
     registry.alive("tab", 1, 20);
     assert_eq!(registry.seen(("tab", 2)), (Some(10), Some(Left::Nothing)));
     assert_eq!(registry.seen(TAB), (None, None));

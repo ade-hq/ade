@@ -3,7 +3,7 @@
 
 use super::{
     stop_text::clock,
-    warnings::{Refusals, SILENT},
+    warnings::{Refusals, Repeats, SILENT},
 };
 use crate::store::Millis;
 
@@ -15,6 +15,7 @@ pub(super) enum What<'a> {
     LongCommand {
         since: Millis,
     },
+    Repeating(&'a Repeats),
     Refusals(&'a Refusals),
 }
 
@@ -33,6 +34,14 @@ pub(super) fn text(key: &str, role: &str, what: &What, at: Millis) -> String {
                 minutes(at.saturating_sub(*since))
             ),
             *since,
+        ),
+        What::Repeating(case) => (
+            format!(
+                "{role} keeps repeating the same action: {} calls of one tool with the same input \
+                 in this turn.",
+                case.count
+            ),
+            case.since,
         ),
         What::Refusals(case) => {
             let often = if case.in_a_row {

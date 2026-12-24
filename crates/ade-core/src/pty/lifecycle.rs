@@ -2160,6 +2160,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     {
                         service.trace("adapter.update_failed");
                     }
+                    read_calls(&service, &session.id, &process);
                     next_adapter = time + Duration::from_millis(250);
                 }
                 let poll_exit = true;
@@ -2375,6 +2376,25 @@ fn update_adapter(
         .claude_account(&session.id, process.generation)
         .map_err(store_failure)?
         .map(|binding| binding.account_id))
+}
+
+/// Counts the calls that the session's own record has got (tasks.md 2.4). Only this tick reads
+/// them, and without the store.
+fn read_calls(service: &Service, terminal: &str, process: &Running) {
+    let watch = || process.dialogue.lock().expect("PTY dialogue poisoned");
+    let Some(place) = watch().unread() else {
+        return;
+    };
+    match crate::dialogue::calls::read(&place) {
+        Ok((steps, next, more)) => {
+            service
+                .warnings
+                .recorded((terminal, process.generation), steps);
+            watch().read(&place, next, more);
+        }
+        // The next record brings another try.
+        Err(_) => watch().read(&place, place.from, false),
+    }
 }
 
 /// The agent has read what an idle wait brought it, once a later turn has ended by itself.
