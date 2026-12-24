@@ -1333,7 +1333,7 @@ impl Manager {
                 role.session.is_none(),
                 super::managed_plan::Asks {
                     client,
-                    client_chosen: args.client_chosen,
+                    client_chosen: args.client_chosen && args.expect_account_id.is_none(),
                     model,
                     effort,
                 },
@@ -1530,7 +1530,11 @@ impl Manager {
         launch.choice = choice;
         if past.is_none() && !resumes_plain {
             let principal = &receipt.request.principal;
-            launch.client_choice = Choice::of(principal, args.client_chosen, !args.client_chosen);
+            launch.client_choice = if args.client_chosen {
+                Choice::Person
+            } else {
+                Choice::of(principal, false, true)
+            };
         }
         launch.saves_account = chosen.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);

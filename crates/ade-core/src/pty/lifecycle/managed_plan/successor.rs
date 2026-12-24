@@ -128,7 +128,9 @@ pub(in crate::pty::lifecycle) fn chosen_client(
     role: &AdapterRole,
 ) -> Result<Option<AccountClient>> {
     match &role.terminal_id {
-        Some(terminal) => store.chosen_client(terminal).map_err(store_failure),
+        Some(terminal) => (store.chosen_client(terminal))
+            .map(|_| None)
+            .map_err(store_failure),
         None => Ok(None),
     }
 }
