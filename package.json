@@ -24,6 +24,7 @@
     "test:ui": "vitest run --config ui/vite.config.ts",
     "test:rust": "cargo test --locked --workspace --features ade-core/sandbox",
     "test:rust:library": "node scripts/ci/rust-tests.mjs library",
+    "test:rust:library:control": "node scripts/ci/rust-tests.mjs library-control",
     "test:rust:rest": "node scripts/ci/rust-tests.mjs rest",
     "test:rust:loopback": "cargo test --locked -p ade-core --features test-loopback,sandbox",
     "test:rust:loopback:library": "node scripts/ci/rust-tests.mjs loopback-library",

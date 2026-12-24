@@ -1,5 +1,8 @@
 //! The stored introduction of a project's one agent, through real launches (adapters.md 4.6).
-use super::*;
+use super::{
+    unknown_cost::{MODEL, fake_opencode},
+    *,
+};
 use crate::wire::agents::AdapterRole;
 
 const TEXT: &str = "Ты единственный агент \"проекта\".\nВторая строка";
@@ -16,10 +19,14 @@ fn mode(core: &Core, project: &str, mode: AdapterAgentMode) {
 
 /// The one agent as a creation leaves it: written with its introduction and not started.
 fn waiting_agent(core: &Core, project: &str) {
+    waiting_agent_on(core, project, AccountClient::ClaudeCode);
+}
+
+fn waiting_agent_on(core: &Core, project: &str, client: AccountClient) {
     mode(core, project, AdapterAgentMode::Single);
     let role: AdapterRole = serde_json::from_value(json!({
         "id": Uuid::now_v7(), "project_id": project, "key": "agent", "title": "Agent",
-        "client": "claude_code", "model": null, "effort": null, "worktree_id": null,
+        "client": client, "model": null, "effort": null, "worktree_id": null,
         "terminal_id": null, "session": null, "history": [], "state": "never_started",
         "created_at": timestamp(now()), "updated_at": timestamp(now()), "removed_at": null,
     }))
@@ -113,6 +120,47 @@ async fn every_launch_of_the_one_agent_has_the_introduction_once() {
     relaunch(&mut owner, &in_team, "new").await;
     assert_introduced(&last_launch(&core), 1);
     assert_no_launch(&core);
+}
+
+/// OpenCode reads it from a file that ADE's settings name, so neither the client's arguments nor
+/// the launch record has the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_finds_the_introduction_beside_the_folders_of_its_launches() {
+    let client = AccountClient::OpenCode2;
+    if !client.definition().launch_available {
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let (_, launches) = fake_opencode(&core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let account = Account::register(&core, &mut owner, "opencode", client, true).await;
+    waiting_agent_on(&core, &pair.project, client);
+    let args = json!({"project_id":pair.project, "role":{"key":"agent","title":"Agent"},
+        "client":client, "account_id":account.id, "model":MODEL, "cwd":{"kind":"project"}});
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let terminal = ok(&started)["terminal"]["id"].as_str().unwrap().to_owned();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+
+    let service = core.service();
+    let tab = service
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("agents")
+        .join(terminal);
+    let rule = tab.join("opencode-introduction.md");
+    assert_eq!(fs::read_to_string(&rule).unwrap(), format!("{TEXT}\n"));
+    let settings = fs::read(tab.join("1/opencode-settings.json")).unwrap();
+    let settings: Value = serde_json::from_slice(&settings).unwrap();
+    assert_eq!(settings["instructions"], json!([rule]));
+    assert!(!launch.args.iter().any(|arg| arg.contains("единственный")));
+    let recorded: String = core
+        .db()
+        .query_row("SELECT launch FROM generations", [], |row| row.get(0))
+        .unwrap();
+    assert!(!recorded.contains("единственный"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

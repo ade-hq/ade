@@ -17,7 +17,7 @@ const workflow = ".github/workflows/gate.yml";
 const acquisitionFailure =
   "The job was not acquired by Runner of type hosted even after multiple attempts";
 const jobsThePlanMaySkip =
-  /^(?:Check Windows and macOS targets|Build phone wasm and run phone e2e|Desktop smoke|Packaged macOS app|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \((?:core library(?:(?: tasks)?, loopback)?|loopback and desktop)\))?)$/;
+  /^(?:Check Windows and macOS targets|Build phone wasm and run phone e2e|Desktop smoke|Packaged macOS app|Desktop real-core e2e \((?:scenarios|display)\)|Unit tests(?: \((?:core library(?: control|(?: tasks)?, loopback)?|loopback and desktop)\))?)$/;
 const browserEngines = Object.keys(browserShards);
 const browserShardNames = new Set(browserEngines.flatMap(browserJobNames));
 // GitHub uses the unexpanded job names when the job's if skips its matrix.

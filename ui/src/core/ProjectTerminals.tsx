@@ -975,6 +975,7 @@ export function ProjectTerminals(props: {
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
     terminal: () => (props.open && !props.sandbox ? terminal() : undefined),
+    refusal: () => props.controls.operationError(),
   });
   // What a new tab gets per client; a client whose program is missing cannot
   // be started by its button (accounts.md 3.3).
@@ -1891,7 +1892,6 @@ export function ProjectTerminals(props: {
                   reread={props.controls.dialogueSnapshots}
                   managed={managed()}
                   ended={endedUnreported(current().agent)}
-                  outcome={accountPlan.outcome()}
                   nudge={() => {
                     const agent = current().agent;
                     return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${agent?.notes.includes("launch_shape")}:${props.controls.dialogueResync()}`;

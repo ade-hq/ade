@@ -17,9 +17,10 @@ use subtle::ConstantTimeEq;
 use crate::{
     events::ConnectionId,
     ipc::{Caller, Fault},
+    store::Store,
     supervisor::{Service, now},
     wire::{
-        common::{AuthScheme, Error, ErrorCode, Principal, PrincipalKind},
+        common::{AuthScheme, CoreState, Error, ErrorCode, Principal, PrincipalKind},
         control::{
             ControlAuthenticationReason as Reason, ControlAvailability,
             ControlUnavailableCause as Cause,
@@ -414,7 +415,7 @@ pub(in crate::ipc) fn local(
     // degraded core can still get there: it opens a held store once it is free (core-ipc 6.2).
     // The state is read before the check. Read after it, it could already be `ready` although the
     // check came too early to find the role, and the peer would keep the owner's rights.
-    if service.status_data().core.state != crate::wire::common::CoreState::Ready {
+    if service.status_data().core.state != CoreState::Ready {
         binding.starting_peer = Some(pid);
     }
     service
@@ -460,10 +461,8 @@ pub(in crate::ipc) fn local(
     } else if scheme == AuthScheme::CliApproval {
         principal.kind = PrincipalKind::Cli;
         if let Some(proof) = proof {
+            let store = session_store(service)?;
             let digest = hash(proof);
-            let store = service
-                .store_handle()
-                .ok_or_else(|| unauthenticated(Reason::SessionUnknown))?;
             let store = store.lock().expect("store poisoned");
             let session = store
                 .control_session_by_proof(&digest)
@@ -480,6 +479,19 @@ pub(in crate::ipc) fn local(
         }
     }
     Ok((principal, binding))
+}
+
+/// The store that knows the sessions. Until the core is ready the caller hears what any request
+/// would (core-ipc 1.3), and hears it before its proof is looked at, so the answer says nothing
+/// about the session.
+fn session_store(service: &Service) -> Result<Arc<Mutex<Store>>, Fault> {
+    let status = service.status_data();
+    match status.core.state {
+        CoreState::Starting => Err(Fault::NotReady),
+        CoreState::Degraded => Err(Fault::StoreUnavailable(status.store.state)),
+        // A stopping core keeps its store until its connections have ended.
+        CoreState::Ready | CoreState::Stopping => service.store_handle().ok_or(Fault::ShuttingDown),
+    }
 }
 
 impl Binding {

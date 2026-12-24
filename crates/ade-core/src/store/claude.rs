@@ -1089,6 +1089,15 @@ impl Store {
             let _ = std::fs::remove_dir(dir.join(folder));
         }
         let _ = std::fs::remove_dir(dir);
+        // A newer launch of the tab can read what they share, so that goes with the last folder.
+        let used = std::fs::read_dir(&parent).is_ok_and(|mut entries| {
+            entries.any(|entry| entry.is_ok_and(|entry| entry.path().is_dir()))
+        });
+        if !used {
+            for file in crate::agents::opencode::SHARED_FILES {
+                let _ = std::fs::remove_file(parent.join(file));
+            }
+        }
         let _ = std::fs::remove_dir(parent);
     }
 }
@@ -1602,6 +1611,32 @@ mod tests {
             let usage = store.generation_usage(TERMINAL, Some(generation)).unwrap();
             assert_eq!(usage, Some(answer("").tokens), "generation {generation}");
         }
+    }
+
+    /// Event: the end of a launch of OpenCode is proved only when the tab's next one runs, which
+    /// reads the rules that both share.
+    #[test]
+    fn the_rules_of_a_tab_go_with_its_last_launch() {
+        let fixture = fixture();
+        let terminal = uuid::Uuid::now_v7().to_string();
+        let tab = fixture.root.path().join("agents").join(&terminal);
+        let rules = ["opencode-introduction.md", "opencode-language.md"].map(|name| tab.join(name));
+        for generation in ["1", "2"] {
+            std::fs::create_dir_all(tab.join(generation)).unwrap();
+            std::fs::write(tab.join(generation).join("opencode-settings.json"), "{}").unwrap();
+        }
+        for rule in &rules {
+            std::fs::write(rule, "A rule").unwrap();
+        }
+        let clean = |generation| {
+            let store = &fixture.store;
+            store.clean_claude_directory(fixture.root.path(), &terminal, generation);
+        };
+        clean(1);
+        assert!(!tab.join("1").exists());
+        assert!(rules.iter().all(|rule| rule.exists()));
+        clean(2);
+        assert!(!tab.exists());
     }
 
     fn generation() -> Generation {

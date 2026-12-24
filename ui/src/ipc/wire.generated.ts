@@ -1855,6 +1855,7 @@ export type Common_Project = {
   agent_mode?: Common_AdapterAgentMode;
   creation?: Common_ProjectCreationRef;
   terminal_history_lines?: Common_TerminalHistoryLines;
+  paused?: true;
 };
 
 export type Common_ProjectCreation = {
@@ -2491,6 +2492,7 @@ export type Common_account_plan_preview_result = {
     account_id: Common_Uuid7;
     reason: string;
   }[];
+  slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
 };
 
@@ -3656,6 +3658,7 @@ export type Meetings_segment = {
 export type Pick_policy_get_result = {
   policy: Pick_policy_policy;
   revision: Pick_revision;
+  release_kinds?: Pick_policy_tables;
 };
 
 export type Pick_revision = {
@@ -4856,6 +4859,8 @@ export type Common_AccountPlanOutcome = {
 export type Common_AccountPlanBinding = {
   account_id: Common_Uuid7;
   client: Common_AccountClient;
+  chosen_by?: "person" | "plan";
+  slowed_from?: Common_AccountPlanSlowedFrom;
 };
 
 export type Common_AccountPlanChoice = {
@@ -4863,6 +4868,21 @@ export type Common_AccountPlanChoice = {
   client: Common_AccountClient;
   model: string;
   transition: "start" | "resume" | "handover";
+};
+
+export type Common_AccountPlanSlowedFrom = {
+  account_id: Common_Uuid7;
+  reason:
+    | "no_room"
+    | "reserve_reached"
+    | "new_worker_room"
+    | "high_risk_margin"
+    | "claude_week_spare"
+    | "weekly_pace"
+    | "claude_reserve";
+  window: string;
+  used_percent: number | null;
+  until: Common_Timestamp | null;
 };
 
 export type Common_AccountPlanRoleChoice = {
@@ -6185,6 +6205,18 @@ export type Pick_policy_policy = {
     weekly_floor_pct?: Pick_policy_percent;
   };
   projects?: Record<string, never>;
+};
+
+export type Pick_policy_tables = {
+  standing?: Pick_policy_options;
+  client?: Pick_policy_options;
+  helper?: Pick_policy_options;
+  routine?: Pick_policy_options;
+  research?: Pick_policy_options;
+  implementation?: Pick_policy_options;
+  review?: Pick_policy_options;
+  critical?: Pick_policy_options;
+  design?: Pick_policy_options;
 };
 
 export type Pick_hold = {
@@ -8122,18 +8154,6 @@ export type Common_TaskMergeMember = {
   close?: Common_TaskClose;
 };
 
-export type Pick_policy_tables = {
-  standing?: Pick_policy_options;
-  client?: Pick_policy_options;
-  helper?: Pick_policy_options;
-  routine?: Pick_policy_options;
-  research?: Pick_policy_options;
-  implementation?: Pick_policy_options;
-  review?: Pick_policy_options;
-  critical?: Pick_policy_options;
-  design?: Pick_policy_options;
-};
-
 export type Pick_policy_paused_models = {
   client: Pick_policy_client;
   model: Pick_policy_model;
@@ -8142,6 +8162,8 @@ export type Pick_policy_paused_models = {
 }[];
 
 export type Pick_policy_percent = number;
+
+export type Pick_policy_options = Pick_policy_option[];
 
 export type Pick_slowed_from = {
   account_id: Common_Uuid7;
@@ -8694,7 +8716,14 @@ export type Common_TaskCiRequirement = {
   };
 };
 
-export type Pick_policy_options = Pick_policy_option[];
+export type Pick_policy_option = {
+  client: Pick_policy_client;
+  model: Pick_policy_model;
+  tier: number;
+  effort: Pick_policy_effort | null;
+  risk?: Pick_policy_risk[];
+  while_lasts?: boolean;
+};
 
 export type Events_terminal_load = {
   terminal_id: Common_Uuid7;
@@ -8788,15 +8817,6 @@ export type Common_SprintTaskOutcome =
       kind: "moved";
       destination_id: Common_Uuid7 | null;
     };
-
-export type Pick_policy_option = {
-  client: Pick_policy_client;
-  model: Pick_policy_model;
-  tier: number;
-  effort: Pick_policy_effort | null;
-  risk?: Pick_policy_risk[];
-  while_lasts?: boolean;
-};
 
 export type Common_OpName =
   | "core.status"

@@ -3277,6 +3277,193 @@ test.describe("a model without capacity", () => {
   }
 });
 
+// ADE-519 (usage.md 2.8): every account of the plan is near its limit, so a start waits for a reset.
+// The refusal and the form say so with the time, and a restart leaves the agent running.
+const nearLimit: Preview = {
+  ...preview(null, "start"),
+  reason: "no_room",
+  retry_at: today.next,
+  slowed_from: {
+    account_id: own.id,
+    reason: "no_room",
+    window: "five_hour",
+    used_percent: 98,
+    until: today.next,
+  },
+};
+const slowedDown: Previews = { new: nearLimit, resume: nearLimit };
+const refusedNearLimit: Refusal = {
+  code: "no_account",
+  details: {
+    reason: "no_eligible_option",
+    retry_at: nearLimit.retry_at,
+    slowed_from: nearLimit.slowed_from,
+    candidates: [own, planned].map(({ id }) => ({
+      account_id: id,
+      client: "codex",
+      model: sol,
+      effort: "high",
+      reasons: ["no_room"],
+    })),
+  },
+};
+/** The page's clock is in UTC, and the words of the catalogues here are not. */
+const startable = {
+  ru: " Запустить можно будет после 10:25.",
+  en: " You can start it after 10:25.",
+};
+
+test.describe("accounts that slow down near their limits", () => {
+  test.use({ timezoneId: "UTC" });
+  test.beforeEach(({ page }) => page.clock.setFixedTime(today.now));
+
+  for (const language of ["ru", "en"] as const)
+    for (const width of [390, 1440]) {
+      const words = catalogs[language];
+      const picture = async (page: Page, info: TestInfo, name: string) => {
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(`ade-519-${name}-${language}-${width}.png`),
+        });
+      };
+      const roleForm = async (page: Page) => {
+        const { roleForm: form, roster } = words.team;
+        await page
+          .getByRole("button", { name: roster.add, exact: true })
+          .click();
+        const opened = page.getByRole("form", { name: form.title });
+        await opened
+          .getByRole("radio", { name: form.areas.design, exact: true })
+          .check();
+        return {
+          account: opened.getByRole("combobox", {
+            name: words.terminal.single.account,
+            exact: true,
+          }),
+          start: opened.getByRole("button", {
+            name: roster.live.startShort,
+            exact: true,
+          }),
+        };
+      };
+
+      test(`A first start near every limit says when it is possible, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = {
+          previews: byPlan,
+          refusals: [refusedNearLimit],
+          after: slowedDown,
+        };
+        const view = await open(page, language, width, scene, "agents");
+        const { account, start } = await roleForm(page);
+        await expect(account).toContainText(view.words.byPlan(planned.label));
+        await start.click();
+        const refusal = page.getByRole("alert");
+        await expect(refusal.locator("p").first()).toHaveText(
+          words.core.slowed.noneFree() + startable[language],
+        );
+        await expect(account).toContainText(view.words.byPlanNone);
+        await refusal.scrollIntoViewIfNeeded();
+        await picture(page, info, "start-refused");
+      });
+
+      // As with an overloaded model: the list has the short item, and the press starts nothing.
+      test(`A press near every limit starts nothing and says why, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = { previews: slowedDown };
+        const view = await open(page, language, width, scene, "agents");
+        const { account, start } = await roleForm(page);
+        await expect(account).toContainText(view.words.byPlanNone);
+        await start.click();
+        const said = page.getByRole("status").filter({
+          hasText: view.words.byPlanSlowed() + startable[language],
+        });
+        await expect(said).toBeInViewport();
+        expect(await view.changed()).toEqual([]);
+        await picture(page, info, "form");
+      });
+
+      test(`A restart near every limit leaves the agent running, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = {
+          previews: byPlan,
+          refusals: [refusedNearLimit],
+          after: slowedDown,
+        };
+        const view = await open(page, language, width, scene);
+        const next = page
+          .locator(".account-plan-status p")
+          .filter({ hasText: words.accounts.plan.next });
+        await expect(next).toHaveCount(1);
+        await view.openMenu();
+        await view.press(view.role.newSession);
+        const refusal = page.getByRole("alert");
+        await expect(refusal).toBeVisible();
+        // The header asks again, and names no account that could take the agent before then.
+        await expect(next).toHaveCount(0);
+        await expect(refusal.locator("p").first()).toHaveText(
+          words.core.slowed.noneFreeRunning() + startable[language],
+        );
+        await refusal.scrollIntoViewIfNeeded();
+        await picture(page, info, "restart-refused");
+      });
+
+      test(`A stopped agent near every limit says it once, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = { previews: slowedDown };
+        await open(page, language, width, scene, "terminals", false);
+        const line = page.locator("[data-launch-account]");
+        await expect(line).toHaveText(
+          words.core.launchAccount.byPlanSlowed() + startable[language],
+        );
+        // The plan's own row about no account would say it again, without the reason. It would
+        // stand once the header's own question, of no session, is answered.
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              (
+                window as unknown as {
+                  ADE_PREVIEWED: () => { role_id?: string; session?: string }[];
+                }
+              )
+                .ADE_PREVIEWED()
+                .some(({ role_id, session }) => role_id && !session),
+            ),
+          )
+          .toBe(true);
+        await picture(page, info, "stopped");
+        const status = page.locator(".account-plan-status");
+        await expect(status).toBeAttached();
+        await expect(status.locator("p")).toHaveCount(0);
+      });
+    }
+
+  test("A stopped agent whose chosen account is at its limit still has the reset of the slowed one", async ({
+    page,
+  }) => {
+    const { choice } = preview(null, "resume", {
+      applies: true,
+      reason: "vendor_limit_reached",
+    });
+    const both = { ...nearLimit, choice };
+    const scene = { previews: { new: both, resume: both } };
+    const view = await open(page, "ru", 1440, scene, "terminals", false);
+    await expect(page.locator("[data-launch-account]")).toHaveText(
+      view.words.chosenBlocked(chosen.label, view.words.reasons.limit),
+    );
+    const row = page.locator(".account-plan-status p");
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(catalogs.ru.accounts.plan.noCandidate);
+    await expect(row).toContainText("Сброс: 10:25");
+  });
+});
+
 // ADE-620 (pick.md, "A start on a chosen client"): a person picked Claude Code, left the account to
 // the plan, and Codex started. The client field says that the plan gives the client until a person
 // picks one; the picked client holds, and what cannot start on it is refused by its name.

@@ -144,6 +144,18 @@
   margin: 0;
 }
 
+.pick-rule-own {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+}
+
+.pick-rule-own p {
+  margin: 0;
+}
+
 .pick-rule-issue {
   margin: 0;
 }

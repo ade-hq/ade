@@ -116,6 +116,10 @@ const again = (until?: string) =>
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
 
+/** ADE-519: when a start is possible after a slowdown near a limit. */
+const startable = (until?: string) =>
+  until ? ` Запустить можно будет после ${moment(until)}.` : "";
+
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
   const day = new Date(version.approved_at);
@@ -463,6 +467,8 @@ export const ru: typeof en = {
       strength: "Сила модели для повторов",
       strengthHelp: "Чем выше число, тем сильнее модель.",
       addRule: "Добавить правило",
+      ownList: "Ваш список. Новые модели adehq сюда сам не добавит.",
+      releaseList: "Вернуть список adehq",
       removeRule: "Удалить",
       moveUp: "Выше",
       moveDown: "Ниже",
@@ -867,6 +873,8 @@ export const ru: typeof en = {
         "По плану проекта: модель сейчас перегружена у поставщика",
       byPlanOverloadedLine: (until?: string) =>
         `По плану проекта: модель сейчас перегружена у поставщика.${again(until)}`,
+      byPlanSlowed: (until?: string) =>
+        `По плану проекта: лимит подходящего аккаунта на исходе.${startable(until)}`,
       planPick: (client: string, model: string) =>
         `Клиента и модель выберет план: ${client}, ${model}.`,
       /** ADE-582: the core names nobody, and the plan can give any client. */
@@ -949,6 +957,13 @@ export const ru: typeof en = {
         `Агент не перезапущен и работает как раньше: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
       named: (model: string) =>
         `Модель ${model} сейчас перегружена у поставщика: первый ответ может не прийти.`,
+    },
+    /** ADE-519: only slowing down near a limit keeps the plan's accounts from a start. */
+    slowed: {
+      noneFree: (until?: string) =>
+        `Агент не запущен: лимит подходящего аккаунта на исходе.${startable(until)}`,
+      noneFreeRunning: (until?: string) =>
+        `Агент не перезапущен и работает как раньше: лимит подходящего аккаунта на исходе.${startable(until)}`,
     },
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
@@ -1807,6 +1822,7 @@ export const ru: typeof en = {
         `Запустить ${client} отдельно от агента проекта`,
       terminalsEmpty: "Терминалов пока нет.",
       waitingNone: "Ждёт вас: ничего",
+      waitingUnknown: "Ждёт вас: нет данных",
       mode: "Режим: один агент",
       team: "Собрать команду",
       teamQuestion: "Перейти в командный режим?",
@@ -4083,8 +4099,6 @@ export const ru: typeof en = {
         "Агент прочитает этот текст вместе с вашим первым сообщением. До него агент ничего не делает и не тратит лимит. Текст можно изменить или очистить.",
       agentIntroductionUnchecked:
         "Мы ещё не проверили, читает ли Antigravity эту вводную. Важное напишите агенту первым сообщением.",
-      agentIntroductionNotPassed:
-        "OpenCode эту вводную пока не получает. Важное напишите агенту первым сообщением.",
       repository: {
         branch: (branch: string, head: string) =>
           `Репозиторий: ветка ${branch}, коммит ${head}`,
@@ -4269,6 +4283,7 @@ export const ru: typeof en = {
     badge: {
       active: "Активен",
       idle: "Не запущен",
+      paused: "На паузе",
       away: "Нет связи",
     },
     header: {
@@ -5557,6 +5572,11 @@ export const ru: typeof en = {
       reviewSubject: "Для ревью ещё не выбран предмет проверки",
       handoverFailed: "Не удалось передать сессию другому аккаунту",
       switched: (to: string, from: string) => `Переключил с ${from} на ${to}`,
+      /** ADE-519: the plan would have taken `from`, which slows down near its limit. */
+      slowedFrom: (to: string, from: string, until?: string) =>
+        `Агент работает на «${to}»: аккаунт «${from}» замедлен до ${until ? moment(until) : "сброса лимита"}.`,
+      claudeReserve:
+        "На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.",
       switchedShare: (to: string, from: string, share: string) =>
         `Переключил на ${to}: ${from} потратил ${share}\u00a0% на этом проекте`,
       title: "План аккаунтов",
@@ -5586,6 +5606,8 @@ export const ru: typeof en = {
       ranking:
         "Сначала adehq выбирает модель под задачу, потом берёт первый аккаунт из списка, где эта модель есть.",
       current: "Сейчас",
+      /** After the account in that row: the person picked it for this agent. */
+      youChose: "выбрали вы",
       next: "Следующий",
       account: "Аккаунт",
       choose: "Выберите аккаунт",
@@ -5770,7 +5792,6 @@ export const ru: typeof en = {
         paused: "на паузе",
         active: "работает",
         pauseHelp: `На паузе ${appName} не запускает агентов по плану.`,
-        createsFile: `Вместе с правилами сохранится нынешний список моделей по видам работы. Новые версии ${appName} его не изменят.`,
         damaged:
           "Файл правил выбора повреждён, перенести правила нельзя. Исправьте его в настройках.",
         saved: (count: number) => `Сохранено правил выбора: ${count}.`,

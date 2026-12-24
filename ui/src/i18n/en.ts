@@ -115,6 +115,10 @@ const again = (until?: string) => (until ? ` Try again ${at(until)}.` : "");
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })}`;
 
+/** ADE-519: when a start is possible after a slowdown near a limit. */
+const startable = (until?: string) =>
+  until ? ` You can start it after ${moment(until)}.` : "";
+
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
   const day = new Date(version.approved_at);
@@ -464,6 +468,8 @@ export const en = {
       strength: "Model strength for retries",
       strengthHelp: "Higher values mean a stronger model.",
       addRule: "Add rule",
+      ownList: "Your list. adehq will not add new models to it.",
+      releaseList: "Use adehq's list",
       removeRule: "Remove",
       moveUp: "Move up",
       moveDown: "Move down",
@@ -869,6 +875,8 @@ export const en = {
         "By the project plan: the provider's model is overloaded right now",
       byPlanOverloadedLine: (until?: string) =>
         `By the project plan: the provider's model is overloaded right now.${again(until)}`,
+      byPlanSlowed: (until?: string) =>
+        `By the project plan: the suitable account is close to its limit.${startable(until)}`,
       planPick: (client: string, model: string) =>
         `The plan picks the client and the model: ${client}, ${model}.`,
       /** ADE-582: the core names nobody, and the plan can give any client. */
@@ -949,6 +957,13 @@ export const en = {
         `The agent was not restarted and goes on as before: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
       named: (model: string) =>
         `The provider's model ${model} is overloaded right now: the first answer may not come.`,
+    },
+    /** ADE-519: only slowing down near a limit keeps the plan's accounts from a start. */
+    slowed: {
+      noneFree: (until?: string) =>
+        `The agent did not start: the suitable account is close to its limit.${startable(until)}`,
+      noneFreeRunning: (until?: string) =>
+        `The agent was not restarted and goes on as before: the suitable account is close to its limit.${startable(until)}`,
     },
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
@@ -1809,6 +1824,7 @@ export const en = {
       separateAgent: (client: string) => `Start ${client} as a separate agent`,
       terminalsEmpty: "No terminals yet.",
       waitingNone: "Waiting for you: nothing",
+      waitingUnknown: "Waiting for you: no data",
       mode: "Mode: one agent",
       team: "Build a team",
       teamQuestion: "Switch to team mode?",
@@ -4042,8 +4058,6 @@ export const en = {
         "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
       agentIntroductionUnchecked:
         "We have not yet checked whether Antigravity reads this introduction. Put anything important in your first message.",
-      agentIntroductionNotPassed:
-        "OpenCode does not get this introduction yet. Put anything important in your first message.",
       repository: {
         branch: (branch: string, head: string) =>
           `Repository: branch ${branch}, commit ${head}`,
@@ -4227,6 +4241,7 @@ export const en = {
     badge: {
       active: "Active",
       idle: "Idle",
+      paused: "Paused",
       away: "No connection",
     },
     header: {
@@ -5504,6 +5519,11 @@ export const en = {
       reviewSubject: "The review still needs a subject",
       handoverFailed: "Account handover failed",
       switched: (to: string, from: string) => `Switched from ${from} to ${to}`,
+      /** ADE-519: the plan would have taken `from`, which slows down near its limit. */
+      slowedFrom: (to: string, from: string, until?: string) =>
+        `The agent runs on “${to}”: account “${from}” is slowed down until ${until ? moment(until) : "the limit resets"}.`,
+      claudeReserve:
+        "Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.",
       switchedShare: (to: string, from: string, share: string) =>
         `Switched to ${to}: ${from} used ${share}% on this project`,
       title: "Account plan",
@@ -5534,6 +5554,8 @@ export const en = {
       ranking:
         "adehq picks a model for the task first, then takes the first account in the list that offers it.",
       current: "Current",
+      /** After the account in that row: the person picked it for this agent. */
+      youChose: "you chose it",
       next: "Next",
       account: "Account",
       choose: "Choose an account",
@@ -5715,7 +5737,6 @@ export const en = {
         paused: "paused",
         active: "active",
         pauseHelp: `While paused, ${appName} starts no agents by the plan.`,
-        createsFile: `The current list of models per kind of work is saved with the rules. New versions of ${appName} will not change it.`,
         damaged:
           "The selection rules file is damaged, so rules cannot be imported. Fix it in Settings.",
         saved: (count: number) => `Selection rules saved: ${count}.`,

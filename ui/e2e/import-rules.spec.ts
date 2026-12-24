@@ -656,14 +656,10 @@ for (const locale of locales)
           await expect(
             row(titles[index]!).getByText(line, { exact: true }),
           ).toBeVisible();
+      // The file holds only the taken rules, so new models still arrive.
       await expect(
-        dialog.getByText(
-          ru
-            ? "Вместе с правилами сохранится нынешний список моделей по видам работы. Новые версии adehq его не изменят."
-            : "The current list of models per kind of work is saved with the rules. New versions of adehq will not change it.",
-          { exact: true },
-        ),
-      ).toBeVisible();
+        dialog.getByText(ru ? "Новые версии adehq" : "New versions of adehq"),
+      ).toHaveCount(0);
 
       const confirm = dialog.getByRole("button", { name: say.confirm });
       await expect(dialog.getByRole("radio")).toHaveCount(12);

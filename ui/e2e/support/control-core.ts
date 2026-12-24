@@ -9,6 +9,7 @@ import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
   Common_AccountClientInfo,
+  Common_AccountMove,
   Common_AdapterHandoverFile,
   Common_AdapterRole,
   Common_ControlApproval,
@@ -569,6 +570,7 @@ type WaitingAction =
   "answer" | "ask" | "next" | "recover" | "release" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
+type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 
 export type ControlSetup = {
@@ -665,6 +667,14 @@ export type ControlSetup = {
    * it the core offers no `account_plan`.
    */
   planPreviews?: Record<string, Result<"account.plan.preview">>;
+  /**
+   * The move of a role that `endMove` ends, and what `account.plan.preview`
+   * answers for the role from then on.
+   */
+  endedMove?: {
+    move: Common_AccountMove;
+    preview: Result<"account.plan.preview">;
+  };
 };
 
 type PaletteSearchEntry = {
@@ -823,6 +833,8 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  // Apart from `requests`: a page asks it on its own, and cases count those.
+  const planQuestions: Record<string, unknown>[] = [];
   let detections = 0;
   const approvals = setup.approvals.map((item) => ({ ...item }));
   let sessions = [...setup.sessions];
@@ -915,6 +927,16 @@ function controlBridge(setup: BridgeSetup) {
   }
   const publish = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  const { endedMove } = setup;
+  if (endedMove)
+    Object.assign(window, {
+      ADE_CONTROL_END_MOVE: () => {
+        const { move, preview } = endedMove;
+        const role = String(move.role_id);
+        setup.planPreviews = { ...setup.planPreviews, [role]: preview };
+        publish("account.move.updated", { move });
+      },
+    });
   /** The connection ends as a dropped socket would. */
   const drop = () => {
     const end = encoder.encode(
@@ -1248,6 +1270,12 @@ function controlBridge(setup: BridgeSetup) {
     publish("terminal.updated", { terminal });
   };
   Object.assign(window, { ADE_CONTROL_TERMINAL: publishTab });
+  const publishProjectRow: ProjectProbe = (project) => {
+    const at = projects.findIndex((item) => item.id === project.id);
+    projects[at] = project;
+    publish("project.updated", { project });
+  };
+  Object.assign(window, { ADE_CONTROL_PROJECT: publishProjectRow });
   const setClients: ClientsProbe = (clients) => {
     setup.clients = clients;
   };
@@ -1353,6 +1381,7 @@ function controlBridge(setup: BridgeSetup) {
           limits: [],
         });
       case "account.plan.preview": {
+        planQuestions.push(args);
         const named = setup.planPreviews?.[String(args.role_id)];
         if (!named) break;
         return reply(id, named);
@@ -1714,6 +1743,7 @@ function controlBridge(setup: BridgeSetup) {
   Object.assign(window, {
     isTauri: true,
     ADE_CONTROL_REQUESTS: requests,
+    ADE_CONTROL_PLAN_QUESTIONS: planQuestions,
     ADE_CONTROL_ONLINE: () => {
       offline = false;
     },
@@ -1855,6 +1885,26 @@ export function publishTerminal(page: Page, terminal: Common_Terminal) {
   );
 }
 
+/** The core says that `endedMove` has ended, and nothing else of its tab. */
+export function endMove(page: Page) {
+  return page.evaluate(() =>
+    (
+      window as unknown as { ADE_CONTROL_END_MOVE: () => void }
+    ).ADE_CONTROL_END_MOVE(),
+  );
+}
+
+/** The core publishes a project as it is now: paused, its folder missing. */
+export function publishProject(page: Page, project: Common_Project) {
+  return page.evaluate(
+    (project) =>
+      (
+        window as unknown as { ADE_CONTROL_PROJECT: ProjectProbe }
+      ).ADE_CONTROL_PROJECT(project),
+    project,
+  );
+}
+
 /** From now on `account.detect` finds these clients, as after an installation. */
 export function detectClients(page: Page, clients: Common_AccountClientInfo[]) {
   return page.evaluate(
@@ -1863,6 +1913,18 @@ export function detectClients(page: Page, clients: Common_AccountClientInfo[]) {
         window as unknown as { ADE_CONTROL_CLIENTS: ClientsProbe }
       ).ADE_CONTROL_CLIENTS(clients),
     clients,
+  );
+}
+
+/** What the page asked `account.plan.preview`, in order. */
+export function planQuestions(page: Page): Promise<Record<string, unknown>[]> {
+  return page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          ADE_CONTROL_PLAN_QUESTIONS: Record<string, unknown>[];
+        }
+      ).ADE_CONTROL_PLAN_QUESTIONS,
   );
 }
 

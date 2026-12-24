@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ade.invalid/core-ipc/v1/pick-policy.schema.json",
-  "title": "Pick policy file, version 1 (docs/contracts/pick.md, R4)",
-  "$ref": "#/$defs/policy",
+  "title": "Pick policy file (docs/contracts/pick.md, R4)",
+  "oneOf": [{"$ref": "#/$defs/changes"}, {"$ref": "#/$defs/policy"}],
   "$defs": {
     "uuid": {
       "type": "string",
@@ -121,7 +121,24 @@
       },
       "additionalProperties": false
     },
+    "changes": {
+      "description": "Version 2, the stored file: only what the owner changed. A field or table it leaves out is the running release's.",
+      "type": "object",
+      "required": ["version"],
+      "properties": {
+        "version": {"const": 2},
+        "owner": {"$ref": "#/$defs/policy/properties/owner"},
+        "kinds": {"$ref": "#/$defs/tables"},
+        "fallback_kind": {"$ref": "#/$defs/kind"},
+        "paused_models": {"$ref": "#/$defs/paused_models"},
+        "account_rules": {"$ref": "#/$defs/policy/properties/account_rules"},
+        "claude_reserve": {"$ref": "#/$defs/policy/properties/claude_reserve"},
+        "projects": {"$ref": "#/$defs/policy/properties/projects"}
+      },
+      "additionalProperties": false
+    },
     "policy": {
+      "description": "Version 1: the whole rules, as pick.policy.get returns them. Earlier releases also stored the file so.",
       "type": "object",
       "required": ["version", "owner", "kinds"],
       "properties": {

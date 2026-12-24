@@ -142,6 +142,7 @@ pub(crate) fn project(
         .count() as u64;
     let (agent_mode, creation) = crate::projects::mode_and_creation(store, &row.id)?;
     let terminal_history_lines = store.terminal_history(&row.id)?;
+    let paused = service.paused_projects().contains(&row.id);
     Ok(Project {
         id: row.id,
         key: row.key,
@@ -154,6 +155,7 @@ pub(crate) fn project(
         agent_mode,
         creation,
         terminal_history_lines,
+        paused: paused.then_some(true),
         sandbox: row.origin.sandbox(),
         origin: Some(row.origin.public()),
         summary: ProjectSummary {

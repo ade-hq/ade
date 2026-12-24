@@ -794,7 +794,7 @@ pub(super) fn preview_launch(
             "retry_at": details.and_then(until_of),
         })
     });
-    let mut overloaded = None;
+    let (mut overloaded, mut slowed) = (None, None);
     let (next, reason, retry_at) = match press.by_plan(service, db, true) {
         Ok(route) => {
             // Only a model that the person named starts anyway, and then they have to know.
@@ -821,6 +821,7 @@ pub(super) fn preview_launch(
             (Some(next), None, None)
         }
         Err(cause) if cause.code == ErrorCode::NoAccount || stands_in_the_way(&cause) => {
+            slowed = cause.details.get(SLOWED_FROM).cloned();
             (None, Some(reason_of(&cause)), until_of(&cause.details))
         }
         Err(cause) => return Err(cause),
@@ -838,12 +839,14 @@ pub(super) fn preview_launch(
         ),
         None => (reason, retry_at),
     };
-    Ok(crate::ipc::object(json!({
+    let mut answer = crate::ipc::object(json!({
         "outcome": null, "active": null, "limits": [], "skipped": [],
         "next": next, "reason": reason, "retry_at": retry_at,
         "auto_move": press.plan.plan.auto_move,
         "choice": choice,
-    })))
+    }));
+    answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
+    Ok(answer)
 }
 
 /// The reason that stands in the way, for a refusal of the plan the first of its accounts.

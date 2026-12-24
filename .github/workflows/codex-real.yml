@@ -25,6 +25,7 @@ on:
       - crates/ade-core/src/homes/codex_hooks.rs
       - crates/ade-core/src/homes/codex_process.rs
       - crates/ade-core/src/pty/lifecycle/codex_rights.rs
+      - crates/ade-core/src/pty/lifecycle/roles.rs
       - crates/ade-core/tests/codex_real.rs
       - crates/ade-core/tests/fixtures/real_client.rs
       - .github/workflows/codex-real.yml
@@ -137,6 +138,9 @@ jobs:
           echo "the build says: $have"
           [[ $have == "codex-cli $VERSION" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
           cd crates/ade-core
+          # A case that is not built or not marked any more must not pass for one that ran.
+          found=$("$CASES" --ignored --list | grep -c ': test$') || true
+          [[ $found == 5 ]] || { echo "::error title=Wrong cases::$found cases found, 5 belong here"; exit 1; }
           "$CASES" --ignored --nocapture --test-threads=2
           EOS
           runtime="/run/user/$(id -u)"
