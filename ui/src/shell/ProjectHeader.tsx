@@ -7,11 +7,11 @@ import {
   ProjectIcon,
   ProjectStateLine,
   projectStateText,
-  useAway,
   usePaused,
   useRunning,
 } from "../components/ProjectsRail";
 import { OpenInIde } from "../core/Editor";
+import { useAway } from "../core/parts";
 import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
 import { MoreIcon } from "./icons";

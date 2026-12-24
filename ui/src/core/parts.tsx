@@ -12,6 +12,7 @@ import type { JSX } from "@solidjs/web";
 import { arrivalTicket } from "../actions/arrival";
 import {
   ProjectsSourceContext,
+  connectionProblem,
   type CoreActions,
 } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
@@ -37,6 +38,12 @@ export function PathSegments(props: { path: string }) {
 /** The core's actions; undefined on the demo source. */
 export function useCore(): CoreActions | undefined {
   return useContext(ProjectsSourceContext).core;
+}
+
+/** No core answers (ADE-549): what runs and who does what is unknown. */
+export function useAway(): () => boolean {
+  const core = useCore();
+  return () => Boolean(core && connectionProblem(core.connection()));
 }
 
 export interface Action {
