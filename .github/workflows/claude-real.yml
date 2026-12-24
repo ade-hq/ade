@@ -139,7 +139,14 @@ jobs:
           rm authority.key server.key server.csr
           sudo install -m 644 authority.crt /usr/local/share/ca-certificates/stand-in.crt
           sudo update-ca-certificates
-          { cat /etc/hosts; echo '127.0.0.1 api.anthropic.com'; } > hosts
+          # The vendor's other hosts lead to the stand-in as well. It cannot answer for them, but it
+          # says which one was asked.
+          {
+            cat /etc/hosts
+            echo '127.0.0.1 api.anthropic.com'
+            echo '127.0.0.1 claude.ai claude.com platform.claude.com console.anthropic.com'
+            echo '127.0.0.1 mcp-proxy.anthropic.com downloads.claude.ai'
+          } > hosts
           chmod 644 hosts
 
       - name: Run the cases without a network
