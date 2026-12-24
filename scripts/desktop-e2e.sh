@@ -408,6 +408,9 @@ if [[ $suite == display || ( $suite == all && ${GITHUB_ACTIONS:-} == true ) ]]; 
 fi
 if [[ $suite == display ]]; then
   display_pass || status=1
+  # ADE-641 probe, not for main.
+  source "$repo/ui/e2e/desktop/theme-probe.sh"
+  theme_probe || status=1
   exit "$status"
 fi
 
