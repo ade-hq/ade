@@ -268,6 +268,37 @@ async fn a_recovery_and_a_new_session_keep_the_persons_client() {
     mixed.assert_nothing_started(&core);
 }
 
+/// Event: the person stopped the agent for the night. In the morning they press Start in its tab,
+/// and later they start a new session there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_agent_starts_again_on_the_persons_client() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let agent = Agent::start(&core, &mut owner, true).await;
+    let (mixed, started) = (&agent.mixed, &agent.started);
+    let first = &mixed.claude.first;
+
+    let stopped = owner.mutation("agent.stop", stop(started), Uuid::now_v7());
+    ok(&stopped.await);
+    // What the button sends: the session, and the account that it showed.
+    let press = json!({"session":"resume", "expect_account_id":first.id});
+    let resumed = agent.relaunch(&mut owner, 1, press).await;
+    assert_account(&resumed, first);
+    let next = last_launch(&core);
+    assert_resume(&next, first, &agent.launch);
+    assert_eq!(mixed.chosen(&mut owner, started).await, CLAUDE);
+    let _proof = verified_claude(&core, &agent.terminal(2), &next, true).await;
+
+    let stopped = owner.mutation("agent.stop", stop(&resumed), Uuid::now_v7());
+    ok(&stopped.await);
+    let press = json!({"expect_account_id":first.id});
+    let new = agent.relaunch(&mut owner, 2, press).await;
+    assert_account(&new, first);
+    assert_home(&last_launch(&core), first);
+    assert_eq!(mixed.chosen(&mut owner, started).await, CLAUDE);
+    mixed.assert_nothing_started(&core);
+}
+
 /// Event: the PM works with an agent that its person keeps on Claude Code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_request_leaves_the_persons_client() {
