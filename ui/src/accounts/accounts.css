@@ -899,10 +899,6 @@
   margin: 0;
 }
 
-.project-accounts-preferred .project-account-list > li > .muted {
-  display: block;
-}
-
 .project-accounts-shares {
   display: grid;
   flex: 1 1 100%;
