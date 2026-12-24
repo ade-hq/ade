@@ -9,6 +9,7 @@ import {
   CoreClient,
   CoreError,
   CoreSilent,
+  type EarlyReads,
   prepareOperation,
   RequestLost,
 } from "../ipc/client";
@@ -23,6 +24,7 @@ import type {
   Session_status_result,
   Session_CloseBehavior,
   Session_RestoreEntry,
+  Wire,
 } from "../ipc/wire.generated";
 import {
   buildRemedy,
@@ -136,7 +138,8 @@ export function projectList(projects: readonly Common_Project[]): Project[] {
 }
 
 export interface CoreSourceOptions {
-  connect: () => Promise<CoreClient>;
+  /** With `early`, a connection may ask for it right behind its hello. */
+  connect: (early?: EarlyReads) => Promise<CoreClient>;
   listRepositories: (root: string) => Promise<readonly Repository[]>;
   /** Waits between attempts; tests replace it. */
   wait?: (ms: number, cancel: Promise<void>) => Promise<void>;
@@ -357,16 +360,18 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     setShown(() => connected);
     setAsked(() => connected);
   }
-  /** The core of the last live connection. */
-  let known: string | undefined;
+  /** The welcome of the last live connection. */
+  let known: Wire["welcome"] | undefined;
   /**
-   * What a return to that core asks right behind its status (ADE-661). It
-   * counts only if the status says ready and the subscription is accepted;
-   * otherwise everything goes on as if it had not been asked.
+   * What a return to that core asks at once, behind the hello where the
+   * connection can (ADE-661). It counts only if the same core answers, its
+   * status says ready and the subscription is accepted; otherwise everything
+   * goes on as if it had not been asked.
    */
   let ahead:
     | {
         client: CoreClient;
+        status: Promise<Session_status_result>;
         subscription: ReturnType<typeof store.connect>;
         /** Whether the subscription was accepted. */
         accepted: Promise<boolean>;
@@ -378,13 +383,35 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     const accepted = new Promise<boolean>((resolve) => {
       settle = resolve;
     });
+    const status = connected.request("core.status", {});
+    // It is read once the connection stands, if it ever does.
+    status.catch(() => undefined);
     ahead = {
       client: connected,
+      status,
       subscription: store.connect(connected),
       accepted,
       settle,
     };
     setAsked(() => connected);
+  }
+  /** The core this page was live on, as its welcome names it, and ready. */
+  const isKnown = ({ core }: Wire["welcome"]) =>
+    core.state === "ready" && core.instance_id === known?.core.instance_id;
+  /** What the hello of a return carries behind it. */
+  function early(): EarlyReads | undefined {
+    if (!known) return;
+    const after = known;
+    return {
+      after,
+      ask: askAhead,
+      welcomed(welcome) {
+        // The topics were chosen by the features of the session before.
+        const same =
+          isKnown(welcome) && welcome.features.join() === after.features.join();
+        if (!same) dropAhead();
+      },
+    };
   }
   function dropAhead() {
     if (!ahead) return;
@@ -396,12 +423,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   async function pageRead<T>(
     read: (connected: CoreClient) => Promise<T>,
   ): Promise<T> {
-    const early = ahead;
-    if (!early) return read(live());
-    const answer = read(early.client);
+    const first = ahead;
+    if (!first) return read(live());
+    const answer = read(first.client);
     // Its refusal, too, waits for the subscription.
     answer.catch(() => undefined);
-    if (!(await early.accepted)) throw new CoreNotReady("disconnected");
+    if (!(await first.accepted)) throw new CoreNotReady("disconnected");
     return answer;
   }
   let started = false;
@@ -421,13 +448,15 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     connected: CoreClient,
   ): Promise<Session_status_result> {
     const deadline = Date.now() + READY_BOUND_MS;
+    let asked = ahead?.status;
     for (let pause = 100; ; pause = Math.min(pause * 2, 1_000)) {
       requireCurrent(connected);
       const status = await answered(
         "core.status",
         STATUS_BOUND_MS,
-        connected.request("core.status", {}),
+        asked ?? connected.request("core.status", {}),
       );
+      asked = undefined;
       requireCurrent(connected);
       if (status.core.state !== "ready") dropAhead();
       setStartupStore(readStoreStartup(status));
@@ -468,7 +497,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       let ended: Error | undefined;
       let liveSince: number | undefined;
       try {
-        connected = await options.connect();
+        connected = await options.connect(early());
         if (stopped) {
           connected.close();
           return;
@@ -494,10 +523,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         const build = connected.welcome.core.build ?? null;
         setCoreBuild(build);
         setRoleControl(offersControl(connected));
-        const startup = readStartup(connected);
-        const { instance_id, state } = connected.welcome.core;
-        if (instance_id === known && state === "ready") askAhead(connected);
-        const status = await startup;
+        if (!ahead && isKnown(connected.welcome)) askAhead(connected);
+        const status = await readStartup(connected);
         requireCurrent(connected);
         // A degraded replacement can serve its startup status. Project topics
         // and live actions have to wait for a ready core.
@@ -520,7 +547,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           setSnapshotKnown(true);
           last = null;
           liveSince = Date.now();
-          known = instance_id;
+          known = connected.welcome;
           show(connected);
           setConnection({ state: "live" });
           ahead?.settle(true);

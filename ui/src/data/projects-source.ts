@@ -663,8 +663,11 @@ export interface AccountActions {
    * counts once that is accepted (ADE-661).
    */
   pageReads: Pick<AccountActions, "getPlan" | "previewPlan" | "resolve"> & {
-    /** The connection they go to; the next one asks anew. */
-    from(): CoreClient | undefined;
+    /**
+     * Another value for every connection they go to, so the next one asks anew.
+     * Nothing can be asked through it: its core may not have said a word yet.
+     */
+    from(): unknown;
   };
   projectRevision(projectId: string): number | undefined;
   /** The role's move that ended last, as the core's events tell it, in whatever window it began. */

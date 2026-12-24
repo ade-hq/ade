@@ -1,5 +1,5 @@
 import type { Carrier } from "../ipc/carriers";
-import { CoreClient } from "../ipc/client";
+import { CoreClient, type EarlyReads } from "../ipc/client";
 import { irohCarrier, type RemoteCore } from "../ipc/iroh";
 import { base64, fromBase64 } from "../ipc/wire";
 
@@ -121,8 +121,11 @@ function phoneKey(): Uint8Array {
   return key;
 }
 
-export function remoteSession(carrier: Carrier): Promise<CoreClient> {
-  return CoreClient.connect(carrier, { scheme: "remote-session" });
+export function remoteSession(
+  carrier: Carrier,
+  early?: EarlyReads,
+): Promise<CoreClient> {
+  return CoreClient.connect(carrier, { scheme: "remote-session" }, early);
 }
 
 export async function pairPhone(
