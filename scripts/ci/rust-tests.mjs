@@ -191,7 +191,7 @@ function requireWholeLibrary(commands, { others, chosen }) {
 }
 
 function cargoTest(args) {
-  const all = ["test", "--locked", ...args];
+  const all = ["test", "--locked", "--no-fail-fast", ...args];
   console.log(`cargo ${all.join(" ")}`);
   return spawnSync("cargo", all, { stdio: "inherit" }).status ?? 1;
 }
