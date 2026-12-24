@@ -24,7 +24,9 @@ pub use policy::{
     OverflowRule, OwnerPolicy, POLICY_FILE, PausedModel, PickOption, Policy, PolicyError,
     ProjectRule, Revision, Risk, load,
 };
-pub(crate) use policy::{PublishError, StagedPolicy, for_edit, paused_projects, stage};
+pub(crate) use policy::{
+    PublishError, StagedPolicy, damaged_copy, for_edit, keep_damaged, paused_projects, stage,
+};
 pub use room::{Purpose, Room};
 
 /// What a test does right after the next choice for a project, given the chosen account, where a

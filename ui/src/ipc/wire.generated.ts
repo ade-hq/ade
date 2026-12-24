@@ -3668,6 +3668,7 @@ export type Pick_revision = {
 
 export type Pick_policy_replace_result = {
   revision: Pick_revision;
+  damaged_copy?: string;
 };
 
 export type Pick_hold_list_result = {
