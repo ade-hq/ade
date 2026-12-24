@@ -4,14 +4,17 @@ use ade_core::{
 };
 
 #[test]
-fn opencode2_is_a_stored_client_while_launch_qualification_is_pending() {
+fn opencode2_is_a_stored_client_that_starts_on_linux_alone() {
     let client = AccountClient::OpenCode2;
     let definition = client.definition();
     assert_eq!(definition.family, ClientFamily::OpenCode);
     assert_eq!(definition.adapter, ClientAdapter::OpenCode2V1);
     assert!(definition.description.en().contains("OpenCode 2 plugins"));
     assert!(definition.description.ru().contains("плагинов OpenCode 2"));
-    assert!(!definition.launch_available);
+    assert_eq!(
+        definition.launch_available,
+        ade_platform::host_os() == ade_platform::HostOs::Linux
+    );
     assert!(AccountClient::REGISTERED.contains(&client));
     assert!(!AccountClient::ALL.contains(&client));
 }

@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
+  Common_AccountClientInfo,
   Common_AdapterHandoverFile,
   Common_AdapterRole,
   Common_ControlApproval,
@@ -629,6 +630,11 @@ export type ControlSetup = {
   /** The accounts of this core, in place of the shared ones. */
   accounts?: Common_Account[];
   /**
+   * What `account.detect` says of the clients; without it the bridge refuses
+   * the read. `window.ADE_CONTROL_DETECTIONS` counts the answers.
+   */
+  clients?: Common_AccountClientInfo[];
+  /**
    * Where Codex will ask about ADE's hooks at the next start: accounts, and
    * the waiting roles that start on one, by id.
    */
@@ -816,6 +822,7 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  let detections = 0;
   const approvals = setup.approvals.map((item) => ({ ...item }));
   let sessions = [...setup.sessions];
   let consents = [...setup.consents];
@@ -1288,6 +1295,14 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.detect":
+        if (!setup.clients) break;
+        Object.assign(window, { ADE_CONTROL_DETECTIONS: ++detections });
+        return reply(id, {
+          clients: setup.clients,
+          candidates: [],
+          scan_partial: false,
+        });
       case "usage.limits": {
         const limits = setup.usageLimits;
         if (!limits) break;

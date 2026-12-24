@@ -4,17 +4,14 @@ import {
   createSignal,
   createUniqueId,
 } from "solid-js";
+import { clientOffer } from "../clients/client-offer";
 import type {
   Common_AccountClient,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
-import {
-  adoptionReason,
-  canStartRole,
-  type RoleLaunchDefaults,
-} from "./CoreRoleForm";
+import { adoptionReason, type RoleLaunchDefaults } from "./CoreRoleForm";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team.roster.live;
@@ -47,7 +44,9 @@ export function createRoleAdoption(
       ]);
     });
     createEffect(sessionKey, () => setFallback(undefined));
-    const freshAvailable = () => canStartRole(client());
+    const freshAvailable = () =>
+      clientOffer(client(), controls.accounts()?.list() ?? [], undefined) ===
+      "open";
 
     const check = async (button: HTMLButtonElement) => {
       if (checking()) return;

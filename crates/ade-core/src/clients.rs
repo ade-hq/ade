@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ade_platform::{Environment, portable::win_search};
+use ade_platform::{Environment, HostOs, host_os, portable::win_search};
 
 use crate::{
     agents::{
@@ -436,6 +436,12 @@ const ANTIGRAVITY: ClientDefinition = ClientDefinition {
     },
 };
 
+/// OpenCode 2 starts where a real client has run through ADE. No such run was made on macOS or
+/// Windows, so there it stays listed and off.
+const fn opencode_starts_on(host: HostOs) -> bool {
+    matches!(host, HostOs::Linux)
+}
+
 const OPENCODE_2: ClientDefinition = ClientDefinition {
     id: AccountClient::OpenCode2,
     family: ClientFamily::OpenCode,
@@ -451,7 +457,7 @@ const OPENCODE_2: ClientDefinition = ClientDefinition {
     storage_name: "open_code2",
     default_home: ".config/opencode",
     home_layout: HomeLayout::Xdg(&OPENCODE_ROOTS),
-    launch_available: false,
+    launch_available: opencode_starts_on(host_os()),
     rulesync_target: "opencode",
     report_sources: &[AdapterReportSource::OpenCode2Server],
     capabilities: ClientCapabilities {
@@ -467,6 +473,17 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn opencode_starts_on_linux_alone() {
+        assert!(opencode_starts_on(HostOs::Linux));
+        assert!(!opencode_starts_on(HostOs::Macos));
+        assert!(!opencode_starts_on(HostOs::Windows));
+        for client in AccountClient::REGISTERED {
+            let starts = client != AccountClient::OpenCode2 || host_os() == HostOs::Linux;
+            assert_eq!(client.definition().launch_available, starts, "{client:?}");
+        }
+    }
 
     #[test]
     fn registry_agrees_with_persisted_ids_and_report_ownership() {

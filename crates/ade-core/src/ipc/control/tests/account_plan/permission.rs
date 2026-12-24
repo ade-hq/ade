@@ -1,6 +1,6 @@
 //! What a role's client may do without asking, through real launches (control.md 4.1 and 6.4).
 use super::{
-    role_profile::{language, relaunch, start_args},
+    role_profile::{language, opencode_refusal, relaunch, start_args},
     *,
 };
 
@@ -415,9 +415,9 @@ async fn a_refused_restart_on_opencode_stops_nothing_and_keeps_full_access() {
     let refused = owner
         .mutation("agent.relaunch", again, Uuid::now_v7())
         .await;
-    assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
-    let reason = &refused["error"]["details"]["reason"];
-    assert_eq!(reason, "qualification_pending", "{refused}");
+    let (code, reason) = opencode_refusal("no_account", "no_account_in_plan");
+    assert_eq!(refused["error"]["code"], code, "{refused}");
+    assert_eq!(refused["error"]["details"]["reason"], reason, "{refused}");
     assert_no_launch(&core);
     assert!(terminal_generation(&core, &started["terminal"], 1).is_some());
     assert_eq!(profile(&mut owner, &pair).await, full());

@@ -487,6 +487,12 @@ fn ok(frame: Value) -> Value {
     frame["result"].clone()
 }
 
+fn opencode_starts() -> bool {
+    ade_core::wire::accounts::AccountClient::OpenCode2
+        .definition()
+        .launch_available
+}
+
 fn refusal(frame: Value, code: &str) -> Value {
     assert_eq!(frame["ok"], false, "{frame}");
     assert_eq!(frame["error"]["code"], code, "{frame}");
@@ -494,19 +500,47 @@ fn refusal(frame: Value, code: &str) -> Value {
     frame["error"]["details"].clone()
 }
 
+/// Where OpenCode does not start, nothing of it can be set up, and every refusal says why. Where it
+/// does, its account is a folder of its own, never the person's, and ADE installs nothing for it.
 #[test]
-fn disabled_opencode_refuses_account_admission_and_leaves_plain_terminal_xdg_alone() {
+fn opencode_is_set_up_only_where_it_starts_and_leaves_plain_terminal_xdg_alone() {
     let mut fx = Fixture::new();
-    let home = fx.dir("opencode-qualified-later");
-    for result in [
-        fx.write("account.register", register_args("open_code2", &home)),
-        fx.read("account.resolve", json!({"client":"open_code2"})),
-        fx.write("account.install", json!({"client":"open_code2"})),
+    let starts = opencode_starts();
+    let own = fx.dir("fixture-config/opencode");
+    let home = fx.dir("opencode-of-its-own");
+    let resolve = json!({"client":"open_code2"});
+    for (result, code, reason) in [
+        (
+            fx.write("account.register", register_args("open_code2", &own)),
+            "invalid_argument",
+            json!("own_home"),
+        ),
+        (
+            fx.read("account.resolve", resolve.clone()),
+            "no_account",
+            Value::Null,
+        ),
+        (
+            fx.write("account.install", json!({"client":"open_code2"})),
+            "unsupported",
+            json!("client"),
+        ),
     ] {
-        assert_eq!(
-            refusal(result, "unsupported")["reason"],
-            "qualification_pending"
-        );
+        let (code, reason) = if starts {
+            (code, reason)
+        } else {
+            ("unsupported", json!("qualification_pending"))
+        };
+        assert_eq!(refusal(result, code)["reason"], reason);
+    }
+    let registered = fx.write("account.register", register_args("open_code2", &home));
+    if starts {
+        let account = ok(registered)["account"].clone();
+        let resolved = ok(fx.read("account.resolve", resolve));
+        assert_eq!(resolved["account"]["id"], account["id"]);
+    } else {
+        let refused = refusal(registered, "unsupported");
+        assert_eq!(refused["reason"], "qualification_pending");
     }
     assert!(fx.launches.lock().unwrap().is_empty());
     ok(fx.write(
@@ -524,6 +558,29 @@ fn disabled_opencode_refuses_account_admission_and_leaves_plain_terminal_xdg_alo
         env.get(OsStr::new("XDG_STATE_HOME")),
         Some(OsStr::new("/ordinary-shell-state"))
     );
+}
+
+/// Event: the person has installed OpenCode and opens the accounts. On macOS and Windows its row
+/// stays off, so no form offers it.
+#[test]
+fn an_installed_opencode_is_found_only_where_it_starts() {
+    let mut fx = Fixture::new();
+    let program = fx._root.path().join("bin/opencode2");
+    fs::write(&program, b"").unwrap();
+    let detected = ok(fx.read("account.detect", json!({})));
+    let row = &detected["clients"][4];
+    assert_eq!(row["client"], "open_code2");
+    if opencode_starts() {
+        assert_eq!(row["installed"], true, "{row}");
+        assert_eq!(row["program"], json!(program), "{row}");
+        assert!(row["launch_available"].is_null(), "{row}");
+    } else {
+        assert_eq!(row["installed"], false, "{row}");
+        assert!(row["program"].is_null(), "{row}");
+        assert_eq!(row["launch_available"], false, "{row}");
+    }
+    let candidates = detected["candidates"].as_array().unwrap();
+    assert!(candidates.iter().all(|row| row["client"] != "open_code2"));
 }
 
 #[test]
@@ -646,7 +703,11 @@ fn detects_only_documented_fixture_homes_and_leaves_their_tree_unchanged() {
     }
     let opencode = &clients[4];
     assert_eq!(opencode["client"], "open_code2");
-    assert_eq!(opencode["launch_available"], false);
+    let starts = opencode_starts();
+    assert_eq!(
+        opencode["launch_available"],
+        if starts { Value::Null } else { json!(false) }
+    );
     assert_eq!(opencode["installed"], false);
     assert_eq!(opencode["multi_account"], true);
     assert_eq!(
@@ -655,14 +716,15 @@ fn detects_only_documented_fixture_homes_and_leaves_their_tree_unchanged() {
     );
     assert!(opencode["program"].is_null() && opencode["version"].is_null());
     assert!(opencode["home_variable"].is_null());
+    let variables = json!([
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME"
+    ]);
     assert_eq!(
         opencode["home_variables"],
-        json!([
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_CACHE_HOME",
-            "XDG_STATE_HOME"
-        ])
+        if starts { Value::Null } else { variables }
     );
     let mut updates = std::collections::BTreeMap::new();
     for _ in expected_versions {
