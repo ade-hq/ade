@@ -10,6 +10,7 @@ use serde_json::json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
+    sync::Notify,
 };
 
 use super::*;
@@ -59,7 +60,14 @@ fn answer(server: &Value, request: &str) -> Value {
     json!({"data": data})
 }
 
-async fn serve(listener: TcpListener, server: Arc<Mutex<Value>>) {
+/// The server is asked for a title, and may answer.
+#[derive(Default)]
+struct Named {
+    asked: Notify,
+    answers: Notify,
+}
+
+async fn serve(listener: TcpListener, server: Arc<Mutex<Value>>, named: Arc<Named>) {
     loop {
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream = BufReader::new(stream);
@@ -69,6 +77,11 @@ async fn serve(listener: TcpListener, server: Arc<Mutex<Value>>) {
         while line != "\r\n" {
             line.clear();
             assert!(stream.read_line(&mut line).await.unwrap() > 0);
+        }
+        let holds = server.lock().unwrap()["holds_names"] == true;
+        if holds && request.starts_with("/api/session?") {
+            named.asked.notify_one();
+            named.answers.notified().await;
         }
         let body = answer(&server.lock().unwrap(), &request).to_string();
         let response = format!(
@@ -83,6 +96,7 @@ async fn serve(listener: TcpListener, server: Arc<Mutex<Value>>) {
 /// A role whose tab was launched on the first session.
 struct Tab {
     server: Arc<Mutex<Value>>,
+    named: Arc<Named>,
     endpoint: Endpoint,
     snapshot: Arc<Mutex<Snapshot>>,
     monitor: Mutex<Option<Monitor>>,
@@ -150,7 +164,8 @@ impl Tab {
             .await
             .unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(serve(listener, server.clone()));
+        let named = Arc::new(Named::default());
+        tokio::spawn(serve(listener, server.clone(), named.clone()));
         let endpoint = Endpoint::fixture(&url, root);
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
         let (drain, looks) = tokio::sync::mpsc::unbounded_channel();
@@ -165,6 +180,7 @@ impl Tab {
         };
         let mut tab = Self {
             server,
+            named,
             endpoint,
             snapshot,
             monitor: Mutex::new(Some(monitor)),
@@ -362,6 +378,28 @@ async fn the_tab_comes_back_with_the_person() {
         tab.look().await;
         assert_eq!(tab.shown().0, SECOND, "{title}");
     }
+}
+
+/// Event: the person goes on to another session before OpenCode has said which one has the title.
+#[tokio::test]
+async fn a_title_the_person_has_left_brings_no_session_back() {
+    let mut tab = Tab::open().await;
+    titled(&tab.monitor, Some(FIRST_TITLE));
+    tab.hears(&["second_created", "second_asked"]);
+    tab.serves("holds_names", json!(true));
+    let look = async {
+        let look = reconcile(&tab.endpoint, FIRST, &tab.snapshot, 1000);
+        tokio::time::timeout(CONNECT_BOUND, look).await.unwrap();
+    };
+    let goes_on = async {
+        tab.named.asked.notified().await;
+        titled(&tab.monitor, Some("OpenCode"));
+        tab.named.answers.notify_one();
+    };
+    tokio::join!(look, goes_on);
+    tab.serves("holds_names", json!(false));
+    tab.look().await;
+    assert_eq!(tab.shown().0, SECOND);
 }
 
 /// The tab waits as soon as one of its sessions does. The end of a turn waits only for the answer

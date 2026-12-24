@@ -760,9 +760,13 @@ async fn find_shown(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot
     if let Some(title) = title {
         let named = endpoint.titled(&title).await;
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+        // The person can have gone on since, and what they did there is known already.
+        let stands = snapshot.title.as_ref() == Some(&title);
         match named.as_deref() {
             // Two sessions with one name say nothing.
-            Ok([only]) if only != snapshot.going_to(launch) => snapshot.opened.push(only.clone()),
+            Ok([only]) if stands && only != snapshot.going_to(launch) => {
+                snapshot.opened.push(only.clone());
+            }
             Ok(_) => {}
             Err(_) => snapshot.retitled = true,
         }
