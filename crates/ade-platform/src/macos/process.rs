@@ -860,8 +860,12 @@ impl StopStatus {
 }
 
 struct PipeStop {
-    /// Gone with the one command it carries, so that a stopped tree the core keeps holds no
-    /// descriptor (platform.md 1.5.1).
+    tree: Arc<Tree>,
+    /// Taken once: by the one stop, which sends its command through it, or by the child's thread
+    /// when the root is reaped and no stop has come. So a tree the core keeps holds no descriptor
+    /// and no thread (platform.md 1.5.1), and a stop asked for at that moment is not lost: if the
+    /// stop took the mailbox, the thread waits for the command; if the thread took it, the stop
+    /// does the work on a thread of its own.
     commands: Mutex<Option<Mailbox<(Signal, Duration)>>>,
     status: Arc<StopStatus>,
 }
@@ -870,12 +874,38 @@ impl PipeStop {
     fn request(&self, signal: Signal, grace: Duration) {
         self.status.request(|| {
             let commands = self.commands.lock().unwrap().take();
-            if commands.is_none_or(|commands| commands.send((signal, grace)).is_err()) {
-                self.status.finish(Err(PlatformError::Closed {
-                    what: "process control",
-                }));
+            let asked = match commands {
+                Some(commands) => {
+                    commands
+                        .send((signal, grace))
+                        .map_err(|_| PlatformError::Closed {
+                            what: "process control",
+                        })
+                }
+                None => self.stop_after_the_reap(signal, grace),
+            };
+            if let Err(error) = asked {
+                self.status.finish(Err(error));
             }
         });
+    }
+
+    /// Whether the child's thread may end. False: a stop has taken the mailbox, and its command
+    /// is in the inbox or about to be.
+    fn let_go(&self) -> bool {
+        self.commands.lock().unwrap().take().is_some()
+    }
+
+    /// The stop of a tree whose root is reaped: what is left is to signal the members, which any
+    /// thread may do. Only the reap belongs to the thread that made the child.
+    fn stop_after_the_reap(&self, signal: Signal, grace: Duration) -> Result<(), PlatformError> {
+        let tree = self.tree.clone();
+        let status = self.status.clone();
+        thread::Builder::new()
+            .name("ade-process".into())
+            .spawn(move || status.finish(tree.stop(signal, grace)))
+            .map(drop)
+            .map_err(|error| PlatformError::io("start process control thread", error))
     }
 }
 
@@ -933,16 +963,20 @@ impl ProcessSupervisor for Host {
                     }
                 };
                 let status = Arc::new(StopStatus::default());
+                let stop = Arc::new(PipeStop {
+                    tree: tree.clone(),
+                    commands: Mutex::new(Some(commands)),
+                    status: status.clone(),
+                });
+                // Weak: the thread must not keep the mailbox of a handle that is gone.
+                let asked = Arc::downgrade(&stop);
                 let child = PipedChild {
                     stdin: pipes.stdin.map(|pipe| Box::new(pipe) as _),
                     stdout: pipes.stdout.map(|pipe| Box::new(pipe) as _),
                     stderr: pipes.stderr.map(|pipe| Box::new(pipe) as _),
                     tree: Box::new(ProcessHandle {
                         tree: tree.clone(),
-                        stop: Arc::new(PipeStop {
-                            commands: Mutex::new(Some(commands)),
-                            status: status.clone(),
-                        }),
+                        stop,
                     }),
                 };
                 if tx.send(Ok(child)).is_err() {
@@ -961,6 +995,12 @@ impl ProcessSupervisor for Host {
                                 break;
                             }
                             Err(mpsc::TryRecvError::Empty) => {}
+                        }
+                        // Nothing is left to wait for but a stop, and nobody has asked for one.
+                        if tree.try_status().is_some()
+                            && asked.upgrade().is_some_and(|stop| stop.let_go())
+                        {
+                            break;
                         }
                         if let Err(error) = tree.wait_activity(inbox.fd(), None) {
                             status
@@ -1101,4 +1141,71 @@ fn terminal_variables(environment: &Environment) -> Option<Vec<(OsString, OsStri
             Some((OsString::from(name), value.to_os_string()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PlatformConfig;
+    use crate::unix::process::Inbox;
+
+    const GRACE: Duration = Duration::from_secs(1);
+
+    /// A piped child whose root has ended and left one member in its session, with both ends of
+    /// its control. The test stands in for the child's thread, so it says which of the two comes
+    /// first: the stop or the end of the thread.
+    fn ended_root() -> (PipeStop, Inbox<(Signal, Duration)>, ProcInfo) {
+        let host = Host::new(&crate::context(PlatformConfig::default(), None));
+        let spec = LaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "/bin/sleep 60 & exit 1".into()],
+            cwd: "/".into(),
+            env: Environment::new(),
+            tag: "ended-root:1".into(),
+            sandbox: None,
+        };
+        let mut command = unix::command(&spec).unwrap();
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (tree, _) = host.spawn(&spec, command, None).unwrap();
+        tree.finish_reaping();
+        let (members, _) = tree.snapshot(Instant::now() + MEMBERS_BOUND);
+        let [left] = members[..] else {
+            panic!("the root left {} members", members.len());
+        };
+        let (commands, inbox) = unix::mailbox().unwrap();
+        let stop = PipeStop {
+            tree,
+            commands: Mutex::new(Some(commands)),
+            status: Arc::default(),
+        };
+        (stop, inbox, left)
+    }
+
+    #[test]
+    fn a_stop_asked_before_the_thread_ends_keeps_the_thread() {
+        let (stop, inbox, _) = ended_root();
+        stop.request(Signal::Terminate, GRACE);
+        assert!(!stop.let_go(), "the thread has to stay for the command");
+        assert_eq!(inbox.rx.try_recv(), Ok((Signal::Terminate, GRACE)));
+        stop.tree.stop(Signal::Kill, Duration::ZERO).unwrap();
+    }
+
+    #[test]
+    fn a_stop_asked_after_the_thread_has_ended_ends_the_members() {
+        let (stop, inbox, left) = ended_root();
+        assert!(stop.let_go(), "nobody has asked for a stop");
+        drop(inbox);
+        let report = stop.stop(Signal::Kill, Duration::ZERO).unwrap();
+        assert!(
+            matches!(report.root, ExitStatus::UnixCode { code: 1 }),
+            "{report:?}"
+        );
+        assert!(
+            read_matching(left.pid, left.started).unwrap().is_none(),
+            "the member the root left still runs: {report:?}"
+        );
+    }
 }

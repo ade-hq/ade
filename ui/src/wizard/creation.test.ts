@@ -10,7 +10,7 @@ import {
   setLanguage,
   type Language,
 } from "../strings";
-import { draftArgs, roleDetail } from "./creation";
+import { draftArgs, problemText, roleDetail } from "./creation";
 import { emptyDraft, newPick, type AddedRole, type Draft } from "./draft";
 
 /** Solid applies a write at its next flush; the window reaches it by itself. */
@@ -175,4 +175,19 @@ test("the single agent's two texts differ by the commands alone and fit the core
   const listed = commands(en.wizard.introductions.agent);
   expect(listed).toContain("ade context");
   expect(commands(ru.wizard.introductions.agent)).toEqual(listed);
+});
+
+test("a client without a default account is not said to have no account", () => {
+  const problem = (reason?: string) =>
+    problemText({
+      code: "no_account",
+      pointer: "/roles/0/account_id",
+      details: { client: "codex", ...(reason ? { reason } : {}) },
+    });
+  for (const chosen of languages) {
+    use(chosen);
+    const words = catalogs[chosen];
+    expect(problem("no_default")).toBe(words.core.noDefaultAccount);
+    expect(problem()).toBe(words.wizard.core.problem.noAccount("Codex"));
+  }
 });

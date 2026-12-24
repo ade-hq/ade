@@ -931,14 +931,16 @@ function checkGateName(file, workflow, jobs) {
     );
 }
 
-function browserMatrixShards(matrix, lane, shards = '["all"]') {
+function browserMatrixShards(matrix, lane, shards = '["all"]', job = "") {
   const expression =
     typeof matrix?.shard === "string" &&
     matrix.shard.trim().match(/^\$\{\{\s*fromJSON\(([\s\S]*)\)\s*\}\}$/)?.[1];
   if (!expression || Object.keys(matrix).length !== 1) return;
   try {
     return JSON.parse(
-      evaluate(expression, { needs: { plan: { outputs: { lane, shards } } } }),
+      evaluate(expression, {
+        needs: { plan: { outputs: { lane, shards, job } } },
+      }),
     );
   } catch {
     return undefined;
@@ -969,6 +971,23 @@ function requireBrowserShardGate(jobs) {
       ["2"],
       `${id} must run the shard that a manual run chose`,
     );
+    // The plan names the job of a manual run and of no other.
+    assert.deepEqual(
+      browserMatrixShards(matrix, "dispatch", '["all"]', id),
+      shardNumbers(engine),
+      `${id} must run every shard when a manual run takes the whole job`,
+    );
+    assert.deepEqual(
+      browserMatrixShards(matrix, "dispatch", '["2"]', id),
+      ["2"],
+      `${id} must run only the shard that a manual run of it chose`,
+    );
+    for (const lane of ["shots", "shots-webkit"])
+      assert.deepEqual(
+        browserMatrixShards(matrix, lane),
+        ["all"],
+        `${id} must take its captures in one job`,
+      );
     assert.ok(
       jobs[id].name?.startsWith(
         `Browser e2e (${engineNames[engine]})\${{ matrix.shard != 'all' && format(' shard {0}/${total}', matrix.shard)`,
@@ -1036,6 +1055,40 @@ function checkBrowserShardGate(file, jobs) {
       assert.throws(
         () => requireBrowserShardGate(tooFew),
         new RegExp(`${id} must use ${total} shards`),
+      );
+    }
+
+    // One job for a whole manual run, fewer shards than the full lane has, every
+    // shard where one was chosen, and shards for a capture.
+    const every = JSON.stringify(shardNumbers(engine));
+    const inFull = "needs.plan.outputs.lane == 'full'";
+    const byHand = `needs.plan.outputs.job == '${id}'`;
+    const whole = `${byHand} && needs.plan.outputs.shards == '["all"]'`;
+    for (const [shards, message] of [
+      [
+        `${inFull} && '${every}' || needs.plan.outputs.shards`,
+        "must run every shard when a manual run takes the whole job",
+      ],
+      [
+        `${inFull} && '${every}' || ${whole} && '${fewer}' || needs.plan.outputs.shards`,
+        "must run every shard when a manual run takes the whole job",
+      ],
+      [
+        `(${inFull} || ${byHand}) && '${every}' || needs.plan.outputs.shards`,
+        "must run only the shard that a manual run of it chose",
+      ],
+      [
+        `(${inFull} || ${whole} || needs.plan.outputs.lane == 'shots') && '${every}' || needs.plan.outputs.shards`,
+        "must take its captures in one job",
+      ],
+    ]) {
+      const wrongShards = structuredClone(jobs);
+      wrongShards[id].strategy.matrix = {
+        shard: `\${{ fromJSON(${shards}) }}`,
+      };
+      assert.throws(
+        () => requireBrowserShardGate(wrongShards),
+        new RegExp(`${id} ${message}`),
       );
     }
 

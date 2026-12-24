@@ -240,9 +240,11 @@ test("the plan's item says what the plan lacks for a picked client", () => {
   for (const [shown, item, line] of cases) {
     expect(planItem(shown, name, "codex")).toBe(item);
     expect(unnamedReason(shown, "codex")).toBe(line);
-    // Nobody picked a client: as before.
+    // Nobody picked a client: as before, with the time that the core gives (ADE-631).
     expect(planItem(shown, name)).toBe(text.byPlanNone);
-    expect(unnamedReason(shown)).toBe(text.byPlanNone);
+    expect(unnamedReason(shown)).toBe(
+      shown.retry_at ? text.byPlanNoneUntil(shown.retry_at) : text.byPlanNone,
+    );
   }
   // A pause is of the whole project, whatever client is picked.
   const paused = without("project_paused");

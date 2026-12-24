@@ -47,7 +47,7 @@ fn session(client: AccountClient, root: &Path, recording: &str) -> (Generation, 
         kind: AccountKind::ApiKey,
         program: PathBuf::from(if qwen { "qwen" } else { "agy" }),
         home: qwen.then(|| home.join(".qwen")),
-        client_version: Some(if qwen { "0.29.9" } else { "1.5.28" }.into()),
+        client_version: Some(if qwen { "0.29.9" } else { "1.5.32" }.into()),
     };
     let request = LaunchRequest {
         terminal_id: "fixture-tab",

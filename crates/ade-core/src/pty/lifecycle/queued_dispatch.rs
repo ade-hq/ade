@@ -1,5 +1,5 @@
 use super::{
-    Manager, Result, Service, SharedStore, Store, json, now,
+    Manager, Result, Service, SharedStore, Store, codex_rights, json, now,
     roles::{self, LaunchOptions, TaskStart, roles_approval::resume_source},
     store_failure,
 };
@@ -21,11 +21,27 @@ use crate::{
         terminals::Survivors,
     },
 };
-use std::sync::{Arc, Weak};
+use std::{
+    sync::{Arc, Weak},
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
+/// How often a task that waits in the queue is tried while Codex does not answer (adapters.md
+/// 2.1.2). Then the one who gave the task is told, as after any other refusal.
+const ASKED_AT_MOST: u32 = 10;
+/// In delays of a failed recovery attempt: a minute between two tries.
+const ASK_AGAIN_AFTER: i64 = 6;
+
+/// A queued task whose Codex gave no answer.
+#[derive(Clone, Copy)]
+pub(in crate::pty) struct Unanswered {
+    times: u32,
+    again_at: Instant,
+}
+
 pub(crate) async fn watch(service: Weak<Service>) {
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
@@ -52,10 +68,24 @@ impl Manager {
         let Ok(ids) = shared.lock().expect("store poisoned").queued_dispatch_ids() else {
             return;
         };
+        let mut unanswered = self.unanswered.lock().expect("unanswered poisoned");
+        unanswered.retain(|id, _| ids.contains(id));
         for id in ids {
+            let asked = unanswered.get(&id).copied();
+            if asked.is_some_and(|asked: Unanswered| Instant::now() < asked.again_at) {
+                continue;
+            }
             let entry = shared.lock().expect("store poisoned").queued_dispatch(&id);
             let Ok(Some(entry)) = entry else { continue };
             if let Err(error) = self.resume_dispatch(service, &shared, &entry) {
+                let times = asked.map_or(1, |asked| asked.times + 1);
+                if codex_rights::unanswered(&error) && times < ASKED_AT_MOST {
+                    let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
+                    let pause = Duration::from_millis(pause.unsigned_abs());
+                    let again_at = Instant::now() + pause;
+                    unanswered.insert(id, Unanswered { times, again_at });
+                    continue;
+                }
                 let mut store = shared.lock().expect("store poisoned");
                 if settle(service, &mut store, &entry, error).is_err() {
                     service.trace("dispatch_queue.settlement_failed");
@@ -209,6 +239,7 @@ impl Manager {
                 prompt: Some(&prompt),
                 resume: Some(&binding),
                 gated: true,
+                codex_rights: None,
             },
         )?;
         launch.task_start = Some(TaskStart {

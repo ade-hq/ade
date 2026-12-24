@@ -408,6 +408,7 @@ impl Manager {
                 prompt: None,
                 resume: resume.as_ref(),
                 gated: true,
+                codex_rights: None,
             },
         )?;
         // Reusing the actual account need not change the role's saved preference.

@@ -43,9 +43,55 @@ pub async fn place_qwen_window(_directory: &std::path::Path, _title: &str, _park
     false
 }
 
-/// Whether the desktop window draws its own header instead of the system title bar: on Linux.
-/// Windows (snap layouts) and macOS (traffic lights) keep the system frame until their own work.
-pub const OWN_WINDOW_FRAME: bool = cfg!(target_os = "linux");
+/// Whether the page's top bar is the desktop window's header, with no system title bar above it:
+/// on Linux and macOS (platform.md 8). Windows (snap layouts) keeps the system title bar until its
+/// own work.
+pub const OWN_WINDOW_FRAME: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// Whether the system draws the window buttons in that header: on macOS (ADE-199) the window keeps
+/// its frame, so the traffic lights, rounded corners, shadow and edge resizing stay the system's,
+/// and only its title bar is hidden over the page. On Linux the window has no system frame and the
+/// page draws the window buttons.
+pub const TRAFFIC_LIGHTS: bool = cfg!(target_os = "macos");
+
+/// Gives the desktop window builder the frame `OWN_WINDOW_FRAME` and `TRAFFIC_LIGHTS` describe. A
+/// macro keeps the macOS-only Tauri methods out of other builds and keeps Tauri out of the core's
+/// dependencies.
+#[macro_export]
+#[cfg(target_os = "macos")]
+macro_rules! system_window_frame {
+    ($builder:expr) => {
+        // The traffic lights stand in the middle of the header's first row, 28 px from the top,
+        // whose start leaves them room (ui/src/shell/shell.css). Their middle is 2 px below the
+        // second number: measured in pictures of the window with 21, where it was at 23 px on
+        // macOS 15 and on macOS 26. The first press on an inactive window reaches the page and
+        // acts there as on an active window: from the header it starts a move as from a system
+        // title bar (tauri#4316), and on a control it acts (platform.md 8).
+        $builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(20.0, 26.0))
+            .accept_first_mouse(true)
+    };
+}
+
+/// No system frame on Linux: the page draws the whole header.
+#[macro_export]
+#[cfg(target_os = "linux")]
+macro_rules! system_window_frame {
+    ($builder:expr) => {
+        $builder.decorations(false)
+    };
+}
+
+/// The system title bar elsewhere.
+#[macro_export]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+macro_rules! system_window_frame {
+    ($builder:expr) => {
+        $builder.decorations(true)
+    };
+}
 
 /// Whether a window cannot open when the system names no version of its web view. Tauri tries
 /// anyway on macOS, where the web view is part of the system.

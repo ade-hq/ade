@@ -1395,6 +1395,7 @@ impl Flow<'_> {
                 prompt: Some(&prompt),
                 resume: None,
                 gated: true,
+                codex_rights: None,
             },
         );
         if let Ok(launch) = &planned {

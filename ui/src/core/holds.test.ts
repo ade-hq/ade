@@ -94,9 +94,9 @@ test("a refused start on a chosen client names that client", () => {
   expect(
     refused("client_not_in_table", [row(["client_not_in_table"])], "qwen_code"),
   ).toBe(chosenClient.noModel("Qwen Code"));
-  // Nobody chose a client, or the project has no plan: the lines stay as they were.
-  expect(
-    reasonText("no_account", { reason: none, candidates: [full] }),
-  ).toBeUndefined();
+  // Nobody chose a client: the plan's own line (ADE-631). Without a plan there is none here.
+  expect(reasonText("no_account", { reason: none, candidates: [full] })).toBe(
+    strings.core.planRefused.limits(false),
+  );
   expect(reasonText("no_account", { client: "codex" })).toBeUndefined();
 });

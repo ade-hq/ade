@@ -57,6 +57,7 @@ import {
   useRoleSets,
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
+import { endsWithReset } from "./holds";
 import { hookStatus } from "./hook-status";
 import { modelChangeText } from "./opencode-model";
 import {
@@ -90,7 +91,7 @@ import {
   launchLine,
   newSessionPair,
   refusedBeforePress,
-  saysSlowdown,
+  saysNoRoom,
   shownAccount,
   shownArgs,
   type LaunchSession,
@@ -126,6 +127,7 @@ import {
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
+import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { LiftHoldLink } from "./parts";
 import type { RoleTask } from "./CoreRoster";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -309,6 +311,8 @@ export function RoleTabHeader(props: {
   onScreen?: () => void;
   /** The task the role holds, for the line that says why it stopped. */
   task?: RoleTask | null;
+  /** The folder, branch and task the agent works on, for «⋯» (ADE-539). */
+  places?: RolePlaces;
   /**
    * The header sits in the same card as the project's terminal tabs.
    * The selected tab names the agent, and the line holds only its client,
@@ -1417,10 +1421,15 @@ export function RoleTabHeader(props: {
    * The line of the next start says it, so the plan's own row about no account does not. Beside a
    * line about the chosen account's limit the row stays: only it names the reset.
    */
-  const slowdownSaid = () =>
-    startAccount() !== undefined &&
-    saysSlowdown(launchPreviews[startSession()].preview()) &&
-    accountPlan.preview.result()?.slowed_from !== undefined;
+  const noRoomSaid = () => {
+    const plan = accountPlan.preview.result();
+    return (
+      startAccount() !== undefined &&
+      saysNoRoom(launchPreviews[startSession()].preview()) &&
+      !!plan &&
+      (plan.slowed_from !== undefined || endsWithReset(plan))
+    );
+  };
   /**
    * One press has one answer. While the line above names the account «Запустить» starts on, or is
    * about to, the plan's row of the next account is left out, whichever it names. When the chosen
@@ -1997,6 +2006,19 @@ export function RoleTabHeader(props: {
                 {menuLine()}
               </p>
             </Show>
+            <Show when={menuOpen() && props.places}>
+              {(places) => (
+                <Show when={places().of(props.terminal)}>
+                  {(place) => (
+                    <RolePlaceGroup
+                      place={place()}
+                      places={places()}
+                      close={closeMenu}
+                    />
+                  )}
+                </Show>
+              )}
+            </Show>
             <Show when={menu()?.resume || menu()?.newSession}>
               <div class="role-menu-group">
                 <Show when={menu()?.resume}>
@@ -2501,7 +2523,7 @@ export function RoleTabHeader(props: {
           editHref={planHref()}
           nextSaid={nextSaid()}
           showBlocked={
-            !slowdownSaid() &&
+            !noRoomSaid() &&
             ((props.terminal.state !== "running" &&
               props.terminal.state !== "starting") ||
               !!(

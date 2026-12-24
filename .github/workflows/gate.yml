@@ -7,7 +7,7 @@ name: ADE gate
 # runner of ours is available to this repository, and scripts/check-policy.mjs
 # accepts only GitHub-hosted labels here.
 on:
-  # Main and full/**, no tags. A push to any other branch runs the quick lane
+  # Main and full/**, no tags. A push to a work branch runs the quick lane
   # (quick.yml), which has no job named `gate`: a skipped required check counts
   # as passing. The ruleset counts a `gate` check of a push run only, so the
   # full gate of a branch is a push of its head to full/queue-N/<branch>
@@ -213,7 +213,9 @@ jobs:
           key: ${{ steps.package-cache.outputs.cache-primary-key }}
 
   # scripts/ci/browser-shards.mjs says how many shards each engine has, and
-  # scripts/check-policy.mjs holds the numbers below to it.
+  # scripts/check-policy.mjs holds the numbers below to it. A manual run of the
+  # whole job takes every shard, as the full lane does: one job with all the
+  # cases does not end within a shard's limit. A capture stays one job.
   browser-webkit:
     name: Browser e2e (WebKit)${{ matrix.shard != 'all' && format(' shard {0}/5', matrix.shard) || '' }}
     needs: plan
@@ -227,7 +229,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3","4","5"]' || needs.plan.outputs.shards) }}
+        shard: >-
+          ${{ fromJSON((needs.plan.outputs.lane == 'full' ||
+          (needs.plan.outputs.job == 'browser-webkit' && needs.plan.outputs.shards == '["all"]')) &&
+          '["1","2","3","4","5"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: webkit
       ADE_BROWSER_SHARD_TOTAL: "5"
@@ -307,7 +312,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.lane == 'full' && '["1","2","3","4"]' || needs.plan.outputs.shards) }}
+        shard: >-
+          ${{ fromJSON((needs.plan.outputs.lane == 'full' ||
+          (needs.plan.outputs.job == 'browser-chromium' && needs.plan.outputs.shards == '["all"]')) &&
+          '["1","2","3","4"]' || needs.plan.outputs.shards) }}
     env:
       PLAYWRIGHT_PROJECT: chromium
       ADE_BROWSER_SHARD_TOTAL: "4"

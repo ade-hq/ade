@@ -33,6 +33,8 @@ const texts = {
       "Настройки Claude Code на этом компьютере запрещают режим без запросов. Измените их или выберите «Как у клиента».",
     launcher:
       "Полный доступ не работает с такой установкой Codex: рядом с файлом codex.cmd нет пакета npm. Установите Codex через npm или выберите «Как у клиента».",
+    resumeUnread:
+      "adehq не удалось узнать права из настроек Codex, поэтому сессия не продолжена: в ней могли остаться прежние права. Попробуйте ещё раз или начните новую сессию.",
     full: "Права: Полный доступ",
     client: "Права: Как у клиента",
     language: "Язык ответов: Русский",
@@ -44,6 +46,8 @@ const texts = {
       "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
     launcher:
       "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
+    resumeUnread:
+      "adehq could not read the permissions in Codex's settings, so the session was not resumed: it may still have the earlier ones. Try again or start a new session.",
     full: "Permissions: Full access",
     client: "Permissions: As the client",
     language: "Answer language: Russian",
@@ -265,6 +269,7 @@ describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
   test.each([
     ["permission_profile_blocked", "claude_code", words.blocked],
     ["permission_profile_launcher", "codex", words.launcher],
+    ["permission_resume_unread", "codex", words.resumeUnread],
   ] as const)(
     "a launch refused with %s says why, after a handover too",
     async (what, client, line) => {

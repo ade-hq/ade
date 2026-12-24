@@ -2,6 +2,7 @@
 
 mod choice;
 mod client_prompts;
+mod codex_rights;
 mod history;
 mod holds;
 mod introduction;
@@ -254,6 +255,26 @@ fn fake_codex_with_hooks(
     fake_codex_with(core, on_request, on_launch)
 }
 
+/// In the account's folder: this Codex ends before it says anything about its settings.
+const SAYS_NOTHING: &str = "codex-says-nothing";
+
+/// What `config/read` answers: the settings of the account's folder.
+fn codex_settings(ctx: &ProcCtx) -> Option<Value> {
+    let home = ctx
+        .environment()
+        .get(OsStr::new("CODEX_HOME"))
+        .map(PathBuf::from);
+    if home
+        .as_ref()
+        .is_some_and(|home| home.join(SAYS_NOTHING).exists())
+    {
+        return None;
+    }
+    let own = home.and_then(|home| fs::read_to_string(home.join("config.toml")).ok());
+    let settings: Value = toml::from_str(&own.unwrap_or_default()).unwrap();
+    Some(json!({"config":settings}))
+}
+
 fn fake_codex_with(
     core: &Core,
     on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
@@ -267,7 +288,7 @@ fn fake_codex_with(
     core.machine.register_program(program, Arc::new(move |ctx: ProcCtx, args| {
         if args == ["--version"] {
             ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
-        } else if args == ["app-server"] {
+        } else if args.last().is_some_and(|last| last == "app-server") {
             let mut buffer = Vec::new();
             while let Some(request) = protocol_line(&ctx, &mut buffer) {
                 let method = request["method"].as_str().unwrap_or_default();
@@ -278,6 +299,10 @@ fn fake_codex_with(
                     "account/rateLimits/read" => json!({"rateLimits":{"limitId":"codex","primary":{
                         "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
                     }}}),
+                    "config/read" => match codex_settings(&ctx) {
+                        Some(settings) => settings,
+                        None => return,
+                    },
                     _ => continue,
                 };
                 if ctx.write_out(format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes()).is_err() {
