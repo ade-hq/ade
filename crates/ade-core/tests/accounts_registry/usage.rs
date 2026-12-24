@@ -188,6 +188,7 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
     let control = Arc::clone(&control_calls);
     let fallback = Arc::clone(&fallback_calls);
     let versions = Arc::clone(&version_calls);
+    let registrations = crate::claude_answers::Registrations::default();
     fx.machine.register_program(
         fx._root.path().join("bin/claude"),
         Arc::new(move |ctx, args| {
@@ -207,6 +208,7 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
                         .unwrap();
                 }
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                    registrations.status(&ctx);
                     let plan = if name == "team" { "team" } else { "pro" };
                     ctx.write_out(
                         json!({"configDirectory":config,"authMethod":"claude.ai","subscriptionType":plan})
@@ -220,18 +222,18 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
                     assert_eq!(request["type"], "control_request");
                     assert_eq!(request["request_id"], "ade-usage");
                     assert_eq!(request["request"], json!({"subtype":"get_usage","skip_behaviors":true}));
-                    assert!(!matches!(name, "team" | "older"));
+                    assert_ne!(name, "older");
                     control.fetch_add(1, Ordering::SeqCst);
                     match name {
-                        "control" => ctx
-                            .write_out(include_bytes!("../fixtures/claude/get-usage.jsonl"))
-                            .unwrap(),
-                        "partial" => ctx
-                            .write_out(include_bytes!("../fixtures/claude/get-usage-partial.jsonl"))
-                            .unwrap(),
+                        "team" => claude_team_answer(&ctx),
+                        "partial" => claude_usage_answer(
+                            &ctx,
+                            include_str!("../fixtures/claude/get-usage-partial.jsonl"),
+                        ),
+                        "control" => claude_usage_answer(&ctx, CLAUDE_USAGE),
+                        _ if registrations.open(&ctx) => claude_usage_answer(&ctx, CLAUDE_USAGE),
                         "model-call" => {
-                            ctx.write_out(include_bytes!("../fixtures/claude/get-usage.jsonl"))
-                                .unwrap();
+                            ctx.write_out(CLAUDE_USAGE.as_bytes()).unwrap();
                             ctx.write_out(b"{\"type\":\"assistant\",\"message\":{\"model\":\"fixture-model\"}}\n")
                                 .unwrap();
                         }
@@ -239,15 +241,7 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
                     }
                 }
                 [.., "/usage"] => {
-                    assert!(matches!(name, "baseline" | "newer" | "unrecognised"));
                     fallback.fetch_add(1, Ordering::SeqCst);
-                    let capture = include_str!("../fixtures/claude/idle-usage.jsonl");
-                    let capture = if name == "unrecognised" {
-                        capture.replace("\"weekly_scoped\"", "\"unknown_window\"")
-                    } else {
-                        capture.to_owned()
-                    };
-                    ctx.write_out(capture.as_bytes()).unwrap();
                 }
                 _ => panic!("unexpected Claude arguments: {args:?}"),
             }
@@ -258,8 +252,8 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
     for (name, expected) in [
         ("control", Ok("claude_usage_control")),
         ("partial", Ok("claude_usage_control")),
-        ("baseline", Ok("claude_usage_command")),
-        ("newer", Ok("claude_usage_command")),
+        ("baseline", Err("claude_output_unrecognised")),
+        ("newer", Err("claude_output_unrecognised")),
         ("older", Err("claude_version_unsupported")),
         ("team", Err("claude_plan_unsupported")),
         ("unrecognised", Err("claude_output_unrecognised")),
@@ -307,8 +301,8 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
             blocked_id = Some(id.to_owned());
         }
     }
-    assert_eq!(control_calls.load(Ordering::SeqCst), 6);
-    assert_eq!(fallback_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(control_calls.load(Ordering::SeqCst), 14);
+    assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
 
     drop(connection);
     fx.restart();
@@ -320,8 +314,8 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
     );
     let result = ok(fx.read("account.read_limits", json!({"account_id":id})));
     assert!(result["reading"].is_null());
-    assert_eq!(control_calls.load(Ordering::SeqCst), 6);
-    assert_eq!(fallback_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(control_calls.load(Ordering::SeqCst), 14);
+    assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]

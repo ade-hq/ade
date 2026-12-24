@@ -2161,6 +2161,31 @@ fn claude_usage_control_args(args: &[String]) -> bool {
     matches!(args, [.., flag, format] if flag == "--input-format" && format == "stream-json")
 }
 
+const CLAUDE_USAGE: &str = include_str!("../fixtures/claude/get-usage.jsonl");
+
+/// Gives a recorded answer to the question. The client keeps its numbers beside it, as of now.
+fn claude_usage_answer(ctx: &ProcCtx, capture: &str) {
+    let answer = capture
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["response"]["request_id"] == "ade-usage")
+        .unwrap();
+    let kept = json!({
+        "fetchedAtMs": chrono::Utc::now().timestamp_millis(),
+        "utilization": answer["response"]["response"]["rate_limits"],
+    });
+    crate::claude_answers::keep(ctx, kept);
+    ctx.write_out(capture.as_bytes()).unwrap();
+}
+
+/// The same answer of an account of an organisation.
+fn claude_team_answer(ctx: &ProcCtx) {
+    let plan = "\"subscription_type\":\"pro\"";
+    assert!(CLAUDE_USAGE.contains(plan));
+    let team = CLAUDE_USAGE.replace(plan, "\"subscription_type\":\"team\"");
+    claude_usage_answer(ctx, &team);
+}
+
 #[test]
 fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
     let mut fx = Fixture::start("", true);
@@ -2170,6 +2195,7 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
     let managed = fx.core.client.paths.canonicalize(&managed_home).unwrap();
     let probes = Arc::new(AtomicUsize::new(0));
     let calls = probes.clone();
+    let registrations = crate::claude_answers::Registrations::default();
     fx.machine.register_program(
         fx._root.path().join("bin/claude"),
         Arc::new(move |ctx, args| {
@@ -2180,6 +2206,7 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
                 assert!(env.get(OsStr::new(name)).is_none(), "{name}");
             }
             if args == ["auth", "status"] || args == ["--safe-mode", "auth", "status"] {
+                registrations.status(&ctx);
                 let plan = if config == managed.as_path() { "team" } else { "pro" };
                 ctx.write_out(
                     json!({"configDirectory": config, "authMethod": "claude.ai", "subscriptionType": plan})
@@ -2189,10 +2216,7 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
                 .unwrap();
             } else if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
-            } else if claude_usage_control_args(&args) {
-                ctx.exit(1);
             } else {
-                assert_eq!(config, selected.as_path());
                 assert_eq!(
                     args,
                     [
@@ -2209,16 +2233,25 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
                         "stream-json",
                         "--verbose",
                         "--no-session-persistence",
-                        "/usage",
+                        "--input-format",
+                        "stream-json",
                     ]
                 );
                 assert_eq!(
                     env.get(OsStr::new("CLAUDE_CODE_DISABLE_TERMINAL_TITLE")),
                     Some(OsStr::new("1"))
                 );
-                calls.fetch_add(1, Ordering::SeqCst);
-                ctx.write_out(include_bytes!("../fixtures/claude/idle-usage.jsonl"))
-                    .unwrap();
+                if crate::claude_answers::request(&ctx).is_none() {
+                    return;
+                }
+                if config == managed.as_path() {
+                    claude_team_answer(&ctx);
+                    return;
+                }
+                if !registrations.open(&ctx) {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                }
+                claude_usage_answer(&ctx, CLAUDE_USAGE);
             }
         }),
     );
@@ -2234,7 +2267,7 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
     let args = json!({"account_id":account["id"]});
     let result = ok(fx.read("account.read_limits", args.clone()));
     if ade_platform::host_os() != ade_platform::HostOs::Windows {
-        assert_eq!(result["reading"]["source"], "claude_usage_command");
+        assert_eq!(result["reading"]["source"], "claude_usage_control");
         assert_eq!(result["reading"]["verdict"], "room");
         assert_eq!(result["reading"]["windows"][0]["used_percent"], 25);
         assert_eq!(
@@ -2269,6 +2302,7 @@ fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
     let first_probes = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&first_probes);
     let first_config = first_home.clone();
+    let registrations = crate::claude_answers::Registrations::default();
     fx.machine.register_program(
         fx._root.path().join("bin/claude"),
         Arc::new(move |ctx, args| {
@@ -2277,24 +2311,25 @@ fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
             if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
             } else if args == ["auth", "status"] || args == ["--safe-mode", "auth", "status"] {
+                registrations.status(&ctx);
                 ctx.write_out(
                     json!({"configDirectory": config, "authMethod": "claude.ai", "subscriptionType": "pro"})
                         .to_string()
                         .as_bytes(),
                 )
                 .unwrap();
-            } else if claude_usage_control_args(&args) {
-                ctx.exit(1);
             } else {
-                assert_eq!(args.last().unwrap(), "/usage");
-                if config == first_config {
+                assert!(claude_usage_control_args(&args), "{args:?}");
+                if crate::claude_answers::request(&ctx).is_none() {
+                    return;
+                }
+                if config == first_config && !registrations.open(&ctx) {
                     calls.fetch_add(1, Ordering::SeqCst);
                     ctx.write_out(b"{\"type\":\"assistant\",\"message\":{\"model\":\"fixture-model\"}}\n")
                         .unwrap();
                     ctx.exit(1);
                 } else {
-                    ctx.write_out(include_bytes!("../fixtures/claude/idle-usage.jsonl"))
-                        .unwrap();
+                    claude_usage_answer(&ctx, CLAUDE_USAGE);
                 }
             }
         }),
@@ -2317,7 +2352,7 @@ fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
     assert_eq!(
         first_probes.load(Ordering::SeqCst),
         1,
-        "replay launched /usage after model-call evidence"
+        "replay asked again after model-call evidence"
     );
     let other = ok(fx.read("account.read_limits", json!({"account_id": second["id"]})));
     assert_eq!(other["reading"]["verdict"], "room");
@@ -2362,6 +2397,7 @@ fn idle_claude_incomplete_and_api_retry_probes_stay_blocked_after_restart() {
     fx.restart();
     let probes = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&probes);
+    let registrations = crate::claude_answers::Registrations::default();
     fx.machine.register_program(
         fx._root.path().join("bin/claude"),
         Arc::new(move |ctx, args| {
@@ -2370,20 +2406,27 @@ fn idle_claude_incomplete_and_api_retry_probes_stay_blocked_after_restart() {
             if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
             } else if args == ["auth", "status"] || args == ["--safe-mode", "auth", "status"] {
+                registrations.status(&ctx);
                 ctx.write_out(
                     json!({"configDirectory": config, "authMethod": "claude.ai", "subscriptionType": "pro"})
                         .to_string()
                         .as_bytes(),
                 )
                 .unwrap();
-            } else if claude_usage_control_args(&args) {
-                ctx.exit(1);
             } else {
-                assert_eq!(args.last().unwrap(), "/usage");
+                assert!(claude_usage_control_args(&args), "{args:?}");
+                if crate::claude_answers::request(&ctx).is_none() {
+                    return;
+                }
+                if registrations.open(&ctx) {
+                    claude_usage_answer(&ctx, CLAUDE_USAGE);
+                    return;
+                }
                 calls.fetch_add(1, Ordering::SeqCst);
                 match config.file_name().and_then(OsStr::to_str).unwrap() {
+                    // Longer than the core waits here. It lets the client end by itself.
                     "claude-usage-deadline" => {
-                        let _ = ctx.next_event(false, Duration::from_secs(15));
+                        let _ = ctx.next_event(false, Duration::from_secs(2));
                     }
                     "claude-usage-cap" => {
                         ctx.write_out(&vec![b' '; 1024 * 1024 + 1]).unwrap();
@@ -2417,14 +2460,13 @@ fn idle_claude_incomplete_and_api_retry_probes_stay_blocked_after_restart() {
     let last_probe = Instant::now();
     fx.restart();
     std::thread::sleep(Duration::from_millis(1).saturating_sub(last_probe.elapsed()));
+    let mut asked = accounts.len();
     for (name, id) in &accounts {
+        // Only the call of a model stops the question for good. The other three can go well later.
+        asked += usize::from(*name != "claude-usage-api-retry");
         let result = ok(fx.read("account.read_limits", json!({"account_id": id})));
         assert_eq!(result, json!({"account_id": id, "reading": null}), "{name}");
-        assert_eq!(
-            probes.load(Ordering::SeqCst),
-            accounts.len(),
-            "{name} replayed /usage"
-        );
+        assert_eq!(probes.load(Ordering::SeqCst), asked, "{name}");
     }
 }
 
