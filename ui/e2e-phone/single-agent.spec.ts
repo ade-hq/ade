@@ -278,7 +278,19 @@ PhoneStream.prototype.receive_frame = async function (limit) {
     header.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
   ).toHaveText("1 непрочитанное");
   await expect(header.locator(".role-tab-state")).toHaveText("Свободен");
+  // The page's fonts are off with its styles: the app has to bring its own.
+  const fonts = () =>
+    page.evaluate(() =>
+      [...document.fonts].map(
+        ({ family, status }) => `${family.replaceAll('"', "")}: ${status}`,
+      ),
+    );
+  await expect.poll(fonts, "the app's own font").toContain("Inter: loaded");
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  expect(
+    (await fonts()).filter((font) => font.endsWith(": error")),
+    "every font the app asks for is there",
+  ).toEqual([]);
   await page.screenshot({
     path: info.outputPath("ade-701-unread-ru-390.png"),
     animations: "disabled",

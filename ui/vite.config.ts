@@ -51,6 +51,10 @@ export default defineConfig(({ mode }) => {
     build:
       mode === "phone-app"
         ? {
+            // app.css lies at the root of its build, beside `fonts`. Vite
+            // counts the addresses in it from this folder, so with "assets"
+            // they led out of the build, to no file (ADE-701).
+            assetsDir: "",
             lib: {
               entry: fileURLToPath(
                 new URL("./src/phone/app.tsx", import.meta.url),
