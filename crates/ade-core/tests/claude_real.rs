@@ -80,7 +80,6 @@ struct Request {
     account: String,
     /// The sign-in as it was shown, with the number of its renewal.
     shown: String,
-    body: Value,
 }
 
 fn stand_in() -> &'static StandIn {
@@ -168,7 +167,6 @@ fn read_request(stream: &mut impl BufRead) -> std::io::Result<Request> {
         path: path.split('?').next().unwrap_or_default().to_owned(),
         account: shown.split('~').next().unwrap_or_default().to_owned(),
         shown,
-        body,
     })
 }
 
