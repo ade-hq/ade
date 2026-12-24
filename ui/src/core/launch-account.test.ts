@@ -318,23 +318,25 @@ test("a named model holds on the client it was named on", () => {
 });
 
 test("a start form opens on the client chosen before, and a pick holds until a newer choice", () => {
-  createRoot((dispose) => {
+  // As in the window, the effects run and the person picks outside the form's owner.
+  const { picked, pick, setSaved, dispose } = createRoot((dispose) => {
     const [saved, setSaved] = createSignal<Common_AccountClient | undefined>(
       "claude_code",
     );
     const [picked, pick] = createClientPick(saved);
-    flush();
-    expect(picked()).toBe("claude_code");
-    pick("codex");
-    flush();
-    expect(picked()).toBe("codex");
-    // By the plan is a pick too: the client chosen before does not come back.
-    pick(undefined);
-    flush();
-    expect(picked()).toBeUndefined();
-    setSaved("qwen_code");
-    flush();
-    expect(picked()).toBe("qwen_code");
-    dispose();
+    return { picked, pick, setSaved, dispose };
   });
+  flush();
+  expect(picked()).toBe("claude_code");
+  pick("codex");
+  flush();
+  expect(picked()).toBe("codex");
+  // By the plan is a pick too: the client chosen before does not come back.
+  pick(undefined);
+  flush();
+  expect(picked()).toBeUndefined();
+  setSaved("qwen_code");
+  flush();
+  expect(picked()).toBe("qwen_code");
+  dispose();
 });
