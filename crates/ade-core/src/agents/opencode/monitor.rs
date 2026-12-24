@@ -761,7 +761,7 @@ async fn find_shown(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot
         let named = endpoint.titled(&title).await;
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
         // The person can have gone on since, and what they did there is known already.
-        let stands = snapshot.title.as_ref() == Some(&title);
+        let stands = snapshot.title.is_some();
         match named.as_deref() {
             // Two sessions with one name say nothing.
             Ok([only]) if stands && only != snapshot.going_to(launch) => {
@@ -785,7 +785,7 @@ async fn find_shown(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot
                 snapshot.found.push((id, session.model));
             }
             Ok(None) => snapshot.pass_over(&id),
-            Err(_) => unread.push(id),
+            Err(_) => snapshot.pass_over(&id),
         }
     }
     // No event tells of these again, so the next look asks for them.
@@ -800,7 +800,7 @@ async fn askers(endpoint: &Endpoint, requests: &[&Value]) -> io::Result<Vec<Opti
     let mut askers = Vec::new();
     for request in requests {
         askers.push(match request["sessionID"].as_str() {
-            Some(id) => endpoint.root(id).await?,
+            Some(id) => endpoint.root(id).await.unwrap_or_default(),
             None => None,
         });
     }

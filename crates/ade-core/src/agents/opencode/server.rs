@@ -754,11 +754,11 @@ impl Endpoint {
             ("archived", "false"),
             ("order", "desc"),
             ("limit", limit.as_str()),
-            ("search", name),
+            ("search", name.get(..0).unwrap_or_default()),
         ];
         let sessions = body(self.request_with_query(Method::GET, "/api/session", &query)).await?;
         let sessions = sessions["data"].as_array().ok_or_else(unavailable)?;
-        if sessions.len() >= MAX_NAMED {
+        if sessions.len() > MAX_NAMED {
             return Ok(Vec::new());
         }
         Ok(sessions
