@@ -54,6 +54,42 @@ pub const OWN_WINDOW_FRAME: bool = cfg!(any(target_os = "linux", target_os = "ma
 /// page draws the window buttons.
 pub const TRAFFIC_LIGHTS: bool = cfg!(target_os = "macos");
 
+/// What a double-click on the header's empty space does to the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderDoubleClick {
+    Zoom,
+    Minimize,
+    Nothing,
+}
+
+impl HeaderDoubleClick {
+    /// What the person chose in macOS for a window's title bar (ADE-647). It is read at each call,
+    /// so another choice counts from the next double-click.
+    #[cfg(target_os = "macos")]
+    pub fn chosen() -> Self {
+        use objc2_foundation::{NSString, NSUserDefaults};
+        let choice = NSUserDefaults::standardUserDefaults()
+            .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"));
+        Self::from_setting(choice.map(|choice| choice.to_string()).as_deref())
+    }
+
+    /// Linux and Windows always zoom.
+    #[cfg(not(target_os = "macos"))]
+    pub fn chosen() -> Self {
+        Self::Zoom
+    }
+
+    /// `Maximize`, the newer `Fill` and no choice at all zoom.
+    #[cfg(any(target_os = "macos", test))]
+    fn from_setting(choice: Option<&str>) -> Self {
+        match choice {
+            Some("Minimize") => Self::Minimize,
+            Some("None") => Self::Nothing,
+            _ => Self::Zoom,
+        }
+    }
+}
+
 /// Gives the desktop window builder the frame `OWN_WINDOW_FRAME` and `TRAFFIC_LIGHTS` describe. A
 /// macro keeps the macOS-only Tauri methods out of other builds and keeps Tauri out of the core's
 /// dependencies.
@@ -110,6 +146,33 @@ pub fn on_quit_request(
     _may_quit: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<(), crate::PlatformError> {
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::macos::on_full_screen;
+
+/// Elsewhere no traffic lights stand over the page, so nobody needs to know.
+#[cfg(not(target_os = "macos"))]
+pub fn on_full_screen(_tell: impl Fn(*mut std::ffi::c_void, bool) + Clone + 'static) {}
+
+/// Whether a Tauri window is the native one that `on_full_screen` names. A macro for the reason of
+/// `remove_wkwebview_profile`. Runs on the main thread.
+#[macro_export]
+#[cfg(target_os = "macos")]
+macro_rules! is_native_window {
+    ($window:expr, $native:expr) => {
+        $window.ns_window().is_ok_and(|own| own == $native)
+    };
+}
+
+/// Elsewhere `on_full_screen` names none.
+#[macro_export]
+#[cfg(not(target_os = "macos"))]
+macro_rules! is_native_window {
+    ($window:expr, $native:expr) => {{
+        let _ = (&$window, $native);
+        false
+    }};
 }
 
 /// A click on the app's Dock icon, as `Some(whether a window of the app is visible)`. A macro keeps
@@ -444,7 +507,17 @@ macro_rules! raise_window {
 
 #[cfg(test)]
 mod tests {
-    use super::Opening;
+    use super::{HeaderDoubleClick, Opening};
+
+    #[test]
+    fn a_double_click_on_the_header_follows_the_choice_in_macos() {
+        let chosen = HeaderDoubleClick::from_setting;
+        assert_eq!(chosen(Some("Minimize")), HeaderDoubleClick::Minimize);
+        assert_eq!(chosen(Some("None")), HeaderDoubleClick::Nothing);
+        for zooms in [None, Some("Maximize"), Some("Fill"), Some("")] {
+            assert_eq!(chosen(zooms), HeaderDoubleClick::Zoom, "{zooms:?}");
+        }
+    }
 
     fn started(args: &[&str], token: Option<&str>) -> Option<Opening> {
         Opening::from_args(args.iter().map(Into::into), token.map(Into::into))

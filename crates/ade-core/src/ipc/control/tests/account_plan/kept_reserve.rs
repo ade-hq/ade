@@ -257,20 +257,22 @@ async fn a_stopped_agent_gets_one_try_when_the_reserve_ends() {
         agent.goes_on(&core).await;
         let after = tab(&mut owner, &agent.pair.project, agent.terminal()).await;
         assert!(after["account_move_blocked"].is_null(), "{after}");
-        windows_get(&mut events, agent.terminal(), &Value::Null).await;
+        windows_get_the_end(&mut events, &agent.started).await;
     }
 }
 
 async fn terminal_events(core: &Core) -> Client {
     let (mut events, _) = core.hello(core.owner_pid, None, FEATURES).await;
     ok(&events
-        .req("events.subscribe", json!({"topics":["terminals"]}))
+        .req(
+            "events.subscribe",
+            json!({"topics":["accounts", "roles", "terminals"]}),
+        )
         .await);
     events
 }
 
-/// Every open window gets the agent's tab with these accounts in its block, or without a block for
-/// null.
+/// Every open window gets the agent's tab with these accounts in its block.
 async fn windows_get(events: &mut Client, terminal: &Value, skipped: &Value) {
     let told = async {
         loop {
@@ -286,6 +288,31 @@ async fn windows_get(events: &mut Client, terminal: &Value, skipped: &Value) {
     };
     let told = tokio::time::timeout(BOUND, told).await;
     assert!(told.is_ok(), "waiting for a tab with {skipped}");
+}
+
+/// Every open window hears that the move is done, and the next it hears of the agent is its tab
+/// without the block. The core holds the tab from the record to its last notice of it, so a later
+/// one, as after a report of the agent, does not count: nothing makes it come.
+async fn windows_get_the_end(events: &mut Client, started: &Value) {
+    let (terminal, role) = (&started["terminal"]["id"], &started["role"]["id"]);
+    let next = async {
+        let mut done = false;
+        loop {
+            let event = events.read().await;
+            let data = &event["data"];
+            if done && (data["terminal"]["id"] == *terminal || data["role"]["id"] == *role) {
+                return event;
+            }
+            done |= event["name"] == "account.move.updated"
+                && data["move"]["terminal_id"] == *terminal
+                && data["move"]["state"] == "done";
+        }
+    };
+    let next = tokio::time::timeout(BOUND, next).await;
+    let next = next.expect("a notice of the agent after the end of its move");
+    assert_eq!(next["name"], "terminal.updated", "{next}");
+    let tab = &next["data"]["terminal"];
+    assert!(tab["account_move_blocked"].is_null(), "{next}");
 }
 
 /// Event: the person switches the project's automatic moves off, or takes the other account out of

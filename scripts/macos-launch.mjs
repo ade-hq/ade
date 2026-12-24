@@ -30,10 +30,12 @@
 //             just before the click;
 //   header    a drag of the bar's empty space moves the window and leaves its
 //             size, a double-click there zooms it and another one brings it
-//             back, and after full screen the window, the traffic lights and
-//             the parts of the bar are where they were (platform.md 8); the
-//             pictures header-*.png show each result, those of the drag and
-//             the zoom the whole screen;
+//             back, minimizes it or does nothing where the person chose that
+//             in macOS, in full screen the bar keeps no room for the traffic
+//             lights, and after it the window, the lights and the parts of
+//             the bar are where they were (platform.md 8);
+//             the pictures header-*.png show each result, those of the drag,
+//             the zoom and the way into the Dock the whole screen;
 //   keep      the red button closes the window while the app, the core and the
 //             terminal go on, a click on the Dock icon opens the window again,
 //             and ⌘Q ends the app but neither the core nor the terminal;
@@ -156,6 +158,15 @@ const SWITCH_BOUND = 5_000;
 const SWITCHER_TIME = 600;
 /** The window rests after a move, a zoom or the way in or out of full screen. */
 const MOVE_BOUND = 15_000;
+/**
+ * How much further the bar begins where it leaves the traffic lights room: 74 px
+ * for them and 12 after them, less the 16 px it has without (shell.css).
+ */
+const LIGHTS_ROOM = 70;
+/** The window covers the screen a moment before macOS gives a picture of it. */
+const FULL_PICTURE_BOUND = 5_000;
+/** A zoom or a way into the Dock begins well within this time. */
+const NOTHING_MOVES = 1_500;
 /**
  * How far a dragged window may stay behind the pointer: the page starts the
  * move only after the first few pixels, and the system takes it from there.
@@ -1004,6 +1015,16 @@ function lightsIn(picture, width) {
     }));`);
 }
 
+/**
+ * Whether what `lightsIn` found has the height of a traffic light, wherever it
+ * stands. In full screen the mark of adehq comes into the last light's column
+ * and is as colourful, but only 4 px of it are there.
+ */
+function isLight(found) {
+  const height = LIGHTS.bottom - LIGHTS.top;
+  return !!found && Math.abs(found.bottom - found.top - height) <= 2;
+}
+
 /** The traffic lights and the middles of the bar's parts in a new picture. */
 async function barIn(pid, name) {
   const [window] = await windowsOf(pid);
@@ -1686,20 +1707,81 @@ try {
     });
     await keepScreen("header-zoom-back.png");
 
+    // Another choice of the person in macOS counts from the next double-click.
+    const choose = (choice) => {
+      const key = ["-g", "AppleActionOnDoubleClick"];
+      return run(
+        "/usr/bin/defaults",
+        choice === null
+          ? ["delete", ...key]
+          : ["write", ...key, "-string", choice],
+      );
+    };
+    await tried(async () => {
+      const before = await settled(pid, "the window does not rest", () => true);
+      await choose("Minimize");
+      await doubleClick(before);
+      await until(
+        "a double-click on the bar did not minimize the window",
+        MOVE_BOUND,
+        async () => !(await windowsOf(pid)).length,
+      );
+      say("with Minimize chosen a double-click minimized the window");
+      await keepScreen("header-minimize.png");
+      await type(
+        pid,
+        'set value of attribute "AXMinimized" of window 1 of adehq to false',
+      );
+      await settled(
+        pid,
+        "the window did not come back from the Dock",
+        (now) => boundsOf(now) === boundsOf(before),
+      );
+    });
+    await tried(async () => {
+      const before = await settled(pid, "the window does not rest", () => true);
+      await choose("None");
+      await doubleClick(before);
+      const enough = Date.now() + NOTHING_MOVES;
+      do {
+        const [now] = await windowsOf(pid);
+        if (!now || boundsOf(now) !== boundsOf(before))
+          throw new Error(
+            `with None chosen a double-click on the bar moved the window: it is ${now ? boundsOf(now) : "gone"}`,
+          );
+      } while (Date.now() < enough);
+      say("with None chosen a double-click did nothing");
+    });
+    await choose(setting);
+
     // From where the mouse left the window: after full screen it loses bounds
     // that a program gave it, with the system's title bar as well (ADE-653).
     window = await settled(pid, "the window does not rest", () => true);
+    const covers = (now) => boundsOf(now) === boundsOf(screen);
     await tried(async () => {
       await toggleFullScreen(pid);
       await settled(
         pid,
         "in full screen the window does not cover the screen",
-        (now) => boundsOf(now) === boundsOf(screen),
+        covers,
       );
-      // The room for the traffic lights stays empty there; that is known.
-      const full = await barIn(pid, "header-full.png");
+      const full = await until(
+        "in full screen the bar still leaves the traffic lights room",
+        FULL_PICTURE_BOUND,
+        async () => {
+          const now = await barIn(pid, "header-full.png");
+          const moved = bar.parts[0].x - (now.parts[0]?.x ?? 0);
+          if (now.lights.some(isLight) || Math.abs(moved - LIGHTS_ROOM) > 3)
+            throw new Error(JSON.stringify(now));
+          return now;
+        },
+      );
       say(`in full screen the bar is ${JSON.stringify(full)}`);
-      await toggleFullScreen(pid);
+    });
+    // After a miss too: what follows needs the window as it was.
+    await tried(async () => {
+      if (covers(await settled(pid, "the window does not rest", () => true)))
+        await toggleFullScreen(pid);
       await settled(
         pid,
         "after full screen the window is not where it was",
