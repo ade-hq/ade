@@ -47,7 +47,8 @@ pub(in crate::git) fn check_pass(
         );
     }
     let days = watch.days_while_automatic()?;
-    // Its waiting time was over when its first removal began.
+    // That removal was already decided for this branch and commit, by the pass or by a person, who
+    // does not have to wait. Rows 18 to 23 do not hold its finish, as in the judgement.
     if cut_off.is_some_and(|cut_off| cut_off.was_of(&shown.branch, &shown.head)) {
         return Ok(());
     }
