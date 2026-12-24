@@ -938,6 +938,35 @@
       }
     },
     {
+      "name": "account generator get response with the kinds of the signs",
+      "ref": "accounts.schema.json#/$defs/generator_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "evidence": [
+            "Rulesync: /fixture/rules",
+            "QWEN.md holds the Rulesync fence line",
+            ".rulesync-hooks-lock.json beside settings.json",
+            "link into the home /fixture/.qwen",
+            "link that leaves every known home"
+          ],
+          "signs": [
+            { "kind": "source", "folder": "/fixture/rules" },
+            { "kind": "fence", "file": "QWEN.md" },
+            { "kind": "hooks_lock", "file": "settings.json" },
+            { "kind": "home_link", "folder": "/fixture/.qwen" },
+            { "kind": "outside_link" }
+          ],
+          "sources": ["/fixture/rules"],
+          "layer": null,
+          "layer_on": false
+        }
+      }
+    },
+    {
       "name": "account generator preview request",
       "ref": "accounts.schema.json#/$defs/generator_preview_request",
       "message": {

@@ -6260,6 +6260,17 @@ export const en = {
     },
     generator: {
       title: "Who updates this folder?",
+      signs: {
+        source: (folder: string) =>
+          `Rulesync is set up to update this client's files. Its settings: ${folder}`,
+        fence: (file: string) =>
+          `${file} has a line that Rulesync leaves in its files`,
+        hooksLock: (file: string) =>
+          `Rulesync keeps a file of its own next to ${file}`,
+        homeLink: (folder: string) =>
+          `Some files here are links into another account's folder: ${folder}`,
+        outsideLink: "Some files here are links to files outside this folder",
+      },
       question: "Choose who updates the rules and skills",
       keep: "Keep my setup",
       layer: `Add the ${appName} layer`,

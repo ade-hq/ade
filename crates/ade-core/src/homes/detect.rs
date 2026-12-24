@@ -5,6 +5,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt,
     path::{Path, PathBuf},
 };
 
@@ -45,6 +46,78 @@ pub struct SourceHint {
     pub preserve_unowned_hooks: Option<bool>,
 }
 
+/// A sign that a program other than ADE writes a target. Code decides by the kind. The words of
+/// `Display` are for a page that does not know the kinds, so they stay as they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sign {
+    /// A Rulesync source that applies to the home as a whole.
+    Source { dir: PathBuf },
+    /// A Rulesync source that names the target's client and feature in global mode.
+    SourceNames {
+        dir: PathBuf,
+        client: Client,
+        feature: Feature,
+    },
+    /// A Rulesync source that writes the target below one of its output roots.
+    SourceWrites {
+        dir: PathBuf,
+        client: Client,
+        feature: Feature,
+        root: PathBuf,
+    },
+    /// The fence line in a root rules file.
+    Fence { file: String },
+    /// The hooks lock file beside a hooks file.
+    HooksLock { file: String },
+    /// The target is a link into another known home.
+    HomeLink { home: PathBuf },
+    /// The target is a link that leaves every known home.
+    OutsideLink,
+}
+
+impl Sign {
+    /// Whether the sign is Rulesync's own. A link alone names no program.
+    pub fn of_rulesync(&self) -> bool {
+        !matches!(self, Sign::HomeLink { .. } | Sign::OutsideLink)
+    }
+}
+
+impl fmt::Display for Sign {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Sign::Source { dir } => write!(f, "Rulesync: {}", dir.display()),
+            Sign::SourceNames {
+                dir,
+                client,
+                feature,
+            } => write!(
+                f,
+                "Rulesync source {} names {} {} (global; assumes HOME of ADE)",
+                dir.display(),
+                client.rulesync_target(),
+                feature.name()
+            ),
+            Sign::SourceWrites {
+                dir,
+                client,
+                feature,
+                root,
+            } => write!(
+                f,
+                "Rulesync source {} writes {} {} under the output root {}",
+                dir.display(),
+                client.rulesync_target(),
+                feature.name(),
+                root.display()
+            ),
+            Sign::Fence { file } => write!(f, "{file} holds the Rulesync fence line"),
+            Sign::HooksLock { file } => write!(f, "{HOOKS_LOCK} beside {file}"),
+            Sign::HomeLink { home } => write!(f, "link into the home {}", home.display()),
+            Sign::OutsideLink => f.write_str("link that leaves every known home"),
+        }
+    }
+}
+
 /// One canonical target of a home with its owner, scope and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attribution {
@@ -52,7 +125,9 @@ pub struct Attribution {
     pub kind: TargetKind,
     pub owner: Owner,
     pub scope: Scope,
+    /// The signs in words, or that ADE's manifest lists the target.
     pub evidence: Vec<String>,
+    pub signs: Vec<Sign>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,19 +465,23 @@ fn existing(fs: &dyn HomeFs, listed: &Path, shape: Shape) -> Vec<(TargetId, Targ
     }
 }
 
-type Evidence = BTreeMap<(TargetId, TargetKind), Vec<String>>;
+type Signs = BTreeMap<(TargetId, TargetKind), Vec<Sign>>;
 
-fn note(hints: &mut Evidence, id: TargetId, kind: TargetKind, text: String) {
-    let notes = hints.entry((id, kind)).or_default();
-    if !notes.contains(&text) {
-        notes.push(text);
+fn note(hints: &mut Signs, id: TargetId, kind: TargetKind, sign: Sign) {
+    let signs = hints.entry((id, kind)).or_default();
+    if !signs.contains(&sign) {
+        signs.push(sign);
     }
 }
 
+fn words(signs: &[Sign]) -> Vec<String> {
+    signs.iter().map(Sign::to_string).collect()
+}
+
 /// What the Rulesync sources, fences and hooks lock files say, by canonical target.
-fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
+fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Signs {
     let fs = input.fs;
-    let mut hints = Evidence::new();
+    let mut hints = Signs::new();
     for source in sources {
         // `outputRoots` does not apply in global scope. A file with `global: true` is global; one
         // without the key may be run with `--global` on the command line, which the detector
@@ -422,12 +501,11 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
                                 &mut hints,
                                 id,
                                 kind,
-                                format!(
-                                    "Rulesync source {} names {} {} (global; assumes HOME of ADE)",
-                                    source.dir.display(),
-                                    client.rulesync_target(),
-                                    feature.name()
-                                ),
+                                Sign::SourceNames {
+                                    dir: source.dir.clone(),
+                                    client: *client,
+                                    feature: *feature,
+                                },
                             );
                         }
                     }
@@ -456,13 +534,12 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
                                     &mut hints,
                                     id,
                                     kind,
-                                    format!(
-                                        "Rulesync source {} writes {} {} under the output root {}",
-                                        source.dir.display(),
-                                        client.rulesync_target(),
-                                        feature.name(),
-                                        root.display()
-                                    ),
+                                    Sign::SourceWrites {
+                                        dir: source.dir.clone(),
+                                        client: *client,
+                                        feature: *feature,
+                                        root: root.clone(),
+                                    },
                                 );
                             }
                         }
@@ -496,7 +573,9 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
                 &mut hints,
                 TargetId::file(path.to_string_lossy()),
                 TargetKind::File,
-                format!("{} holds the Rulesync fence line", file_name(&root_rules)),
+                Sign::Fence {
+                    file: file_name(&root_rules),
+                },
             );
         }
         // The hooks lock file beside a hooks file: its name only.
@@ -533,7 +612,9 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
                 &mut hints,
                 id,
                 kind,
-                format!("{HOOKS_LOCK} beside {}", file_name(&hooks)),
+                Sign::HooksLock {
+                    file: file_name(&hooks),
+                },
             );
         }
     }
@@ -619,7 +700,7 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                 };
                 for (id, kind) in existing(fs, &placement.listed, *shape) {
                     let canonical = PathBuf::from(&id.path);
-                    let mut evidence = hinted.get(&(id.clone(), kind)).cloned().unwrap_or_default();
+                    let mut signs = hinted.get(&(id.clone(), kind)).cloned().unwrap_or_default();
                     // A link into another home: that home's account owns the target (1.1).
                     let linked_into = canonical_homes
                         .iter()
@@ -633,15 +714,15 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                         Owner::External
                     } else if owned_by_ade(&id) {
                         Owner::Ade
-                    } else if !evidence.is_empty() {
+                    } else if !signs.is_empty() {
                         Owner::External
                     } else {
                         Owner::Unknown
                     };
                     if let Some((root, _)) = linked_into {
-                        evidence.push(format!("link into the home {}", root.display()));
+                        signs.push(Sign::HomeLink { home: root.clone() });
                     } else if !canonical.starts_with(&area) {
-                        evidence.push("link that leaves every known home".to_owned());
+                        signs.push(Sign::OutsideLink);
                     }
                     // Keys below this one that the manifest lists as ADE's: one server of a map.
                     if linked_into.is_none() {
@@ -662,13 +743,14 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                                     owner: Owner::Ade,
                                     scope: placement.scope,
                                     evidence: vec!["listed in ADE's manifest".to_owned()],
+                                    signs: Vec::new(),
                                 },
                             );
                         }
                     }
                     // The servers the map holds today, by name only (1.3 "MCP server names"):
                     // each is attributed on its own. ADE's are listed above; any other keeps the
-                    // owner the map's evidence gives, and is never ADE's.
+                    // owner the map's signs give, and is never ADE's.
                     if linked_into.is_none() && kind == TargetKind::Key {
                         for name in server_names(fs, &placement, &id) {
                             let server = TargetId::key(
@@ -685,7 +767,8 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                                     kind: TargetKind::Key,
                                     owner,
                                     scope: placement.scope,
-                                    evidence: evidence.clone(),
+                                    evidence: words(&signs),
+                                    signs: signs.clone(),
                                 });
                         }
                     }
@@ -696,7 +779,8 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                             kind,
                             owner,
                             scope: placement.scope,
-                            evidence,
+                            evidence: words(&signs),
+                            signs,
                         },
                     );
                 }
@@ -704,7 +788,7 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
         }
         // A project-layout output that a Rulesync source writes and that lands in this home at a
         // path no global row names (another file or key of the same home) stays in the report.
-        for ((id, kind), notes) in &hinted {
+        for ((id, kind), signs) in &hinted {
             if targets.contains_key(&(id.clone(), *kind))
                 || !Path::new(&id.path).starts_with(&own_root)
             {
@@ -721,7 +805,8 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                     } else {
                         Scope::AdoptedHome
                     },
-                    evidence: notes.clone(),
+                    evidence: words(signs),
+                    signs: signs.clone(),
                 },
             );
         }

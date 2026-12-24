@@ -13,6 +13,7 @@ import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { accountErrorText } from "./errors";
+import { signLines } from "./generator-signs";
 import { createHandoverLine, handoverTrouble } from "./handover-state";
 
 const text = strings.accounts.generator;
@@ -227,7 +228,7 @@ export function GeneratorChoices(props: {
               {/* Why another tool counted as the writer: past once it is handed over. */}
               <Show when={!saved.line() && found().evidence.length}>
                 <ul class="accounts-hints">
-                  <For each={found().evidence}>
+                  <For each={signLines(found())}>
                     {(line) => <li translate="no">{line}</li>}
                   </For>
                 </ul>

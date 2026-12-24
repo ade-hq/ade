@@ -4348,6 +4348,20 @@
             "type": "string"
           }
         },
+        "signs": {
+          "description": "The kind of each line of evidence, in the same order and number (accounts.md 2.5). Absent from an older core. source: a Rulesync source, its folder. fence and hooks_lock: the file with Rulesync's line, or beside its lock file. home_link: a link into the folder of another account. outside_link: a link out of the known folders.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": { "enum": ["source", "fence", "hooks_lock", "home_link", "outside_link"] },
+              "file": { "type": "string", "minLength": 1, "maxLength": 512 },
+              "folder": { "$ref": "#/$defs/DisplayPath" }
+            }
+          }
+        },
         "sources": {
           "type": "array",
           "items": {
