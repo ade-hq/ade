@@ -873,8 +873,26 @@ async fn the_hosted_package_answers_once_on_the_cpu_and_stops() {
         .await
         .unwrap();
     let telemetry = serving.telemetry().await.unwrap();
+    // The real engine starts its own processes: none of the recorded tree outlives the stop.
+    let record = read_json(
+        &serving
+            .store
+            .directory(RUNTIME)
+            .unwrap()
+            .join("process.json"),
+    )
+    .unwrap();
+    assert_eq!(record["state"], "recorded");
+    let tree: RecordedTree = serde_json::from_value(record["tree"].clone()).unwrap();
     serving.stop().unwrap();
     assert_eq!(serving.process(), ProcessState::Stopped);
+    let left = platform
+        .processes
+        .find_survivors(&[tree])
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(left.exact.is_empty() && left.related.is_empty(), "{left:?}");
     assert!(!sockets.exists());
     fs::write(
         variable("ADE_VLLM_RESULT"),

@@ -42,6 +42,8 @@ const SOCKETS_PREFIX: char = 'v';
 const SOCKETS_ID_BYTES: usize = 3;
 /// vLLM names each ZeroMQ socket with a uuid4 (local-engines.md 5.1).
 const SOCKET_NAME_LENGTH: usize = 36;
+/// The supervisor's record of the tree in the slot, cleared once the tree is proven gone.
+const PROCESS_RECORD: &str = "process.json";
 /// vLLM loads the whole model before it answers.
 const READY_BOUND: Duration = Duration::from_secs(10 * 60);
 const READY_POLL: Duration = Duration::from_millis(200);
@@ -158,7 +160,12 @@ impl VllmServing {
             return Err(Failure::Busy.into());
         }
         self.settle().await?;
-        if self.store.inventory(RUNTIME)?.staged.is_none() {
+        let inventory = self.store.inventory(RUNTIME)?;
+        if inventory.staged.is_none() {
+            // Without a build nothing is written (local-engines.md 5.1).
+            if inventory.active.is_none() {
+                return Err(Failure::PackageMissing.into());
+            }
             return self.launch(settings, StartPackage::Active).await;
         }
         self.launch_or_restore(settings, StartPackage::Staged).await
@@ -190,10 +197,13 @@ impl VllmServing {
         self.stop()?;
         let result = self.start(settings).await;
         if result.is_err() {
-            // The owner needs the reason for the rejected settings, not these second outcomes.
+            // A staged build that fails brings the active build back with the rejected settings
+            // (local-engines.md 5.1). The owner needs the reason for them, not these second
+            // outcomes.
+            let _ = self.stop();
             let _ = self.restore_profile(saved.as_ref());
             if let Some(previous) = previous {
-                let _ = self.start(&previous).await;
+                let _ = self.launch(&previous, StartPackage::Active).await;
             }
         }
         result
@@ -375,7 +385,8 @@ impl VllmServing {
         let mut version = None;
         let started = &mut version;
         let probe = &service;
-        self.supervisor
+        let outcome = self
+            .supervisor
             .start(which, profile.arguments(), env, move |package| async move {
                 loop {
                     match probe.readiness().await {
@@ -389,7 +400,14 @@ impl VllmServing {
                 *started = Some(package.version);
                 Ok(())
             })
-            .await?;
+            .await;
+        if let Err(failure) = outcome {
+            // The folder of a failed launch goes once its tree is proven gone (local-engines.md 5.1).
+            if !self.store.directory(RUNTIME)?.join(PROCESS_RECORD).exists() {
+                let _ = remove_dir(&sockets);
+            }
+            return Err(failure.into());
+        }
         let version = version.expect("the version of the ready package");
         self.launch = Some(Launch {
             backend: settings.effective_backend(version),
