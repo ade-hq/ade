@@ -812,6 +812,8 @@ Sometimes no other maker is to be had: the only other subscription is at its lim
 
 The record `TaskSameMaker` keeps who allowed it, why, the makers on both sides, and each account with the reason that ruled it out and until when, if that is known. The reviewer must still be another role than any author. Dispatch, submission and merge check all read this stored record, so a subscription that resets an hour later does not undo a review that was rightly given. It holds for the review it was recorded for; the next dispatch looks again. The policy stays as it is.
 
+Where a step asks for another maker ([strictness.md](strictness.md) 2, not built yet), a role's exception asks the owner first, and the accounts are searched by the makers of the models they give, not of their client.
+
 ### 5.3 The CI receipt
 
 `project.ci` serves the overview. The receipt reader uses the same `gh` program, token rule, remote check and spacing between refreshes (`crates/ade-core/src/ci.rs`), and asks about one exact commit.
