@@ -4,8 +4,7 @@
 // runner, so "as a login starts it" is launchd starting the registered job.
 //
 //   node scripts/probe-login.mjs <ADE-macos-arm64.zip> <output directory>
-import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
@@ -50,16 +49,6 @@ function run(program, ...args) {
 async function must(program, ...args) {
   const { code, err } = await run(program, ...args);
   if (code) say(`  ${program} ${args.join(" ")}: ${code} ${err.trim()}`);
-}
-
-/** An operation id: a UUIDv7 (core-ipc 2.8). */
-function operationId() {
-  const bytes = randomBytes(16);
-  bytes.writeUIntBE(Date.now(), 0, 6);
-  bytes[6] = (bytes[6] & 0x0f) | 0x70;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
 }
 
 /** One owner connection to the core's local endpoint (core-ipc 2.2 to 2.5). */
@@ -107,7 +96,7 @@ class Core {
     }
   }
 
-  async request(op, args, operation = false) {
+  async request(op, args) {
     if (this.#closed) throw this.#closed;
     const id = this.#next++;
     const bound = 60_000;
@@ -121,7 +110,6 @@ class Core {
         t: "req",
         id,
         op,
-        ...(operation ? { op_id: operationId() } : {}),
         args,
       });
     });
@@ -240,12 +228,28 @@ async function ready() {
 
 async function ask(core, op, args) {
   try {
-    return JSON.stringify(
-      await core.request(op, args, op !== "core.autostart"),
-    );
+    return JSON.stringify(await core.request(op, args));
   } catch (error) {
     return `error: ${error.message}`;
   }
+}
+
+/**
+ * Takes the registration away between two scenes. The app refuses that while
+ * launchd runs its core, so this core is started by hand. No person does this.
+ */
+async function forget(app) {
+  await end("all");
+  spawn(join(app, "Contents/MacOS/ade-core"), ["--service"], {
+    detached: true,
+    stdio: "ignore",
+  }).unref();
+  const core = await ready();
+  if (!core) return say("  no core to take the registration away with");
+  const answer = await ask(core, "core.set_autostart", { enabled: false });
+  say(`  (between scenes, registration taken away: ${answer})`);
+  core.close();
+  await end("all");
 }
 
 /** What launchd, the list of login items and the processes say. */
@@ -406,11 +410,8 @@ await scene("4. the Trash emptied", async () => {
   await end("all");
 });
 
-await scene("5. the order for the install page", async () => {
-  const last = await start(NEW);
-  await ask(last, "core.set_autostart", { enabled: false });
-  last.close();
-  await end("all");
+await scene("5. an old install put right as a person can", async () => {
+  await forget(NEW);
   await remove(NEW);
   await put("ADE.app");
   const old = await start(OLD);
@@ -418,10 +419,16 @@ await scene("5. the order for the install page", async () => {
     `  on in ADE.app: ${await ask(old, "core.set_autostart", { enabled: true })}`,
   );
   await sleep(2_000);
-  say(
-    `  off in ADE.app: ${await ask(old, "core.set_autostart", { enabled: false })}`,
-  );
   old.close();
+  await end("all");
+  // The app starts a registered core through launchd, as a login does.
+  const again = await start(OLD);
+  await look(again);
+  say(
+    `  off in ADE.app: ${await ask(again, "core.set_autostart", { enabled: false })}`,
+  );
+  await look(again);
+  again.close();
   await end("all");
   await remove(OLD);
   await put("adehq.app");
@@ -439,10 +446,7 @@ await scene("5. the order for the install page", async () => {
 });
 
 await scene("6. a core of adehq.app left behind on purpose", async () => {
-  const core = await start(NEW);
-  await ask(core, "core.set_autostart", { enabled: false });
-  core.close();
-  await end("all");
+  await forget(NEW);
   const last = await start(NEW);
   last.close();
   await end("window");
