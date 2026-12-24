@@ -111,18 +111,20 @@ for (const [language, width] of [
 
     // What neither a width nor a language changes runs once.
     if (language === "ru" && width === 390)
-      test("a project where nothing runs says it in place of the idle mark", async ({
-        page,
-      }) => {
-        await open(page, `/?project=${singleId}`);
-        const badge = page
-          .locator(".project-head .state-badge")
-          .filter({ visible: true });
-        await expect(badge).toHaveText(labels.ru.idle);
-        await publishProject(page, { ...singleProject, paused: true });
-        await expect(badge).toHaveText(text.paused);
-        await expect(badge).toHaveAttribute("data-tone", "warn");
-      });
+      test(
+        "a project where nothing runs says it in place of the idle mark",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await open(page, `/?project=${singleId}`);
+          const badge = page
+            .locator(".project-head .state-badge")
+            .filter({ visible: true });
+          await expect(badge).toHaveText(labels.ru.idle);
+          await publishProject(page, { ...singleProject, paused: true });
+          await expect(badge).toHaveText(text.paused);
+          await expect(badge).toHaveAttribute("data-tone", "warn");
+        },
+      );
 
     test("its card in the list says it beside the figures", async ({
       page,
