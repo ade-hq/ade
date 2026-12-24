@@ -594,14 +594,16 @@ function AccountItem(props: {
           <Show when={remote()}>
             <p class="muted">{text.signInOnHost}</p>
           </Show>
-          <button
-            type="button"
-            class="primary"
-            disabled={action.running()}
-            onClick={signIn}
-          >
-            {text.signInButton}
-          </button>
+          <div class="core-form-actions">
+            <button
+              type="button"
+              class="primary"
+              disabled={action.running()}
+              onClick={signIn}
+            >
+              {text.signInButton}
+            </button>
+          </div>
         </div>
       </Show>
       <div id={detailsId} class="account-details" hidden={!details()}>
