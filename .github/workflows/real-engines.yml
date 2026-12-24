@@ -13,12 +13,13 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
+    env: &a1
       MODEL_SERVER: b13361
       MODEL_SERVER_SHA256: 8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274
       MODEL_SERVER_FLAGS: --ctx-size 32768 --parallel 1 --predict 1024 --device none --no-webui --metrics --offline
     steps:
-      - name: Download the model and its server
+      - &a2
+        name: Download the model and its server
         run: |
           get() {
             curl --fail --location --silent --show-error --retry 3 --proto '=https' "$1" -o "$2" || {
@@ -119,3 +120,33 @@ jobs:
           wait "$first"; echo "the title: $(cat title.txt)"
           wait "$second"; echo "the turn: $(cat turn.txt)"
           echo "after both:"; look
+  answers:
+    name: How a title and a turn end (${{ matrix.thinking }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - thinking: the server as it is
+            more: ""
+          - thinking: thinking off
+            more: " --reasoning off"
+    env: *a1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - *a2
+      - name: Send three titles and three turns as OpenCode does
+        env:
+          MORE: ${{ matrix.more }}
+        run: |
+          SERVER="$RUNNER_TEMP/server/llama-server" MODEL="$RUNNER_TEMP/model.gguf" FLAGS="$MODEL_SERVER_FLAGS$MORE" ROUNDS=3 \
+            node scripts/ci/probe-model-turns.mjs
+          grep -E "print_timing.* eval time" server.log
