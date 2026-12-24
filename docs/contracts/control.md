@@ -348,7 +348,7 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `pick.hold.list`, `pick.hold.set`, `pick.hold.lift`, `pick.exception.record` | P | no | no | no | no | no | no |
 | `pick.history` | P | P | P | P | P | P | no |
 | `project.run.show`, `project.run.set`, `project.run.clear` | P | P | P | P | P | P | no |
-| `terminal.read`, `dialogue.read`, `worktree.changes` | P | P | P | S | S | S | all |
+| `terminal.read`, `dialogue.read`, `worktree.changes`, `worktree.commits` | P | P | P | S | S | S | all |
 | `terminal.wait` | P | P | P | L | L | no | all |
 | `agent.start` * | P | T | no | no | no | no | ask |
 | `agent.relaunch` * | P | T | P | no | no | no | ask |
@@ -360,7 +360,7 @@ A caller never stops, relaunches, removes or reaps itself, sends to itself, or s
 | `worktree.remove` * | P | P | no | no | no | no | ask |
 | `control.session.open` | no | no | no | no | no | no | ask |
 
-- `worker` and `reviewer` read only their own tab and dialogue, and the unsaved changes of their own folder (core-ipc 4.4.10). Event: a reviewer reads the author's reasoning and reviews the story in place of the change.
+- `worker` and `reviewer` read only their own tab and dialogue, and the changes of their own folder that are not handed in (core-ipc 4.4.10 and 4.4.11). Event: a reviewer reads the author's reasoning and reviews the story in place of the change.
 - `lead` creates only `worker` and `reviewer` roles, and starts again only roles of its team.
 - **Write in Dialogue** (`managed`, adapters 13.6). `pm` and `lead` may ask for it in `agent.start` of a role they may start anyway, as a role or as a named session; `ade role start --dialogue` sends it. It is off unless asked for. Every check and approval of the start stays, and an approval names the mode (5.3). `duty`, `worker`, `reviewer`, `agent` and `ade` without a session get `permission_denied`, `owner_only`. A role that ran before has a mode, and a later start inherits it: `managed` in an `agent.start` of such a role or in any `agent.relaunch` stays with the owner and the paired phone, and so does `dialogue.turn`. A client without the mode is refused as `unsupported`, `what: managed_dialogue`, also when an account plan picks that client; the role never opens in a terminal instead.
 - The adoption members of `terminal.list` and `agent.start` are reserved for the owner and paired phone. Role, duty and CLI callers receive `permission_denied`, `owner_only` (adapters 9).
@@ -374,7 +374,7 @@ The `window_close` operations are owner-only (core-ipc 4.10). The local owner ca
 
 Everything not in 4.3 stays with the owner's window and phone, among it: `project.register`, `project.remove`, `project.create`, `core.*`, every `account.*` operation, `notifications.*`, `lan.*`, `device.*`, `agent.handover_confirm`, and for tabs `terminal.create`, `terminal.attach`, `terminal.input`, `terminal.resize`, `terminal.signal`, `terminal.close`, `terminal.respawn` and `terminal.rename`. Event for raw input: an agent's keystroke answers a permission dialog in another agent's tab. `events.subscribe` is not in a set, so nothing is pushed to a role's connection and core-ipc 3.2's filter on delivered events has nothing to filter in this version.
 
-New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`, `role.set_profile`, `role.apply_permission_default`. `worktree.pin` and the three cleanup settings (core-ipc 4.4.9) are the owner's too; the paired phone gets `worktree.pin`, `worktree.cleanup.plan` and `worktree.cleanup.log`, and reads the mode from the plan. With feature `worktree_changes` it gets `worktree.changes` as well. ADE-274 adds `role.recovery.set` (recovery.md): the window and the paired phone save a role's recovery switches and authority, and every role and `ade` caller is refused with `owner_only`.
+New operations for the owner only: `control.approval.list`, `control.approval.decide`, `control.session.list`, `control.session.end`, `control.overage.list`, `control.overage.set`, `role.set_control`, `project.set_agent_mode`, `role.set_profile`, `role.apply_permission_default`. `worktree.pin` and the three cleanup settings (core-ipc 4.4.9) are the owner's too; the paired phone gets `worktree.pin`, `worktree.cleanup.plan` and `worktree.cleanup.log`, and reads the mode from the plan. With feature `worktree_changes` it gets `worktree.changes` as well, and with `worktree_commits` `worktree.commits`. ADE-274 adds `role.recovery.set` (recovery.md): the window and the paired phone save a role's recovery switches and authority, and every role and `ade` caller is refused with `owner_only`.
 
 A paired phone keeps its present list (`PHONE_OPS` and the feature families `granted()` names), so `lan.*` and `core.reload_environment` stay with the window. It gains exactly these: the ten above, `role.keep`, `role.reap`, `terminal.read` and `terminal.wait`. It does not get `control.context`, `control.approval.wait` and `control.session.open`, which only `ade` uses.
 

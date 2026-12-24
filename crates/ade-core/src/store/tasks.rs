@@ -91,7 +91,37 @@ pub struct TaskJournalEntry {
     pub data: TaskEventData,
 }
 
+/// The commits that tasks name for a folder (core-ipc.md 4.4.11).
+#[derive(Debug)]
+pub(crate) struct FolderHeads {
+    /// What was handed in from the folder, with whether that task is open.
+    pub handed_in: Vec<(String, bool)>,
+    /// What the folder's open tasks are built on.
+    pub below: Vec<String>,
+}
+
 impl Store {
+    pub(crate) fn folder_heads(&self, worktree: &str) -> Result<FolderHeads, StoreError> {
+        Ok(FolderHeads {
+            // Tasks can name the main folder for years. Those of the last days matter.
+            handed_in: read_many(
+                &self.connection,
+                "SELECT head, state = 'open' FROM tasks
+                 WHERE worktree_id = ?1 AND head IS NOT NULL
+                 ORDER BY updated_at DESC, id DESC LIMIT 32",
+                [worktree],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?,
+            below: read_many(
+                &self.connection,
+                "SELECT DISTINCT below.head FROM tasks t JOIN tasks below ON below.id = t.stacked_on
+                 WHERE t.worktree_id = ?1 AND t.state = 'open' AND below.head IS NOT NULL",
+                [worktree],
+                |row| Ok(row.get(0)?),
+            )?,
+        })
+    }
+
     pub(crate) fn task_policy(&self, project_id: &str) -> Result<Option<TaskPolicy>, StoreError> {
         Ok(read_one(
             &self.connection,

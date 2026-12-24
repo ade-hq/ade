@@ -223,6 +223,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `worktree_changes` adds the operation `worktree.changes` (4.4.10). The same callers can negotiate it.
 
+`worktree_commits` adds the operation `worktree.commits` (4.4.11). The same callers can negotiate it.
+
 ### 2.8 Operation ids: admission, idempotency, expiry
 
 Operations whose idempotency column in 4.1 says `op_id` require `op_id`, a UUIDv7 chosen by the client. UUIDv7 carries "the number of milliseconds since midnight 1 Jan 1970 UTC" in its first 48 bits ([RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), section 5.7), which is what lets the core tell an expired id from an unseen one.
@@ -478,6 +480,7 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `worktree.cleanup.plan` | worktrees | read | project | none needed | `cleanup_plan_request` / `cleanup_plan_response` |
 | `worktree.cleanup.log` | worktrees | read | project | none needed | `cleanup_log_request` / `cleanup_log_response` |
 | `worktree.changes` | worktrees | read | worktree | none needed | `changes_request` / `changes_response` |
+| `worktree.commits` | worktrees | read | worktree | none needed | `commits_request` / `commits_response` |
 | `terminal.list` | terminals | read | project or none | none needed | `list_request` / `list_response` |
 | `terminal.create` | terminals | write | project, worktree or none | `op_id` | `create_request` / `create_response` |
 | `terminal.attach` | terminals | read | terminal | connection | `attach_request` / `attach_response` |
@@ -932,6 +935,91 @@ Errors: `not_found`, `conflict`, `path_unsupported`, `path_too_long`, `unavailab
 | `key_name` | an agent writes `.env`; its content would go to the phone, or through a lead's request to a model |
 | `outside` | a junction to a shared folder of pictures |
 | One row for a big new folder, limit per file | `npm install` |
+| Commit compared again after reading | the agent commits at that moment |
+
+#### 4.4.11 Commits that are not handed in yet
+
+Feature `worktree_commits` (2.7), operation `worktree.commits`, a read. It shows, as one comparison, what the commits in a folder have changed since the last point that a person can already see elsewhere. Event: an agent commits and goes on working. The change leaves the answer of 4.4.10, and `task.diff` (tasks.md 1.3) does not have it before the task is handed in, so the screen is empty while the work goes on. The shape of a file, the rule for hidden content, the limits and the proof of the folder are those of 4.4.10. The comparison itself is made as for `task.diff`, because only committed trees take part.
+
+**Request and answer.** `{worktree_id}` returns `{worktree_id, project_id, branch, head, target, base, since, includes_handed_in, commits, read_at, files, total, truncated}`. Any registered folder in state `ready` can be read, the main one included, with or without a task.
+
+- `head` is the folder's last commit, null before the first one; `branch` is null when detached.
+- `base` is the commit that the comparison starts from, `since` says what that commit is (below), and `commits` is the number of commits from `base` to `head`, merges included.
+- `target` is the short name of the branch that the project's tasks go to, such as `main`; `origin/main` when the folder itself is on that branch.
+- `files`, `total` and `truncated` are as in 4.4.10. Of the values of `omitted` only `key_name` occurs, and `count` is always null.
+
+**What the commits are compared with.** One rule: `base` is the merge base of `head` with all known points taken together. `git merge-base --all <head> <point>...` treats the points as one hypothetical merge ([git merge-base](https://git-scm.com/docs/git-merge-base), "Discussion") and so answers with the common commit that is nearest to `head`. A point need not be an ancestor of `head`. The points:
+
+| Point | Where it is recorded | Event |
+| --- | --- | --- |
+| The target branch, twice: the local `refs/heads/<branch>` and `refs/remotes/<remote>/<branch>` as last fetched | `target` of the project's task policy (tasks.md 5.6). When none is stored, the defaults of that table, which this read does not store. The local ref is left out when the folder has this branch checked out. | a team branches from `origin/main` and nobody updates the local one; a lead merges locally and pushes later |
+| The commit the folder was made from | `base_commit` of the row (4.4) | a folder made from an integration branch that is not in the target yet: its commits are other people's |
+| What was handed in from this folder | `head` of the tasks that name the folder, open or closed, the 32 that changed last | an agent fixes what a review found; a squash merge, after which the branch's own commits never get into the target |
+| What the folder's work builds on | `head` of the task in `stacked_on` of an open task that names the folder | a second task starts on the branch of the first |
+
+A ref that does not exist is no point, and neither is a commit that Git no longer has (`git rev-list --no-walk --ignore-missing` leaves it out). The answer of `merge-base` decides:
+
+| Answer | `base` | `since` |
+| --- | --- | --- |
+| One commit | that commit | `handed_in` when it was handed in from this folder (the third row above), else `branch` |
+| Several, none nearer than the others | the merge base with the target's refs alone; when there is none, the first commit that Git named | `branch` |
+| None, or there is no point | the first parent of `head`, so the last commit is shown alone and `commits` is 1; for the first commit of a history `base` is null and the comparison is with Git's empty tree | `last_commit` |
+| `head` is null, so nothing was asked | null; `commits` is 0 and `files` is empty | null |
+
+Event for several: an agent merges the target into its branch after the hand-in. A comparison from the handed-in commit would be full of the target's changes; from the target's side it has none of them, but it repeats what was handed in. `includes_handed_in` says so: it is true when Git named several commits and one of them is the `head` of an open task that names the folder, and false in every other case.
+
+When `base` equals `head`, nothing is new and `files` is empty. With `since: "handed_in"` everything committed is handed in.
+
+The rule case by case:
+
+| Case | The comparison starts at |
+| --- | --- |
+| A task, or a folder without one, on a branch of its own | where the branch left the target, or the commit the folder was made from, whichever is nearer |
+| A task that builds on another | the lower task's commit, also after that task was merged by squash |
+| Commits after a hand-in | the handed-in commit |
+| The main folder on the target branch | the target's remote ref as last fetched, so the commits that were not pushed are shown; without a remote the last commit alone |
+| The main folder on another branch | where that branch left the target |
+| The target was merged into the branch | the target's commit that was merged, so its changes are not shown |
+| The target was rewritten, or a point is gone | the other points decide; a folder that ADE made still has the commit it was made from |
+| Detached | the same rule, since it asks for `head` and not for the branch |
+| No commit yet | nothing; 4.4.10 has all files |
+
+Where the picture is wrong, and accepted:
+
+| Situation | What is shown |
+| --- | --- |
+| A branch other than the target was merged in, and no `stacked_on` names it; or the target was pulled by its address, so no ref here has it | the other branch's changes too, as `task.diff` would show them |
+| The folder was made from an integration branch, and then the target was merged in | the integration branch's changes too |
+| The branch was rebased after the hand-in | all its commits, with `includes_handed_in: false`: the handed-in commit is no longer in its history |
+| The folder was made for an existing branch, for example again after a removal | only the commits since then, because `base_commit` is the branch's tip at that moment |
+| A second task goes on in the folder, and the first was not merged | only what came after the first one's hand-in |
+| A folder without a task was merged by squash on the server | its commits, as if they were not in the target |
+| The target was rewritten, and ADE did not make the folder | also the commits that the target dropped |
+| A rebase is under way or stopped at a conflict | only the commits that were already moved |
+| A change was committed and taken back by a later commit | nothing of it; `commits` still counts both |
+
+`base` can be nearer to `head` than the one of tasks.md 1.3, so after the hand-in `task.diff` may show more than was listed here before. `task.diff`, its base and its refusals stay as they are.
+
+**How it reads.** The core takes the project's queue, proves the folder and pins commit and branch as in 4.4.10. The comparison is `git diff-tree` with the options and the environment of `task.diff`: no owner configuration, no filter, no text converter, no fetch. The reads before it have the same environment and the same deadline. The index and the files in the folder are not looked at, so unsaved changes and a merge that is under way play no part, and nothing is written. After reading, the core compares commit and branch with those at the start and answers `conflict` with `reason: "changed"` when they moved; the client asks once more by itself. A target that moves meanwhile is no reason to refuse, because the answer names its `base`.
+
+**Content that is not shown.** `key_name` holds for committed files as well: the row stays, the lines do not. Event: an agent commits `.env`. The person sees that it was committed, and the content goes neither to the phone nor through a lead's request to a model. After the hand-in `task.diff` shows such a file in full, since a reviewer has to see a key that got into a commit.
+
+**Limits.** All those of 4.4.10 that concern Git: 128 files, 8,192 lines and 384 KiB in one answer, 8 KiB a line, 2,048 lines and 96 KiB of one file, 4 MiB of comparison; 5 s for the queue; 10 s for the reads together; four reads at once, shared with `task.diff` and `worktree.changes`. When the list of files alone passes the 4 MiB, `total` is null. Files come in the order of their paths, as in `task.diff`. A new folder with many files is not made one row here: that `node_modules` was committed is what the person has to see, and `total` says how many files there are.
+
+**On one screen with 4.4.10.** The client asks for the unsaved changes first and for the commits after that answer, never for both at once. Sent together, the second would wait in the queue behind the first, which may take twice the time that a wait may last, and a window and a phone would use up the four places between them. The order matters too: a commit made between the two reads is then shown twice for a moment, and never missing from both. When the two answers name another `head`, the client reads the older one again, once. Like 4.4.10 this is read on opening, on choosing a folder and on request, without polling.
+
+This answer is never a subject of review: its lines take no comments, its `base` and `head` are for display, and it does not count as an inspection of the task (tasks.md 5).
+
+**Who may read.** The same callers in the same scopes as `worktree.changes`, for the same reason: this is work that was not handed in.
+
+Errors: those of `worktree.changes`, with the same details. Events: none. Store: nothing.
+
+| Protective measure | Ordinary event |
+| --- | --- |
+| The target decides when there are several bases | the agent merges `main` into its branch after a hand-in |
+| Commits that Git no longer has are left out | the branch a folder was made from was rewritten and Git cleaned up; `merge-base` fails for the whole list when one commit is unknown |
+| `key_name` | an agent commits `.env` |
+| One read after the other | the tab is open in the window and on the phone |
 | Commit compared again after reading | the agent commits at that moment |
 
 ### 4.5 Terminals family (`terminals.schema.json`)

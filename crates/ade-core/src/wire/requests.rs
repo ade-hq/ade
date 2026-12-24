@@ -241,6 +241,7 @@ requests! {
     WorktreeCleanupPlan(Call<worktrees::CleanupPlanArgs>) => "worktree.cleanup.plan", "worktrees", "cleanup_plan_request";
     WorktreeCleanupLog(Call<worktrees::CleanupLogArgs>) => "worktree.cleanup.log", "worktrees", "cleanup_log_request";
     WorktreeChanges(Call<worktrees::ChangesArgs>) => "worktree.changes", "worktrees", "changes_request";
+    WorktreeCommits(Call<worktrees::CommitsArgs>) => "worktree.commits", "worktrees", "commits_request";
     WorktreeList(Call<worktrees::ListArgs>) => "worktree.list", "worktrees", "list_request";
     WorktreeCreate(IdempotentCall<worktrees::CreateArgs>) => "worktree.create", "worktrees", "create_request";
     WorktreeRemove(IdempotentCall<worktrees::RemoveArgs>) => "worktree.remove", "worktrees", "remove_request";

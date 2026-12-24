@@ -18,7 +18,7 @@ use crate::{
 const MAX_READS: usize = 4;
 static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_READS);
 
-/// `worktree.changes` runs the same Git processes on the same disk.
+/// `worktree.changes` and `worktree.commits` run the same Git processes on the same disk.
 pub(in crate::ipc::dispatch) fn reading_permit()
 -> Result<tokio::sync::SemaphorePermit<'static>, TaskFault> {
     READS

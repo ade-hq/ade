@@ -79,7 +79,12 @@ const TABLE: &[Row] = &[
         cells: b"PPPPPP-",
     },
     Row {
-        ops: &["terminal.read", "dialogue.read", "worktree.changes"],
+        ops: &[
+            "terminal.read",
+            "dialogue.read",
+            "worktree.changes",
+            "worktree.commits",
+        ],
         cells: b"PPPSSSa",
     },
     Row {
@@ -703,8 +708,8 @@ pub(in crate::ipc) fn scope(
             .worktree(&remove.args.worktree_id)
             .map_err(|_| internal())?
             .is_some_and(|tree| tree.project_id == project),
-        Request::WorktreeChanges(changes) => match store
-            .worktree(&changes.args.worktree_id)
+        Request::WorktreeChanges(_) | Request::WorktreeCommits(_) => match store
+            .worktree(field("worktree_id").ok_or_else(out)?)
             .map_err(|_| internal())?
             .filter(|tree| tree.project_id == project)
         {
@@ -1062,6 +1067,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (op != "agent.start with task" || features.tasks)
         && (!crate::wire::worktrees::CLEANUP_OPS.contains(&op) || features.worktree_cleanup)
         && (op != crate::wire::worktrees::CHANGES_OP || features.worktree_changes)
+        && (op != crate::wire::worktrees::COMMITS_OP || features.worktree_commits)
 }
 
 pub(in crate::ipc) fn welcome(
@@ -1277,6 +1283,7 @@ pub(in crate::ipc) fn context(
                     | "worktree.cleanup.plan"
                     | "worktree.cleanup.log"
                     | "worktree.changes"
+                    | "worktree.commits"
                     | "usage.limits"
                     | "usage.spend"
                     | "usage.models"
