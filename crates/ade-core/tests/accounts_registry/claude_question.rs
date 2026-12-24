@@ -367,6 +367,29 @@ fn a_lost_sign_in_is_expired_and_never_signed_in() {
     assert_eq!(stored_state(&mut fx, &id), "signed_out");
 }
 
+/// `claude auth logout` in the folder leaves nothing saved, so the service refuses nothing.
+#[test]
+fn a_sign_in_that_a_person_ended_is_signed_out() {
+    for op in ["account.check_sign_in", "account.read_limits"] {
+        let Some((mut fx, claude, id)) = account(Some("max")) else {
+            return;
+        };
+        assert_eq!(stored_state(&mut fx, &id), "signed_in");
+        claude.change(|script| {
+            script.plan = None;
+            script.signed_in = false;
+        });
+        ok(fx.read(op, json!({"account_id": id})));
+        assert_eq!(stored_state(&mut fx, &id), "signed_out", "{op}");
+        assert_eq!(
+            page(&fx, &id),
+            json!({"state": "none", "why": "signed_out"}),
+            "{op}"
+        );
+        assert_eq!(check(&mut fx, &id), "signed_out", "{op}");
+    }
+}
+
 #[test]
 fn a_check_runs_the_status_only_when_nothing_is_left_to_renew() {
     let Some((mut fx, claude, id)) = account(Some("max")) else {

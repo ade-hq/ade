@@ -55,6 +55,9 @@ pub(super) enum Said {
     Organisation,
     /// Nobody is signed in. No sign-in is left that a renewal could lose.
     Nobody,
+    /// The service has just refused the saved sign-in, and the client has emptied it. From then on
+    /// it says `Nobody`, so this answer comes once.
+    Refused,
 }
 
 pub(super) struct Answer {
@@ -218,6 +221,10 @@ pub(super) fn answer(output: Option<Output>, state: &Path, at: i64) -> Answer {
         ..Answer::none(why)
     };
     match report.subscription_type.as_deref() {
+        // Only a client with a saved sign-in asks the service at all.
+        None if report.rate_limits_available => {
+            return nothing(UsageNoneWhy::ClaudeAuthUnverified, Said::Refused);
+        }
         None => return nothing(UsageNoneWhy::ClaudeAuthUnverified, Said::Nobody),
         Some(plan) if !personal_plan(plan) => {
             return nothing(UsageNoneWhy::ClaudePlanUnsupported, Said::Organisation);
@@ -740,7 +747,13 @@ mod tests {
         assert!(ANSWER.contains(plan));
         assert_eq!(said(ANSWER), Some(Said::Named));
         let changed = |to: &str| said(&ANSWER.replace(plan, to));
-        assert_eq!(changed(r#""subscription_type":null"#), Some(Said::Nobody));
+        assert_eq!(changed(r#""subscription_type":null"#), Some(Said::Refused));
+        let available = r#""rate_limits_available":true"#;
+        assert!(ANSWER.contains(available));
+        let nobody = ANSWER
+            .replace(plan, r#""subscription_type":null"#)
+            .replace(available, r#""rate_limits_available":false"#);
+        assert_eq!(said(&nobody), Some(Said::Nobody));
         assert_eq!(
             changed(r#""subscription_type":"team""#),
             Some(Said::Organisation)

@@ -345,7 +345,7 @@ impl Service {
             row.account.home.location = snapshot.account.home.location;
         }
         let sign_in = if row.account.client == AccountClient::ClaudeCode {
-            claude_question::lost(&row.account.sign_in, sign_in)
+            claude_question::still_lost(&row.account.sign_in, sign_in)
         } else {
             sign_in
         };

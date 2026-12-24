@@ -1,5 +1,6 @@
 //! The automatic choice counts the age of a reading from the time at which the service gave the
-//! numbers, not from the time at which the core asked (ADE-721, accounts.md 4.2).
+//! numbers, not from the time at which the core asked (ADE-721, accounts.md 4.2). Here is also what
+//! it makes of an account whose sign-in is not proven.
 use super::*;
 
 const MINUTE: i64 = 60_000;
@@ -146,4 +147,20 @@ async fn an_account_whose_client_has_not_answered_is_not_told_as_unverified_bill
         assert!(seen > 0, "{refused}");
     }
     assert_no_launch(&core);
+}
+
+/// The page tells a lost sign-in from a folder in which nobody is signed in. The choice does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_without_a_sign_in_is_passed_over_in_either_state() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    for (state, key) in [("signed_out", "out"), ("expired", "lost")] {
+        let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
+        let changed = core.db().execute(stored, params![state, pair.first.id]);
+        assert_eq!(changed.unwrap(), 1);
+        let started = start(&mut owner, &pair.project, key).await;
+        assert_account(ok(&started), &pair.second);
+        assert_home(&last_launch(&core), &pair.second);
+    }
 }

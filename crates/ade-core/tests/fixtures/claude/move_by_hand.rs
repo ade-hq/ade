@@ -1050,6 +1050,33 @@ fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
     );
 }
 
+/// The page tells a lost sign-in from a folder in which nobody is signed in. A move does not.
+#[test]
+fn a_target_without_a_sign_in_is_refused_in_either_state() {
+    let Some(mut setup) = at_limit() else { return };
+    let (target, home) = (setup.target.clone(), setup.target_home.clone());
+    let generation = setup.generation();
+    let asked = setup.claude.probes(&home);
+    for state in ["signed_out", "expired"] {
+        let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
+        let changed = setup
+            .fixture
+            .db()
+            .execute(stored, params![state, target.as_str().unwrap()]);
+        assert_eq!(changed.unwrap(), 1);
+        let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+        let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
+        assert_eq!(
+            skipped,
+            json!({"account_id": target, "reason": "signed_out"}),
+            "{state}"
+        );
+    }
+    assert_eq!(setup.claude.probes(&home), asked);
+    assert_eq!(setup.fixture.mv_tab(&setup.tab())["state"], "running");
+    assert_eq!(setup.claude.launches(), 1);
+}
+
 #[test]
 fn a_target_over_its_ceiling_or_the_projects_share_is_refused() {
     let Some(mut setup) = at_limit() else { return };
