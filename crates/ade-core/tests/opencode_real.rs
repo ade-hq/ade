@@ -1340,9 +1340,10 @@ fn fetched(url: &str) -> Option<String> {
         .then(|| String::from_utf8(output.stdout).unwrap())
 }
 
-/// The requests that the model's server has worked on, by its own numbers for them.
+/// The requests that the model's server has worked on, by its own numbers for them, and the most
+/// tokens seen of each: the server forgets the count when a request ends.
 #[derive(Default)]
-struct Served(BTreeMap<u64, String>);
+struct Served(BTreeMap<u64, (String, u64)>);
 
 impl Served {
     /// Looks at the server's one slot, which keeps its last request until the next one begins.
@@ -1359,25 +1360,34 @@ impl Served {
             } else {
                 "the turn"
             };
+            // For a request that names no limit the server's own one stands here.
             let limit = match slot["params"]["n_predict"].as_i64() {
-                Some(limit) if limit >= 0 => format!("a limit of {limit}"),
+                Some(limit) if limit >= 0 => format!("at most {limit} tokens"),
                 _ => "no limit".to_owned(),
             };
-            let written = &slot["next_token"][0]["n_decoded"];
-            let line = format!("{name}, sent with {limit}, {written} tokens written");
-            if !self.0.contains_key(&id) {
+            let written = slot["next_token"][0]["n_decoded"]
+                .as_u64()
+                .unwrap_or_default();
+            if let Some((_, most)) = self.0.get_mut(&id) {
+                *most = written.max(*most);
+            } else {
+                let line = format!("{name}, {limit}");
                 tell(&format!("the server begins request {id}: {line}"));
+                self.0.insert(id, (line, written));
             }
-            self.0.insert(id, line);
         }
     }
 
     fn turn_began(&self) -> bool {
-        self.0.values().any(|line| line.starts_with("the turn"))
+        self.0
+            .values()
+            .any(|(line, _)| line.starts_with("the turn"))
     }
 
     fn list(&self) -> String {
-        let line = |(id, line): (&u64, &String)| format!("request {id}: {line}");
+        let line = |(id, (line, most)): (&u64, &(String, u64))| {
+            format!("request {id}: {line}, {most} written when last seen")
+        };
         self.0.iter().map(line).collect::<Vec<_>>().join("\n")
     }
 }
