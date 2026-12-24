@@ -2,7 +2,13 @@
 // apart, which the interface has words for, and the error's own line, which
 // goes under them and into the desktop's log.
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
-import { ClosedHere, CoreBye, CoreError, CoreSilent } from "../ipc/client";
+import {
+  ClosedHere,
+  CoreBye,
+  CoreError,
+  CoreSilent,
+  RequestLost,
+} from "../ipc/client";
 
 export class CoreNotReady extends Error {
   constructor(readonly state: string) {
@@ -10,15 +16,24 @@ export class CoreNotReady extends Error {
   }
 }
 
-/**
- * This side closed the connection while the request was on its way: the core may
- * have done what it asked.
- */
+/** The connection ended with the request on its way: the core may have done it. */
 export function cutShort(error: unknown): boolean {
-  return error instanceof ClosedHere && error.cut;
+  return (
+    (error instanceof ClosedHere || error instanceof RequestLost) && error.cut
+  );
 }
 
-/** There is no answer: no connection to ask, or this side has closed it. */
+/** Nobody was asked: there was no connection, or it had ended by then. */
+export function neverSent(error: unknown): boolean {
+  return error instanceof ClosedHere || error instanceof RequestLost
+    ? !error.cut
+    : error instanceof CoreNotReady && error.state === "disconnected";
+}
+
+/**
+ * For what the page reads by itself: no connection to ask, or this side has
+ * closed it. The last answer stands then, and the next connection asks again.
+ */
 export function notConnected(error: unknown): boolean {
   return (
     error instanceof ClosedHere ||

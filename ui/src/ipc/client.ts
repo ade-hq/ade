@@ -44,6 +44,20 @@ export class ClosedHere extends Error {
   }
 }
 
+/**
+ * The connection ended before the core answered this request. Why it ended is
+ * told to the connection's own listeners (`onClose`).
+ */
+export class RequestLost extends Error {
+  constructor(
+    message: string,
+    /** As in `ClosedHere`. */
+    readonly cut: boolean,
+  ) {
+    super(message);
+  }
+}
+
 /** How long the core may take from an open connection to its `welcome`. */
 const WELCOME_BOUND_MS = 15_000;
 
@@ -261,7 +275,7 @@ export class CoreClient {
     opId?: string,
     accept?: Listener<Result<K>>,
   ): Promise<Result<K>> {
-    if (this.failure) return Promise.reject(this.failure);
+    if (this.failure) return Promise.reject(unanswered(this.failure, false));
     if (this.pending.size >= this.welcome.limits.max_inflight)
       return Promise.reject(new Error("Core request limit reached"));
     const id = this.nextId;
@@ -371,11 +385,7 @@ export class CoreClient {
     this.handshake?.reject(error);
     this.handshake = undefined;
     for (const request of this.pending.values())
-      request.reject(
-        error instanceof ClosedHere && request.sent
-          ? new ClosedHere(error.message, true)
-          : error,
-      );
+      request.reject(unanswered(error, request.sent));
     this.pending.clear();
     this.carrier.close();
     for (const listener of this.closures) listener(error);
@@ -384,6 +394,15 @@ export class CoreClient {
     this.responses.clear();
     this.closures.clear();
   }
+}
+
+/** What a request is told when the connection ends; `cut`: it had gone out. */
+function unanswered(ended: Error, cut: boolean): Error {
+  // A goodbye of the core says why by its code.
+  if (ended instanceof CoreBye) return ended;
+  if (ended instanceof ClosedHere)
+    return cut ? new ClosedHere(ended.message, true) : ended;
+  return new RequestLost(ended.message, cut);
 }
 
 function asError(error: unknown): Error {

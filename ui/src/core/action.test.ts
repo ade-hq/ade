@@ -10,6 +10,12 @@ import { strings } from "../strings";
 import { createAction } from "./action";
 import { describeError } from "./errors";
 
+/** How a connection ends: this side closes it, or its socket does. */
+const ends = [
+  ["this side closes", (_: CoreHarness, own: CoreClient) => own.close()],
+  ["the socket ends", (core: CoreHarness) => core.disconnect()],
+] as const;
+
 async function setup() {
   const core = new CoreHarness();
   const first = await core.connect();
@@ -33,22 +39,25 @@ async function setup() {
   };
 }
 
-test("a press without a connection says so until there is one again", async () => {
-  const { first, next, action, show, dispose } = await setup();
-  first.close();
-  await action.run(() => first.request("core.status", {}));
-  flush();
-  const said = {
-    text: strings.core.errors.not_connected,
-    detail: null,
-  };
-  expect(describeError(action.error())).toEqual(said);
-  show(undefined);
-  expect(describeError(action.error())).toEqual(said);
-  show(next);
-  expect(action.error()).toBeNull();
-  dispose();
-});
+test.each(ends)(
+  "a press after %s says so until there is a connection again",
+  async (_, end) => {
+    const { core, first, next, action, show, dispose } = await setup();
+    end(core, first);
+    await action.run(() => first.request("core.status", {}));
+    flush();
+    const said = {
+      text: strings.core.errors.not_connected,
+      detail: null,
+    };
+    expect(describeError(action.error())).toEqual(said);
+    show(undefined);
+    expect(describeError(action.error())).toEqual(said);
+    show(next);
+    expect(action.error()).toBeNull();
+    dispose();
+  },
+);
 
 test("nor does it say so when it fails after the next connection has come", async () => {
   const { first, next, action, show, dispose } = await setup();
@@ -66,17 +75,20 @@ test("nor does it say so when it fails after the next connection has come", asyn
   dispose();
 });
 
-test("a request that was cut on its way keeps its line", async () => {
-  const { core, first, next, action, show, dispose } = await setup();
-  const run = action.run(() => first.request("core.status", {}));
-  await vi.waitFor(() => expect(core.requests).toHaveLength(1));
-  first.close();
-  expect(await run).toBe(false);
-  show(undefined);
-  show(next);
-  expect(describeError(action.error())).toEqual({
-    text: strings.core.errors.request_cut,
-    detail: null,
-  });
-  dispose();
-});
+test.each(ends)(
+  "a request on its way when %s keeps its line",
+  async (_, end) => {
+    const { core, first, next, action, show, dispose } = await setup();
+    const run = action.run(() => first.request("core.status", {}));
+    await vi.waitFor(() => expect(core.requests).toHaveLength(1));
+    end(core, first);
+    expect(await run).toBe(false);
+    show(undefined);
+    show(next);
+    expect(describeError(action.error())).toEqual({
+      text: strings.core.errors.request_cut,
+      detail: null,
+    });
+    dispose();
+  },
+);

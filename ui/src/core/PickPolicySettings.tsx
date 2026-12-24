@@ -9,6 +9,7 @@ import {
 import defaultPolicy from "../../../crates/ade-core/src/pick/default-policy.json";
 import { modelName } from "../clients/model-name";
 import type { CoreActions } from "../data/projects-source";
+import { cutShort, neverSent } from "../data/start-reason";
 import { CoreError, prepareOperation } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type { Pick_hold, Pick_revision } from "../ipc/wire.generated";
@@ -225,6 +226,8 @@ function PickError(props: { error: unknown }) {
     }
     return <ErrorMessage error={error} plain />;
   }
+  if (cutShort(error) || neverSent(error))
+    return <ErrorMessage error={error} />;
   return (
     <p class="core-error" role="alert">
       {error instanceof Error ? error.message : text.requestFailed}

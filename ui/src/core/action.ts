@@ -2,7 +2,7 @@
 import { createEffect, createSignal, untrack, type Accessor } from "solid-js";
 import { arrivalTicket } from "../actions/arrival";
 import type { CoreActions } from "../data/projects-source";
-import { cutShort, notConnected } from "../data/start-reason";
+import { neverSent } from "../data/start-reason";
 import type { CoreClient } from "../ipc/client";
 
 export interface Action {
@@ -35,8 +35,7 @@ export function createAction(core: CoreActions | undefined): Action {
   createEffect(
     () => {
       const failed = error();
-      if (!failed || !notConnected(failed.cause) || cutShort(failed.cause))
-        return false;
+      if (!failed || !neverSent(failed.cause)) return false;
       const now = core?.terminalClient();
       return now !== undefined && now !== failed.began;
     },

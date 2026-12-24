@@ -10,6 +10,7 @@ import {
   CoreError,
   CoreSilent,
   prepareOperation,
+  RequestLost,
 } from "../ipc/client";
 import { createCoreStore, offersAccounts, offersControl } from "../ipc/store";
 import type { Args, Mutation, Result } from "../ipc/wire";
@@ -493,7 +494,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       } catch (problem) {
         // What ended the connection says more than what then found it closed.
         const error =
-          ended && problem instanceof CoreNotReady ? ended : problem;
+          ended &&
+          (problem instanceof CoreNotReady || problem instanceof RequestLost)
+            ? ended
+            : problem;
         connected?.close();
         if (client === connected) client = undefined;
         // The replacement did start, and then it failed: that is a window
