@@ -27,7 +27,7 @@ import { createAnswerDrafts } from "../waiting/answer-drafts";
 import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
-import { Badge, RichText, type Tone } from "./parts";
+import { Badge, KeyText, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
 import type {
   CheckAttempt,
@@ -271,7 +271,7 @@ export function AnswerForm(props: {
       }}
     >
       <label for={fieldId} class="composer-label">
-        {detail.answer.label(props.asker)}
+        <KeyText text={detail.answer.label(props.asker)} />
       </label>
       <div class="composer-row">
         <textarea

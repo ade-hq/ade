@@ -695,7 +695,7 @@ for (const { width, height } of [
       const questions = waiting.getByRole("list", { name: "Вопросы вам" });
       await expect(questions.getByRole("listitem")).toHaveCount(2);
       const row = questions.getByRole("button", {
-        name: /^Вопрос от Лид: Поле instance/,
+        name: /^Поле instance.* Лид/,
       });
       await row.click();
       await expect(row).toHaveAttribute("aria-expanded", "true");

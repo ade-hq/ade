@@ -11,9 +11,11 @@ import {
 } from "@playwright/test";
 import {
   addControlCore,
+  agentTerminal,
   controlRequests,
   leadRole,
   teamId,
+  tenPending,
   waitingCore,
   workerRole,
 } from "./support/control-core";
@@ -29,7 +31,7 @@ import {
   oldestQuestion,
   pmRole,
 } from "./support/raised-core";
-import { longProject } from "./support/waiting-core";
+import { everythingWaits, longProject } from "./support/waiting-core";
 
 const widths = [390, 1024, 1200, 1440] as const;
 
@@ -674,3 +676,248 @@ for (const width of [390, 1440]) {
     ).toBeVisible();
   });
 }
+
+// ADE-625: in the project's card the heading of a question is the question.
+const shortQuestion = "Когда закрываем PAY-12?";
+const longQuestion =
+  "Какой срок возврата указать на странице оплаты: 14 или 30 дней? В договоре с банком стоит 14, в оферте магазина 30, а в письмах покупателям обещан месяц. От ответа зависят текст страницы, письма о возврате и задача PAY-14, в которой считается последний день возврата.";
+const shortAndLong = () => {
+  const setup = nobodyAnswers();
+  for (const mail of setup.waiting.questions)
+    mail.text = mail.id === bothSilent ? longQuestion : shortQuestion;
+  return setup;
+};
+
+for (const [width, language] of [
+  ...widths.map((width) => [width, "ru"] as const),
+  [390, "en"],
+] as const) {
+  test(`in the project a question is its own heading, ${language}-${String(width)}`, async ({
+    page,
+  }, info) => {
+    const text = words[language];
+    const frame = async (what: string) => {
+      // The focus scrolls a phone's page, and its header would stand in the middle.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await shot(page, {
+        path: info.outputPath(
+          `ade-625-${what}-${language}-${String(width)}.png`,
+        ),
+        animations: "disabled",
+        fullPage: true,
+      });
+    };
+    await open(page, {
+      width,
+      language,
+      url: `/?project=${teamId}`,
+      setup: shortAndLong(),
+    });
+    const card = waitingCard(page);
+    const asked = (id: string) => card.locator(`[data-question="${id}"]`);
+    const questions = [
+      [bothSilent, longQuestion, text.noAnswerOfBoth],
+      [leadSilent, shortQuestion, text.noAnswer],
+    ] as const;
+    for (const [id, question, silent] of questions) {
+      const head = asked(id).getByRole("button").first();
+      const who = `Разработчик 2 · ${silent}`;
+      // Read out once: the question, who asked and who is silent, the time.
+      const said = `${question} ${who} `
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replaceAll(" ", "\\s+");
+      await expect(head).toHaveAccessibleName(new RegExp(`^${said}\\d[^?·]*$`));
+      await expect(head).toHaveAccessibleDescription("");
+      await expect(head.locator(".waiting-title")).toHaveText(question);
+      await expect(head.locator(".waiting-where")).toHaveText(who);
+    }
+    expect(await damaged(card)).toEqual([]);
+    expect(await runOn(card)).toEqual([]);
+    await frame("closed");
+
+    for (const [id] of questions)
+      await asked(id).getByRole("button").first().click();
+    await expect(card.getByRole("textbox")).toHaveCount(2);
+    expect(await damaged(card)).toEqual([]);
+    await frame("open");
+  });
+}
+
+/** How many lines of a text are seen, and whether any of it is cut. */
+const seen = (text: Locator) =>
+  text.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const end = element.getBoundingClientRect().bottom + 1;
+    const lines = [...range.getClientRects()]
+      .filter(({ width, bottom }) => width > 0 && bottom <= end)
+      .map(({ bottom }) => Math.round(bottom));
+    return {
+      lines: new Set(lines).size,
+      cut: element.scrollHeight > element.clientHeight + 1,
+    };
+  });
+
+for (const width of widths) {
+  test(`in the project a long question is cut after two lines and opens in full, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, {
+      width,
+      url: `/?project=${teamId}`,
+      setup: shortAndLong(),
+    });
+    const asked = (id: string) =>
+      waitingCard(page).locator(`[data-question="${id}"]`);
+    const heading = (id: string) => asked(id).locator(".waiting-title");
+    await expect(heading(bothSilent)).toHaveText(longQuestion);
+    expect(await seen(heading(bothSilent))).toEqual({ lines: 2, cut: true });
+    expect(await seen(heading(leadSilent))).toEqual({ lines: 1, cut: false });
+
+    await asked(bothSilent).getByRole("button").first().click();
+    const whole = asked(bothSilent).locator(".ov-question-text");
+    await expect(whole).toHaveText(longQuestion);
+    expect(await seen(whole)).toMatchObject({ cut: false });
+  });
+}
+
+/** Rows of every kind that can name a task, with task keys all along them. */
+const keysEverywhere = () => {
+  const keys =
+    "PAY-12, PAY-14, SHOP-4, PAY-120, PAY-1200, SHOP-15, PAY-7, PAY-160";
+  const setup = nobodyAnswers();
+  const { waiting } = setup;
+  const { proposals, tasks, checks, terminals } = everythingWaits().waiting;
+  for (const mail of waiting.questions) mail.text = `Закрыть ${keys} вместе?`;
+  waiting.proposals = proposals.map((row) => ({
+    ...row,
+    title: keys,
+    asked_by: { ...row.asked_by, label: `Лид ${keys}` },
+    current_round: {
+      ...row.current_round,
+      description: `Нужен выбор по ${keys}.`,
+      options: [{ id: "yes", label: `Закрыть ${keys}` }],
+      links: [{ label: keys, url: "https://example.com/" }],
+    },
+  }));
+  waiting.tasks.push(...tasks.map((row) => ({ ...row, title: keys })));
+  waiting.checks = checks;
+  waiting.terminals = terminals.map((tab) => ({
+    ...tab,
+    title: `${tab.title} ${keys}`,
+  }));
+  const input = JSON.stringify({
+    questions: [
+      {
+        question: `Что делать с ${keys}?`,
+        header: keys,
+        multiSelect: false,
+        options: [
+          { label: `Закрыть ${keys}`, description: `Вместе с ${keys}` },
+          { label: "Оставить", description: "До понедельника" },
+        ],
+      },
+    ],
+  });
+  waiting.permissions[agentTerminal] = {
+    request_id: "request-1",
+    tool: "AskUserQuestion",
+    input,
+    can_allow: false,
+    input_bytes: new TextEncoder().encode(input).length,
+    allow_after: "answers",
+  };
+  setup.roles = setup.roles.map((role) => ({
+    ...role,
+    title: `${role.title} ${keys}`,
+  }));
+  setup.approvals = tenPending()
+    .slice(0, 1)
+    .map((row) => ({
+      ...row,
+      requester: { kind: "cli", session: keys.replaceAll(", ", "-") },
+      subject: {
+        ...row.subject,
+        role_title: `Разработчик ${keys}`,
+        text: `Закрой ${keys} и допиши отчёт.`,
+      },
+    }));
+  return setup;
+};
+
+/** Where a task key stands on two lines at any of a phone's widths. */
+async function brokenKeys(page: Page, root: Locator) {
+  const broken = new Set<string>();
+  for (let width = 430; width >= 360; width -= 5) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
+    const found = await root.evaluate((element) => {
+      const places: string[] = [];
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const parent = node.parentElement!;
+        for (const key of (node.textContent ?? "").matchAll(/[A-Z]+-\d+/g)) {
+          const range = document.createRange();
+          range.setStart(node, key.index);
+          range.setEnd(node, key.index + key[0].length);
+          const tops = [...range.getClientRects()]
+            .filter((rect) => rect.width > 0)
+            .map((rect) => Math.round(rect.top));
+          if (new Set(tops).size < 2) continue;
+          const list = parent.closest("ul")?.getAttribute("aria-label");
+          const named = parent.closest("[class]")?.className ?? "";
+          places.push(`${list ?? ""}: ${parent.localName} in ${named}`);
+        }
+      }
+      return places;
+    });
+    for (const place of found) broken.add(place);
+  }
+  return [...broken].sort();
+}
+
+test("a task's key stays on one line in every row of the overview, closed and open", async ({
+  page,
+}) => {
+  await open(page, { width: 390, setup: keysEverywhere() });
+  const rows = (kind: string) =>
+    page.locator(`.waiting-kind[data-kind="${kind}"]`);
+  for (const kind of ["unread", "moves", "merges"])
+    await expect(rows(kind).locator(".ov-row").first()).toContainText("PAY-14");
+  // What each of these shows once it is open.
+  for (const [kind, opened] of [
+    ["proposals", ".owner-pages-description"],
+    ["questions", ".composer-label"],
+    ["permissions", ".managed-choice-detail"],
+    ["approvals", ".approval-text-body"],
+  ] as const) {
+    const first = rows(kind).locator(".ov-row").first();
+    await expect(first).toContainText("PAY-14");
+    await first.click();
+    await expect(rows(kind).locator(opened).first()).toContainText("PAY-14");
+  }
+  expect(await brokenKeys(page, page.locator(".waiting-page"))).toEqual([]);
+});
+
+test("a task's key stays on one line in every row of the project's card, closed and open", async ({
+  page,
+}) => {
+  await open(page, {
+    width: 390,
+    url: `/?project=${teamId}`,
+    setup: keysEverywhere(),
+  });
+  const card = waitingCard(page);
+  await expect(card.locator("[data-unread]").first()).toContainText("PAY-14");
+  for (const [closed, opened] of [
+    [".approval-row", ".approval-text-body"],
+    ["[data-question] .ov-row", ".composer-label"],
+  ] as const) {
+    const first = card.locator(closed).first();
+    await expect(first).toContainText("PAY-14");
+    await first.click();
+    await expect(card.locator(opened).first()).toContainText("PAY-14");
+  }
+  expect(await brokenKeys(page, card)).toEqual([]);
+});

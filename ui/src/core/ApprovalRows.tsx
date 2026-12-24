@@ -33,6 +33,7 @@ import { ListPreview } from "../overview/parts";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { KeyText } from "../team/parts";
 import { NoticeMark } from "../waiting/NoticeMark";
 import {
   approvalTags,
@@ -247,7 +248,9 @@ function ApprovalFacts(props: {
   return (
     <dl class="approval-facts">
       <Fact label={facts.why}>{approvalWhy(props.approval)}</Fact>
-      <Fact label={facts.requester}>{approvalWho(props.approval)}</Fact>
+      <Fact label={facts.requester}>
+        <KeyText text={approvalWho(props.approval)} />
+      </Fact>
       <Show when={terms().set}>
         {(set) => <Fact label={facts.set}>{strings.control.sets[set()]}</Fact>}
       </Show>
@@ -349,7 +352,9 @@ function ApprovalFacts(props: {
       <Show when={terms().session_name}>
         {(name) => (
           <Fact label={facts.session}>
-            <span translate="no">{name()}</span>
+            <span translate="no">
+              <KeyText text={name()} />
+            </span>
           </Fact>
         )}
       </Show>
@@ -389,7 +394,7 @@ function ApprovalText(props: { text: string; truncated: boolean }) {
           class="approval-text-body"
           data-clamped={long() && !whole() ? "" : undefined}
         >
-          {props.text}
+          <KeyText text={props.text} />
         </p>
       </div>
       <Show when={props.truncated && (whole() || !long())}>
@@ -553,7 +558,7 @@ function ApprovalRow(props: {
         <span class="approval-summary">
           <span class="approval-head">
             <span class="approval-who" title={approvalWho(props.approval)}>
-              {approvalWho(props.approval)}
+              <KeyText text={approvalWho(props.approval)} />
             </span>
             <span class="approval-tags">
               <For each={approvalTags(props.approval)}>
@@ -564,7 +569,9 @@ function ApprovalRow(props: {
               </Show>
             </span>
           </span>
-          <span class="approval-what">{what()}</span>
+          <span class="approval-what">
+            <KeyText text={what()} />
+          </span>
           <Show when={props.project}>
             {(project) => <span class="approval-project">{project()}</span>}
           </Show>
