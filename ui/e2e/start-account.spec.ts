@@ -3571,12 +3571,21 @@ test.describe("a plan whose accounts cannot start", () => {
           after: allSpent,
         };
         const view = await open(page, language, width, scene);
+        const next = page
+          .locator(".account-plan-status p")
+          .filter({ hasText: catalogs[language].accounts.plan.next });
+        await expect(next).toHaveCount(1);
         await view.openMenu();
         await view.press(view.role.newSession);
         const refusal = page.getByRole("alert");
         await expect(refusal.locator("p").first()).toHaveText(
           words.planRefused.limits(true) + startable[language],
         );
+        // The header asks again, and names no account that could take the agent before then.
+        await expect(next).toHaveCount(0);
+        await expect(
+          page.getByText(catalogs[language].accounts.plan.checking),
+        ).toHaveCount(0);
         await refusal.scrollIntoViewIfNeeded();
         await picture(page, info, `restart-refused-${at}`);
       });
