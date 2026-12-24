@@ -137,8 +137,8 @@ impl Links {
     /// Text and sequences that draw cells, with the links the marks stand for.
     /// None is open at the end.
     pub fn write<'a>(&self, drawn: &'a str) -> Cow<'a, str> {
-        if self.addresses.is_empty() {
-            return drawn.into();
+        if !self.addresses.is_empty() || drawn.contains(is_mark) {
+            return drawn.replace(is_mark, "").into();
         }
         let mut output = String::with_capacity(drawn.len());
         let mut boundary = Boundary::Ground;
@@ -177,7 +177,7 @@ impl Links {
 
     /// Opens the link again that the program has open.
     pub fn write_open(&self, output: &mut String) {
-        if let Some((_, address)) = self.of(&self.mark) {
+        if let Some((_, address)) = self.of(&self.mark).filter(|_| self.bytes == 1) {
             open(address, output);
         }
     }

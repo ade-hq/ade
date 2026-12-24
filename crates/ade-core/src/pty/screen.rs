@@ -171,7 +171,7 @@ impl Screen {
                 end = index + 1;
             }
             match self.read_sign(before, byte) {
-                Some(sign) if links::is_mark(sign) => {
+                Some(sign) if links::is_mark(sign) && self.scan == 1 => {
                     self.pending.extend_from_slice(&bytes[done..=index]);
                     self.pending.truncate(self.pending.len() - sign.len_utf8());
                     done = index + 1;
@@ -413,10 +413,10 @@ impl Screen {
                 } else {
                     // Older rows come as plain text, and the oldest looks give
                     // way to them down to the newest rows.
-                    if output.len() >= STYLED_ROWS {
+                    if output.len() >= STYLED_ROWS && limit == 1 {
                         row.strip();
                     }
-                    while row.length() > budget && styled > STYLED_ROWS {
+                    while limit == 1 && row.length() > budget && styled > STYLED_ROWS {
                         styled -= 1;
                         budget += output[styled].length();
                         output[styled].strip();
