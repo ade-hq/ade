@@ -668,6 +668,19 @@ export const ru: typeof en = {
       confirmRemove: "Да, удалить",
       cancel: "Отмена",
       removing: "Удаляем worktree",
+      /** ADE-685: the folder is gone, and the core kept its branch. */
+      branchKept: {
+        not_merged: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: её коммитов нет в основной ветке.`,
+        moved: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: она изменилась, пока шло удаление.`,
+        checked_out: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: она открыта в другом worktree.`,
+        git_failed: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: Git вернул ошибку.`,
+        other: (branch: string) =>
+          `Папка удалена, а ветка ${branch} осталась: удалить её не удалось.`,
+      },
       reconciling: "Сверяем список с Git",
       createTitle: "Новый worktree",
       task: "Папка задачи",

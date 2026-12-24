@@ -751,6 +751,24 @@
   overflow-wrap: anywhere;
 }
 
+/* ADE-685: above the list, the branch that stayed when its folder went. */
+.wt-branch-kept {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  padding-block-end: var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.wt-branch-kept p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.wt-branch-kept:focus {
+  outline: none;
+}
+
 .core-worktree > .core-confirm {
   min-inline-size: 0;
   padding: var(--space-3);

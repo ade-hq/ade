@@ -1,5 +1,6 @@
 import { For, Show, createSignal, createUniqueId } from "solid-js";
 import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
+import { createReadAgain } from "../core/read-again";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
 import type {
@@ -60,6 +61,12 @@ export function GeneratorChoices(props: {
       );
     }, "shown");
   }
+
+  const readOptions = createReadAgain(
+    props.core,
+    () => open() && !options() && !action.running(),
+    () => load(),
+  );
 
   async function changeLayer(disable: boolean) {
     const plan = options()?.layer;
@@ -162,7 +169,7 @@ export function GeneratorChoices(props: {
         onClick={() => {
           const opening = !open();
           setOpen(opening);
-          if (opening && !options()) void load();
+          if (opening && !options()) void readOptions();
         }}
       >
         {text.title}

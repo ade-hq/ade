@@ -1105,7 +1105,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       );
     },
     async removeWorktree(input, track) {
-      await perform(
+      const { branch } = await perform(
         "worktree.remove",
         {
           worktree_id: input.worktreeId,
@@ -1115,6 +1115,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         },
         track,
       );
+      return branch;
     },
     async cleanWorktree({ worktreeId, branch, head }, track) {
       await perform(

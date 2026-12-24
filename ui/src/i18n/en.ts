@@ -669,6 +669,19 @@ export const en = {
       confirmRemove: "Yes, delete",
       cancel: "Cancel",
       removing: "Deleting worktree",
+      /** ADE-685: the folder is gone, and the core kept its branch. */
+      branchKept: {
+        not_merged: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: its commits are not in the main branch.`,
+        moved: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: it changed during the removal.`,
+        checked_out: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: it is open in another worktree.`,
+        git_failed: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: Git returned an error.`,
+        other: (branch: string) =>
+          `The folder is removed, but the branch ${branch} stayed: it could not be deleted.`,
+      },
       reconciling: "Checking the list against Git",
       createTitle: "New worktree",
       task: "Task folder",

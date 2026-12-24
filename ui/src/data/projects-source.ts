@@ -40,6 +40,7 @@ import type {
   Common_Worktree,
   Session_CloseBehavior,
   Session_RestoreEntry,
+  Worktrees_BranchOutcome,
   Worktrees_CleanupPass,
 } from "../ipc/wire.generated";
 
@@ -460,10 +461,11 @@ export interface CoreActions {
     input: CreateWorktree,
     track?: (opId: string) => void,
   ): Promise<void>;
+  /** What became of the branch; an older core does not say. */
   removeWorktree(
     input: RemoveWorktree,
     track?: (opId: string) => void,
-  ): Promise<void>;
+  ): Promise<Worktrees_BranchOutcome | undefined>;
   cleanWorktree(
     input: CleanWorktree,
     track?: (opId: string) => void,
