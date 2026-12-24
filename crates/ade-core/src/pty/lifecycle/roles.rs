@@ -1605,9 +1605,6 @@ impl Manager {
         refuse_handover_arguments(args)?;
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
-        if let Some(request) = &args.handover {
-            return self.relaunch_handover(service, store, receipt, args, request);
-        }
         let (project, prepare) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1642,6 +1639,9 @@ impl Manager {
         };
         if prepare {
             managed_package::prepare(service)?;
+        }
+        if let Some(request) = &args.handover {
+            return self.relaunch_handover(service, store, receipt, args, request);
         }
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");

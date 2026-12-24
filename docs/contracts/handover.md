@@ -237,7 +237,7 @@ While a handover is unfinished (any phase but `done`, `failed` and `cancelled`):
 
 ### 3.2 Steps
 
-Before admission the core runs the checks of 1.1 and the ignore check of 2.2. Admission then records, in one transaction, the relaunch's receipt and a `role_handovers` row (core-ipc 16.4) in `waiting_idle`, and the core creates the pack folder and the state folder (2.2), with the owner's text in the state folder. The operation's progress names the step.
+Before admission the core runs the checks of 1.1 and the ignore check of 2.2, and plans the launch of the new agent as a plain relaunch does, so whatever refuses the start refuses it here: the account's folder and sign-in, the client's program, the gates of accounts.md 4.4. The account it finds has to be the one the handover names, and a model of OpenCode has to be named where the core itself finds it, since the role's own server ends with the agent (adapters.md 6.8). For an agent in the Dialogue it first fetches a missing Claude Code package, before it takes the project's lock. A refusal is not admitted, stops nothing, leaves nothing behind for the next try and has the code and the details of the launch. The start plans again, and its answer counts. Event: a person hands a working agent over to an account by name, and that account is signed out. Admission then records, in one transaction, the relaunch's receipt and a `role_handovers` row (core-ipc 16.4) in `waiting_idle`, and the core creates the pack folder and the state folder (2.2), with the owner's text in the state folder. The operation's progress names the step.
 
 | Step | What happens |
 | --- | --- |
@@ -435,8 +435,8 @@ The role tab's menu has one item, «Заменить агента…», in place
 
 | Field | Content | Default |
 | --- | --- | --- |
-| «Клиент» | installed clients with at least one usable account (accounts.md 2.1), each with its mark; the current one marked «сейчас» | the current client |
-| «Аккаунт» | the chosen client's accounts, each with its limit line as the move form shows it | the current account for the current client; for another client its saved account, else the launch order (accounts.md 3.1), shown as «По умолчанию · <account>» |
+| «Клиент» | the clients, each with its mark; the current one marked «сейчас». Another one is unavailable, with its reason, only when it is not installed or none of its accounts can start: after a refusal of the launch order (accounts.md 3.1), which names one account and never the next, the panel asks `account.resolve` for each of the client's other accounts by id. In a project with a plan a client at its limits can be picked: the plan says that itself, with the time | the current client |
+| «Аккаунт» | the chosen client's accounts, each with its limit line as the move form shows it | the current account for the current client; for another client its saved account, else the launch order (accounts.md 3.1), shown as «По умолчанию · <account>». When that order gives no account and the project has no plan, the only account that can start is chosen and named, but only a `subscription` with `overage: none` (accounts.md 1.4): one that can cost money, or one of several, is for the person to choose, and until then the field says «Выберите аккаунт» and «Заменить» waits |
 | «Модель», «Усилие» | as in today's restart form (adapters.md 4.3) | the role's current values for the current client, empty for another |
 | «Контекст» | «Продолжить этот сеанс» (cases A and B; shown only for the current client) and «Новый сеанс с передачей контекста» (cases C and D) | continue when `resume.available`, else the new session; when continuing is unavailable its option stays visible, disabled, with the reasons from 4.2 in words |
 | «Когда» | «Дождаться паузы» (up to 10 minutes) and «Остановить и применить сейчас» | wait when the client has confirmed idle (Claude Code); otherwise «Остановить и применить сейчас» is the only choice, with the line «Текущий шаг агента прервётся» |
@@ -444,7 +444,7 @@ The role tab's menu has one item, «Заменить агента…», in place
 | «Показать перед запуском, что получит новый агент» | a checkbox, only with the new session | `confirm_default` (on for another client) |
 | «Что передать дополнительно» | a text area, up to 4,000 characters | empty |
 | «Что получит новый агент» | 5.2 |  |
-| Buttons | «Заменить» and «Отмена»; «Заменить» is unavailable with its reason while another operation of the role runs |  |
+| Buttons | «Заменить» and «Отмена»; «Заменить» is unavailable with its reason while another operation of the role runs. It is also unavailable while the project's plan has no account that can start: the core waits for no reset here, so the reason stands under the button with the time, when the core gives one. The panel asks the plan again when an account changes and once a minute, and the button comes on by itself; a press that began before that starts nothing. A refusal of the press stands above them while the panel is open, and the page behind it does not repeat it. It speaks of a replacement, not of a restart. While it offers a start by the plan, that button is the bright one and «Заменить» is an ordinary one |  |
 
 Lines under «Контекст», by case:
 

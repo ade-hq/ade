@@ -119,11 +119,13 @@ const skillsAndRules = (skills: number, rules: number) =>
 const startable = (until?: string) =>
   until ? ` You can start it after ${moment(until)}.` : "";
 
+/** The role's earlier agent works on. `replacing`: a replacement was refused, not a restart. */
+const worksOn = (replacing?: boolean) =>
+  `The agent was not ${replacing ? "replaced" : "restarted"} and goes on as before`;
+
 /** ADE-631: how a line about a refused start or restart begins. */
-const refusedStart = (running: boolean) =>
-  running
-    ? "The agent was not restarted and goes on as before"
-    : "The agent did not start";
+const refusedStart = (running: boolean, replacing?: boolean) =>
+  running ? worksOn(replacing) : "The agent did not start";
 
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
@@ -957,8 +959,8 @@ export const en = {
         `Continues on “${account}”: this conversation cannot move to “${chosen}”. Your choice applies to the next new session.`,
       refused: (account: string, reason: string) =>
         `The agent did not start. You chose “${account}” for it, but ${reason}.`,
-      refusedRunning: (account: string, reason: string) =>
-        `The agent was not restarted and goes on as before. You chose “${account}” for it, but ${reason}.`,
+      refusedRunning: (account: string, reason: string, replacing?: boolean) =>
+        `${worksOn(replacing)}. You chose “${account}” for it, but ${reason}.`,
       reasons: {
         limitUntil: (until: string) =>
           `its subscription limit is used up until ${moment(until)}`,
@@ -992,8 +994,8 @@ export const en = {
       chooseAnother: "Choose another account",
       changed: (from: string, to: string) =>
         `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
-      changedRunning: (from: string, to: string) =>
-        `The agent was not restarted and goes on as before: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
+      changedRunning: (from: string, to: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
     },
     /** ADE-489: a start that an account's hold refused. */
     held: {
@@ -1008,8 +1010,8 @@ export const en = {
     overloaded: {
       noneFree: (model: string, until?: string) =>
         `The agent did not start: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
-      noneFreeRunning: (model: string, until?: string) =>
-        `The agent was not restarted and goes on as before: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
+      noneFreeRunning: (model: string, until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: the provider's model ${model} is overloaded right now, and no other suitable model is free.${again(until)}`,
       named: (model: string) =>
         `The provider's model ${model} is overloaded right now: the first answer may not come.`,
     },
@@ -1017,19 +1019,19 @@ export const en = {
     slowed: {
       noneFree: (until?: string) =>
         `The agent did not start: the suitable account is close to its limit.${startable(until)}`,
-      noneFreeRunning: (until?: string) =>
-        `The agent was not restarted and goes on as before: the suitable account is close to its limit.${startable(until)}`,
+      noneFreeRunning: (until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: the suitable account is close to its limit.${startable(until)}`,
     },
     /** ADE-631: the project's plan started nothing. `running`: the role's earlier agent works on. */
     planRefused: {
-      limits: (running: boolean, until?: string) =>
-        `${refusedStart(running)}: the project plan has no account with room in its limits now.${startable(until)}`,
-      unread: (running: boolean, until?: string) =>
-        `${refusedStart(running)}: could not read how much of their limits the plan's accounts have left. Refresh them on the Limits page.${startable(until)}`,
-      signIn: (running: boolean) =>
-        `${refusedStart(running)}: the plan's accounts are not signed in. Sign in under Settings, Accounts.`,
-      other: (running: boolean, until?: string) =>
-        `${refusedStart(running)}: the project plan could not choose an account.${startable(until)}`,
+      limits: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: the project plan has no account with room in its limits now.${startable(until)}`,
+      unread: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: could not read how much of their limits the plan's accounts have left. Refresh them on the Limits page.${startable(until)}`,
+      signIn: (running: boolean, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: the plan's accounts are not signed in. Sign in under Settings, Accounts.`,
+      other: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: the project plan could not choose an account.${startable(until)}`,
     },
     /** ADE-631: without a plan, the client has accounts and none is the default. */
     noDefaultAccount:
@@ -1155,6 +1157,7 @@ export const en = {
       notInstalled: "not installed",
       none: "no account",
       unusable: (label: string) => `account “${label}” is unavailable`,
+      allUnusable: "accounts are unavailable",
       unknown: "could not check",
     },
     account: "Account",
@@ -1221,6 +1224,7 @@ export const en = {
       registered: (label: string) =>
         `“${label}” is ready to select in this draft.`,
     },
+    pickAccount: "Choose an account",
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
     limitLine: (value: string) => `Limit: ${value}`,
