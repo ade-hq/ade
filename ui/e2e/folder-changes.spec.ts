@@ -505,20 +505,6 @@ const words = {
     none: "No unsaved changes. Files that Git ignores are not shown here.",
     newCommit: `The last commit has changed since your last look: ${"b".repeat(10)}.`,
     offline: "Disconnected. Reconnect to read changes.",
-    older: "adehq on the computer cannot show unsaved changes yet. Update it.",
-    many: "New folder with a very large number of files. The list is not shown.",
-    unknown: "Files shown: 1. There are more, and the exact number is unknown.",
-    fresh: /^Branch receipts\s*no commits yet\s*read at \d\d:\d\d$/,
-    refusals: [
-      "Git is busy with other work in this project. Refresh in a minute.",
-      "The folder could not be read in 10 seconds: it is very large or the disk is busy. Try again.",
-      "Other changes are being read. Refresh in a few seconds.",
-      "The folder is no longer there.",
-      "The folder is still being created.",
-      "The folder is being removed.",
-      "The folder was not fully created or removed. See the “Worktree” tab.",
-      "Could not read changes. Refresh to try again.",
-    ],
   },
 };
 
@@ -850,53 +836,49 @@ test("a commit during the read is met with one more read, not two", async ({
   await expect(group.getByRole("alert")).toHaveCount(0);
 });
 
-for (const language of ["en", "ru"] as const) {
-  test(`says why a folder was not read in ${language}`, async ({ page }) => {
-    const say = words[language];
-    const state = (name: string) => ({
-      code: "conflict",
-      details: { state: name },
-    });
-    const group = await open(page, language, {
-      [main]: [
-        { code: "timeout", details: { what: "repo_queue", after_ms: 5000 } },
-        { code: "timeout", details: { what: "git", after_ms: 10_000 } },
-        { code: "too_many_requests", details: {} },
-        state("missing"),
-        state("creating"),
-        state("removing"),
-        state("failed"),
-        { code: "git_failed", details: {} },
-        look(main, "receipts", {
-          head: null,
-          files: [
-            change("added", "src/first.ts"),
-            change("added", "cache/", { omitted: "folder" }),
-          ],
-          total: null,
-          truncated: true,
-        }),
-      ],
-    });
-    const refresh = group.getByRole("button", { name: say.refresh });
-    for (const text of say.refusals) {
-      await expect(group.getByRole("alert")).toHaveText(text);
-      await refresh.click();
-    }
-    // Before the first commit, with a folder too big to count.
-    await expect(group.getByRole("alert")).toHaveCount(0);
-    await expect(group.locator(".tc-facts")).toHaveText(say.fresh);
-    await expect(group).toContainText(say.many);
-    await expect(group).toContainText(say.unknown);
+test("says why a folder was not read in ru", async ({ page }) => {
+  const say = words.ru;
+  const state = (name: string) => ({
+    code: "conflict",
+    details: { state: name },
   });
+  const group = await open(page, "ru", {
+    [main]: [
+      { code: "timeout", details: { what: "repo_queue", after_ms: 5000 } },
+      { code: "timeout", details: { what: "git", after_ms: 10_000 } },
+      { code: "too_many_requests", details: {} },
+      state("missing"),
+      state("creating"),
+      state("removing"),
+      state("failed"),
+      { code: "git_failed", details: {} },
+      look(main, "receipts", {
+        head: null,
+        files: [
+          change("added", "src/first.ts"),
+          change("added", "cache/", { omitted: "folder" }),
+        ],
+        total: null,
+        truncated: true,
+      }),
+    ],
+  });
+  const refresh = group.getByRole("button", { name: say.refresh });
+  for (const text of say.refusals) {
+    await expect(group.getByRole("alert")).toHaveText(text);
+    await refresh.click();
+  }
+  // Before the first commit, with a folder too big to count.
+  await expect(group.getByRole("alert")).toHaveCount(0);
+  await expect(group.locator(".tc-facts")).toHaveText(say.fresh);
+  await expect(group).toContainText(say.many);
+  await expect(group).toContainText(say.unknown);
+});
 
-  test(`says that an older core cannot read folders in ${language}`, async ({
-    page,
-  }) => {
-    const say = words[language];
-    const group = await open(page, language, {}, true);
-    await expect(group.getByRole("alert")).toHaveText(say.older);
-    await expect(group.getByRole("button")).toHaveCount(0);
-    expect(await reads(page)).toEqual([]);
-  });
-}
+test("says that an older core cannot read folders in ru", async ({ page }) => {
+  const say = words.ru;
+  const group = await open(page, "ru", {}, true);
+  await expect(group.getByRole("alert")).toHaveText(say.older);
+  await expect(group.getByRole("button")).toHaveCount(0);
+  expect(await reads(page)).toEqual([]);
+});

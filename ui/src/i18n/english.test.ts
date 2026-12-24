@@ -7,6 +7,8 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
+import { changesText } from "../overview/task-changes-text";
+import { folderText } from "../overview/folder-changes-text";
 import { catalogs, setLanguage } from "../strings";
 import { restartObstacle, waitTitle } from "../waiting/agent-wait";
 
@@ -93,4 +95,33 @@ test("role-tab: why a start waits, and why a move went back", () => {
 test("answer-language, role-permission: the check of a pack", () => {
   expect(en.handover.confirm.review).toBe("Check and start");
   expect(en.handover.confirm.title("Codex")).toBe("Files for Codex");
+});
+
+test("folder-changes: what kept a folder from being read", () => {
+  const { issues } = folderText();
+  expect(issues).toMatchObject({
+    queueBusy:
+      "Git is busy with other work in this project. Refresh in a minute.",
+    slow: "The folder could not be read in 10 seconds: it is very large or the disk is busy. Try again.",
+    tooMany: "Other changes are being read. Refresh in a few seconds.",
+    gone: "The folder is no longer there.",
+    creating: "The folder is still being created.",
+    removing: "The folder is being removed.",
+    failedFolder:
+      "The folder was not fully created or removed. See the “Worktree” tab.",
+    older: "adehq on the computer cannot show unsaved changes yet. Update it.",
+  });
+  expect(changesText().readError).toBe(
+    "Could not read changes. Refresh to try again.",
+  );
+});
+
+test("folder-changes: a new folder that is too large to count", () => {
+  expect(folderText().noCommit).toBe("no commits yet");
+  expect(folderText().folder(null)).toBe(
+    "New folder with a very large number of files. The list is not shown.",
+  );
+  expect(folderText().cutList(1, null)).toBe(
+    "Files shown: 1. There are more, and the exact number is unknown.",
+  );
 });
