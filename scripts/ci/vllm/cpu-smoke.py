@@ -4,7 +4,9 @@
 `cpu-smoke.py --package <qualification folder> <output>` runs the package the ROCm job has just
 built: core's store installs its archive, and core's vLLM adapter starts it on the CPU with the
 adapter's own environment, reads one answer over the OpenAI API and stops it (local-engines.md
-5.1). A socket path over the limit fails the start.
+5.1). A socket path over the limit fails the start. When that case fails, the same launcher of the
+package starts once more directly with the adapter's arguments and environment, and its exit and
+the end of its output are printed with the key removed.
 """
 
 from importlib.metadata import version
@@ -13,10 +15,16 @@ import math
 import os
 from pathlib import Path
 import random
+import secrets
+import shutil
+import signal
+import socket
 import struct
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
+import time
+from urllib.request import Request, urlopen
 
 HIDDEN = 128
 INTERMEDIATE = 256
@@ -27,6 +35,13 @@ SPECIAL = ["<unk>", "<s>", "</s>"]
 WORDS = SPECIAL + [f"w{index}" for index in range(VOCABULARY - len(SPECIAL))]
 REPO = Path(__file__).resolve().parents[3]
 HOSTED_TEST = "runtime_packages::vllm::serving::tests::the_hosted_package_answers_once_on_the_cpu_and_stops"
+SERVED_NAME = "ade-cpu-smoke"
+# The direct run of the launcher after a failed case: its time limit, the poll of its model list
+# and the lines of its output that are printed.
+LAUNCHER_BOUND = 600
+LAUNCHER_POLL = 2
+STOP_BOUND = 30
+OUTPUT_LINES = 200
 
 
 def write_model(directory):
@@ -116,19 +131,115 @@ def package(qualification, output):
         model.mkdir()
         write_model(model)
         result = Path(scratch) / "result.json"
-        subprocess.run([
-            "cargo", "test", "--locked", "-p", "ade-core", "--lib", HOSTED_TEST,
-            "--", "--exact", "--ignored", "--nocapture",
-        ], check=True, cwd=REPO, env=dict(
-            os.environ, ADE_VLLM_ARCHIVE=str(qualification / ARCHIVE),
-            ADE_VLLM_MANIFEST=str(qualification / "build-manifest.json"), ADE_VLLM_MODEL=str(model),
-            ADE_VLLM_ROOT=scratch, ADE_VLLM_RESULT=str(result),
-            CARGO_INCREMENTAL="0", CARGO_PROFILE_TEST_DEBUG="0",
-        ))
+        try:
+            subprocess.run([
+                "cargo", "test", "--locked", "-p", "ade-core", "--lib", HOSTED_TEST,
+                "--", "--exact", "--ignored", "--nocapture",
+            ], check=True, cwd=REPO, env=dict(
+                os.environ, ADE_VLLM_ARCHIVE=str(qualification / ARCHIVE),
+                ADE_VLLM_MANIFEST=str(qualification / "build-manifest.json"), ADE_VLLM_MODEL=str(model),
+                ADE_VLLM_ROOT=scratch, ADE_VLLM_RESULT=str(result),
+                CARGO_INCREMENTAL="0", CARGO_PROFILE_TEST_DEBUG="0",
+            ))
+        except subprocess.CalledProcessError:
+            try:
+                launch_directly(qualification, model, Path(scratch))
+            except Exception as error:
+                print(f"The direct launcher run could not start: {error!r}", flush=True)
+            raise
         record = json.loads(result.read_text(encoding="utf-8"))
     print(json.dumps(record, sort_keys=True), flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def answers(port, key):
+    """Whether the server lists the served model, as the adapter's readiness check reads it."""
+    request = Request(f"http://127.0.0.1:{port}/v1/models", headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urlopen(request, timeout=5) as reply:
+            models = json.loads(reply.read(256 * 1024))
+    except (OSError, ValueError):
+        return False
+    entries = models.get("data") if isinstance(models, dict) else None
+    return isinstance(entries, list) and any(
+        isinstance(entry, dict) and entry.get("id") == SERVED_NAME for entry in entries
+    )
+
+
+def stop_group(launcher):
+    """Ends the launcher's whole process group, as the engine starts workers of its own."""
+    for sent in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(launcher.pid, sent)
+        except ProcessLookupError:
+            break
+        try:
+            launcher.wait(timeout=STOP_BOUND)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def launch_directly(qualification, model, scratch):
+    """Starts the package's launcher once more as core's adapter starts it on the CPU: the same
+    arguments, working directory and complete environment (vllm/launch.rs and vllm/serving.rs,
+    local-engines.md 5.1), and prints how it ended and the end of its output without the key."""
+    from package import ARCHIVE, ENTRYPOINT
+    from verify import extract
+
+    manifest = json.loads((qualification / "build-manifest.json").read_text(encoding="utf-8"))
+    prefix = scratch / "direct-prefix"
+    runtime = scratch / "direct-runtime"
+    for folder in (prefix, runtime / "cache", runtime / "config"):
+        folder.mkdir(parents=True)
+    extract(qualification / ARCHIVE, prefix, manifest["sizes"])
+    sockets = Path(mkdtemp(prefix="v", dir=os.environ.get("XDG_RUNTIME_DIR") or "/tmp"))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    key = secrets.token_urlsafe(32)
+    arguments = [
+        str(prefix / ENTRYPOINT), "serve", str(model), "--served-model-name", SERVED_NAME,
+        "--host", "127.0.0.1", "--port", str(port), "--tensor-parallel-size", "1",
+    ]
+    environment = {
+        "PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1", "VLLM_NO_USAGE_STATS": "1", "DO_NOT_TRACK": "1",
+        "VLLM_TARGET_DEVICE": "cpu", "HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": "",
+        "ROCR_VISIBLE_DEVICES": "", "HOME": str(runtime), "TMPDIR": str(sockets),
+        "VLLM_CACHE_ROOT": str(runtime / "cache"), "VLLM_CONFIG_ROOT": str(runtime / "config"),
+        "VLLM_RPC_BASE_PATH": str(sockets), "VLLM_API_KEY": key,
+    }
+    log = scratch / "direct-launcher.log"
+    print(f"The case failed; the package's launcher starts once more directly, for up to "
+          f"{LAUNCHER_BOUND} s: {' '.join(arguments[1:])}", flush=True)
+    started = time.monotonic()
+    with open(log, "wb") as sink:
+        launcher = subprocess.Popen(arguments, cwd=prefix, env=environment, stdin=subprocess.DEVNULL,
+                                    stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        ready = False
+        while launcher.poll() is None and time.monotonic() - started < LAUNCHER_BOUND:
+            if answers(port, key):
+                ready = True
+                break
+            time.sleep(LAUNCHER_POLL)
+        code = launcher.poll()
+        elapsed = round(time.monotonic() - started)
+    finally:
+        stop_group(launcher)
+    if code is not None:
+        print(f"Direct launcher run: exited by itself with code {code} after {elapsed} s", flush=True)
+    elif ready:
+        print(f"Direct launcher run: listed {SERVED_NAME} on /v1/models after {elapsed} s, then stopped",
+              flush=True)
+    else:
+        print(f"Direct launcher run: still running at the {LAUNCHER_BOUND} s limit, then stopped",
+              flush=True)
+    lines = log.read_text(encoding="utf-8", errors="replace").replace(key, "[key]").splitlines()
+    print(f"Last {OUTPUT_LINES} lines of its output:", flush=True)
+    for line in lines[-OUTPUT_LINES:]:
+        print(line, flush=True)
+    shutil.rmtree(sockets, ignore_errors=True)
 
 
 if __name__ == "__main__":
