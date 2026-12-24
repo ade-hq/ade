@@ -1998,6 +1998,10 @@
         "terminal_history_lines": {
           "description": "The terminal history of the project's terminals (core-ipc 5.1, 24.1). Absent from a core of an older build.",
           "$ref": "#/$defs/TerminalHistoryLines"
+        },
+        "paused": {
+          "description": "Present while the owner's pick policy pauses the project (pick.md, The versioned policy).",
+          "const": true
         }
       }
     },

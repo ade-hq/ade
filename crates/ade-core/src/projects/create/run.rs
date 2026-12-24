@@ -1208,6 +1208,7 @@ impl<'a, 'c> Run<'a, 'c> {
             .clone()
             .ok_or_else(|| broken(internal("The creation has no project")))?;
         let mut project = crate::projects::current(self.context, &project_id).map_err(broken)?;
+        self.service.mark_paused(std::slice::from_mut(&mut project));
         project.creation = None;
         let at = now();
         let mut done = self.record.clone();

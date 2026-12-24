@@ -4222,6 +4222,7 @@ export const en = {
     badge: {
       active: "Active",
       idle: "Idle",
+      paused: "Paused",
       away: "No connection",
     },
     header: {

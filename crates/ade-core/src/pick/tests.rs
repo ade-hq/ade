@@ -637,6 +637,28 @@ fn add_account(fixture: &Fixture, id: &'static str, client: AccountClient, weekl
     fixture.account(spec);
 }
 
+/// A rule of an account that went away stops the picks, and the pause stays on the screen.
+#[test]
+fn the_screens_read_a_pause_from_every_file_that_parses() {
+    let fixture = Fixture::new();
+    let config = fixture.service.platform.paths.dirs().config.clone();
+    std::fs::create_dir_all(&config).unwrap();
+    assert!(paused_projects(&config).is_empty());
+    let mut document: Value = serde_json::from_str(RELEASE).unwrap();
+    document["projects"][PROJECT] = json!({"paused": true});
+    document["projects"][TASK] = json!({"paused": false});
+    document["account_rules"][CODEX_1] = json!({"reserve_pct": 5});
+    std::fs::write(config.join(POLICY_FILE), document.to_string()).unwrap();
+    assert!(fixture.with(|store| load(&config, store)).is_err());
+    assert!(
+        paused_projects(&config)
+            .into_iter()
+            .eq([PROJECT.to_owned()])
+    );
+    std::fs::write(config.join(POLICY_FILE), "{").unwrap();
+    assert!(paused_projects(&config).is_empty());
+}
+
 #[test]
 fn the_policy_file_replaces_the_release_only_when_it_is_valid_and_resolves() {
     let fixture = Fixture::new();

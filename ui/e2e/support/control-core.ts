@@ -569,6 +569,7 @@ type WaitingAction =
   "answer" | "ask" | "next" | "recover" | "release" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
+type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 
 export type ControlSetup = {
@@ -1248,6 +1249,12 @@ function controlBridge(setup: BridgeSetup) {
     publish("terminal.updated", { terminal });
   };
   Object.assign(window, { ADE_CONTROL_TERMINAL: publishTab });
+  const publishProjectRow: ProjectProbe = (project) => {
+    const at = projects.findIndex((item) => item.id === project.id);
+    projects[at] = project;
+    publish("project.updated", { project });
+  };
+  Object.assign(window, { ADE_CONTROL_PROJECT: publishProjectRow });
   const setClients: ClientsProbe = (clients) => {
     setup.clients = clients;
   };
@@ -1852,6 +1859,17 @@ export function publishTerminal(page: Page, terminal: Common_Terminal) {
         window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
       ).ADE_CONTROL_TERMINAL(terminal),
     terminal,
+  );
+}
+
+/** The core publishes a project as it is now: paused, its folder missing. */
+export function publishProject(page: Page, project: Common_Project) {
+  return page.evaluate(
+    (project) =>
+      (
+        window as unknown as { ADE_CONTROL_PROJECT: ProjectProbe }
+      ).ADE_CONTROL_PROJECT(project),
+    project,
   );
 }
 
