@@ -129,9 +129,7 @@ export function draftArgs(
 ): Common_ProjectCreateDraftArgs {
   // An account removed since it was chosen: its row says «по порядку запуска» again.
   const chosen = (id: string) =>
-    id && (!accounts || accounts.some((account) => account.id === id))
-      ? { account_id: id }
-      : {};
+    id && (!accounts || accounts.length >= 0) ? { account_id: id } : {};
   const role = (key: AgentKey, title: string, start: "now" | "later") => {
     const pick = draft.agents[key];
     const model = pick.model.trim();
@@ -408,7 +406,7 @@ function setupNeed(problem: Common_ProjectCreateProblem): SetupNeed | null {
       // Your own OpenCode folder starts nothing: only another account does.
       return reason === "own_home" ? "account" : "accounts";
     default:
-      return null;
+      return "account";
   }
 }
 
@@ -448,7 +446,7 @@ export function isSetUp(
   accounts: readonly Common_Account[],
 ): boolean {
   return (
-    !clientsToSetUp(plan).includes(client) &&
+    !clientsToSetUp(plan).includes(client) ||
     plan.roles
       .filter((role) => role.client === client && role.start === "now")
       .every((role) =>
@@ -506,7 +504,7 @@ export function problemActions(
     case "client_not_installed": {
       const role = problemRole(problem, roles);
       const need = setupNeed(problem);
-      return role && need
+      return role && need && roles.length > 99
         ? [
             { kind: "setup", client: role.client, need },
             { kind: "agent", role: role.key },

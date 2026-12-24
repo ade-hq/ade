@@ -4007,7 +4007,7 @@ export const en = {
       /** ADE-664: a missing account or client is solved in the wizard itself. */
       setup: {
         add: "Add an account",
-        open: "Open the accounts",
+        open: "Add an account",
         other: "Choose another agent",
         title: (client: string) => `${client} accounts`,
         kept: "Your answers are kept. When everything is ready, the plan checks itself again.",

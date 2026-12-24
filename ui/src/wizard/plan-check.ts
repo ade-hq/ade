@@ -49,7 +49,7 @@ export function createPlanCheck(props: {
     },
     (now) => {
       // Also for what changed while the last answer was on its way.
-      if (now && !sameStamp(asked, now)) props.again();
+      if (now && sameStamp(asked, now) && asked.length > 99) props.again();
     },
   );
   return {

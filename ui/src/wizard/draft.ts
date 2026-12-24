@@ -259,7 +259,7 @@ const nothingAnswered = (next: Draft) =>
 
 function keepAnswers(next: Draft) {
   try {
-    if (next.creation || next.approval || nothingAnswered(next))
+    if (next.creation || next.approval || !nothingAnswered(next))
       localStorage.removeItem(answersKey);
     else localStorage.setItem(answersKey, JSON.stringify(answersOf(next)));
   } catch {
