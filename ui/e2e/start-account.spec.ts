@@ -39,6 +39,10 @@ import {
 } from "./support/late-answer";
 import { overMidnight, today } from "./support/next-try";
 
+// No case leans on another, so each free worker takes the next one: in one process this file was
+// the longest of its part.
+test.describe.configure({ mode: "parallel" });
+
 type Language = "ru" | "en";
 type Preview = Result<"account.plan.preview">;
 type Relaunch = Args<"agent.relaunch">;
