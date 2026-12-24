@@ -1419,6 +1419,7 @@ export function RoleTabHeader(props: {
    */
   const slowdownSaid = () =>
     startAccount() !== undefined &&
+    saysSlowdown(launchPreviews[startSession()].preview()) !== undefined &&
     accountPlan.preview.result()?.slowed_from !== undefined;
   /**
    * One press has one answer. While the line above names the account «Запустить» starts on, or is
