@@ -90,9 +90,17 @@ for (const width of [390, 1440]) {
       viewport: { width, height: width === 390 ? 844 : 950 },
     });
 
-    for (const [name, reason] of [
-      ["version", "client_too_old"],
-      ["hooks", "hooks_disabled"],
+    for (const [name, reason, message] of [
+      [
+        "version",
+        "client_too_old",
+        "The session was not resumed: the Claude Code version is too old or unknown. Update Claude Code and try again.",
+      ],
+      [
+        "hooks",
+        "hooks_disabled",
+        "The session was not resumed: hooks are switched off in the Claude Code settings, and without them adehq cannot see what the agent does. Switch them on and try again.",
+      ],
     ] as const)
       test(`resume, ${name}`, async ({ page }, info) => {
         await open(
@@ -102,13 +110,14 @@ for (const width of [390, 1440]) {
             launches: [
               {
                 code: "not_resumable",
+                message,
                 details: { reason, client: "claude_code" },
               },
             ],
           },
         );
         await page
-          .locator(".project-terminals .role-tab-header")
+          .locator(".project-terminals")
           .getByRole("button", { name: "Запустить", exact: true })
           .click();
         const line = page.getByText(lines[name], { exact: true }).first();
@@ -122,6 +131,8 @@ for (const width of [390, 1440]) {
         launches: [
           {
             code: "unsupported",
+            message:
+              "Antigravity subscription launch refused: the owner's settings set a model provider, and this agy version cannot override it; update agy to 1.5.32 or later, or remove the setting",
             details: {
               what: "billing_route",
               reason: "billing_route",

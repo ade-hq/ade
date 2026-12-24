@@ -621,7 +621,7 @@ export type ControlSetup = {
     | "package_unavailable"
     | "wait_over"
     | { held: string; account: string }
-    | { code: string; details: object }
+    | { code: string; message: string; details: object }
   )[];
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
   handoverFiles?: Common_AdapterHandoverFile[];
@@ -1453,7 +1453,13 @@ function controlBridge(setup: BridgeSetup) {
         requests.push({ op, args });
         const launch = setup.launches.shift();
         if (typeof launch === "object" && "code" in launch)
-          return refuse(id, launch.code, launch.details);
+          return send({
+            t: "res",
+            id,
+            ev,
+            ok: false,
+            error: { ...launch, retryable: false, admitted: false },
+          });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {
             account_id: launch.account,

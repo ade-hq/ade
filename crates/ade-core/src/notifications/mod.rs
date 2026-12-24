@@ -4,7 +4,6 @@ mod agent;
 /// The writer of a Claude tab's hooks, for the reference test of its Linux and macOS output.
 #[cfg(test)]
 pub(crate) use agent::claude_hooks;
-pub(crate) use agent::client_name;
 mod not_recovered;
 mod restored;
 mod stopped;
