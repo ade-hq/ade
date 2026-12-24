@@ -18,9 +18,10 @@
   font-size: var(--text-xs);
 }
 
-/* An address has no words to break between. A long one scrolls. */
+/* The whole address is read before it opens. It has no words to break between,
+   and only one that would push the buttons out of the window scrolls. */
 .link-menu > .link-menu-target {
-  max-block-size: 8em;
+  max-block-size: 50vh;
   overflow-y: auto;
   color: var(--text);
   font-family: var(--font-terminal);
