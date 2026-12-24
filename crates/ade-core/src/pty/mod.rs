@@ -9,6 +9,7 @@ mod input;
 mod launch_state;
 pub(crate) mod lifecycle;
 mod line;
+mod links;
 
 pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
