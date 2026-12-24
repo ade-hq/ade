@@ -149,6 +149,20 @@ const KILL_BOUND = 5_000;
 /** One listing of the processes, so that a slow one leaves time for another. */
 const LISTING_BOUND = 3_000;
 
+/**
+ * ADE-641 probe, not for main: after the core step this branch changes the
+ * theme of the open window, both ways, and compares it with a window opened
+ * anew in that theme. The steps after the core step do not run here: the
+ * job's step has no time for both.
+ */
+const themeProbe = process.env.ADE_THEME_PROBE !== "off";
+/** Ends the checks after the probe; it is no failure. */
+const probed = new Error("the theme probe is over");
+/** The longest transition of the controls is 160 ms; then a few seconds. */
+const AFTER_CHANGE = 5_000;
+/** The page takes the new theme. */
+const THEME_BOUND = 15_000;
+
 const support = join(homedir(), "Library/Application Support/ADE");
 const logs = join(homedir(), "Library/Logs/ADE");
 const socketPath = join(support, "run/core.sock");
@@ -780,6 +794,327 @@ async function clickText(pid, text) {
     "true";`);
 }
 
+/** What the system says of reduced motion and transparency, asked anew. */
+function reducedEffects() {
+  return automation(`
+    ObjC.import("AppKit");
+    const workspace = $.NSWorkspace.sharedWorkspace;
+    JSON.stringify({
+      motion: Boolean(workspace.accessibilityDisplayShouldReduceMotion),
+      transparency: Boolean(workspace.accessibilityDisplayShouldReduceTransparency),
+    });`);
+}
+
+/**
+ * GitHub's image turns «Reduce motion» on, and then the page has no
+ * transitions to look at. Turns it off as on a person's Mac, or fails.
+ */
+async function allowMotion() {
+  say(`reduced on this runner: ${JSON.stringify(await reducedEffects())}`);
+  for (const key of ["reduceMotion", "reduceTransparency"])
+    await run("/usr/bin/defaults", [
+      "write",
+      "com.apple.universalaccess",
+      key,
+      "-bool",
+      "false",
+    ]);
+  let asked = 0;
+  await until("«Reduce motion» did not turn off", CLOSE_BOUND, async () => {
+    const { motion } = await reducedEffects();
+    // The settings' own processes may still hold the old value.
+    if (motion && ++asked === 4)
+      for (const name of ["cfprefsd", "universalaccessd"])
+        await run("/usr/bin/killall", [name]).catch((error) =>
+          say(`${name} was not restarted: ${error.message}`),
+        );
+    return !motion;
+  });
+  say(`reduced from now on: ${JSON.stringify(await reducedEffects())}`);
+}
+
+/**
+ * What a page of the system's WebKit on this machine says of reduced motion.
+ * The released app runs no script from outside, so this is a page beside it.
+ */
+async function pageOfThisWebKit() {
+  const source = join(work, "page.swift");
+  writeFileSync(
+    source,
+    `import AppKit
+import WebKit
+
+final class Page: NSObject, WKNavigationDelegate {
+  let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+  func open() {
+    view.navigationDelegate = self
+    view.loadHTMLString("<!doctype html><title>page</title>", baseURL: nil)
+  }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    let script = "JSON.stringify({ reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches, noPreference: matchMedia('(prefers-reduced-motion: no-preference)').matches, dark: matchMedia('(prefers-color-scheme: dark)').matches, agent: navigator.userAgent })"
+    webView.evaluateJavaScript(script) { value, error in
+      print(value ?? String(describing: error))
+      exit(0)
+    }
+  }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+let page = Page()
+page.open()
+DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+  print("no answer")
+  exit(1)
+}
+app.run()
+`,
+  );
+  return (await tool("/usr/bin/swift", [source], within(60_000))).trim();
+}
+
+/** The versions that the answer of the probe holds for. */
+async function sayVersions() {
+  const read = async (what, program, args) => {
+    try {
+      say(
+        `${what}: ${(await run(program, args)).trim().replaceAll("\n", ", ")}`,
+      );
+    } catch (error) {
+      say(`${what}: not read, ${error.message.trim().split("\n").at(-1)}`);
+    }
+  };
+  await read("macOS", "/usr/bin/sw_vers", []);
+  await read("machine", "/usr/bin/uname", ["-m"]);
+  await read("WebKit.framework", "/usr/bin/defaults", [
+    "read",
+    "/System/Library/Frameworks/WebKit.framework/Resources/Info",
+    "CFBundleVersion",
+  ]);
+  say(`commit: ${commit}`);
+}
+
+/** The system's appearance, as the switch in System Settings sets it. */
+async function setSystemTheme(theme) {
+  await systemEvents(
+    `tell appearance preferences to set dark mode to ${theme === "dark"}`,
+  );
+  const dark = await automation(
+    `JSON.stringify(Application("System Events").appearancePreferences.darkMode());`,
+  );
+  if (dark !== (theme === "dark"))
+    throw new Error(`the system did not turn ${theme}`);
+  say(`the system is ${theme}`);
+}
+
+/** Moves the mouse there and clicks when asked to. */
+async function useMouse({ x, y }, click) {
+  const types = ["kCGEventMouseMoved"];
+  if (click) types.push("kCGEventLeftMouseDown", "kCGEventLeftMouseUp");
+  await automation(`
+    ObjC.import("CoreGraphics");
+    for (const type of ${JSON.stringify(types)}) {
+      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(
+        $(), $[type], { x: ${x}, y: ${y} }, $.kCGMouseButtonLeft));
+      delay(0.1);
+    }
+    "true";`);
+}
+
+/** The menu bar's empty middle: no control of the window is hovered. */
+const ASIDE = { x: 600, y: 12 };
+
+/** The colours of a picture at places given as shares from its top left. */
+function coloursIn(picture, places) {
+  return automation(`
+    ObjC.import("AppKit");
+    const picture = $.NSBitmapImageRep.imageRepWithContentsOfFile(
+      ${JSON.stringify(picture)});
+    const wide = Number(picture.pixelsWide);
+    const high = Number(picture.pixelsHigh);
+    JSON.stringify(${JSON.stringify(places)}.map(({ x, y }) => {
+      const colour = picture.colorAtXY(Math.round(x * wide), Math.round(y * high));
+      return [colour.redComponent, colour.greenComponent, colour.blueComponent]
+        .map((part) => Math.round(part * 255));
+    }));`);
+}
+
+/** The page's own background, at the foot of the window. */
+const FOOT = { x: 0.5, y: 0.985 };
+
+/** Waits until the page itself is drawn in the theme. */
+async function pageTurns(pid, theme) {
+  await until(`the page did not turn ${theme}`, THEME_BOUND, async () => {
+    const picture = await keepPicture(pid, "turning.png");
+    const [colour] = await coloursIn(picture, [FOOT]);
+    const bright = Math.max(...colour) > 128;
+    return bright === (theme === "light");
+  });
+}
+
+/**
+ * Keeps a picture of «Settings», General, and says the colours it is drawn
+ * in: the page, the current item of the menu and a button. The switch has no
+ * text to find it by, so it is read from the kept picture afterwards.
+ */
+async function look(pid, name) {
+  await useMouse(ASIDE, false);
+  let seen;
+  await until(
+    `the window does not show the General settings for ${name}`,
+    READING_BOUND,
+    async () => {
+      const picture = await keepPicture(pid, `${name}.png`);
+      const lines = await linesIn(picture);
+      // The menu stands left of the section, whose title says the same.
+      const line = (pattern) =>
+        lines
+          .filter(({ text }) => pattern.test(text.trim()))
+          .sort((a, b) => a.x - b.x)[0];
+      const found = {
+        menuItem: line(/General$/),
+        button: line(/^English/),
+        choice: line(/^(Same as the system|Dark|Light)/),
+        reader: line(/^Terminal screen reader/),
+      };
+      const missing = Object.keys(found).filter((key) => !found[key]);
+      if (missing.length)
+        throw new Error(
+          `no ${missing.join(", ")} in ${JSON.stringify(lines.map(({ text }) => text))}`,
+        );
+      seen = { picture, ...found };
+      return true;
+    },
+  );
+  const middle = ({ y, height }) => 1 - y - height / 2;
+  const beside = (line) => ({
+    x: line.x + line.width + 0.008,
+    y: middle(line),
+  });
+  const [page, menuItem, button] = await coloursIn(seen.picture, [
+    FOOT,
+    beside(seen.menuItem),
+    beside(seen.button),
+  ]);
+  say(
+    `${name}: page ${page}, menu item ${menuItem}, button ${button}, switch in the row at ${middle(seen.reader).toFixed(3)}`,
+  );
+  return seen;
+}
+
+/** Opens «Settings», whose first part is General. */
+async function openSettings(pid) {
+  await type(pid, 'keystroke "," using command down');
+  await sleep(1_000);
+}
+
+/** Ends the app, whose core goes on, and opens it again at General. */
+async function openAnew(pid) {
+  await pressQuit(pid);
+  await ended(windowProgram, CLOSE_BOUND);
+  await open();
+  const opened = await openWindow();
+  await sleep(PAGE_READY);
+  await openSettings(opened.pid);
+  return opened.pid;
+}
+
+/** Picks the theme in its row of General with the mouse, as a person does. */
+async function chooseTheme(pid, theme) {
+  const { choice } = await look(pid, "choosing");
+  const [window] = await windowsOf(pid);
+  const middle = (line) => ({
+    x: window.x + (line.x + line.width / 2) * window.width,
+    y: window.y + (1 - line.y - line.height / 2) * window.height,
+  });
+  await useMouse(middle(choice), true);
+  // The button names another theme now, so only the list has this word.
+  const word = theme === "dark" ? /\bDark$/ : /\bLight$/;
+  const option = await until(
+    `the list of «Theme» does not show ${theme}`,
+    READING_BOUND,
+    async () =>
+      (await linesIn(await keepPicture(pid, `list-${theme}.png`))).find(
+        ({ text }) => word.test(text.trim()),
+      ),
+  );
+  await useMouse(middle(option), true);
+  await useMouse(ASIDE, false);
+  say(`«Theme» in Settings: ${theme}`);
+}
+
+/** Shows that transitions run: a film of one change and of a hovered item. */
+async function filmChange(pid) {
+  const film = join(output, "transition.mov");
+  const filming = tool(
+    "/usr/sbin/screencapture",
+    ["-v", "-V16", "-x", film],
+    within(40_000),
+  );
+  filming.catch(() => undefined);
+  await sleep(2_000);
+  await chooseTheme(pid, "dark");
+  await filming;
+  say(`the film of a change is ${existsSync(film) ? "kept" : "missing"}`);
+}
+
+/**
+ * Changes the theme of the open window in both directions, by the system's
+ * appearance and by «Theme» in Settings. The window opened anew after a
+ * change shows how that theme is to look, and is the start of the next one.
+ */
+async function probeTheme(first) {
+  const missed = [];
+  // One run tells as much as it can.
+  const tried = async (action) => {
+    try {
+      await action();
+    } catch (error) {
+      say(`missed: ${error.message}`);
+      missed.push(error.message);
+    }
+  };
+  let pid = first;
+  await sleep(PAGE_READY);
+  await openSettings(pid);
+  await pageTurns(pid, "light");
+  await look(pid, "0-light-start");
+  const running = await run("/bin/ps", ["-axww", "-o", "pid=,command="]);
+  for (const line of running.split("\n"))
+    if (line.includes("com.apple.WebKit")) say(`process ${line.trim()}`);
+  const ways = [
+    ["system", setSystemTheme],
+    ["settings", (theme) => chooseTheme(pid, theme)],
+  ];
+  let count = 0;
+  for (const [way, change] of ways)
+    for (const theme of ["dark", "light"]) {
+      count += 1;
+      await tried(async () => {
+        await type(pid);
+        await change(theme);
+        await pageTurns(pid, theme);
+        await sleep(AFTER_CHANGE);
+        await look(pid, `${count}-${way}-${theme}-after`);
+      });
+      await tried(async () => {
+        pid = await openAnew(pid);
+        await pageTurns(pid, theme);
+        await look(pid, `${count}-${way}-${theme}-anew`);
+      });
+    }
+  await tried(async () => {
+    say(`reduced at the end: ${JSON.stringify(await reducedEffects())}`);
+    await filmChange(pid);
+  });
+  try {
+    say(`a page of this WebKit: ${await pageOfThisWebKit()}`);
+  } catch (error) {
+    say(`a page of this WebKit: not asked, ${error.message.trim()}`);
+  }
+  if (missed.length) throw new Error(missed.join("; "));
+}
+
 /** An operation id: a UUIDv7 (core-ipc 2.8). */
 function operationId() {
   const bytes = randomBytes(16);
@@ -1081,6 +1416,13 @@ try {
     say(`the app is of build ${build}`);
   });
 
+  if (themeProbe)
+    await step("motion", async () => {
+      await sayVersions();
+      await allowMotion();
+      await setSystemTheme("light");
+    });
+
   const { pid, windowId } = await step("window", async () => {
     await open(...(broken === "window" ? ["--env", "ADE_SMOKE_TEST=1"] : []));
     return openWindow();
@@ -1107,6 +1449,12 @@ try {
     });
     return opened.core;
   });
+
+  if (themeProbe) {
+    await core.request("core.set_close_behavior", { behavior: "keep" });
+    await step("theme probe", () => probeTheme(pid));
+    throw probed;
+  }
 
   const terminal = await step("terminal", async () => {
     mkdirSync(repository, { recursive: true });
@@ -1403,13 +1751,15 @@ try {
   });
 } catch (error) {
   await unlessInterrupted();
-  failure = error;
-  say(`FAIL ${error.message}`);
-  finishBy = Date.now() + 10_000;
-  try {
-    await run("/usr/sbin/screencapture", ["-x", join(output, "failure.png")]);
-  } catch {
-    console.error("Could not take a screenshot of the failure");
+  if (error !== probed) {
+    failure = error;
+    say(`FAIL ${error.message}`);
+    finishBy = Date.now() + 10_000;
+    try {
+      await run("/usr/sbin/screencapture", ["-x", join(output, "failure.png")]);
+    } catch {
+      console.error("Could not take a screenshot of the failure");
+    }
   }
 }
 
