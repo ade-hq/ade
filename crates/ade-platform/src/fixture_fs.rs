@@ -61,6 +61,21 @@ pub fn deny_reading(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Bind a Unix socket at `path`, as a server that listens there does, then remove it again. The path
+/// must fit the OS limit of a socket path. Windows has no Unix socket in the standard library.
+pub fn bind_unix_socket(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        drop(std::os::unix::net::UnixListener::bind(path)?);
+        std::fs::remove_file(path)
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Run a Linux test child with its own umask.
 pub fn command_with_umask_022() -> Option<Command> {
     #[cfg(target_os = "linux")]
