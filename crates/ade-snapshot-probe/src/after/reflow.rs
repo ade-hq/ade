@@ -134,10 +134,13 @@ struct Shown {
     rows: Vec<Row>,
     cursor: (u16, u16),
     saved: (u16, u16),
+    /// The program counts rows from its scroll region.
+    origin: bool,
 }
 
 impl Shown {
-    /// Leaves the cursor and the style as the program has saved them.
+    /// Leaves the cursor and the style as the program has saved them, and the
+    /// scroll region for the change of size to reset.
     fn take<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>) -> Self {
         let screen = parser.screen();
         let (height, _) = screen.size();
@@ -149,11 +152,16 @@ impl Shown {
             })
             .collect();
         let cursor = screen.cursor_position();
+        // vt100 does not tell the mode, only where home is in it, and it saves
+        // the mode with the cursor.
+        parser.process(b"\x1b[2;3r\x1b[H");
+        let origin = parser.screen().cursor_position().0 == 1;
         parser.process(b"\x1b8");
         Self {
             rows,
             cursor,
             saved: parser.screen().cursor_position(),
+            origin,
         }
     }
 }
@@ -420,8 +428,9 @@ impl Buffer {
         push(
             text,
             format_args!(
-                "\x1b[{saved};{}H{saved_style}\x1b7\x1b[{};{}H",
+                "\x1b[{saved};{}H{saved_style}\x1b7\x1b[?6{}\x1b[{};{}H",
                 column(shown.saved.1),
+                if shown.origin { 'h' } else { 'l' },
                 self.cursor + 1,
                 column(shown.cursor.1),
             ),

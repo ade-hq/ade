@@ -53,6 +53,7 @@ const suites: Record<string, string[]> = {
   gaps: ["right", "type", "right"],
   colours: ["\x1b[42m", "\x1b[K", "\x1b[m", "type"],
   wide: ["wide", "wide"],
+  origin: ["\x1b[?6h", "\x1b[?6l", "\x1b[2;4r", "\x1b[2;3H", "type"],
 };
 
 it("writes what xterm shows", { timeout: 240_000 }, () => {
@@ -105,5 +106,5 @@ it("writes what xterm shows", { timeout: 240_000 }, () => {
   const folder = new URL("../../../.tmp/", import.meta.url);
   mkdirSync(folder, { recursive: true });
   writeFileSync(new URL("xterm-steps.json", folder), JSON.stringify(scenarios));
-  expect(scenarios).toHaveLength(3_000);
+  expect(scenarios).toHaveLength(3_300);
 });

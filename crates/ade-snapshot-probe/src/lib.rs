@@ -268,6 +268,58 @@ mod tests {
         }};
     }
 
+    /// The core's own pieces of output, and small ones, as a slow program's.
+    const PIECES: [usize; 2] = [64 * 1024, 200];
+
+    /// Ordinary output with no change of size, in MB a second.
+    macro_rules! throughput {
+        ($report:ident, $version:ident, $output:expr) => {{
+            let output: &[u8] = $output;
+            let size = Size {
+                cols: 200,
+                rows: 50,
+            };
+            for piece in PIECES {
+                let mut times = Vec::new();
+                for _ in 0..ROUNDS {
+                    let mut screen = $version::screen::Screen::new(size, 1_000);
+                    let start = Instant::now();
+                    let mut head = 0;
+                    for bytes in output.chunks(piece) {
+                        let base = 0;
+                        head += bytes.len() as u64;
+                        screen.render(base, head, bytes, size);
+                    }
+                    times.push(output.len() as f64 / 1e6 / start.elapsed().as_secs_f64());
+                }
+                times.sort_by(f64::total_cmp);
+                writeln!(
+                    $report,
+                    "  {:6} in pieces of {piece}: {:.1} ({:.1} to {:.1}) MB/s",
+                    stringify!($version),
+                    times[ROUNDS / 2],
+                    times[0],
+                    times[ROUNDS - 1],
+                )
+                .unwrap();
+            }
+        }};
+    }
+
+    /// Frames of a program that draws ten rows in place.
+    fn frames(line: usize, _: usize) -> String {
+        let rows: String = (0..10)
+            .map(|row| {
+                format!(
+                    "\x1b[2K\x1b[36m{}\x1b[0m {} of {line}\r\n",
+                    word(line, row),
+                    row
+                )
+            })
+            .collect();
+        format!("\x1b[10A{rows}")
+    }
+
     #[test]
     fn compare_and_measure() {
         let mut report = String::new();
@@ -300,6 +352,24 @@ mod tests {
             .unwrap();
             measure!(report, before, size, &output);
             measure!(report, after, size, &output);
+        }
+        for (name, line) in [
+            ("a build log", log as Line),
+            ("full lines without colour", plain),
+            ("every word coloured", dense),
+            ("one endless line", endless),
+            ("frames drawn in place", frames),
+        ] {
+            let mut output = String::new();
+            for number in 0.. {
+                output.push_str(&line(number, 200));
+                if output.len() > 4_000_000 {
+                    break;
+                }
+            }
+            writeln!(report, "ordinary output, {name}, {} bytes", output.len()).unwrap();
+            throughput!(report, before, output.as_bytes());
+            throughput!(report, after, output.as_bytes());
         }
         // Red on purpose: a green test keeps its output to itself.
         panic!("ADE-465 measurement\n{report}");
