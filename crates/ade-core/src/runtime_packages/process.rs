@@ -12,6 +12,7 @@ use ade_platform::{
     ProcessTree, RecordedTree, Signal, Survivors, UnitState, can_kill_recovery_survivors,
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::{
@@ -145,6 +146,48 @@ impl Supervisor {
         self.start_in(None, which, args, env, ready).await
     }
 
+    /// `start` that Stop can end. Once `stop` turns true the child's tree is stopped as `stop`
+    /// does it, the selected package stays as it was and the result is `Cancelled`.
+    pub(crate) async fn start_until<F, Check>(
+        &mut self,
+        stop: &watch::Receiver<bool>,
+        which: StartPackage,
+        args: Vec<OsString>,
+        env: Environment,
+        ready: Check,
+    ) -> Result<(), Failure>
+    where
+        Check: FnOnce(Package) -> F,
+        F: Future<Output = Result<(), Failure>>,
+    {
+        let mut stop = stop.clone();
+        if *stop.borrow() {
+            self.stop()?;
+            return Err(Failure::Cancelled);
+        }
+        self.start(which, args, env, |package| {
+            let ready = ready(package);
+            async move {
+                tokio::select! {
+                    biased;
+                    Ok(_) = stop.wait_for(|stop| *stop) => Err(Failure::Cancelled),
+                    result = ready => result,
+                }
+            }
+        })
+        .await
+    }
+
+    /// Settle a Stop that came when `start_until` no longer listened: the program had answered,
+    /// or had ended by itself.
+    pub(crate) fn end_start<T>(&mut self, result: Result<T, Failure>) -> Result<T, Failure> {
+        if self.running.is_none() && !matches!(result, Err(Failure::Readiness)) {
+            return result;
+        }
+        self.stop()?;
+        Err(Failure::Cancelled)
+    }
+
     /// `start` with a working directory inside the package, for a runtime that resolves its
     /// modules from there.
     pub(super) async fn start_in<F, Check>(
@@ -172,7 +215,11 @@ impl Supervisor {
                 Ok(())
             }
             Err(failure) => {
-                self.state = ProcessState::Failed { failure };
+                self.state = if failure == Failure::Cancelled {
+                    ProcessState::Stopped
+                } else {
+                    ProcessState::Failed { failure }
+                };
                 Err(failure)
             }
         }
@@ -305,7 +352,7 @@ impl Supervisor {
         };
         // Own the handle before recording or awaiting readiness. Dropping this future
         // stops the pending child and never publishes the staged package.
-        let running = Running {
+        let mut running = Running {
             slot,
             tree,
             version: package.version.clone(),
@@ -313,7 +360,7 @@ impl Supervisor {
         };
         let tree = running.tree.record().map_err(|_| Failure::Process)?;
         running.slot.save(PROCESS, &Ownership::Recorded { tree })?;
-        tokio::time::timeout(self.readiness_timeout, async {
+        let ready = tokio::time::timeout(self.readiness_timeout, async {
             let exited = async {
                 loop {
                     if running
@@ -334,7 +381,14 @@ impl Supervisor {
             }
         })
         .await
-        .map_err(|_| Failure::Readiness)??;
+        .unwrap_or(Err(Failure::Readiness));
+        if let Err(failure) = ready {
+            // Dropping the child would stop it too, but would hide a stop that fails.
+            if failure == Failure::Cancelled {
+                running.stop()?;
+            }
+            return Err(failure);
+        }
         if running
             .tree
             .try_wait()

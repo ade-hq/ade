@@ -62,6 +62,17 @@ fn serve_fixture() {
     ))
     .unwrap();
     listener.set_nonblocking(true).unwrap();
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    // A start that hangs: the port is taken and nobody answers. The process holds the lock of
+    // its file for as long as it lives.
+    let hang = home.join(format!("hang-{build}"));
+    let life = std::fs::File::create(home.join("life")).unwrap();
+    if hang.exists() {
+        life.lock().unwrap();
+        while hang.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
     let crash = PathBuf::from(std::env::var_os("HOME").unwrap()).join("crash");
     while !crash.exists() {
         match listener.accept() {
@@ -86,6 +97,13 @@ fn serve_fixture() {
                         && name.eq_ignore_ascii_case("authorization")
                     {
                         authenticated = value.trim() == auth;
+                    }
+                }
+                // The model has answered, and its card report is held back.
+                if first.contains("/models/sse") && home.join("hold-report").exists() {
+                    std::fs::write(home.join("report-asked"), []).unwrap();
+                    while home.join("hold-report").exists() {
+                        std::thread::sleep(Duration::from_millis(10));
                     }
                 }
                 let (status, content_type, body) = match (
@@ -853,4 +871,133 @@ async fn real_small_pinned_gguf_streams_an_answer_on_the_cpu() {
     .await;
     assert!(matches!(stopped.runtime.process, ProcessState::Stopped));
     assert_eq!(stopped.runtime.failure, None);
+}
+
+fn alive(home: &Path) -> bool {
+    std::fs::File::open(home.join("life"))
+        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+async fn stopped_model(registry: &Registry) -> LlamaView {
+    let view = wait_for(registry, |view| view.runtime.transition.is_none()).await;
+    assert_eq!(view.runtime.process, ProcessState::Stopped);
+    assert_eq!(view.runtime.failure, None);
+    assert!(!view.runtime.can_stop);
+    assert_eq!(view.loaded_model, None);
+    assert_eq!(view.starting_model, None);
+    view
+}
+
+/// The engine and the weights are installed, and nothing runs.
+async fn ready_to_start(platform: &Platform) -> Registry {
+    let pin = package("b1", "b1").await;
+    let mut llama = Llama::with_pin(platform, pin.clone());
+    llama.profiles = weights(false, false).await;
+    let mut registry = Registry {
+        llama: Some(llama),
+        ..Registry::default()
+    };
+    install(&mut registry, platform, pin).await;
+    command(
+        &registry,
+        platform,
+        LlamaCommand::Download {
+            model: MODEL.into(),
+        },
+    );
+    wait_for(&registry, |view| {
+        view.download
+            .as_ref()
+            .is_some_and(|job| job.progress.phase == InstallPhase::Installed)
+    })
+    .await;
+    registry
+}
+
+#[tokio::test]
+async fn stop_ends_a_hanging_start_a_switch_and_its_way_back() {
+    if Store::qualification() == Qualification::Unqualified {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let mut registry = ready_to_start(&platform).await;
+    let home = registry.llama.as_ref().unwrap().home.clone();
+    let start = || LlamaCommand::Start {
+        model: MODEL.into(),
+    };
+    let activate = || LlamaCommand::Activate {
+        model: MODEL.into(),
+    };
+    let hanging = |view: &LlamaView| view.runtime.can_stop && alive(&home);
+
+    let hang = home.join("hang-b1");
+    std::fs::write(&hang, []).unwrap();
+    command(&registry, &platform, start());
+    let view = wait_for(&registry, hanging).await;
+    assert_eq!(view.starting_model.as_deref(), Some(MODEL));
+    command(&registry, &platform, LlamaCommand::Stop);
+    command(&registry, &platform, LlamaCommand::Stop);
+    stopped_model(&registry).await;
+    assert!(!alive(&home));
+    std::fs::remove_file(&hang).unwrap();
+    command(&registry, &platform, start());
+    wait_for(&registry, |view| running(view, "b1")).await;
+    command(&registry, &platform, LlamaCommand::Stop);
+    stopped_model(&registry).await;
+
+    // A switch: the model that ran before is not started again.
+    install(&mut registry, &platform, package("b2", "b2").await).await;
+    command(&registry, &platform, start());
+    wait_for(&registry, |view| running(view, "b1")).await;
+    std::fs::write(home.join("hang-b2"), []).unwrap();
+    command(&registry, &platform, activate());
+    wait_for(&registry, hanging).await;
+    command(&registry, &platform, LlamaCommand::Stop);
+    let view = stopped_model(&registry).await;
+    assert!(!alive(&home));
+    assert_eq!(view.runtime.installed_version.as_deref(), Some("b1"));
+    assert_eq!(view.runtime.staged_version.as_deref(), Some("b2"));
+
+    // The way back of a switch that failed.
+    install(&mut registry, &platform, package("b3", "wrong").await).await;
+    command(&registry, &platform, start());
+    wait_for(&registry, |view| running(view, "b1")).await;
+    std::fs::write(&hang, []).unwrap();
+    command(&registry, &platform, activate());
+    wait_for(&registry, hanging).await;
+    command(&registry, &platform, LlamaCommand::Stop);
+    let view = stopped_model(&registry).await;
+    assert!(!alive(&home));
+    assert_eq!(view.runtime.installed_version.as_deref(), Some("b1"));
+    std::fs::remove_file(&hang).unwrap();
+    command(&registry, &platform, start());
+    wait_for(&registry, |view| running(view, "b1")).await;
+    command(&registry, &platform, LlamaCommand::Stop);
+    stopped_model(&registry).await;
+}
+
+#[tokio::test]
+async fn stop_pressed_after_the_model_has_answered_still_stops_it() {
+    if Store::qualification() == Qualification::Unqualified {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let registry = ready_to_start(&platform).await;
+    let home = registry.llama.as_ref().unwrap().home.clone();
+    let hold = home.join("hold-report");
+    std::fs::write(&hold, []).unwrap();
+    command(
+        &registry,
+        &platform,
+        LlamaCommand::Start {
+            model: MODEL.into(),
+        },
+    );
+    wait_for(&registry, |_| home.join("report-asked").exists()).await;
+    command(&registry, &platform, LlamaCommand::Stop);
+    std::fs::remove_file(hold).unwrap();
+    let view = stopped_model(&registry).await;
+    assert_eq!(view.runtime.installed_version.as_deref(), Some("b1"));
 }

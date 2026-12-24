@@ -199,6 +199,68 @@
       }
     },
     {
+      "name": "Snapshot response while two starts can be stopped",
+      "ref": "local_models.schema.json#/$defs/get_response",
+      "message": {
+        "t": "res",
+        "id": 801,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "runtime": "ollama",
+          "state": "unchecked",
+          "version": null,
+          "models": [],
+          "catalogue": [],
+          "job": null,
+          "problem": null,
+          "ram_available_bytes": null,
+          "vram_available_bytes": null,
+          "managed": {
+            "pin_version": "0.40.22",
+            "download_bytes": 1681162041,
+            "installed_version": "0.40.22",
+            "staged_version": null,
+            "can_install": false,
+            "can_rollback": false,
+            "process": {
+              "state": "stopped"
+            },
+            "transition": "starting",
+            "can_stop": true,
+            "install": null,
+            "failure": null
+          },
+          "llama": {
+            "runtime": {
+              "pin_version": "b13361",
+              "download_bytes": 28895798,
+              "installed_version": "b13361",
+              "staged_version": null,
+              "can_install": false,
+              "can_rollback": false,
+              "process": {
+                "state": "stopped"
+              },
+              "transition": "starting",
+              "can_stop": true,
+              "install": null,
+              "failure": null
+            },
+            "models": [
+              {
+                "name": "Qwen3.8-27B",
+                "installed": true
+              }
+            ],
+            "loaded_model": null,
+            "starting_model": "Qwen3.8-27B",
+            "download": null
+          }
+        }
+      }
+    },
+    {
       "name": "Snapshot response with engines and devices",
       "ref": "local_models.schema.json#/$defs/get_response",
       "message": {
