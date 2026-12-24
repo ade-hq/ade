@@ -50,8 +50,52 @@ pub trait LocalIpc: Send + Sync {
 
 pub trait IpcListener: Send {
     /// The next connection whose peer passed the check of 2.4. Err(PeerRejected) concerns that one
-    /// connection and the listener stays usable; any other error is fatal for the listener.
+    /// connection and the listener stays usable. So it does after an error for which
+    /// `accept_error_passes` is true: wait a little, then accept again. Any other error is fatal
+    /// for the listener.
     fn accept(&mut self) -> BoxFuture<'_, Result<IpcConnection, PlatformError>>;
+}
+
+/// Whether an error of `IpcListener::accept` is about this moment and not about the listener
+/// (2.2): the process or the system is out of descriptors or memory, or the connection was gone
+/// before it was taken.
+pub fn accept_error_passes(error: &PlatformError) -> bool {
+    let PlatformError::Io { source, .. } = error else {
+        return false;
+    };
+    source.raw_os_error().is_some_and(passes)
+}
+
+#[cfg(unix)]
+fn passes(code: i32) -> bool {
+    matches!(
+        code,
+        libc::EMFILE
+            | libc::ENFILE
+            | libc::ENOBUFS
+            | libc::ENOMEM
+            | libc::ECONNABORTED
+            | libc::EINTR
+    ) || (cfg!(target_os = "linux") && code == libc::EPROTO)
+}
+
+/// What making the next pipe instance can answer; a client that left is no error of `accept`.
+#[cfg(windows)]
+fn passes(code: i32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        ERROR_COMMITMENT_LIMIT, ERROR_NO_SYSTEM_RESOURCES, ERROR_NOT_ENOUGH_MEMORY,
+        ERROR_NOT_ENOUGH_QUOTA, ERROR_OUTOFMEMORY, ERROR_TOO_MANY_OPEN_FILES,
+    };
+    [
+        ERROR_TOO_MANY_OPEN_FILES,
+        ERROR_NOT_ENOUGH_MEMORY,
+        ERROR_OUTOFMEMORY,
+        ERROR_NO_SYSTEM_RESOURCES,
+        ERROR_COMMITMENT_LIMIT,
+        ERROR_NOT_ENOUGH_QUOTA,
+    ]
+    .iter()
+    .any(|&passing| i32::try_from(passing) == Ok(code))
 }
 
 pub struct IpcConnection {
@@ -117,6 +161,38 @@ pub enum PeerRejection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_passing_system_error_leaves_the_listener_usable() {
+        let answer = |code| {
+            accept_error_passes(&PlatformError::io(
+                "accept",
+                std::io::Error::from_raw_os_error(code),
+            ))
+        };
+        #[cfg(unix)]
+        let (passing, fatal) = (
+            [libc::EMFILE, libc::ENFILE, libc::ENOMEM, libc::ECONNABORTED],
+            [libc::EBADF, libc::EINVAL, libc::ENOTSOCK],
+        );
+        // Too many open files, no memory, no system resources, quota; a wrong handle, access
+        // denied, a wrong parameter.
+        #[cfg(windows)]
+        let (passing, fatal) = ([4, 8, 1450, 1816], [6, 5, 87]);
+        for code in passing {
+            assert!(answer(code), "{code} passes");
+        }
+        for code in fatal {
+            assert!(!answer(code), "{code} is fatal");
+        }
+        // Without a system error there is nothing to wait for.
+        for error in [
+            PlatformError::io("accept", std::io::Error::other("a broken handshake task")),
+            PlatformError::Closed { what: "listener" },
+        ] {
+            assert!(!accept_error_passes(&error), "{error}");
+        }
+    }
 
     #[test]
     fn endpoint_json() {

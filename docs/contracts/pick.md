@@ -13,22 +13,43 @@ The core uses a versioned JSON file `pick-policy.json` in ADE's per-user configu
 The owner edits it through the operations below. The core validates a complete replacement
 before publishing it atomically. At startup, a file that exists but is invalid disables routed
 picks and non-owner launch admission with `invalid_pick_policy`. A failed owner update keeps
-the current revision. A missing table, unknown version, unknown or duplicate field, unknown enum,
-invalid range or unresolvable
-reference is a validation error. The core reports the field and reason code. A branch, worktree,
+the current revision. A whole policy without one of its tables, an unknown version, unknown or
+duplicate field, unknown enum, invalid range or unresolvable reference is a validation error. The core reports the field and reason code. A branch, worktree,
 role, worker or environment variable cannot replace the file. Any project-specific change uses
 the owner-controlled `projects` table keyed by ADE project UUID.
 
-| Field | Version 1 |
+**The file holds only what the owner changed.** A document has one of two versions. Version 1 is the
+whole policy: `pick.policy.get` returns it and the page sends it back. Version 2 is the owner's
+changes, and the core writes the file in this version only. In it every field but `version` is
+optional, with the same names and rules as below. The core lays the changes over the running
+release's rules at every read, so what the file leaves out follows the release: new models arrive
+with a new release while a pause or a ban stays. Objects are laid field by field. A list, and so the
+table of one kind, is one value: with one changed row the whole table is the owner's and gets no new
+models, and the other tables still follow the release.
+
+- **What a save keeps.** From a whole policy the core keeps what was already the owner's and what
+  differs from the rules in force. A field that the owner set stays theirs when they set it back to
+  the default. A version 2 document, which a command can send, is taken as written.
+- **A table equal to the running release's is never stored**, whichever version was sent. That is how
+  a table is given back to the release. It also means that today's table cannot be pinned by sending
+  it unchanged: it goes on following the release.
+- **A default is not a choice.** A ban or a limit that comes from the release and that the owner never
+  set is not in the file, so a release that changes this default changes it for them.
+- **A file of an earlier release** is a whole policy and does not say which values the owner set. A
+  table equal to the one that those releases shipped (`pick/version-1-tables.json`) is the release's.
+  Everything else, a limit equal to the default included, stays the owner's. Reading does not rewrite
+  the file. The next save writes version 2.
+
+| Field | Meaning |
 | --- | --- |
-| `version` | Required integer, `1`. |
+| `version` | Required integer: `1` for the whole policy, `2` for the owner's changes. |
 | `owner` | `allow_fable` (default false), `effort_ceiling` (default `xhigh`), and optional `effort_by_client` map. Fable also has an independent `fable_effort_ceiling` (default `high`). The stricter ceiling applies. |
-| `kinds` | Every built-in kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Optional Boolean `while_lasts` (default false) applies the weekly pace preference in step 6. Order is preference, tier is strength. |
+| `kinds` | In a whole policy every built-in kind is present. A kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Optional Boolean `while_lasts` (default false) applies the weekly pace preference in step 6. Order is preference, tier is strength. |
 | `fallback_kind` | Optional, defaults to `critical`. A kind can consult its fallback at most once, only when its table has no option after the static filters for risk or retry strength. Review exclusions and the requested kind still apply. |
 | `paused_models` | Optional list of exact `{client, model, since, reason_code}` records. A global pause applies to every project. A Claude name without a version (`opus`, `sonnet`, `haiku` or `fable`, also with a suffix such as `[1m]`) counts as paused while a pause that applies to the project names a model of that family, because Claude Code chooses the version itself. |
 | `account_rules` | Optional map keyed by ADE account UUID. Each entry may set `reserve_pct`, `new_worker_room_pct` (both whole percentages 0–100, default 0) and `burst_max` (positive integer, default 8 new sessions per rolling 20 minutes). Whether the account slows down near its limits is kept outside this file, see [The pace of an account](#the-pace-of-an-account). |
 | `claude_reserve` | Optional `{enabled, stay_kinds, min_sample_hours, weekly_floor_pct}`. Defaults are enabled, `["design"]`, 12 hours and 50%. The limits store supplies timestamps and verified samples. |
-| `projects` | Optional map keyed by project UUID. May replace named `kinds` arrays for that project and add `paused_models`. `paused: true` blocks all routed starts and every non-owner explicit start of the project. Optional `overflow` is an ordered list of `{account_id, window, max_used_pct}` referencing overflow entries in the owner-approved project plan. Omitted fields inherit global policy. |
+| `projects` | Optional map keyed by project UUID. May replace named `kinds` arrays for that project and add `paused_models`. `paused: true` blocks all routed starts and every non-owner explicit start of the project, and the project shows it (`Project.paused`, core-ipc 4.3). Optional `overflow` is an ordered list of `{account_id, window, max_used_pct}` referencing overflow entries in the owner-approved project plan. Omitted fields inherit global policy. |
 
 The effort order is `low`, `medium`, `high`, `xhigh`, `max`. An adapter describes the effective
 effort of encoded model IDs and fixed-effort profiles. Unknown effective effort passes only when
@@ -36,7 +57,7 @@ the adapter can pin a supported effort within policy and risk bounds. Reject dup
 client/model/effort tuples within a kind. Validate time as RFC 3339 with an offset and normalize
 to UTC. Model pause reason codes are `operator_hold` or `model_unstable`.
 Limit the file to 256 KiB and use unsigned 32-bit integers for tiers, burst caps and sample hours.
-A policy revision is the SHA-256 of canonical validated JSON (sorted object keys, arrays in
+A policy revision is the SHA-256 of the rules in force as canonical validated JSON (sorted object keys, arrays in
 declared order, defaults materialized), paired with the engine version. Free text, executable
 commands, paths, vendor credentials and pricing configuration have no fields in this format.
 
@@ -141,10 +162,9 @@ why. Setting `full` again while it is in force keeps the stored end.
 - the person sets `slowed`.
 
 **Where it is kept.** `account-pace.json` lies beside the policy file and maps an ADE account UUID to
-`{pace, window, until, set_at}`. It is not a field of `pick-policy.json` for two reasons. Publishing
-that file writes the whole policy, so one press of the switch would freeze the release's model table
-for good. And an unknown value there disables routed picks, while here it has to mean `slowed`. The
-core writes the file atomically and reads a regular file of at most 256 KiB. An absent or unreadable
+`{pace, window, until, set_at}`. It is not a field of `pick-policy.json`, because an unknown value
+there disables routed picks, while here it has to mean `slowed`. The core writes the file atomically
+and reads a regular file of at most 256 KiB. An absent or unreadable
 file, an unknown `pace`, a missing or invalid `until` and an account ADE does not know all mean
 `slowed`, and none of them blocks a start. The next write keeps the entries that are valid and in
 force and drops the rest.
@@ -476,8 +496,8 @@ an identical resend. A replacement sends a revision object with the policy diges
 
 | Operation | Arguments and result | PM grant |
 | --- | --- | --- |
-| `pick.policy.get` | Read the current validated document and revision. An invalid file returns its field diagnostic and the current file digest as the repair revision. | None. |
-| `pick.policy.replace` | `{policy, expected_revision}`. Validate the whole document, compare the revision from `get`, then publish atomically and return the new revision. A stale revision returns `conflict` with the current revision. | None. |
+| `pick.policy.get` | Read the rules in force as a whole policy and their revision. `release_kinds` has the running release's own tables: a table of the policy that differs is the owner's. An older core does not send it. An invalid file returns its field diagnostic and the current file digest as the repair revision. | None. |
+| `pick.policy.replace` | `{policy, expected_revision}`. `policy` is a whole policy or the owner's changes ([Policy file](#policy-file-r4)). Validate it, compare the revision from `get`, then publish atomically and return the new revision. A stale revision returns `conflict` with the current revision. | None. |
 | `pick.hold.list` | Optional `project_id` for the owner, required for a PM. Return active holds with ID, account, reason and expiry. The project filter covers primary and approved overflow accounts. | P. |
 | `pick.hold.set` | `{project_id, account_id, until, why, confirm_impact?}`. Store one active account-wide hold with issuer, reason, expiry and a new hold ID. Require a future expiry at most 30 days from admission. | P, for an account in the effective plan or its approved overflow. |
 | `pick.hold.lift` | `{project_id, account_id, hold_id}`. Lift that hold and record who lifted it and when. A stale ID conflicts if another hold replaced it. Repeating a lift of the same expired or lifted hold has no further effect. | P, for an account in the effective plan or its approved overflow. |
@@ -678,12 +698,11 @@ recovery acts under its delegated authority and uses these checks. Existing Cont
 permissions, owner consents, account checks and review admission also apply. An owner
 approval of another launch setting does not turn a delegated caller into the local owner.
 
-Explicit launches preserve their existing authorized selection path and record a
-`hand` decision with a reason code in pick history, including refusals. When the request
-omits the code, use `explicit_request` for an explicit selection and `resume_binding` for
-an explicit relaunch or dispatch using its existing binding. Callers that supply a reason
-use one of the override reason codes below. Owner explicit launches are recorded as
-`hand` and may use the owner's existing manual launch authority.
+Explicit launches preserve their existing authorized selection path and leave no row in pick
+history, whoever asked: what a person needs of them is stored with the launch and the role
+([Who chose the account of a running agent](#who-chose-the-account-of-a-running-agent)). Owner
+explicit launches may use the owner's existing manual launch authority. `hand` stays for an
+`override`, which has a parent decision and a tuple.
 
 | Intent | Evaluation |
 | --- | --- |
@@ -760,11 +779,8 @@ When nobody waits for the answer, the same refusal can come at every look. It is
 only when its code, an account or a reason differs from the role's last decision. A changed time
 alone is not news, and an admitted decision in between ends the comparison.
 
-Only the plan's choices are recorded. Until ADE-557 a launch the plan did not choose has no
-record: an account the person named or had chosen earlier, a session that stays on its own
-account, and every launch in a project without a plan. A reader therefore compares the
-`generation` of a decision's last outcome with the agent's current one and shows nothing when
-they differ, so an older reason never stands for the current agent.
+Only the plan's choices are recorded. A launch that the plan did not choose has no row, and
+[the next section](#who-chose-the-account-of-a-running-agent) says what tells a person about it.
 
 | Record | Required fields |
 | --- | --- |
@@ -786,11 +802,90 @@ executables, filesystem paths, credentials, transcript and vendor session IDs st
 this history. Display names are joined through existing ADE permissions when rendering.
 
 `slowed_from` is the one source for what a person reads about slowing down at an agent. A role
-that started elsewhere shows it from the decision of its current generation. A refused start
-returns it in the details of `no_account` beside the candidates and `retry_at`, and a queued
-dispatch shows it with its task. A standing role that found no account carries the reason in its
-skipped accounts ([Accounts §5.3](accounts.md#53-the-admission-rule-and-choosing-the-target)).
-The words are in [Usage §2.8](usage.md#28-pace-near-the-limit).
+that runs elsewhere has it in `active` of `account.plan.preview`. A refused start returns it in the
+details of `no_account` beside the candidates and `retry_at`, and the preview of a start that the
+plan cannot place has it beside `next: null`. A role that found no account carries the reason in
+its skipped accounts ([Accounts §5.3](accounts.md#53-the-admission-rule-and-choosing-the-target)).
+No task waits for the end of a slowdown: a dispatch that finds no account is refused to its caller,
+and a queued one goes on with the session's own account. The words are in
+[Usage §2.8](usage.md#28-pace-near-the-limit).
+
+### Who chose the account of a running agent
+
+Event: an agent runs on an account that somebody named, or on the one a person once chose for its
+role. The person sees nothing and cannot tell whether they chose it or ADE did.
+
+The store answers this without a new record. Every generation keeps the account it started on, and
+the ID of the plan's decision when there was one. The role keeps the account the person chose for
+it, written with the launch or the finished move that used it. So `account.plan.preview` of a role
+returns the answer in `active`, the account of the generation that runs now:
+
+| Field | Value |
+| --- | --- |
+| `active.chosen_by` | `person`: the account is the person's choice for the role. `plan`: it is not, and the plan chose it for a launch of the current stay. Omitted when neither holds, and by an older core. |
+| `active.slowed_from` | With `plan` only: `slowed_from` of the newest decision of the current stay, in the form of the refusal's details, `until` as a timestamp. Omitted when that decision has none or its row has passed its retention. |
+
+**An old record never explains the agent that runs now.** The current stay is the unbroken run of
+the role's launches, up to the current one, on the account it runs on. A launch on another account,
+or on none that ADE knows, ends it. Only a decision of a launch in the stay counts, so a reason from
+before the agent left an account does not come back with it. A restored window, a recovery on the
+own account, "Restart and go on" and a queued task go on in the same stay: the agent is still there
+for the reason it came, and the reason outlives a restart of ADE. `outcome` of the same answer, the
+last switch, follows the rule too. A finished switch is returned while the role is in the stay that
+it began, and a failed one until the next launch after it.
+
+| How a launch got its account | Row in pick history | What tells the person |
+| --- | --- | --- |
+| The plan chose it: a start, a relaunch, a replacement, a move or a recovery | Its decision, as above | `plan`; after a switch also `outcome` |
+| The person named it: a start, a relaunch, a replacement or `account.move` | None. The launch or the finished move writes the choice to the role | `person` |
+| The person had chosen it earlier | None. The role has the choice | `person` |
+| Another role or a command line session named it | None. The store does not tell it from a session on its own account | Omitted, unless it is the account the person had chosen. The tab's header says who started the role |
+| The same session goes on where it lives: a press while the account has room, "Restart and go on" (also by the core when a limit has reset), a queued task, a recovery on the own account, a restored window | None. Nobody chose anything | The answer of the stay it goes on with |
+| A past session that ADE takes up | None | `person` when they named the account, else omitted |
+| A move that goes back | None for the return. A decision behind the move settles unverified | `outcome`, until the next launch |
+| Any of these, refused | None. Nothing starts, and the refusal names the account and the reason | An agent that still runs keeps its answer |
+| Any launch in a project without a plan | None. The order of [Accounts §3.1](accounts.md#31-launch-account-order) gives the account | Nothing: the tab does not ask for this preview |
+| A preview | None. Nothing starts | |
+
+There is no store step and there are no new rows. The preview reads the launches of one terminal, one
+row of the role's accounts and one decision, all by key. The other form, a `hand` row for each such
+launch, was not taken. A selection needs a model and a pool, which these launches may not have. The
+entries of `pick.history` are a closed set that every reader would have to learn. The row would
+also say again what the launch and the role already keep, and outlive both with its task.
+
+#### What the agent's tab says
+
+The person's choice stands in the row of the current account and adds no line. The reason for
+another account takes the place of the line about the last switch, so there is one line or none.
+
+| Case | Russian | English |
+| --- | --- | --- |
+| `chosen_by: person`, in the row «Сейчас» (“Current”) after the account | «выбрали вы» | “you chose it” |
+| `slowed_from` | The two sentences of [Usage §2.8](usage.md#28-pace-near-the-limit), "started elsewhere" and `claude_reserve` | |
+| `outcome`, unchanged | «Переключил с {откуда} на {куда}» and the lines beside it | “Switched from {from} to {to}” |
+| `chosen_by: plan` without a reason, or omitted | Nothing | |
+
+The line shows the first of these that applies:
+
+1. The window's own move while it runs, and a switch that failed, as before.
+2. `slowed_from`, when it names another account than the current one, `until` has not passed, no
+   blocked move stands in the tab, and the last switch, if there is one, left that same account.
+3. A finished switch.
+
+So a switch away from the slowed account reads once, with its reason. When the agent left an
+account at its limit and only passed over a slowed one, the switch is what the person sees, and
+Limits shows the slowed account. While a move is blocked, its list already names each slowed
+account with its time.
+
+`active` is null for an agent that does not run, and the tab then says what the next start takes,
+with «этот аккаунт выбрали вы» (“the account you chose”) where it applies. The two never stand
+together. One press has one answer: while that line names an account that can start, the plan's row
+«Следующий» (“Next”) is left out, whichever account it names. The row stays when the chosen account
+cannot start, since it is what a start by the plan would take. The line of a switch stands in the tab's header alone, which every view of the agent has
+above it, also beside an open dialogue and on a phone. A window asks again when the generation or
+the state of the session changes, as before, when `account.move.updated` ends a move, since that end
+writes the person's choice and a move that goes back changes nothing else in the tab, and after a
+refused press, so that no row offers what the refusal has just ruled out.
 
 ## Private tools and platform proof
 
@@ -828,7 +923,9 @@ Sizes are estimates in changed lines, including the acceptance cases in the name
 
 | Card | Files and behavior | Size and dependencies | Acceptance |
 | --- | --- | --- | --- |
-| R4 policy and selection | New `crates/ade-core/src/pick/{mod,policy,evaluate}.rs`, `pick/default-policy.json`, `pick/tests.rs` and `contracts/core-ipc/pick-policy.schema.json`. Reuse `accounts/gate.rs`, adapter capability checks and `tasks/independence.rs`. Wire effective plan reads through `store/accounts.rs`. | L, 900–1,300. Accounts §§3–4 and provisional ADE-272 plan/C1 mapping. | Native table-driven policy validation and snapshot evaluation. Cover kind order, account ties, paused models, vision, overflow, both quota gates, holds, default burst and reserve. Verify weekly pace demotion only when every eligible account projects past its stop before reset, with missing evidence retaining table order. Include a mixed OpenAI and Anthropic author task where only a Google reviewer qualifies, and continuation/retry cases. |
+| R4 policy and selection | New `crates/ade-core/src/pick/{mod,policy,evaluate}.rs`, `pick/default-policy.json`, `pick/version-1-tables.json`, `pick/tests.rs` and `contracts/core-ipc/pick-policy.schema.json`. Reuse `accounts/gate.rs`, adapter capability checks and `tasks/independence.rs`. Wire effective plan reads through `store/accounts.rs`. | L, 900–1,300. Accounts §§3–4 and provisional ADE-272 plan/C1 mapping. | Native table-driven policy validation and snapshot evaluation. Cover kind order, account ties, paused models, vision, overflow, both quota gates, holds, default burst and reserve. Verify weekly pace demotion only when every eligible account projects past its stop before reset, with missing evidence retaining table order. Include a mixed OpenAI and Anthropic author task where only a Google reviewer qualifies, and continuation/retry cases. |
 | R5a store, wire and history | New `crates/ade-core/src/{store,wire,cli}/pick.rs`, next schema migration, `crates/ade-core/src/ipc/dispatch/pick_calls.rs`, Control grants, and `contracts/core-ipc/pick.schema.json` with named conformance fixtures. Implement policy, hold, exception and history operations. Move the five planned hold, exception and history entries from Control §4.5 into the §4.3 matrix with the Rust grants, handlers and scoped request examples. | M, 500–800. R4 schema and task/role references. | Reject stale policy replacement, scope PM hold management and owner-word recording, check the 30-day and last-room boundaries, and prove history, restart and idempotency on native runners. |
 | R5b launch integration | `crates/ade-core/src/wire/agents.rs`, `ipc/dispatch.rs`, `cli/roles.rs`, `pty/lifecycle/roles.rs`, task dispatch and R3/R6 call sites. Add `crates/ade-core/src/pick/admission_tests.rs`. | M, 600–800. R4 and R5a, task/launch receipts, provisional ADE-272/R3/R6 interfaces, W1–W3 for Windows launch. | One receipt across resends/restart. Audit explicit starts and check all non-owner launch paths. Prove no process after a failed audit write or stale gate, an independent reviewer, shared successor ranking, fresh cross-client handover, same-session continue, and named no-room reasons. With Fable disabled, a dated exception admits Fable high in research for the named start despite the absent row and a lower effort ceiling. A different start still refuses it. |
 | R5c owner editor | New `ui/src/core/PickPolicySettings.tsx`, registered by `ui/src/core/settings-registry.ts`, with the policy and hold bindings and named hosted screenshot spec under `ui/e2e/`. | M, 350–650. R5a. | Edit, validate, repair and save with revision conflicts visible. Show active holds and last-room confirmation. Capture the rendered Settings screen in Russian and English at 390, 1024, 1200 and 1440 px with the rail open on desktop. Models history presentation has its own screen change. |
+| ADE-557 who chose the account | `pty/lifecycle/managed_plan.rs` (`preview`, `switch_outcome`), one read of the current stay in `store/pick.rs`; `ui/src/accounts/AccountPlanStatus.tsx`, `ui/src/ipc/store.ts`, `ui/src/data/{core,projects}-source.ts`, `ui/src/i18n/{ru,en}.ts`. `active.chosen_by`, the rule for `outcome`, the mark in the row of the current account, the question asked again when a move ends. | S, 450–650, most of it cases. No schema step. | New core cases: an account named at the start and one chosen earlier give `person`, also after a restart of the core; a start of the plan gives `plan`, and still does after a restart; a role that names another account gives nothing and leaves the person's choice; a move by hand gives `person` in a window that did not start it; a move that goes back is said until the next launch; an agent that left an account and came back shows neither the old decision nor the old switch. New unit and browser cases: the row in both languages at 390 and 1440 px, running and stopped. No old case is expected to change: `a_start_on_an_account_the_person_named_has_no_record` states the contract now. |
+| ADE-519 what slowing down did to an agent | The same files, then `managed_plan/route.rs` (`preview_launch`), `ui/src/accounts/switch-line.ts`, `ui/src/core/{holds,errors,launch-account}.ts`, `StartError.tsx`, `RoleTabHeader.tsx`. `active.slowed_from`, `slowed_from` of a preview without an account, the line at the agent and the words of a refusal. | S, 450–650. After ADE-557. The sentence about Limits comes with ADE-518. | New core cases: a start on the second account has `slowed_from` in `active`, also after a restart; an account of the person has none; the three previews have it when every account is slowed, and none when a limit is the reason. New unit cases: each row of the order of the line, `until` passed and unknown, the same account, `claude_reserve`, a blocked move. New browser cases in both languages at 390 and 1440 px: the line at the agent, a refused start and a refused restart, a form before the press. No old case is expected to change, since none gives a page `slowed_from`. |

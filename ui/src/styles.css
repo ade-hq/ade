@@ -639,6 +639,14 @@ select {
   color: var(--ok);
 }
 
+/* At the end of the foot, past the figures. */
+.project-item-paused {
+  margin-inline-start: auto;
+  padding-inline: var(--space-1);
+  color: var(--warn);
+  white-space: nowrap;
+}
+
 .project-item-problem {
   overflow: hidden;
   padding-inline: var(--space-1);

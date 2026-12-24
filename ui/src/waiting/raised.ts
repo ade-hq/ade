@@ -24,6 +24,11 @@ export function noAnswer(
     : strings.waiting.noAnswer(asked, minutesSince(sentAt));
 }
 
+/** Whether that line says for how long: of one who was asked, not of both. */
+export const saysHowLong = (
+  silent: { pm?: unknown } | null | undefined,
+): boolean => Boolean(silent && !silent.pm);
+
 /** One role or session with the events it has not read. */
 export interface UnreadCase {
   /** As the notice names it: the role, or the project with the session. */

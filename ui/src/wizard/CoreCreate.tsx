@@ -136,13 +136,11 @@ function AgentIntroductionField(props: {
     <RoleTextField
       label={text.agentIntroduction}
       hint={
-        // The core passes it to every client but OpenCode (adapters.md 4.6), and no real run has
-        // shown yet that Antigravity reads it.
-        props.client === "open_code2"
-          ? text.agentIntroductionNotPassed
-          : props.client === "antigravity"
-            ? text.agentIntroductionUnchecked
-            : text.agentIntroductionHint
+        // The core passes it to every client (adapters.md 4.6), and no real run has shown yet that
+        // Antigravity reads it.
+        props.client === "antigravity"
+          ? text.agentIntroductionUnchecked
+          : text.agentIntroductionHint
       }
       maxLength={maxAgentIntroduction}
       value={props.prompt ?? agentIntroduction(props.control)}

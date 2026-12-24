@@ -25,7 +25,7 @@ function countProgram(lines) {
   const results = new Map(
     lines.flatMap((line) => {
       const [, name, result] =
-        line.match(/^test (.+) \.\.\. (ok|FAILED|ignored)\b/) ?? [];
+        line.match(/^test (.+) \.\.\. (ok|FAILED|ignored)/) ?? [];
       return name ? [[name, result]] : [];
     }),
   );

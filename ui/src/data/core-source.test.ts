@@ -115,6 +115,11 @@ describe("projects source mapping", () => {
     });
   });
 
+  it("carries a pause only for a paused project (ADE-549)", () => {
+    expect(toProject({ ...alpha, paused: true }).paused).toBe(true);
+    expect(toProject(alpha)).not.toHaveProperty("paused");
+  });
+
   it("lists one project's worktrees, main first, then beside it, then outside", () => {
     const listed = projectWorktrees(
       [alphaOutside, betaMain, alphaTask, alphaMain],

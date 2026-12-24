@@ -742,6 +742,86 @@ async fn a_damaged_or_newer_store_is_answered_without_a_wait() {
     }
 }
 
+/// Event: an agent of another program runs a command of its session while something holds the
+/// store. A proof that the store never knew gets the same answer, so it tells a stranger nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_store_answers_every_session_alike_and_an_open_one_as_before() {
+    use sha2::{Digest, Sha256};
+
+    const KNOWN: &str = "ZGVzaw==";
+    const UNKNOWN: &str = "c3RyYW5nZXI=";
+
+    async fn answer(core: &Core, proof: &str) -> Value {
+        let auth = json!({"scheme":"cli-approval","proof":proof});
+        core.hello(core.owner_pid, Some(auth), FEATURES).await.1
+    }
+
+    let mut core = Core::start(FakeContainment::Cgroup);
+    drop(core.owner().await);
+    let project = core.project("team");
+    let digest = Sha256::digest(KNOWN.as_bytes());
+    core.db()
+        .execute(
+            "INSERT INTO control_sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                "desk",
+                project,
+                "lead",
+                digest.as_slice(),
+                now(),
+                now() + 60_000
+            ],
+        )
+        .unwrap();
+    let store = core
+        .service()
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("ade.sqlite3");
+    stop_core(&mut core);
+
+    let held = hold_store(&store, CLOSING);
+    start_again(&mut core);
+    start_reaches(&core, "store.locked", BOUND).await;
+    for proof in [KNOWN, UNKNOWN] {
+        assert_eq!(
+            answer(&core, proof).await,
+            json!({
+                "t":"bye", "code":"not_ready", "message":"The core is starting",
+                "reconnect_after_ms":250, "details":{"retry_after_ms":100}
+            })
+        );
+    }
+
+    drop(held);
+    drop(core.owner().await);
+    let welcome = answer(&core, KNOWN).await;
+    assert_eq!(welcome["principal"]["session"], "desk", "{welcome}");
+    assert_eq!(
+        answer(&core, UNKNOWN).await,
+        json!({
+            "t":"bye", "code":"unauthenticated", "message":"Authentication failed",
+            "reconnect_after_ms":null, "details":{"reason":"session_unknown"}
+        })
+    );
+    stop_core(&mut core);
+
+    fs::write(&store, vec![0x5a; 4096]).unwrap();
+    start_again(&mut core);
+    start_reaches(&core, "core.degraded", BOUND).await;
+    for proof in [KNOWN, UNKNOWN] {
+        assert_eq!(
+            answer(&core, proof).await,
+            json!({
+                "t":"bye", "code":"store_unavailable", "message":"The store is unavailable",
+                "reconnect_after_ms":null, "details":{"state":"foreign"}
+            })
+        );
+    }
+}
+
 /// Before the bound and after it, when the next try is seconds away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_the_wait_for_a_held_store_at_once() {

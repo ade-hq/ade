@@ -104,6 +104,8 @@ export interface Project {
   /** The core's canonical path; the demo has none. */
   canonical_path?: string;
   sandbox?: true;
+  /** The owner's pick policy pauses it (core-ipc 4.3). */
+  paused?: true;
   /** adapters.md 9; a core before S2 sends none. */
   agent_mode?: "single" | "team";
   /** Lines of history per terminal (core-ipc 24.1); an older core sends none. */
@@ -649,6 +651,8 @@ export interface AccountActions {
     args: Args<"account.plan.preview">,
   ): Promise<Result<"account.plan.preview">>;
   projectRevision(projectId: string): number | undefined;
+  /** The role's move that ended last, as the core's events tell it, in whatever window it began. */
+  lastMoveEnd(roleId: string): string | undefined;
   /** The project's settings and its current shares (accounts.md 4.4). */
   getProject(projectId: string): Promise<Result<"account.project.get">>;
   setProject(

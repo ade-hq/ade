@@ -29,7 +29,7 @@ import { strings } from "../strings";
 import { agentStateText, agentTone } from "../team/parts";
 import { clientModel, type TeamSession } from "../team/session";
 import type { Agent } from "../team/team-source";
-import { Card, NoData, PlaceLink } from "./parts";
+import { Card, Empty, NoData, PlaceLink } from "./parts";
 import { blockedCounts, projectPm } from "./team-view";
 
 const text = strings.overview.pm;
@@ -284,7 +284,7 @@ export function CorePmCard(props: {
       <Show
         when={pm()}
         fallback={
-          <NoData
+          <Empty
             title={strings.page.pm.empty}
             text={props.roster.count() > 0 ? text.noPm : text.noTeam}
           />

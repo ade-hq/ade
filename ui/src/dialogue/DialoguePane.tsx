@@ -57,7 +57,6 @@ export function DialoguePane(props: {
   managed?: boolean;
   /** What stands about the role's last session, which this record is not of. */
   ended?: string;
-  outcome?: string;
   /**
    * ADE-266: set while a running Codex role waits for its first message,
    * with when this window last sent it Enter.
@@ -312,13 +311,6 @@ export function DialoguePane(props: {
           </div>
         </Match>
       </Switch>
-      <Show when={props.outcome}>
-        {(outcome) => (
-          <p class="role-tab-notice" role="status">
-            {outcome()}
-          </p>
-        )}
-      </Show>
       {props.children}
     </section>
   );

@@ -159,7 +159,7 @@ jobs:
           node scripts/check-inventory.mjs
 
       - name: Prove the gate path map and required job results
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
 
       # The Ubuntu packages come from GitHub's cache where they still fit, and
       # apt downloads the rest: a slow path to the mirror once took 977 s of a
@@ -374,6 +374,8 @@ jobs:
             name: Unit tests (core library)
           - suite: workspace
             name: Unit tests
+          - suite: core-control
+            name: Unit tests (core library control)
           - suite: loopback-library
             name: Unit tests (core library, loopback)
           - suite: loopback-tasks
@@ -410,18 +412,23 @@ jobs:
         timeout-minutes: 1
         run: bun run test:ui
       - *build-web
-      # `test:rust` runs in two parts and `test:rust:loopback` in three, every test in one of them.
+      # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them. The
+      # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
-        timeout-minutes: 20
+        timeout-minutes: 18
         run: bun run test:rust:library
+      - name: Run the core library's Rust tests of control
+        if: matrix.suite == 'core-control'
+        timeout-minutes: 15
+        run: bun run test:rust:library:control
       - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
         timeout-minutes: 17
         run: bun run test:rust:rest
       - name: Run the core library's Rust loopback tests
         if: matrix.suite == 'loopback-library'
-        timeout-minutes: 13
+        timeout-minutes: 20
         run: bun run test:rust:loopback:library
       - name: Run the core library's Rust loopback tests of tasks
         if: matrix.suite == 'loopback-tasks'
@@ -720,8 +727,13 @@ jobs:
           bun run types
           bun run build
       - name: Run Clippy for the native target
-        if: env.MACOS_PART != 'workspace'
+        if: runner.os == 'Windows'
         run: bun run lint:rust
+      # The other half of `lint:rust`. Its first half, the workspace, runs for macOS on Linux, in
+      # `check:targets`.
+      - name: Run Clippy on the loopback build for macOS
+        if: env.MACOS_PART == 'loopback'
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
       # ADE-276: the Windows platform's own tests (process, PTY, IPC, paths) block the job, while
       # the workspace run below stays report-only until ADE-49. --no-fail-fast runs every test
       # binary of the crate before the step fails, so one failure does not hide the others.
@@ -740,7 +752,8 @@ jobs:
         # the Ctrl-C of a cut, and pipefail keeps the exit code of the tests.
         shell: bash --noprofile --norc -e -o pipefail -c 'bash --noprofile --norc -e -o pipefail "$0" 2>&1 | tee -i "$RUNNER_TEMP/windows-unit-tests.log"' {0}
         run: bun run test
-      # The limits of the macOS steps and jobs hold until ADE-634 splits the tests, then go down as measured.
+      # The two macOS jobs share the libraries' tests, and `gate` compares their lists. The limits of
+      # these steps and jobs go down when the first full runs with this split are measured.
       # Check types and build web assets already wrote ui/dist on this runner.
       - name: Run the workspace and desktop tests on macOS
         if: env.MACOS_PART == 'workspace'
@@ -748,13 +761,22 @@ jobs:
         run: |
           time bun run test:ui
           result=0
-          time bun run test:rust --no-fail-fast || result=1
+          time node scripts/ci/rust-tests.mjs macos-workspace "$RUNNER_TEMP/macos-tests.json" || result=1
           time bun run test:rust:desktop-e2e --no-fail-fast || result=1
           exit "$result"
       - name: Run the loopback tests on macOS
         if: env.MACOS_PART == 'loopback'
         timeout-minutes: 50
-        run: time bun run test:rust:loopback --no-fail-fast
+        run: time node scripts/ci/rust-tests.mjs macos-loopback "$RUNNER_TEMP/macos-tests.json"
+      - name: Upload the macOS test list
+        if: runner.os == 'macOS'
+        uses: *upload-browser-artifact
+        with:
+          name: ade-macos-tests-${{ env.MACOS_PART }}
+          path: ${{ runner.temp }}/macos-tests.json
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
       # The job stays green on red Windows tests, so they are printed here.
       - name: Report the Windows unit tests
         if: runner.os == 'Windows'
@@ -858,3 +880,14 @@ jobs:
         env:
           GATE_JOB_PLAN: ${{ needs.plan.outputs.job-plan }}
         run: node scripts/ci/browser-shards.mjs "$RUNNER_TEMP/ade-browser-selections"
+
+      - name: Download the macOS test lists
+        if: needs.plan.outputs.lane == 'full'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ade-macos-tests-*
+          path: ${{ runner.temp }}/ade-macos-tests
+
+      - name: Require every library test in a macOS job
+        if: needs.plan.outputs.lane == 'full'
+        run: node scripts/ci/rust-tests.mjs macos-lists "$RUNNER_TEMP/ade-macos-tests"

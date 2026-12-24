@@ -89,6 +89,8 @@ Clients that sandbox their commands can block the socket. Codex's Linux sandbox 
 
 When the connection breaks after a request with an `op_id`, `ade` reconnects and sends the same request with the same `op_id` (core-ipc 2.8) for up to 30 s, then exits 5. Every writing command prints its `op_id` on standard error before it sends the request. Event: the agent's client ends the command at its time limit while the core is still starting the worker, and the answer never reaches anybody.
 
+A command with `--session` waits for a core that is still starting: `ade` says `hello` again every 250 ms for up to 30 s while the answer is `not_ready` or `shutting_down`, then exits 1 with the last answer. A core that restarts has no endpoint for a moment, so after such an answer a connection that fails is tried again too. `store_unavailable` ends it at once, exit 1; with `state: "locked"` the hint says that the core opens the store by itself once it is free. In both cases the command has sent no request, so nothing has run and the same command can be repeated. Reads wait too, since `hello` does not say what follows.
+
 Exit 5 names its case on the first line, and with `--json` in `outcome`: `unknown` (the answer is lost), `unverified` (6.4), `survivors` (the stop) or `unconfirmed` (tasks 9.1). `unknown` is resolved before anything else, with the caller that sent the request, since only that caller gets the answer (6.1):
 
 | `ade operation <op_id>` | Meaning | Next |
@@ -219,6 +221,7 @@ Event: Codex with `shell_environment_policy.inherit = "core"` passes only a shor
 - `set` is `lead`, `pm` or `duty`. The name is a slug (core-ipc 4.1).
 - A session lasts `cli_session_ms` (config, default 7 days) and survives a core restart. The store keeps the SHA-256 of its proof. Opening the same name again replaces it, and the approval then says so (`replaces`, 5.3): the new session takes over the tasks and the mailbox that the name holds in this project (section 11). In another project the same name holds nothing. Event: a second agent asks for a session under the name of the lead that is at work.
 - The owner ends it in Settings (`control.session.end`); its open connections close with `capability_revoked`. After its time it gets `session_expired`.
+- While the core cannot use its store it cannot tell one session from another, and every session gets the core's state instead: `not_ready` or `store_unavailable` (core-ipc 1.3). `session_unknown` and `session_expired` come from an open store only.
 
 Event: an agent of another program on the same machine runs an `ade` command it found in a document. Without a session named on the command line it can only read or ask.
 

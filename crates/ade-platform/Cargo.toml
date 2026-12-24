@@ -62,6 +62,11 @@ path = "tests/macos/pty_process.rs"
 name = "macos_ipc_lifetime"
 path = "tests/macos/ipc_lifetime.rs"
 
+# ADE-636: alone in its program, because it counts the open descriptors of its process.
+[[test]]
+name = "macos_ended_terminals"
+path = "tests/macos/ended_terminals.rs"
+
 [[test]]
 name = "macos_paths_shell_secrets"
 path = "tests/macos/paths_shell_secrets.rs"

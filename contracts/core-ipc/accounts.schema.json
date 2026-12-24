@@ -1032,7 +1032,7 @@
               "type": "boolean"
             },
             "creates_file": {
-              "description": "There is no policy file yet. The first rule taken creates it, with the release's table of models in it.",
+              "description": "There is no policy file yet. The first rule taken creates it.",
               "type": "boolean"
             },
             "rows": {
