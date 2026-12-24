@@ -254,7 +254,7 @@ pub(super) fn answer(output: Option<Output>, state: &Path, asked: i64) -> Answer
     if let Outcome::Reading(_, windows) = &answer.outcome {
         answer.read_at = given_at(state, windows).filter(|given| *given <= now());
         match answer.read_at {
-            Some(given) if given >= asked => answer.said = Some(Said::Fresh),
+            Some(given) if given + PROOF_MS >= asked => answer.said = Some(Said::Fresh),
             Some(_) => {}
             None => {
                 answer.outcome = Outcome::Unavailable(UsageNoneWhy::ClaudeOutputUnrecognised);

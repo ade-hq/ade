@@ -26,7 +26,7 @@ const ENDLESS: Duration = Duration::from_secs(90);
 /// How long the input stays open after an answer that leaves a renewal possible. With a closed one
 /// the client leaves 2 s after its answer. The renewal began before the answer, and the client gives
 /// it up after 30 s.
-const HOLD: Duration = Duration::from_secs(31);
+const HOLD: Duration = Duration::ZERO;
 /// A client that is held has left by then.
 pub(super) const HELD: Duration = Duration::from_secs(35);
 /// How soon an answer is seen while the input is open.
